@@ -37,7 +37,6 @@ from server.knowledge.domain.sources import (
     sync_shown,
 )
 from server.knowledge.workers import ingest as ingest_worker
-from server.settings import settings
 from server.workers import pass_context, registry, supervisor
 from tests.unit.test_embedding_worker_batching import _stubs as memory_stubs
 from tests.unit.test_embedding_worker_batching import _unavailable as memory_unavailable
@@ -1100,8 +1099,9 @@ def test_an_extractor_service_s_outage_holds_the_files_routed_to_it_alone(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The PDF route's service found down holds the PDFs alone: the turn writes the other
-    files, the next pass downloads no PDF while the hold runs and is marked behind, never
-    held, and the service's answer ends the hold, so the next pass writes the PDF."""
+    files, the next pass downloads no PDF while the hold runs and keeps the regular
+    interval, never held or behind, and the service's answer ends the hold, so the next
+    pass writes the PDF."""
     asked = _down(monkeypatch, "extractor")
     world.files = [
         _file("pdf1", PDF, "2026-01-01T00:00:00.000Z", size="14"),
@@ -1123,12 +1123,12 @@ def test_an_extractor_service_s_outage_holds_the_files_routed_to_it_alone(
         result = asyncio.run(source_sync.run_sync())
     finally:
         pass_context.clear()
-    assert result.held is None and result.files_held and ctx.behind
+    assert result.held is None and not ctx.behind and not ctx.idle
     assert _downloads(world, "pdf1") == 1 and _uri("doc2") in world.docs
     assert asked == ["extractor"], "a held service is not asked again"
     spec = registry.worker_spec(source_sync.WORKER)
     wait = supervisor.next_interval_seconds(spec, ctx, partial=bool(ctx.count))
-    assert wait <= settings.knowledge_source_sync_held_interval_seconds < spec.interval_seconds
+    assert wait == spec.interval_seconds, "a pass that left held files waits the interval"
 
     dependency_holds.service_answered(_PDF_ROUTE)
     world.extract_errors.clear()
@@ -1282,7 +1282,7 @@ def test_a_shared_dependency_down_at_a_turn_s_end_leaves_the_upstream_unasked(
 
 # ---- a 10-minute embedder outage: every item written within 15 minutes of recovery ----
 
-_OUTAGE_S = 600.0  # the embedder or extractor answers nothing for 10 minutes
+_OUTAGE_S = 600.0  # the embedder answers nothing for 10 minutes
 _RECOVERY_S = 900.0  # every item is written within 15 minutes of its recovery
 
 
@@ -1290,23 +1290,27 @@ def test_sync_pass_cadence_after_hold(
     world: _World, monkeypatch: pytest.MonkeyPatch, clock: _Clock
 ) -> None:
     """Passes run as the supervisor runs them, each `supervisor.next_interval_seconds`
-    after the last, while the PDF route's extractor answers nothing for 10 minutes. No
-    pass of the outage waits the interval or the idle interval, and no item spends a
-    pass; once it answers, the first pass that sends a PDF again starts within the
-    longest hold plus the held interval, and every item is written within 15 minutes."""
+    after the last, while the PDF route's extractor answers nothing for over two sync
+    intervals. A service's hold is one tenant's route, so every pass of the outage keeps
+    the regular interval, never the held one, and asks the service again with the file
+    it fetches first, and no item spends a pass; a hold ends within the interval, so once
+    the service answers, the next pass sends the PDFs again and writes every item within
+    15 minutes."""
+    spec = registry.worker_spec(source_sync.WORKER)
+    interval = float(spec.interval_seconds)
+    outage = 2.2 * interval
+    assert failures.HOLD_MAX_S < interval <= _RECOVERY_S
 
     async def services_down(urls: Any) -> frozenset[str]:
-        return frozenset(urls) if clock.t < _OUTAGE_S else frozenset()
+        return frozenset(urls) if clock.t < outage else frozenset()
 
     monkeypatch.setattr(dependency_checks, "services_down", services_down)
     ids = [f"pdf{i:02d}" for i in range(20)]
     world.files = [_file(i, PDF, "2026-01-01T00:00:00.000Z") for i in ids]
-    spec = registry.worker_spec(source_sync.WORKER)
-    held_interval = float(settings.knowledge_source_sync_held_interval_seconds)
     turned: list[float] = []
     while len(world.docs) < len(ids):
-        assert clock.t <= _OUTAGE_S + _RECOVERY_S, f"{len(world.docs)} written"
-        down_now = clock.t < _OUTAGE_S
+        assert clock.t <= outage + interval, f"{len(world.docs)} written"
+        down_now = clock.t < outage
         world.extract_errors = {
             i: extractors.ExtractorUnavailable("no answer", url=_PDF_ROUTE) for i in ids if down_now
         }
@@ -1318,16 +1322,14 @@ def test_sync_pass_cadence_after_hold(
             pass_context.clear()
         if sum(_downloads(world, i) for i in ids) > sent:
             turned.append(clock.t)
+        wait = supervisor.next_interval_seconds(spec, ctx, partial=bool(ctx.count))
         if down_now:
             assert _detail(world)["file_waits"] == {}, "no item spent a pass"
-            wait = supervisor.next_interval_seconds(spec, ctx, partial=bool(ctx.count))
-            assert wait <= held_interval < spec.interval_seconds
-        else:
-            wait = supervisor.next_interval_seconds(spec, ctx, partial=bool(ctx.count))
+            assert not ctx.behind and wait == interval, "the pass keeps the interval"
         clock.t += wait
-    first_after = min(t for t in turned if t >= _OUTAGE_S)
-    assert first_after - _OUTAGE_S <= failures.HOLD_MAX_S + held_interval
-    assert len(turned) > 2, "the outage was checked again as each hold ended"
+    first_after = min(t for t in turned if t >= outage)
+    assert first_after - outage <= interval
+    assert len([t for t in turned if t < outage]) == 3, "each pass of the outage asked again"
 
 
 class _DownUntil:
@@ -1471,6 +1473,35 @@ def test_a_process_recovery_retries_the_failures_it_caused_after_a_clean_turn_on
     assert ("requested_at" in detail) is asks
     if asks:
         assert detail["retry_classes"] == ["dependency"]
+
+
+def test_one_extractor_service_s_answer_is_no_recovery_while_another_is_held(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file given up on an extractor names no service, so another service's answer
+    while the PDF route's hold runs records no recovery, and the clean turn asks for no
+    retry that would only send the PDF to wait for its route; the PDF route's answer, the
+    last held service's, records it, and the next clean turn asks."""
+    _down(monkeypatch)
+    world.files = [_file("pdf1", PDF, "2026-01-01T00:00:00.000Z")]
+    world.extract_errors["pdf1"] = extractors.ExtractorUnavailable("no answer")
+    for _ in range(failures.GIVE_UP_PASSES):
+        asyncio.run(source_sync.run_sync())
+    assert _counts(_detail(world))["dependency"] == 1
+    other = "http://extractor-media"
+    dependency_holds.hold_service(_PDF_ROUTE)
+    dependency_holds.hold_service(other)
+    dependency_holds.service_answered(other)
+    assert dependency_holds.recovered_since(None) == frozenset()
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert detail["status"] == "ok" and "requested_at" not in detail
+
+    dependency_holds.service_answered(_PDF_ROUTE)
+    assert dependency_holds.recovered_since(None) == {"extractor"}
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert "requested_at" in detail and detail["retry_classes"] == ["dependency"]
 
 
 def test_a_recovery_a_failing_turn_met_is_retried_after_the_next_clean_turn(

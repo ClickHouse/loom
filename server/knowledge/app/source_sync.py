@@ -699,9 +699,6 @@ class PassResult:
     # The shared dependency whose hold stopped the pass, and when the hold ends (ISO UTC);
     # None when none did (`_held`).
     held: dict[str, str] | None = None
-    # A turn left files for an extractor service's hold (`_fetchable`): the next pass
-    # comes as soon as a held pass's would, to fetch them once the hold ends.
-    files_held: bool = False
 
     def cut_on(self, bound: str) -> None:
         """The pass stopped short at `bound`; the first bound given stays."""
@@ -767,8 +764,8 @@ async def run_sync(
     mirrored leg or mining starts. A source whose upstream its last turn held waits out
     the hold unless a sync request other than the one that turn read was recorded
     (`_upstream_held`). A file whose extractor service is held waits for it while the
-    turns go on, and the pass is marked behind, as a held one is, so the next pass
-    fetches it soon after the hold ends (`PassResult.files_held`)."""
+    turns go on, and the pass keeps its interval, which by default outlasts a service's
+    longest hold (`failures.HOLD_MAX_S`)."""
     result = PassResult()
     run = Pass(budget=_budget(), left=int(settings.knowledge_source_sync_documents_per_pass))
     # An admin's delete request goes first, before the backlog of changed files and
@@ -826,8 +823,6 @@ async def run_sync(
     # A source an upstream hold kept out turns again at the next pass, not the idle one.
     if not order and not mirrored and not result.retired and not held_back:
         pass_context.mark_idle()
-    if result.files_held:
-        pass_context.mark_behind(despite_failures=True)
     return result
 
 
@@ -936,7 +931,11 @@ async def _slack_block(
     async def starts(turns: InFlight) -> None:
         for lane in lanes.values():
             await turns.room()
-            if turns.error is not None or run.cut_by() or dependency_holds.held_shared():
+            if (
+                turns.error is not None
+                or run.cut_by()
+                or dependency_holds.held_shared() is not None
+            ):
                 return
             turns.start(_slack_lane(lane, run, result, started, mark))
 
@@ -1205,14 +1204,10 @@ async def _sync_one(
     start (`_prompt_start`). `lease_wait_s`: how long its start and its state write wait
     for the namespace's sources lease."""
     if not _mirrored(src):
-        turn = await _sync_turn(src, run, result, prompt=prompt, lease_wait_s=lease_wait_s)
-    else:
-        result.private_work = True
-        with private_sync.scope():
-            turn = await _sync_turn(src, run, result)
-    if turn is not None and turn.dependency_hold is not None and not turn.hold_stops:
-        result.files_held = True
-    return turn
+        return await _sync_turn(src, run, result, prompt=prompt, lease_wait_s=lease_wait_s)
+    result.private_work = True
+    with private_sync.scope():
+        return await _sync_turn(src, run, result)
 
 
 async def _turn_start(
@@ -3697,12 +3692,13 @@ def _recovery_request(
     read: dict[str, Any], detail: dict[str, Any], turn: TurnResult
 ) -> dict[str, Any] | None:
     """The change a turn makes to `detail` once a dependency recovered (the one the
-    source's last turn was held on, a shared one or an extractor service whose hold
-    ended since that turn ran, or one a turn since kept as `_RECOVERED`). A clean turn
-    on a source holding items given up because that dependency failed records the
-    request `sync_now(retry=["dependency"])` records, a full listing that gives the
-    items given up with class `dependency` one more try, kept until a turn completes it:
-    an incremental listing names no item that did not change, so a bare grant would try
+    source's last turn was held on, a shared one whose hold ended since that turn ran or
+    the extractor services once none is held (`dependency_holds.service_answered`), or
+    one a turn since kept as `_RECOVERED`). A clean turn on a source holding items given
+    up because that dependency failed records the request
+    `sync_now(retry=["dependency"])` records, a full listing that gives the items given
+    up with class `dependency` one more try, kept until a turn completes it: an
+    incremental listing names no item that did not change, so a bare grant would try
     nothing. A held or failing turn records no request, since its stamp must not read as
     a person's: it keeps the dependencies as `_RECOVERED`, all but the one it is held on
     again. None when there is nothing to record: no dependency recovered, no item given

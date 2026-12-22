@@ -202,14 +202,14 @@ def _client(url: str, timeout_s: float) -> httpx.AsyncClient:
     )
 
 
-def _uncompressed(response: httpx.Response, url: str) -> None:
+def _uncompressed(response: httpx.Response, url: str, *, sent: bool = False) -> None:
     """A compressed answer (a compressing proxy in front of the service at `url`, say)
     is out of contract whatever its status: the service is unavailable, and no source
-    is refused for it."""
+    is refused for it. `sent`: whether the call that drew it sent a source's body."""
     encoding = response.headers.get("content-encoding", "identity").strip().lower()
     if encoding not in ("", "identity"):
         raise ExtractorUnavailable(
-            f"the extractor answered with {encoding[:20]!r} encoding", url=url
+            f"the extractor answered with {encoding[:20]!r} encoding", url=url, sent=sent
         )
 
 
@@ -573,10 +573,11 @@ def _refusal(status: int, data: bytes) -> ExtractionFailed | ExtractorUnavailabl
 
 
 async def _refuse_unless_ok(r: httpx.Response, url: str) -> None:
-    """What an extraction answered with `r`, other than 200, raises, each `sent`: the
-    service answered the call. ExtractorBusy for a 429, the service's refusal of the
-    source for a 4xx other than a refused token or a timeout, else ExtractorUnavailable
-    (`_not_ok`): a redirect, another 2xx, a refused token, a 5xx."""
+    """What an extraction answered with `r`, other than 200, raises; an
+    ExtractorUnavailable it raises is `sent`: the service answered the call. ExtractorBusy
+    for a 429, the service's refusal of the source for a 4xx other than a refused token or
+    a timeout, else ExtractorUnavailable (`_not_ok`): a redirect, another 2xx, a refused
+    token, a 5xx."""
     if r.status_code == 429:  # before the unavailable 4xx: the wait is the answer
         wait = _retry_after(r.headers.get("retry-after"))
         raise ExtractorBusy(f"the extractor is busy; it asks for {wait:g} s", wait, url=url)
@@ -650,7 +651,7 @@ async def extract(
                 },
             ) as r,
         ):
-            _uncompressed(r, url)
+            _uncompressed(r, url, sent=body.sent)
             # The status first: only an artifact is read up to the artifact bound, and a
             # proxy's long error page is not mistaken for one.
             await _refuse_unless_ok(r, url)

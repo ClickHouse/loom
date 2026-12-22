@@ -52,8 +52,8 @@ class Hold:
 # Each shared dependency held now or lately: its last hold, which the next renewal
 # doubles and keeps the start of.
 _LAST: dict[str, Hold] = {}
-# When each dependency last answered after a hold: a shared one, or `extractor` once any
-# held extractor service answered.
+# When each dependency last answered after a hold: a shared one, or `extractor` once a
+# held extractor service answered with no other service's hold left running.
 _RECOVERED_AT: dict[str, datetime] = {}
 # Each extractor service held now or lately, by URL, as `_LAST` keeps a shared one's.
 _SERVICES: dict[str, Hold] = {}
@@ -138,15 +138,19 @@ def held_shared() -> Hold | None:
 
 def recovered_since(at: datetime | None) -> frozenset[str]:
     """The dependencies that answered again after a hold later than `at` (every one that
-    did, when `at` is None): a shared one, or `extractor` once any held service did."""
+    did, when `at` is None): a shared one, or `extractor` (`service_answered`)."""
     return frozenset(d for d, ended in _RECOVERED_AT.items() if at is None or ended > at)
 
 
 def service_answered(url: str) -> None:
     """The extractor service at `url` answered, at a check or by serving an extraction or
-    a transcript to any caller: its hold ends, and the extractors count as recovered
-    (`recovered_since`)."""
-    if _SERVICES.pop(url, None) is not None:
+    a transcript to any caller: its hold ends. The extractors count as recovered
+    (`recovered_since`) only once no other service's hold is left running: a file given up
+    on an extractor names no service, and one routed to a service still held would be
+    asked for again only to wait for it."""
+    if _SERVICES.pop(url, None) is not None and not any(
+        service_held(other) is not None for other in _SERVICES
+    ):
         _RECOVERED_AT["extractor"] = utc_now()
 
 

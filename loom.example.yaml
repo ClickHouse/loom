@@ -4205,9 +4205,8 @@ settings:
   # stays under three intervals, so the worker never reads as stalled. [restart]
   # knowledge_source_sync_idle_interval_seconds: 1800
 
-  # Seconds between passes while an embedder, extractor or store outage holds the sync:
-  # the next pass asks again soon after the hold's backoff (at most 300 s) ends.
-  # [restart]
+  # Seconds between passes while an embedder or store outage holds the sync: the next
+  # pass asks again soon after the hold's backoff (at most 300 s) ends. [restart]
   # knowledge_source_sync_held_interval_seconds: 60
 
   # Seconds one sync pass may run before it is cancelled; it stops starting sources at

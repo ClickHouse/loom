@@ -786,27 +786,30 @@ async def test_a_compressed_answer_is_unavailable_and_never_inflated(
     hosts: _Hosts, settings_override: Any, status: int, path: str
 ) -> None:
     """A compressing proxy in front of the service: out of contract, so retried
-    later, and no source refused for it."""
+    later, and no source refused for it. Drawn by an extraction whose body went out,
+    the failure says its call reached the service; drawn by the capabilities read, not."""
     import gzip
 
     bomb = gzip.compress(b" " * 10_000_000)
     seen: list[str] = []
 
-    def gzipped(request: Request) -> Response:
+    async def gzipped(request: Request) -> Response:
         seen.append(request.headers.get("accept-encoding", ""))
+        await request.body()  # as a service reads the original before it answers
         return Response(bomb, status_code=status, headers={"Content-Encoding": "gzip"})
 
     async def capabilities(request: Request) -> Response:
-        return gzipped(request)
+        return await gzipped(request)
 
     app = _stub(gzipped)
     if path == "/v1/capabilities":
         app = Starlette(routes=[Route("/v1/capabilities", capabilities)])
     hosts.apps["stub"] = app
     settings_override(document_extractors_json='{"pdf": "http://stub"}')
-    with pytest.raises(extractors.ExtractorUnavailable, match="'gzip' encoding"):
+    with pytest.raises(extractors.ExtractorUnavailable, match="'gzip' encoding") as e:
         await extractors.extract(b"%PDF-1.7", name="a.pdf")
     assert seen and set(seen) == {"identity"}
+    assert e.value.sent is (path == "/v1/extract")
 
 
 # ---- audio and video: a transcriber's route, its declarations and a streamed call ----

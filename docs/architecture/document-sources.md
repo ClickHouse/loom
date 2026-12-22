@@ -102,13 +102,14 @@ pass marks itself behind, so the next one runs after
 interval or the idle interval: the first turn after the dependency recovers starts at most
 the hold's longest backoff (300 s) plus that wait after it. An extractor service the
 process holds stops no turn: a file whose format is routed to it waits with no fetch,
-its turn ends `dependency_hold` with every other file handled, and the pass marks itself
-behind the same way, so the file is fetched soon after the hold ends. A source whose upstream did
-not answer holds itself (`sync.dependency_hold`) and is skipped until its hold ends or a
-sync request other than the one the held turn read is recorded, while the pass goes on
-with the other sources. The hold keeps that request (`request_read`, empty for none): a
-held turn keeps the request it read, so that request never ends the hold it led to, and
-one recorded during the turn, before the hold was set, does. A call that finds a full
+its turn ends `dependency_hold` with every other file handled, and the pass keeps the
+sync interval: a hold lasts at most 300 s, under the interval's default of 900 s, so the
+next pass fetches the file. A source whose upstream did not answer holds itself
+(`sync.dependency_hold`) and is skipped until its hold ends or a sync request other than
+the one the held turn read is recorded, while the pass goes on with the other sources.
+The hold keeps that request (`request_read`, empty for none): a held turn keeps the
+request it read, so that request never ends the hold it led to, and one recorded during
+the turn, before the hold was set, does. A call that finds a full
 request waiting that already covers it records none (`sources.request_over`), so it does
 not end the hold; `sync_now` with `full`, and a configuration change that asks for a sync
 (`sources.request_for_change`), always record one. A mirrored source is skipped the same

@@ -1596,7 +1596,10 @@ async def _hold(
     counts, and knowledge_ingest_max_attempts ends such a job `retries_exhausted`. A hold
     after a call that never reached its service counts nothing, so nothing bounds it but
     the service's return: the job waits for as long as its route stays down, and holds no
-    other route's work meanwhile (`dependency_holds.service_held`)."""
+    other route's work meanwhile (`dependency_holds.service_held`). Each queued job routed
+    to a held service comes back here once per hold period, when its next try is due
+    (`_route_held` in `run`): one read and one insert a job a period while the outage
+    lasts."""
     await _retire_unpublished(job)
     until = to_naive_utc(hold.until)
     await _save(

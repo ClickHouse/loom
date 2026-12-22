@@ -359,16 +359,17 @@ format no extractor takes is.
   after which an item is given up.
 - **The sync pass** a shared hold stops starts no other source and marks itself behind,
   so the next pass runs after `knowledge_source_sync_held_interval_seconds` (60 s), not
-  the sync interval or its idle interval; so does a pass that left files for an
-  extractor service's hold, so they are fetched soon after it ends. A source with an
-  upstream hold is skipped until
-  the hold ends or a sync request other than the one the held turn read is recorded, so
-  a request the held turn already tried does not end it (a call that finds a full
-  request waiting that already covers it records none; `sync_now` with `full`, and a
-  configuration change that asks for a sync, always record one).
+  the sync interval or its idle interval. A pass that left files for an extractor
+  service's hold keeps the sync interval: the pass runs over every org's sources, and a
+  hold lasts at most 5 minutes, under the interval's default of 15, so the next pass
+  fetches them. A source with an upstream hold is skipped until the hold ends or a sync
+  request other than the one the held turn read is recorded, so a request the held turn
+  already tried does not end it (a call that finds a full request waiting that already
+  covers it records none; `sync_now` with `full`, and a configuration change that asks
+  for a sync, always record one).
 - **Recovery.** A clean turn after a dependency recovered (the one the source's last turn
-  was held on, or one whose hold of the process, a shared one or an extractor service's,
-  ended since that turn), on a source holding
+  was held on, or one whose hold of the process ended since that turn: a shared one, or
+  the extractor services' once no service's hold is left running), on a source holding
   items given up because that dependency failed, records the request
   `knowledge.source.sync_now` with `retry: ["dependency"]` records, so the next turns list
   the source in full and give the items given up for a dependency one more try. A turn
