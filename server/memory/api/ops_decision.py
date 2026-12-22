@@ -52,9 +52,10 @@ decision_precedents = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
-    # Cut where the reply is largest, with no continuation: a call ranks through a memory
-    # search, which may ask a model, as a replay would again.
-    reply_shape=ReplyShape(kind="items", narrow=("top_k",)),
+    # A call ranks through a memory search, which may ask a model, so a cut never replays
+    # it: the transport parks the hits of the precedents it leaves out as a page its
+    # `page` reads by key (`search_pages.hit_list_parker`).
+    reply_shape=ReplyShape(kind="items", paths=("precedents",), narrow=("top_k",)),
 )
 
 decision_outcome = Operation(

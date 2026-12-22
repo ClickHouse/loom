@@ -983,18 +983,19 @@ Test-time learning from memory: the nearest memories tagged as examples (default
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'this'` | `this` searches `namespace`; `all_mine` also the caller's own namespaces (up to the fan-out cap), but labels are read from `namespace` only. |
 | `min_margin` | `float` | `0.0` | Below this normalised top-vote margin the prediction is reported but `abstain` is set, so a caller can fall back to its own reasoning. |
 | `max_block_chars` | `int` | `6000` | Character budget of `few_shot_block`; the nearest example is always included. |
+| `page` | `str` | `''` | A page an earlier answer's `cut.next` names: the examples a reply budget left out of it, each read again by key under the caller's access now, with no search. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `query` | `str` | The query, echoed. |
 | `demonstrations` | `list[DemonstrationRow]` | The labelled examples used, nearest first, at most `k`. |
-| `votes` | `dict[str, float]` | label -> normalised similarity-weighted vote (sums to 1 when any) |
-| `predicted_label` | `str` | The label with the largest vote; "" when no labelled example was found. |
+| `votes` | `dict[str, float]` | label -> normalised similarity-weighted vote (sums to 1 when any); empty on a page, whose examples were counted in the first answer's vote. |
+| `predicted_label` | `str` | The label with the largest vote; "" when no labelled example was found, and on a page. |
 | `margin` | `float` | The top vote minus the runner-up (votes sum to 1); 1.0 when only one label voted. |
-| `abstain` | `bool` | True when no labelled example was found or `margin` is below `min_margin`; the prediction is still returned. |
-| `abstain_reason` | `str` | `no_examples`, `no_labelled_examples` or `low_margin`; "" when not abstaining. |
-| `few_shot_block` | `str` | The examples as `Input:` / `Label:` pairs for a prompt, nearest first, within `max_block_chars`. |
+| `abstain` | `bool` | True when no labelled example was found, `margin` is below `min_margin` (the prediction is still returned), or a `page` is no longer available. |
+| `abstain_reason` | `str` | `no_examples`, `no_labelled_examples` or `low_margin`; on a page, `page_expired` when the page is unknown, not yet stored or expired: call again without `page`. "" when not abstaining. |
+| `few_shot_block` | `str` | The examples as `Input:` / `Label:` pairs for a prompt, nearest first, within `max_block_chars`; absent from a reply a reply budget cut, since it would show the examples the cut left out. |
 | `examined` | `int` | How many nearest memories were examined and how many carried a label. |
 | `labelled` | `int` | How many of them carried a label (the demonstrations used, at most `k`). |
 

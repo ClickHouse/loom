@@ -8337,6 +8337,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "audit.list": {"document": "", "document_day": "", "document_source": "", "reply_offset": ""},
+    "code.bisect_candidates": {"page": ""},
     "code.review_brief": {"order": "", "reply_offset": ""},
     "code.repo.set_documents": {
         "auto_anchor_exclude": "",
@@ -8354,7 +8355,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "conversation.search": {"page": ""},
     "cost.summary": {"measures": "", "reply_offset": ""},
-    "decision.precedents": {"namespaces": ""},
+    "decision.precedents": {"namespaces": "", "page": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.traverse": {"closure": "", "reply_offset": ""},
@@ -8529,6 +8530,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
     },
     "memory.export_evidence": {"own": "own", "reply_offset": ""},
+    "memory.demonstrate": {"page": ""},
     "memory.for_file": {"include_documents": "", "reply_offset": ""},
     "memory.search": {"exclude_tags": "", "since": "", "tags_every": "", "until": ""},
     "memory.search_trace": {"exclude_tags": "", "tags_every": "", "reply_offset": ""},
@@ -8536,6 +8538,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": "", "reply_offset": ""},
     "ops.capabilities": {"cursor": ""},
+    "procedure.match": {"page": ""},
     "run.active": {"my_repos": "", "pr_number": "", "reply_offset": ""},
     "search.query": {
         "block_types": "",
@@ -9740,6 +9743,7 @@ class CodeBisectCandidatesInput(TypedDict, total=False):
     rescan: NotRequired[bool]
     limit: NotRequired[int]
     marks: NotRequired[bool]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9770,6 +9774,7 @@ class CodeBisectCandidatesBody(TypedDict, total=False):
     rescan: NotRequired[bool]
     limit: NotRequired[int]
     marks: NotRequired[bool]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -17052,6 +17057,7 @@ class DecisionPrecedentsInput(TypedDict, total=False):
     top_k: NotRequired[int]
     with_outcome_only: NotRequired[bool]
     namespaces: NotRequired[list[str]]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -17065,6 +17071,7 @@ class DecisionPrecedentsBody(TypedDict, total=False):
     top_k: NotRequired[int]
     with_outcome_only: NotRequired[bool]
     namespaces: NotRequired[list[str]]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -30223,6 +30230,7 @@ class MemoryDemonstrateInput(TypedDict, total=False):
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     min_margin: NotRequired[float]
     max_block_chars: NotRequired[int]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -30238,6 +30246,7 @@ class MemoryDemonstrateBody(TypedDict, total=False):
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     min_margin: NotRequired[float]
     max_block_chars: NotRequired[int]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -38260,6 +38269,7 @@ class ProcedureMatchInput(TypedDict, total=False):
     tool_boost: NotRequired[float]
     utility_weight: NotRequired[Optional[float]]
     goal: NotRequired[Optional[str]]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -38281,6 +38291,7 @@ class ProcedureMatchBody(TypedDict, total=False):
     tool_boost: NotRequired[float]
     utility_weight: NotRequired[Optional[float]]
     goal: NotRequired[Optional[str]]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

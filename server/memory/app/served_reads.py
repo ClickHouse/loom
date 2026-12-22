@@ -160,7 +160,10 @@ def ask_keys(input: Any, out: Any) -> Keys:
 
 
 def procedure_keys(input: Any, out: Any) -> Keys:
-    """procedure.match: the procedures matched."""
+    """procedure.match: the procedures matched; none on a page of a cut answer, whose
+    call wrote every key of it."""
+    if getattr(input, "page", ""):
+        return []
     return [(str(m.namespace or input.namespace), str(m.memory_key)) for m in out.matches]
 
 
