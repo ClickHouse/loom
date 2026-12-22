@@ -2246,8 +2246,8 @@ def test_scip_full_notes_which_rule_skipped_an_entry(
     from server.code.store import index as code_index
 
     class _Store:
-        async def get_state(self, _org: str, _namespace: str, _key: str) -> str:
-            return "a" * 40
+        async def get_states(self, _org: str, _ns: str, _keys: list[str]) -> dict[str, str]:
+            return {"git_head": "a" * 40}
 
     noted: list[dict[str, Any]] = []
     paths = (Path("/checkout"), Path("/bare"), Path("/scip-clang"), [])
@@ -2255,11 +2255,12 @@ def test_scip_full_notes_which_rule_skipped_an_entry(
     monkeypatch.setattr(code_scip, "_scip_full_paths", lambda _args, _cfg: paths)
     monkeypatch.setattr(code_scip, "_note", lambda **counters: noted.append(counters))
     args = argparse.Namespace(apply_delta="")
-    assert asyncio.run(code_scip._scip_full_locked(args, "acme", "code-widgets", signed_in)) == 0
+    entry = dataclasses.replace(signed_in, scip_producer="clang")
+    assert asyncio.run(code_scip._scip_full_locked(args, "acme", "code-widgets", entry)) == 0
     assert noted == [{"skipped": "path_entry", "reason": local_paths.SINGLE_USER_SKIP}]
     network = repo_config(
         org="acme", namespace="code-api", repo="acme/api", source="registry",
-        git_remote="https://git.example/acme/api.git",
+        git_remote="https://git.example/acme/api.git", scip_producer="clang",
     )  # fmt: skip
     monkeypatch.setattr(sandbox, "_available", False)
     assert asyncio.run(code_scip._scip_full_locked(args, "acme", "code-api", network)) == 0
