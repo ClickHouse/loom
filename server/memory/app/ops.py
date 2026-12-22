@@ -593,9 +593,10 @@ async def handle_memory_agents_list(
     ch = get_client()
     params: dict[str, Any] = {"org": input.org}
     label = await label_scope.scope(input.org, [input.namespace])
-    # A condition that leaves rows out holds of a row's newest version only, so it reads
-    # under FINAL; the plain filter names the namespace alone, and its read merges nothing.
-    final = " FINAL" if label.narrows else ""
+    # A condition that reads a label column holds of a row's newest version only, so it
+    # reads under FINAL; the plain filter names the namespace alone, and its read merges
+    # nothing.
+    final = " FINAL" if label.reads_labels else ""
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT agent

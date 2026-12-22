@@ -228,6 +228,27 @@ class LabelScope:
         vector index read, which filters only the rows its graph returned, scans it."""
         return self.summary_unread or bool(self.unheld.get(target))
 
+    @property
+    def reads_labels(self) -> bool:
+        """Whether the condition reads a label column of the row (a removal, or the label
+        set of a readable shadow), so it holds of one version of a key and not another: a
+        read that applies it merges versions first (`FINAL`)."""
+        return self.narrows or bool(_readable_shadows(self, self.targets or ()))
+
+    @property
+    def cache_key(self) -> tuple[Any, ...]:
+        """The scope as one hashable value, equal for two scopes that render the same
+        condition whatever order their mappings were built in: what a cache of a read's
+        answer keys on beside the read's own arguments, since a grant change moves the
+        scope and leaves the rows as they were."""
+        return (
+            self.targets,
+            tuple(sorted(self.unheld.items())),
+            self.summary_unread,
+            tuple(sorted(self.shadows.items())),
+            tuple(sorted(self.allowed)),
+        )
+
 
 def _column(column: str, alias: str) -> tuple[str, str]:
     """The namespace column and the prefix of the label columns, under `alias`."""

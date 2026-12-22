@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import date
 from typing import Any
 
 import pytest
@@ -162,3 +163,104 @@ async def test_the_inspect_views_test_the_removals_and_fetch_by_names(
     filings = categories.sql.split("INNER JOIN", 1)[0]
     assert "reach_removed" not in filings and "namespace IN {lk_n:Array(String)}" in filings
     assert "reach_removed" not in previews.sql and previews.params["lk_n"] == [NS]
+
+
+async def test_the_worklist_ranking_tests_the_removals_on_both_reads_of_the_rows(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the worklist ranks, counts or sums the served reads of a row the scope
+    leaves out; the served ledger, which holds no label column, takes the names."""
+    from server.memory.store import worklist
+
+    ch = RecordingCH(strict=False)
+    await worklist.ranked(ORG, NS, date(2026, 1, 1), 5, scope=WHOLE_NAMESPACE, ch=ch)
+    (ranking,) = ch.calls
+    assert ranking.sql.count(TESTS) == 2 and ranking.params["ls_u0"] == [ENTRY]
+    assert "d.namespace IN {lk_n:Array(String)}" in ranking.sql
+    assert "{ns:String}" not in ranking.sql and ranking.params["lk_n"] == [NS]
+
+
+async def test_the_health_scan_tests_the_removals_on_both_reads_of_the_rows(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.api.models_admin import MemoryHealthInput
+    from server.memory.app import health
+
+    ch = RecordingCH(strict=False)
+    monkeypatch.setattr(health, "get_client", lambda: ch)
+    await health._live_rows(MemoryHealthInput(org=ORG, namespace=NS), date(2026, 1, 1))
+    (scan,) = ch.calls
+    assert scan.sql.count(TESTS) == 2 and scan.params["ls_u0"] == [ENTRY]
+    assert "{ns:String}" not in scan.sql and scan.params["lk_n"] == [NS]
+
+
+async def test_the_profile_render_tests_the_removals_after_the_merge(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.api.models_profile import ProfileRenderInput
+    from server.memory.app.profile import handle_profile_render
+
+    ch = RecordingCH(strict=False)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    await handle_profile_render(ProfileRenderInput(org=ORG, namespace=NS, agent="bot"))
+    (render,) = [s for s in ch.calls if "memory_type = 'profile'" in s.sql]
+    final, keys = render.sql.split("(agent, user_id, session_id, memory_key) IN (", 1)
+    assert TESTS in final and "reach_removed" not in keys
+    assert "namespace IN {lk_n:Array(String)}" in keys
+
+
+async def test_the_review_queue_tests_the_removals_on_the_decision_rows(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    from server.memory.store import review_queue
+
+    ch = RecordingCH(strict=False)
+    filters = review_queue.QueueFilters(origins=("meeting",), since=None)
+    await review_queue.queue_keys(ORG, NS, filters, aliases=(), after=None, limit=5, ch=ch)
+    (page,) = ch.calls
+    rows = page.sql[page.sql.index("m AS (") : page.sql.index("mine AS (")]
+    assert TESTS in rows and "FROM loom.memory FINAL" in rows
+    assert page.sql.count("reach_removed") == 1
+
+
+async def test_the_code_plane_reads_test_the_removals_after_the_merge(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when a lesson, a user's file, a drafted document's decision or a repository's
+    review count is read from a row the scope leaves out."""
+    from server.memory.store import code_plane_reads as reads
+
+    ch = RecordingCH(strict=False)
+    linked = [(NS, "bot", "-", "-", "k", "00000000-0000-0000-0000-000000000001")]
+    await reads.served_excerpts(ORG, [NS], linked, limit=3, ch=ch)
+    await reads.user_file_paths(ORG, "u1", [NS], scope=WHOLE_NAMESPACE, ch=ch)
+    where = {"path": "src", "exact": "", "prefix": "src/"}
+    await reads.scope_decided(ORG, NS, **where, limit=5, ch=ch)
+    await reads.scope_undecided_count(ORG, NS, **where, ch=ch)
+    for statement in ch.calls:
+        assert TESTS in statement.sql and statement.params["ls_u0"] == [ENTRY]
+    # Every namespace of the org: the reserved names left out, and the entry with them.
+    ch = RecordingCH(strict=False)
+    await reads.user_file_paths(ORG, "u1", None, scope=WHOLE_NAMESPACE, ch=ch)
+    (org_wide,) = ch.calls
+    assert "NOT match(namespace, {ls_r:String})" in org_wide.sql
+    assert "hasAny(reach_removed, {ls_u0:Array(String)})" in org_wide.sql
+
+
+async def test_the_repository_review_count_reads_each_org_under_its_own_scope(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when one org's scope bounds another org's count, or when the condition is
+    read before the merge: the names prune, the removals are tested after it."""
+    from server.memory.store import code_plane_reads as reads
+
+    ch = RecordingCH(strict=False)
+    await reads.undecided_pr_decisions([(ORG, NS), ("beta", NS), (ORG, "docs")], ch=ch)
+    assert sorted((s.params["org"], tuple(s.params["lk_n"])) for s in ch.calls) == [
+        (ORG, ("docs", NS)),
+        ("beta", (NS,)),
+    ]
+    assert sorted(hiding) == [(ORG, ("docs", NS)), ("beta", (NS,))]
+    for statement in ch.calls:
+        prewhere, where = statement.sql.split("WHERE", 2)[1:]
+        assert "reach_removed" not in prewhere and "hasAny(reach_removed" in where

@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.code.domain.declaration import fingerprint_version
+from server.core.naming import RESERVED_NAME_PATTERN
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     ReadFilters,
@@ -46,7 +47,9 @@ async def test_user_file_dirs_are_each_parent_once_in_path_order(
     assert dirs == ["a/b", "a", "top.py"]
     ((sql, params),) = ch.calls
     assert "FROM loom.memory FINAL" in sql and "tombstoned_at IS NULL" in sql
-    assert params == {"org": "o", "uid": "u", "lim": 200}
+    # Every namespace of the org but the reserved names.
+    assert "NOT match(namespace, {ls_r:String})" in sql
+    assert params == {"org": "o", "uid": "u", "lim": 200, "ls_r": RESERVED_NAME_PATTERN}
 
 
 @pytest.mark.asyncio
@@ -67,7 +70,7 @@ async def test_user_file_dirs_read_only_the_callers_namespaces(
     with acting_as(principal("viewer", org="o", namespaces=("ns1",))):
         assert await handler._user_recent_dirs("o", "u") == ["a"]
     ((sql, params),) = ch.calls
-    assert "namespace IN {nss:Array(String)}" in sql and params["nss"] == ["ns1"]
+    assert "(namespace = {ls_t0:String})" in sql and params["ls_t0"] == "ns1"
     # A caller with no readable namespace reads nothing.
     assert await code_plane_reads.user_file_dirs("o", "u", (), scope=WHOLE_NAMESPACE) == []
     assert len(ch.calls) == 1

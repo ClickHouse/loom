@@ -242,7 +242,8 @@ class SearchQuery:
     overlay: Overlay | None = None
     # What the request may read of the namespace (`label_scope.scope`), loaded once where the
     # search starts (`retrieval.label.labelled`); every leg renders its namespace condition
-    # from it. None = the namespace's plain filter, as a query built outside a search reads.
+    # from it. None = not loaded yet: `labelled` fills it, and a leg refuses it while a
+    # loader is installed (unit tests and the CLI read the plain filter).
     label: LabelScope | None = None
     # Recency-intent boost. When the query is asking about
     # CURRENT state ("what is my latest X", "where do I work now",

@@ -1,10 +1,10 @@
 """The keys of three answer caches: the counts of `memory.list`, the walks of
 `facts.traverse` and the triples of a search query. A key holds the org as text (the count
 and walk keys the namespace too) and one digest of the filters and arguments a request
-sent, the read scope of a listing among them. Outside the digest the count key also holds
-the namespace version and the UTC day its counts were read at. So a key's size does not
-follow those filters and arguments, and two requests that differ in any member keep
-separate entries. A walk whose seed is no entity is not remembered."""
+sent, the read scope and the label scope of a listing among them. Outside the digest the
+count key also holds the namespace version and the UTC day its counts were read at. So a
+key's size does not follow those filters and arguments, and two requests that differ in
+any member keep separate entries. A walk whose seed is no entity is not remembered."""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.core.tag_sql import list_tag_filter
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -233,6 +235,33 @@ async def test_one_listing_under_three_read_scopes_keeps_three_counts(
         await _counted(_list(**_LIST_BASE), scope)
     assert len(query._list_counts_cache) == 3
     assert [kw["scope"] for kw in counts] == [scope for scope in scopes for _ in range(2)]
+
+
+@pytest.mark.asyncio
+async def test_one_listing_under_two_label_scopes_keeps_two_counts(
+    counts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reader gets the counts another reader of the same namespace and
+    filters read under another label scope: a grant change leaves the namespace version
+    as it was, so a total counting rows hidden from the second reader would say they
+    exist. Two scopes that render the same condition share one entry."""
+    hidden: dict[str, tuple[str, ...]] = {}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld=dict(hidden))
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    for entries in (
+        {"team": ("finance#0:default_label",)},
+        {"team": ("legal#0:default_label",)},
+        {},
+        {"other": ("legal#0:default_label",), "team": ("finance#0:default_label",)},
+        {"team": ("finance#0:default_label",), "other": ("legal#0:default_label",)},
+    ):
+        hidden.clear()
+        hidden.update(entries)
+        await _counted(_list(**_LIST_BASE))
+    assert len(query._list_counts_cache) == 4 and len(counts) == 2 * 4
 
 
 _WALK_CHANGES: list[dict[str, Any]] = [

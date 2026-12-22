@@ -98,22 +98,24 @@ async def served_by_agent(
 
 
 # Served reads per key on the days after `since`: `served`, the distinct `agents` among
-# them and the newest read's `last_at`, over every live copy of the key inside `{scope}`
-# (a read lands on one copy only, the newest inside its reader's scope). The inner id list
-# keeps the FINAL read to the rows served in the window.
+# them and the newest read's `last_at`, over every live copy of the key that the namespace
+# condition `{names}` keeps inside `{scope}` (a read lands on one copy only, the newest
+# inside its reader's scope). The ledger holds no label column, so it takes the namespace
+# names alone (`{keys}`, and `{served_keys}` over `d`). The inner id list keeps the FINAL
+# read to the rows served in the window.
 BY_KEY_SQL = """
     SELECT c.memory_key AS memory_key, sum(d.served) AS served,
            uniqExact(d.agent) AS agents, CAST(max(d.last_at) AS DateTime) AS last_at
     FROM loom.memory_served_daily AS d
     INNER JOIN (
         SELECT memory_id, memory_key FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL{scope}
+        WHERE org = {org:String} AND {names} AND tombstoned_at IS NULL{scope}
           AND memory_id IN (
               SELECT memory_id FROM loom.memory_served_daily
-              WHERE org = {org:String} AND namespace = {ns:String} AND day > {since:Date}
+              WHERE org = {org:String} AND {keys} AND day > {since:Date}
           )
     ) AS c ON c.memory_id = d.memory_id
-    WHERE d.org = {org:String} AND d.namespace = {ns:String} AND d.day > {since:Date}
+    WHERE d.org = {org:String} AND {served_keys} AND d.day > {since:Date}
     GROUP BY c.memory_key
 """
 

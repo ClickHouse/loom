@@ -4,8 +4,9 @@ decision, each under its kind, most served key first.
 One statement per call. It reads `loom.memory` under FINAL without the value column,
 tags each row with the kinds whose predicate it meets, joins the key's served reads over
 the window (`served.BY_KEY_SQL`) and keeps `lim` rows of each kind after the order, with
-the kind's whole count beside every row. The rows of the changed-evidence kind are
-those the caller names by id.
+the kind's whole count beside every row. Both reads of `loom.memory` take the request's
+namespace condition (`label_scope`) after the merge. The rows of the changed-evidence kind
+are those the caller names by id.
 """
 
 from __future__ import annotations
@@ -14,7 +15,9 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch_params import chunks
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.capture_review import VISIBLE_PROPOSAL_SQL
@@ -56,7 +59,7 @@ _RANKED_SQL = """
                memory_type, source_class, sensitivity, updated_at, verified_by, verified_at,
                arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
         FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+        WHERE org = {org:String} AND {names} AND tombstoned_at IS NULL
           AND ({waiting}){scope}
     ) AS w
     LEFT JOIN ({served}) AS s ON s.memory_key = w.memory_key
@@ -65,8 +68,16 @@ _RANKED_SQL = """
 """
 
 
-def _statement(scope_sql: str, evidence: Sequence[str] = (), *, own_captures: bool = False) -> str:
-    """The ranking statement. `evidence` names the bound lists of ids that make the
+def _statement(
+    label: LabelScope,
+    params: dict[str, Any],
+    scope_sql: str,
+    evidence: Sequence[str] = (),
+    *,
+    own_captures: bool = False,
+) -> str:
+    """The ranking statement over the rows `label`'s namespace condition keeps, its values
+    bound in `params`. `evidence` names the bound lists of ids that make the
     changed-evidence kind; with none the statement leaves the kind out. `own_captures`
     leaves out the proposals another actor captured, as `memory.proposals` does outside
     the caller's own namespace: the bound `viewer` is the actor whose captures stay."""
@@ -83,6 +94,9 @@ def _statement(scope_sql: str, evidence: Sequence[str] = (), *, own_captures: bo
         # Each predicate in its own parentheses: one may hold an OR of its own.
         .replace("{waiting}", " OR ".join(f"({predicate})" for predicate in predicates.values()))
         .replace("{served}", BY_KEY_SQL)
+        .replace("{names}", label_scope.namespaces_sql(label, params))
+        .replace("{keys}", label_scope.key_sql(label, params))
+        .replace("{served_keys}", label_scope.key_sql(label, params, alias="d"))
         .replace("{scope}", scope_sql)
     )
 
@@ -108,7 +122,8 @@ async def ranked(
     row. They are bound in lists that each fit one form field. `visible_to` is
     `capture_review.visible_to`: None counts every proposal, else the proposals another
     actor captured are left out and the captures of `visible_to` kept."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "since": since, "lim": int(limit)}
+    params: dict[str, Any] = {"org": org, "since": since, "lim": int(limit)}
+    label = await label_scope.scope(org, [namespace])
     if visible_to is not None:
         params["viewer"] = visible_to
     evidence = []
@@ -116,7 +131,9 @@ async def ranked(
         evidence.append(f"evidence_ids_{n}")
         params[evidence[-1]] = ids
     rows = await (ch or _default_client()).query_all(
-        _statement(scope_and(scope, params), evidence, own_captures=visible_to is not None),
+        _statement(
+            label, params, scope_and(scope, params), evidence, own_captures=visible_to is not None
+        ),
         params=params,
     )
     return [{**r, "org": org, "namespace": namespace} for r in rows]

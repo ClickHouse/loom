@@ -118,7 +118,8 @@ def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
 def names_key_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
     """`q`'s namespace names alone (`label_scope.key_sql`), the same for every version of a
     row: the pruning term of a PREWHERE, and the term of a read that serves no row of its
-    own (a key set, a date), which leaves the rows to `names_sql`."""
+    own, which leaves the rows to `names_sql`: a key set (the parent keys a date join reads,
+    key match's pre-check) or an idf count."""
     return label_scope.key_sql(label_of(q), params, alias=alias)
 
 
