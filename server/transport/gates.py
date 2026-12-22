@@ -550,7 +550,7 @@ async def authorize(
         from server.auth import namespace_labels
 
         # Auth off checks no claim or grant, but a namespace with a default label is still
-        # answered as missing: the label step is the gate's last on every path.
+        # refused: the label step is the gate's last on every path.
         await namespace_labels.filter_reach(None, target.org, target.namespace, op.required_role)
         _note_admitted(target)
         return

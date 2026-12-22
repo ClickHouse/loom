@@ -300,7 +300,7 @@ def _consolidation_canonical_row(
         "capture_origin": "",
         "capture_sha256": "",
         "client_op_id": "",
-        # Built from rows of its own namespace, never from a labelled row.
+        # A canonical row is a new key: it takes the unlabelled defaults.
         **label_scope.head_defaults(),
     }
     missing = [c for c in MEMORY_PERSISTED_COLS if c not in row]

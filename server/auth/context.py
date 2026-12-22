@@ -430,11 +430,15 @@ async def restricted_namespaces_hidden_from(org: str) -> list[str]:
 async def listing_hidden_from(org: str) -> list[str]:
     """What a listing of `org`'s namespaces leaves out by name for the current caller: the
     restricted namespaces hidden from it (`restricted_namespaces_hidden_from`) and the
-    namespaces the gate reads as missing for their label settings
-    (`namespace_labels.hidden_names`), sorted; `["*"]` when the restricted set cannot be
-    told. An erasure's own check takes the restricted set alone: an org admin may erase a
-    namespace with a default label."""
-    hidden = await restricted_namespaces_hidden_from(org)
+    namespaces the gate refuses for their label settings, sorted; `["*"]` when the
+    restricted set cannot be told. An erasure's own check takes the restricted set alone:
+    an org admin may erase a namespace with a default label."""
+    return await _and_label_hidden(org, await restricted_namespaces_hidden_from(org))
+
+
+async def _and_label_hidden(org: str, hidden: list[str]) -> list[str]:
+    """`hidden` and the namespaces the gate refuses for their label settings
+    (`namespace_labels.hidden_names`), sorted; `["*"]` as it is."""
     if hidden == ["*"]:
         return hidden
     labelled = await namespace_labels.hidden_names(org)
@@ -684,15 +688,11 @@ async def org_wide_read_hidden(org: str) -> list[str]:
 
 async def org_wide_hidden_names(org: str) -> list[str]:
     """What an org-wide read of rows by the current caller leaves out by name:
-    `org_wide_read_hidden`'s names and the namespaces the gate reads as missing for their
-    label settings (`namespace_labels.hidden_names`), auth off too, sorted; `["*"]` when
-    the first cannot be told. An erasure's own check keeps `org_wide_read_shows`: an org
-    admin may erase a namespace with a default label."""
-    hidden = await org_wide_read_hidden(org)
-    if hidden == ["*"]:
-        return hidden
-    labelled = await namespace_labels.hidden_names(org)
-    return sorted({*hidden, *labelled}) if labelled else hidden
+    `org_wide_read_hidden`'s names and the namespaces the gate refuses for their label
+    settings, auth off too, sorted; `["*"]` when the first cannot be told. An erasure's own
+    check keeps `org_wide_read_shows`: an org admin may erase a namespace with a default
+    label."""
+    return await _and_label_hidden(org, await org_wide_read_hidden(org))
 
 
 async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
@@ -724,7 +724,7 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
     """WHERE fragment for a caller that reads every namespace of `org`
     (`reads_every_namespace`): all of them EXCEPT the restricted namespaces
     it holds no grant + claim for and the repositories an org admin's reach
-    leaves out and the namespaces the gate reads as missing for their label settings
+    leaves out and the namespaces the gate refuses for their label settings
     (`org_wide_hidden_names`), the namespaces its claim names that the gate refuses (a
     claim capped at a revoked grant), the collections it cannot read, and every mirror,
     code store and derived shadow."""

@@ -1,10 +1,14 @@
 """A namespace's derived shadow, `<namespace>~derived`, is reserved as mirror and code store
-names are: the gate admits no token to one, with auth on or off, and the SQL terms that leave
-reserved names out of org-wide reads leave shadows out too (docs/architecture/labels.md)."""
+names are: the gate admits no token to one, with auth on or off, the SQL terms that leave
+reserved names out of org-wide reads leave shadows out too, and the migration that reserves
+the form refuses to run while a namespace of it is in use (docs/architecture/labels.md,
+rolling upgrades rule 595)."""
 
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
@@ -13,8 +17,14 @@ from server.auth import authz
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import naming
+from server.core.paths import MIGRATIONS_DIR
+from server.core.schema import migrate, prechecks
 from server.operations.base import Role
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, migration_client
+from tests.unit.clickhouse_local import ddl as local_ddl
+
+if TYPE_CHECKING:
+    from clickhouse_connect.driver.client import Client
 
 SHADOW = "team~derived"
 NOT_SHADOWS = ["team", "~derived", "team~derived2", "team-derived", "team~Derived"]
@@ -110,3 +120,68 @@ def test_no_default_namespace_is_a_shadow(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("LOOM_AUTH_REQUIRED", "false")
     with pytest.raises(PydanticValidationError, match="ending in '~derived'"):
         Settings(default_namespace=SHADOW, _env_file=None)  # type: ignore[call-arg]
+
+
+# --- the migration's pre-check (server/core/schema/prechecks.py) -------------------------
+
+CHECK = "label_state.sql"
+
+
+def test_the_check_belongs_to_the_migration_that_reserves_the_form() -> None:
+    assert prechecks.PRECHECKS[CHECK] is prechecks.no_shadow_names
+    assert CHECK in {migrate._unnumbered(p.name) for p in MIGRATIONS_DIR.glob("*.sql")}
+
+
+def test_the_refusal_names_the_form_and_each_namespace_of_it() -> None:
+    class Held:
+        """Every table the check asks for exists, and `memory` holds `x~derived`."""
+
+        def query(self, sql: str, parameters: Any = None) -> Any:
+            if "system.tables" in sql:
+                return SimpleNamespace(result_rows=[(name,) for name in parameters["names"]])
+            assert naming.shadow_name_sql() in sql
+            held = "FROM loom.memory " in sql
+            return SimpleNamespace(result_rows=[("o", "x~derived")] if held else [])
+
+    with pytest.raises(RuntimeError) as refused:
+        prechecks.PRECHECKS[CHECK](cast("Client", Held()))
+    assert str(refused.value).startswith(naming.SHADOW_REFUSED)
+    assert "'o/x~derived' (memory)" in str(refused.value)
+
+
+def _server(*rows: str) -> Client:
+    made = [local_ddl(t) for t in prechecks._LIVE_ROWS]
+    return migration_client(LocalCH("SET enable_quantized_codec = 1", *made, *rows))
+
+
+def _memory(ns: str, *, tombstoned: bool = False) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, value,"
+        f" tombstoned_at) VALUES ('o', '{ns}', 'a', '-', '-', 'k', 'v',"
+        f" {'now()' if tombstoned else 'NULL'})"
+    )
+
+
+def _registered(ns: str, *, active: bool = True) -> str:
+    return (
+        f"INSERT INTO loom.namespaces (org, namespace, active) VALUES ('o', '{ns}', {int(active)})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    "held", [_memory("x~derived"), _registered("x~derived")], ids=["memory", "registry"]
+)
+def test_the_migration_refuses_while_a_shadow_name_is_registered_or_holds_rows(held: str) -> None:
+    with pytest.raises(RuntimeError) as refused:
+        prechecks.PRECHECKS[CHECK](_server(held, _memory("team")))
+    assert str(refused.value).startswith(naming.SHADOW_REFUSED)
+    assert re.search(r"'o/x~derived' \((memory|namespaces)\)", str(refused.value))
+    assert "'o/team'" not in str(refused.value)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_other_names_and_an_erased_and_deleted_shadow_name_pass_the_check() -> None:
+    others = [_memory(n) for n in NOT_SHADOWS]
+    gone = [_memory("x~derived", tombstoned=True), _registered("x~derived", active=False)]
+    prechecks.PRECHECKS[CHECK](_server(*others, *gone))

@@ -15051,6 +15051,26 @@ in ClickHouse as before.
      `tests/integration/test_grant_cache_spellings.py` the statement on both stores; the
      mixed-version gate checks N-1's answers by field and by header, N's refusal and
      `audience: pending` while N-1 serves.
+595. **Derived namespace names are reserved, and every build carries the label columns**
+     (`332_label_state.sql` and `pg_migrations/145_label_state.sql`;
+     `label_scope.LABEL_READER_MIGRATION`): N's gate refuses every request that names a
+     namespace whose name ends in `~derived` after at least one character (only a platform
+     admin's `erasure.request` may name one), with auth on or off, as rule 51 does for
+     mirrors and through the same helper. `namespace.register` and `namespace.restore`
+     refuse the form, and N's org-wide scopes and exports leave it out; N's namespace
+     erasure also erases the name with `~derived` after it. N-1 admits the form as any
+     other name. The migration refuses to run while any namespace of the form is
+     registered or holds live rows in ClickHouse (`prechecks.no_shadow_names`), naming up
+     to ten with their tables as rule 51 does and counting the rest; the operator clears
+     it with N-1, as rule 51 says. No build registers such a name, since a new name never
+     holds `~`, so the one gap is a row an N-1 process writes under an older name of the
+     form after the migration ran. The migration also adds the label columns, each with a
+     default, to the head, dependent and history tables: N-1 writes version rows without
+     them and carries them on `memory` and `documents` (`rmt_carry`), and no build writes a
+     label yet, so nothing is lost ([labels](labels.md#rolling-upgrades)).
+     `tests/unit/test_naming_shadows.py` checks N's side, and the mixed-version gate checks
+     that a labelled memory and document keep their label through a version write by each
+     build.
 
 661. **A tracker source's app client credentials** (`348_linear_app_credential_gate.sql`,
      no statement; `LINEAR_APP_CREDENTIAL_MIGRATION`). N-1 reads every `linear` credential

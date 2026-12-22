@@ -129,6 +129,7 @@ _SHADOW_NAME = re.compile(_SHADOW_FORM, re.DOTALL)
 _RESERVED_FORM = f"((acl|crs)-[0-9a-f]{{24}}|{_SHADOW_FORM})"
 _RESERVED_NAME = re.compile(_RESERVED_FORM, re.DOTALL)
 STORE_REFUSED = "names of the form crs-<24 hex> are reserved for code stores"
+SHADOW_REFUSED = "names of the form <namespace>~derived are reserved for derived rows"
 RESERVED_REFUSED = (
     "names of the form acl-<24 hex>, crs-<24 hex> and <namespace>~derived are reserved "
     "for mirrors, code stores and derived rows"
@@ -163,6 +164,11 @@ def is_shadow(namespace: str) -> bool:
 def target_of(namespace: str) -> str:
     """The namespace a shadow derives from; any other name is its own target."""
     return namespace[: -len(SHADOW_SUFFIX)] if is_shadow(namespace) else namespace
+
+
+def shadow_name_sql(column: str = "namespace") -> str:
+    """`is_shadow` over `column`, as a ClickHouse term."""
+    return f"match({column}, '^{_SHADOW_FORM}$')"
 
 
 def is_reserved_name(namespace: str) -> bool:

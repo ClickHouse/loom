@@ -266,7 +266,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
     auth = auth_context.current_auth()
     if input.scope_type == "speaker":
         return await _request_speaker(input, auth)
-    # Only a platform admin's token names a mirror or a code store; with auth off nobody does.
+    # Only a platform admin's token names a reserved name; with auth off nobody does.
     if names_reserved(input.scope_type, input.scope_value) and not authz.is_platform_admin(auth):
         refused = f"{RESERVED_REFUSED}: only a platform admin erases one"
         raise AuthInsufficientError(
@@ -600,7 +600,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     # the two-factor ADMIN check). A user export spans every namespace of the org, and a
     # namespace-list export names several: both need the org-wide view, and read less the
     # restricted namespaces, the repositories its reach does not cover, the namespaces the
-    # gate reads as missing for their label settings and the collections this caller may
+    # gate refuses for their label settings and the collections this caller may
     # not read (an org admin may erase what it may not read). With auth off no check names
     # a namespace, so every export leaves the label-hidden ones out by name.
     auth = auth_context.current_auth()

@@ -320,8 +320,9 @@ class AuthSettings(BaseModel):
     # server, on the ops whose transport fills one (every MCP tool call but code.*
     # and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace
     # the dashboard opens by default (provisioned at boot). Ignored when auth is
-    # required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-`
-    # and 24 hex digits) are reserved and rejected.
+    # required; `personal-*`, a mirror's or code store's name (`acl-` or `crs-` and
+    # 24 hex digits) and a derived shadow's (one ending in `~derived`) are reserved
+    # and rejected.
     default_namespace: str = "local"
 
     @field_validator("default_namespace")
@@ -343,9 +344,9 @@ class AuthSettings(BaseModel):
         `namespace.register` and the create dialog accept). `personal-*` is
         additionally reserved for per-subject auto-provisioning: reusing it
         collides with that scheme and skews the `NOT LIKE 'personal-%'`
-        analytics split in the dashboard. A mirror's or a code store's name (`acl-` or
-        `crs-` and 24 hex digits) is refused too: the gate refuses every request that
-        names one.
+        analytics split in the dashboard. A mirror's, a code store's or a derived
+        shadow's name (`acl-` or `crs-` and 24 hex digits, or one ending in `~derived`)
+        is refused too: the gate refuses every request that names one.
 
         Auth-ON deployments never read the setting, so a stale value left in
         a shared .env must not crash-loop the server/CLI/migrations for a

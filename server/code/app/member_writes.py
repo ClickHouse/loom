@@ -116,7 +116,7 @@ async def authorize_op(
         from server.identity.app.namespace import owner_reads
 
         # The caller's own check can refuse before the label step runs, and the owner's
-        # fallback checks the org alone: a namespace that reads as missing stays missing.
+        # fallback checks the org alone: a namespace the label step refuses stays refused.
         await filter_reach(auth, org, namespace, op.required_role)
         if await agents.owns(auth, name, org, namespace):
             return

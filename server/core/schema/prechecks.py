@@ -10,7 +10,14 @@ from typing import TYPE_CHECKING
 
 from server.core.ch_names import SCHEMA, physical
 from server.core.listed_names import quoted_scope
-from server.core.naming import MIRROR_REFUSED, STORE_REFUSED, mirror_name_sql, store_name_sql
+from server.core.naming import (
+    MIRROR_REFUSED,
+    SHADOW_REFUSED,
+    STORE_REFUSED,
+    mirror_name_sql,
+    shadow_name_sql,
+    store_name_sql,
+)
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -43,6 +50,14 @@ def no_store_names(ch: Client) -> None:
     form would be cut off from every token: refuse while one is registered or holds live
     rows in ClickHouse."""
     _refuse_while_held(ch, store_name_sql(), STORE_REFUSED)
+
+
+def no_shadow_names(ch: Client) -> None:
+    """Once the gate reserves `<namespace>~derived` for derived rows, a namespace already of
+    that form would be cut off from every token, and an erasure of the name before
+    `~derived` would reach it: refuse while one is registered or holds live rows in
+    ClickHouse."""
+    _refuse_while_held(ch, shadow_name_sql(), SHADOW_REFUSED)
 
 
 def _present(ch: Client, tables: list[str]) -> list[str]:
@@ -171,4 +186,5 @@ PRECHECKS: dict[str, Callable[[Client], None]] = {
     "access_lists_in_mirrors.sql": no_ordinary_access_lists,
     "store_names_reserved.sql": no_store_names,
     "session_term_backfill.sql": session_backfill_fits,
+    "label_state.sql": no_shadow_names,
 }

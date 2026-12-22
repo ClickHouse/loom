@@ -11,23 +11,23 @@ asked, by key. A read that fails, or an org holding more settings rows than one 
 raises `LabelStateUnavailable`: a request is refused, never served as if no namespace had a
 setting.
 
-This build cannot apply a default label, so the gate answers a namespace whose settings
-carry one as a name that does not exist (`filter_reach`), on every request form and with
-auth off; org-wide scopes leave it out (`hidden_names`). Only a build that applies the label
-writes one (`label_scope.LABEL_READER_MIGRATION`).
+This build cannot apply a default label, so the gate refuses a namespace whose settings
+carry one in the words of a name the caller's claim does not cover (`filter_reach`), on
+every request form and with auth off; org-wide scopes leave it out (`hidden_names`). Only a
+build that applies the label writes one (`label_scope.LABEL_READER_MIGRATION`).
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.core import ch, grant_cache
+from server.core.background import gather_or_cancel
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
 
@@ -91,7 +91,8 @@ async def facts(org: str, names: Iterable[str]) -> Mapping[str, NamespaceLabelFa
     namespace with no row. Raises `LabelStateUnavailable` when the org's state cannot be
     read."""
     asked = list(dict.fromkeys(names))
-    state, incarnations = await asyncio.gather(_state(org), _incarnations(org, asked))
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (_state(org), _incarnations(org, asked))
+    state, incarnations = await gather_or_cancel(*reads)
     out: dict[str, NamespaceLabelFacts] = {}
     for name in asked:
         stored = state.settings.get(name, _DEFAULT)
@@ -116,8 +117,8 @@ async def filter_reach(
     auth: AuthorizationClaims | None, org: str | None, namespace: str | None, required_role: Role
 ) -> None:
     """The label step of the gate (the last of `authz._check_authorized_claims`): refuse a
-    namespace whose settings carry a default label in the words of a namespace that does
-    not exist, for every caller and with auth off. One cached value per org; never a read
+    namespace whose settings carry a default label in the words of a name the caller's
+    claim does not cover, for every caller and with auth off. One cached value per org; never a read
     per namespace. An org-level check (`-`, `*`) names no namespace that holds a setting,
     so it reads nothing."""
     if not org or not namespace or namespace in _ORG_LEVEL:

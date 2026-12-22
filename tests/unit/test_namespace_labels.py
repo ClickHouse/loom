@@ -1,11 +1,12 @@
 """The namespace label state (`server/auth/namespace_labels.py`): one cached read per org of
 the label settings, a read by key of the incarnations a caller asks for, each failing
-closed, and the gate's last step, which answers a namespace whose settings carry a default
-label as a name that does not exist, on every request form and with auth off
-(docs/architecture/labels.md)."""
+closed, and the gate's last step, which refuses a namespace whose settings carry a default
+label in the words of a name the caller's claim does not cover, on every request form and
+with auth off (docs/architecture/labels.md)."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -171,6 +172,30 @@ async def test_a_failed_read_refuses_and_the_next_request_reads_again(
 
 
 @pytest.mark.label_state
+async def test_a_failed_settings_load_stops_the_incarnations_read_before_it_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stopped: list[bool] = []
+
+    async def down(org: str) -> Any:
+        raise namespace_labels.LabelStateUnavailable()
+
+    async def waits(org: str, names: Any) -> dict[str, int]:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.append(True)
+        return {}
+
+    monkeypatch.setattr(namespace_labels, "_load", down)
+    monkeypatch.setattr(namespace_labels, "_incarnations", waits)
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await namespace_labels.facts(ORG, [HIDDEN])
+    # No read outlives the request it was made for.
+    assert stopped == [True]
+
+
+@pytest.mark.label_state
 async def test_an_org_level_check_reads_no_label_state(monkeypatch: pytest.MonkeyPatch) -> None:
     # No setting is held on the org's own rows or on every namespace, so a check of either
     # answers while the state cannot be read, and a check that names a namespace refuses.
@@ -302,7 +327,7 @@ async def test_an_erasure_moves_the_watermark_on_every_run(
 
 @pytest.mark.usefixtures("hidden")
 @pytest.mark.parametrize("auth", [None, _admin()])
-async def test_a_namespace_with_a_default_label_reads_as_missing(auth: AuthInfo | None) -> None:
+async def test_a_namespace_with_a_default_label_is_refused(auth: AuthInfo | None) -> None:
     with pytest.raises(PermissionError) as refused:
         await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=HIDDEN)
     assert str(refused.value) == authz._missing_words(auth, Role.VIEWER, ORG, HIDDEN)

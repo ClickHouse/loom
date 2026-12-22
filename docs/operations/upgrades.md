@@ -841,24 +841,13 @@ replicas and run `loom secrets reseal`, which moves every value back under
 From this release a name that ends in `~derived` after at least one character is
 reserved for a namespace's derived rows ([labels](../architecture/labels.md)): the gate
 refuses it as it refuses a mirror's name, and org-wide reads and exports leave it out. A
-new namespace's name never holds `~`, but an older namespace may. List such namespaces
-before upgrading and move what they hold to a namespace of another name; once the upgrade
-serves, no request reaches them, and an erasure of the name before `~derived` erases them
-too:
-
-```sql
-SELECT org, namespace
-FROM loom.namespaces FINAL
-WHERE match(namespace, '^.+~derived$') AND active;
-```
-
-Under the Postgres memory authority, run it in Postgres, without `FINAL`:
-
-```sql
-SELECT org, namespace
-FROM loom.namespaces
-WHERE namespace ~ '^.+~derived$' AND active;
-```
+new namespace's name never holds `~`, but an older namespace may. Once this release serves,
+no request reaches such a namespace, and an erasure of the name before `~derived` erases it
+too. Migration 332 therefore refuses to run while a namespace of the form is registered or
+holds live rows in ClickHouse, and names up to ten of them with their tables. With the
+previous build, move what each holds to a namespace of another name, erase it
+(`erasure.request`) and delete it (`namespace.delete`), then migrate again
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 595).
 
 Migration 348 adds the label columns to the head and dependent tables and creates the
 label state tables, and Postgres migration 151 adds their Postgres twins and the

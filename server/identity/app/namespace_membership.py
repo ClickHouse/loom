@@ -1051,7 +1051,7 @@ async def handle_namespace_list_mine(
                 )
             )
 
-        # A namespace whose label settings name a default label reads as missing: the list
+        # The gate refuses a namespace whose label settings name a default label: the list
         # names it nowhere (`namespace_labels.hidden_names`).
         if hidden := set(await namespace_labels.hidden_names(input.org)):
             out_rows = [r for r in out_rows if r.namespace not in hidden]

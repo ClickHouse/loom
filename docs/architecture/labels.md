@@ -5,7 +5,7 @@ not be entitled to. A label says what a reader must hold to read such a row: the
 namespaces it was derived from, each under the incarnation it was read in, and the people
 whose own reads it holds. This page describes the storage, the names and the read-side
 guards. No op writes a label yet, so every stored row carries the unlabelled defaults,
-and a namespace whose settings name a default label reads as one that does not exist
+and the gate refuses a namespace whose settings name a default label to every caller
 (`server/core/label_scope.py`, `server/auth/namespace_labels.py`).
 
 ## Derived namespaces
@@ -22,7 +22,8 @@ treats a shadow as restricted, whatever the directory says
 (`server/llm/endpoint_posture.py`).
 
 A shadow sorts apart from its target by its namespace, so no label column joins a sort key
-and an org-wide or namespace-wide scan never meets a shadow row by accident.
+and a namespace's scan never reaches its shadow's key range. Org-wide reads leave shadows
+out through `naming.not_reserved_sql`.
 
 ## Columns
 
@@ -112,13 +113,16 @@ namespace (`*`) reads nothing ([storage authority](storage-authority.md#failure)
 ## A namespace with a default label
 
 This build applies no label, so a namespace whose settings name a default label is
-answered as missing to every read:
+refused to every read:
 
 - The gate's last step, `namespace_labels.filter_reach` at the end of
-  `authz._check_authorized_claims`, refuses it in the words of a namespace that does not
-  exist, for every caller and with auth off. Every request form passes through it:
-  `check_authorized`, `row_reach`, `row_in_scope` and the cached gate. With auth off the
-  op gate checks no claim or grant, so it takes the label step alone (`gates.authorize`).
+  `authz._check_authorized_claims`, refuses it to every caller in the words of a name the
+  caller's claim does not cover, and with auth off as a namespace it cannot access. An org
+  admin, a platform admin and a caller with auth off get an empty answer for a name that
+  does not exist, so to them the refusal differs from that answer; neither serves
+  content. Every request form passes through it: `check_authorized`, `row_reach`,
+  `row_in_scope` and the cached gate. With auth off the op gate checks no claim or grant,
+  so it takes the label step alone (`gates.authorize`).
   The op gate's fallbacks, an agent's own namespace, an owner completing a registration
   and a repository member's write, never admit it: the caller's own check can refuse
   before the label step runs, so the op gate takes that step again before any fallback
@@ -154,6 +158,11 @@ namespaces' label settings, so a later owner of the name inherits none;
 that hold the user's person entry, in both stores.
 
 ## Rolling upgrades
+
+The migration that adds the columns refuses to run while a namespace whose name ends in
+`~derived` is registered or holds live rows (`prechecks.no_shadow_names`): once this build
+serves, no request reaches such a namespace, and an erasure of the name before `~derived`
+would erase it too ([rolling upgrades](rolling-upgrades.md), rule 595).
 
 During an upgrade a build that does not know the columns writes version rows without
 them. No build writes a label yet, so those rows lose nothing. Before any build writes a

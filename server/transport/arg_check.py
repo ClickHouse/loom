@@ -264,9 +264,10 @@ def refusal(op: Any, block: dict[str, Any]) -> dict[str, Any] | None:
         return {
             "code": "UNKNOWN_ARGUMENT",
             "message": (
-                f"This server does not know {', '.join(quoted_name(k) for k in unread)} on "
-                f"{op.name}; nothing was changed. Retry once every replica runs the same "
-                "release."
+                f"{op.name} does not take {', '.join(quoted_name(k) for k in unread)} on "
+                f"this server; nothing was changed. Send the call without "
+                f"{'them' if len(unread) > 1 else 'it'} to make the change, or retry once "
+                "every replica runs a release that previews this op."
             ),
             "ignored_args": block["ignored_args"],
         }

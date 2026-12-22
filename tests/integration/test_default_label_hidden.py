@@ -1,10 +1,11 @@
-"""A namespace with a default label reads as missing to every caller until the setting is
+"""The gate refuses a namespace with a default label to every caller until the setting is
 cleared (docs/architecture/labels.md). A writer whose token names it, an org admin and a
-platform admin are each answered on memory.get, memory.search, memory.list,
-knowledge.search and knowledge.get as for a name their claim does not cover, which is how
-a name that does not exist is refused; memory.get_by_id answers its row as an id that
-never existed; namespace.list_mine and a search across the caller's namespaces leave it
-out. With auth off the gate refuses it as a namespace it cannot access.
+platform admin are each refused it on memory.get, memory.search, memory.list,
+knowledge.search and knowledge.get in the words of a name their claim does not cover: the
+answer a token of the same subject that names only another namespace gets for a name that
+does not exist. memory.get_by_id answers its row as an id that never existed;
+namespace.list_mine and a search across the caller's namespaces leave it out. With auth
+off the gate refuses it as a namespace it cannot access.
 
 The setting is written in this process (`namespace_labels.put_settings`, which moves the
 org's watermark): no op sets one yet. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
@@ -137,7 +138,7 @@ def _searched_across(base: str, token: str, seed: _Seed) -> str:
 
 
 @pytest.mark.slow
-def test_a_namespace_with_a_default_label_reads_as_missing_until_cleared(
+def test_a_namespace_with_a_default_label_is_refused_until_cleared(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     base = control_plane_url
