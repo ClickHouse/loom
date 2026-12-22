@@ -3,7 +3,8 @@
 -- order. Only the drainer appends, under the journal lease; nothing updates or deletes a
 -- record (the triggers below). The head row is the one serialization point: an append
 -- locks it, inserts seq + 1 onward and moves it in the same transaction, so an aborted
--- append leaves no gap and takes no number. Deployment-wide, like loom.audit_keys: no org.
+-- append leaves no gap and takes no number. The chain ends at the journal's last row: a
+-- head row that disagrees with it is a fault. Deployment-wide, like loom.audit_keys: no org.
 CREATE TABLE IF NOT EXISTS loom.governance_journal (
     seq bigint PRIMARY KEY,
     record_id uuid NOT NULL UNIQUE,

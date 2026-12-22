@@ -13,8 +13,8 @@ first replica, whose boot migrates them. `two_replica_shape` and `three_replica_
 it under the ClickHouse authority in `loom`; `two_replica_shape_pg` under the Postgres
 authority, in databases of its own and a Postgres database it creates on LOOM_PG_DSN's
 server and drops afterwards. Each yields the stack: the server's URL, a client of each
-replica, the stop and start of one, another server on the first replica, and `loom
-doctor` run as the server is configured.
+replica, the stop, kill and start of one, another server on the first replica, and
+`loom doctor` run as the server is configured.
 """
 
 from __future__ import annotations
@@ -116,6 +116,11 @@ class ReplicaStack:
             interval=1,
             description=f"ch-{i + 1} inactive",
         )
+
+    def kill(self, i: int) -> None:
+        """Kill replica `i` with no clean shutdown: its Keeper session stays open until it
+        times out, and a quorum insert counts it active until then."""
+        self._compose("kill", "-s", "KILL", f"ch-{i + 1}")
 
     def start(self, i: int) -> None:
         """Start replica `i`, and wait until every replica of the receipt table is active."""

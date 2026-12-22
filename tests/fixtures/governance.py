@@ -280,10 +280,13 @@ class JournalPg:
         if self.down:
             raise OSError("connection refused")
 
-    def head_row(self) -> dict[str, Any]:
-        """The head row with the latest committed_at of the journal's rows."""
-        latest = max((r["committed_at"] for r in self.rows.values()), default=None)
-        return dict(self.head) | {"committed_at": latest}
+    def last(self) -> list[dict[str, Any]]:
+        """The journal's last row with the latest committed_at of its rows; none while it
+        is empty."""
+        if not self.rows:
+            return []
+        latest = max(r["committed_at"] for r in self.rows.values())
+        return [self.rows[max(self.rows)] | {"committed_at": latest}]
 
     @contextlib.asynccontextmanager
     async def transaction(self) -> AsyncIterator[_Tx]:
@@ -299,7 +302,9 @@ class JournalPg:
         self._check()
         await asyncio.sleep(0)
         if sql == journal_store.PG_HEAD:
-            return [self.head_row()]
+            return self.last()
+        if sql == journal_store.PG_HEAD_ROW:
+            return [dict(self.head)]
         if sql == journal_store.PG_HELD:
             wanted = {str(i) for i in args[0]}
             return [
@@ -323,8 +328,6 @@ class JournalPg:
         self._check()
         if sql == journal_store.PG_KEY_READ:
             return self.keys.get(args[0])
-        if "governance_journal_head" in sql:
-            return self.head["seq"]
         raise AssertionError(sql)
 
     async def execute(self, sql: str, *args: Any) -> None:

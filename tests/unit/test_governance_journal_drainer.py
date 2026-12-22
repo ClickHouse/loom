@@ -3,7 +3,8 @@ fake outbox and the bucket store's in-memory stand-in: it waits for the fleet be
 genesis, appends each row once in commit order across passes that read the hold window
 again, finds a straggler by the window count, survives an outage without dropping a row,
 drops an outbox day only once the journal holds it, rotates and covers, and two drainers
-on one bucket keep one gap-free chain."""
+on one bucket keep one gap-free chain; a bucket whose first object is delete-marked, or
+that holds an object claiming another's records, fails each pass."""
 
 from __future__ import annotations
 
@@ -613,3 +614,47 @@ def test_a_pass_that_fails_on_an_outbox_read_reports_no_stale_age(
     with pytest.raises(ConnectionError):
         env.run()
     assert not drainer.state().measured
+
+
+def test_a_journal_whose_first_object_is_delete_marked_fails_every_pass(env: Env) -> None:
+    """Fails when a take-over reads a journal whose first object is under a delete marker
+    as empty: its genesis is held, so none is appended, and every pass would report no
+    reading while rows wait."""
+    now = datetime.now(UTC)
+    env.run()
+    rows = [env.box.add(now - timedelta(seconds=s)) for s in (90, 80)]
+    env.run()
+    env.st.delete(f"seq/{1:020d}")
+    env.st = env.st.twin()
+    drainer._reset_for_tests()
+    for _ in range(2):
+        counts = env.run()
+        assert "no record of it reads" in drainer.state().store_error
+        assert drainer.state().measured
+        assert counts["undrained"] == len(rows) and counts["oldest_undrained_seconds"] >= 80
+    assert f"seq/{2:020d}" in env.st.objects and f"seq/{3:020d}" not in env.st.objects
+
+
+def test_an_object_whose_header_claims_records_another_holds_stops_the_drain(env: Env) -> None:
+    """Fails when the drainer takes an object written once after its head at its header's
+    word: its seq would fork the chain after a copied note, and its committed-max would set
+    a watermark past every row still to come."""
+    now = datetime.now(UTC)
+    env.run()  # object 1: the genesis
+    for count, back in ((5, 100), (4, 90)):  # objects 2 and 3: records 2 to 6, 7 to 10
+        for i in range(count):
+            env.box.add(now - timedelta(seconds=back - i))
+        env.run()
+    third = env.st.objects[f"seq/{3:020d}"].decode().partition("\n\n")[2]
+    copies = journal_store.split_notes(third)[:2]
+    later = now + timedelta(days=365)
+    env.st.rewrite(f"seq/{4:020d}", journal_store.object_bytes(7, later, copies))
+    env.box.add(now - timedelta(seconds=1))
+    env.run()  # the lease holder meets object 4 when it takes its number
+    assert "journal object 4 does not follow" in drainer.state().store_error
+    drainer.state().store_error = ""
+    env.run()  # the next pass takes the lease over
+    assert not drainer.state().held
+    assert "journal object 4 does not follow" in drainer.state().store_error
+    assert drainer.state().watermark < later
+    assert f"seq/{5:020d}" not in env.st.objects

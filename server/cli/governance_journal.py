@@ -55,9 +55,8 @@ async def export(out: Path) -> int:
     checked = await journal_store.verify_range(st)
     if not checked.ok:
         print(
-            f"loom governance-journal export: record {checked.broken_seq} "
-            f"({checked.broken_record}) does not verify: {checked.reason}; nothing was "
-            "exported",
+            f"loom governance-journal export: {checked.at} does not verify: "
+            f"{checked.reason}; nothing was exported",
             file=sys.stderr,
         )
         return 4

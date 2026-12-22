@@ -6,7 +6,8 @@ with in-memory audit keys:
   a compliance-mode retention, and the month data keys under `keys/` under none; a second
   create-if-absent write of an object is refused, its first version cannot be deleted
   before its retention ends, and a version written over it without the condition, or a
-  delete marker over it, fails verification as overwritten while the locked one stays;
+  delete marker over it or over the first object, fails verification as overwritten while
+  the locked one stays;
 - a writer killed between its object and its markers leaves them to the next writer's
   repair, and its record is in the journal once;
 - two writers racing on one bucket keep one gap-free chain with each record once;
@@ -161,6 +162,11 @@ async def test_records_and_markers_are_written_once_under_compliance_lock(bucket
     assert (broken.ok, broken.broken_seq, broken.reason) == (False, 2, "overwritten")
     versions = bucket.client.list_object_versions(Bucket=bucket.name, Prefix=second.key)
     assert len(versions["Versions"]) == 2 and len(versions["DeleteMarkers"]) == 1
+    # One over the first object hides every record from the head probe: the journal reads
+    # as empty, which verification refuses as well.
+    bucket.client.delete_object(Bucket=bucket.name, Key=first.key)
+    broken = await verify_range(BucketStore(read_only=True))
+    assert (broken.ok, broken.broken_seq, broken.reason) == (False, 1, "overwritten")
 
 
 async def test_a_writer_killed_between_its_object_and_markers_is_repaired_by_the_next(

@@ -239,11 +239,7 @@ async def verify_journal(point: datetime) -> int | None:
         )
         return 2
     if not result.ok:
-        print(
-            f"governance journal record {result.broken_seq} ({result.broken_record}): "
-            f"{result.reason}",
-            file=sys.stderr,
-        )
+        print(f"governance journal {result.at}: {result.reason}", file=sys.stderr)
         print(
             "loom reconcile: the governance journal does not verify; nothing was applied",
             file=sys.stderr,

@@ -1252,7 +1252,9 @@ ALTER TABLE loom.governance_journal OWNER TO loom_journal_owner;
 GRANT SELECT, INSERT ON loom.governance_journal TO loom_server;
 ```
 
-The head and the month data keys stay the server role's. A later migration that changes
+The head and the month data keys stay the server role's. The chain ends at the journal
+table's last row, so a head row moved off it fails verification, the drainer's passes and
+the health check. A later migration that changes
 the journal table runs as its owner. `loom doctor` warns while the server's role owns the
 table and fails while that role lacks a privilege it needs on any of the three tables. A Postgres store covers restores of ClickHouse only:
 a restore of that Postgres to an earlier point takes the journal back with it, and replays
@@ -1269,8 +1271,9 @@ when the recovery target is not met.
 note from the last one appended an hour before the point, less the write margin, through
 the head. On the bucket an object of that range with a second version or a delete marker
 fails it too (`overwritten`), whatever its current version says. A journal that does not
-verify exits 4 and names the record and the fault; one that cannot be read exits 2; in
-both cases nothing is applied.
+verify exits 4 and names the record and the fault, with the bucket object or the head row
+that shows a fault of the store; one that cannot be read exits 2; in both cases nothing is
+applied.
 
 `loom governance-journal export --out DIR` verifies the chain from record 1, then writes
 each note to `DIR/seq/<n>` and each audit key of the key history to `DIR/keys/<kid>.vkey`,

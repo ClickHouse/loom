@@ -1,12 +1,16 @@
 """Verification of the governance journal (`governance_journal_store.verify`,
 `verify_range`, `anchor_seq`) over the bucket store's in-memory stand-in and the Postgres
 store's: an untouched chain verifies, and each fault names its first record and reason;
-a bucket object written over or removed fails whatever its header says; the key history
-follows a rotation, and a control record that does not state its keys fails rather than
-raises; a bucket object of 64 notes chains into the next."""
+a bucket object written over or removed fails whatever its header says, and so does a
+first object under a delete marker or an object whose header claims records another
+holds; a Postgres head row moved off the last record fails; `loom reconcile` exits 4 on
+each fault and 2 on a store it cannot read, before any step; the key history follows a
+rotation, and a control record that does not state its keys fails rather than raises; a
+bucket object of 64 notes chains into the next."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import hashlib
 import uuid
@@ -18,7 +22,7 @@ from typing import Any
 import pytest
 
 from server.cli import governance_journal as journal_cli
-from server.core import audit_keys
+from server.core import audit_keys, pg
 from server.core import governance_journal_store as journal_store
 from server.core.governance_journal_store import (
     KeyHistory,
@@ -94,9 +98,33 @@ def test_an_altered_body_fails_its_signature(ring: AuditKeyRing) -> None:
     )
 
 
+def _key(n: int) -> str:
+    return f"seq/{n:020d}"
+
+
 def _notes(st: MemoryJournalStore, n: int) -> list[str]:
     """The notes of bucket object `n`."""
-    return journal_store.split_notes(st.objects[f"seq/{n:020d}"].decode().partition("\n\n")[2])
+    return journal_store.split_notes(st.objects[_key(n)].decode().partition("\n\n")[2])
+
+
+def _written_over(ring: AuditKeyRing, write: str) -> MemoryJournalStore:
+    """A journal whose head object, holding records 2 to 6, is written over or deleted."""
+    st = _chain(ring)
+    notes = _notes(st, 2)
+    if write == "delete_marker":
+        st.delete(_key(2))
+    else:
+        st.rewrite(
+            _key(2),
+            {
+                "fewer_notes": journal_store.object_bytes(2, T0, notes[:1]),
+                "lower_first_seq": journal_store.object_bytes(1, T0, notes),
+                "no_first_seq": journal_store.object_bytes(2, T0, notes).replace(
+                    b"first-seq 2\n", b""
+                ),
+            }[write],
+        )
+    return st
 
 
 @pytest.mark.parametrize(
@@ -108,29 +136,33 @@ def test_a_head_object_written_over_fails_whatever_its_header_says(
     """Fails when verification takes the head object's word for where the chain ends: a
     version written over it with fewer notes, a lower first seq or no first seq, or a
     delete marker over it, would cut records off a journal that still verifies."""
-    st = _chain(ring)
-    key = f"seq/{2:020d}"  # records 2 to 6
-    notes = _notes(st, 2)
-    if write == "delete_marker":
-        st.delete(key)
-    else:
-        st.rewrite(
-            key,
-            {
-                "fewer_notes": journal_store.object_bytes(2, T0, notes[:1]),
-                "lower_first_seq": journal_store.object_bytes(1, T0, notes),
-                "no_first_seq": journal_store.object_bytes(2, T0, notes).replace(
-                    b"first-seq 2\n", b""
-                ),
-            }[write],
-        )
+    st = _written_over(ring, write)
     result = asyncio.run(verify_range(st.twin(read_only=True)))
-    assert (result.ok, result.broken_seq, result.broken_record, result.reason) == (
+    assert (result.ok, result.broken_seq, result.at, result.reason) == (
         False,
         2,
-        "",
+        f"record 2 ({_key(2)})",
         "overwritten",
     )
+
+
+def _not_following(ring: AuditKeyRing, case: str) -> tuple[MemoryJournalStore, tuple[Any, ...]]:
+    """A journal with an object after its chain that does not follow it, or one removed
+    outright below its head; the fault a verification from record 1 names."""
+    st = _chain(ring)
+    records = _read(st)
+    if case == "removed_outright":  # every version deleted, as once its retention ended
+        asyncio.run(st.append(_rows(2, start=T0 + timedelta(minutes=1))))
+        st.purge(_key(2))
+        return st, (2, "", "gap", _key(2))
+    if case == "lower_first_seq":
+        st.rewrite(_key(3), journal_store.object_bytes(2, T0, _notes(st, 2)[:1]))
+        return st, (2, records[1].record_id, "gap", "")
+    # a note chained and signed as record 7, in an object that places it nowhere
+    forged = asyncio.run(_forged(ring, records[-1], "ak-1"))
+    data = journal_store.object_bytes(7, T0, [forged.note.decode()])
+    st.rewrite(_key(3), data.replace(b"first-seq 7\n", b""))
+    return st, (7, forged.record_id, "malformed", "")
 
 
 @pytest.mark.parametrize("case", ["lower_first_seq", "no_first_seq", "removed_outright"])
@@ -139,27 +171,191 @@ def test_an_object_listed_once_that_does_not_follow_fails(ring: AuditKeyRing, ca
     the head the probe found: an object written once after the chain whose header goes
     back or names no first seq, or an object removed outright below the head, would cut
     the records after it off a journal that still verifies."""
-    st = _chain(ring)
-    records = _read(st)
-    if case == "removed_outright":  # every version deleted, as once its retention ended
-        asyncio.run(st.append(_rows(2, start=T0 + timedelta(minutes=1))))
-        st.purge(f"seq/{2:020d}")
-        expected: tuple[int, str, str] = (2, "", "gap")
-    elif case == "lower_first_seq":
-        st.rewrite(f"seq/{3:020d}", journal_store.object_bytes(2, T0, _notes(st, 2)[:1]))
-        expected = (2, records[1].record_id, "gap")
-    else:  # a note chained and signed as record 7, in an object that places it nowhere
-        forged = asyncio.run(_forged(ring, records[-1], "ak-1"))
-        data = journal_store.object_bytes(7, T0, [forged.note.decode()])
-        st.rewrite(f"seq/{3:020d}", data.replace(b"first-seq 7\n", b""))
-        expected = (7, forged.record_id, "malformed")
+    st, expected = _not_following(ring, case)
+    if case == "no_first_seq":
         with pytest.raises(journal_store.JournalUnavailable, match="names no first record"):
             asyncio.run(st.twin().append(_rows(1)))
     result = asyncio.run(verify_range(st.twin(read_only=True)))
     assert (result.ok, result.broken_seq, result.broken_record, result.reason) == (
         False,
-        *expected,
+        *expected[:3],
     )
+    assert result.shown_by == expected[3]
+
+
+def _first_object_gone(ring: AuditKeyRing, case: str) -> tuple[MemoryJournalStore, tuple[Any, ...]]:
+    """A journal whose first object reads as gone, its other objects and markers kept."""
+    st = _chain(ring)
+    asyncio.run(st.append(_rows(2, start=T0 + timedelta(minutes=1))))
+    if case == "delete_marker":  # the lock allows one, and the probe then finds no head
+        st.delete(_key(1))
+        return st, (1, "", "overwritten", _key(1))
+    for n in (1, 2, 3):  # every version of every object, the id markers left
+        st.purge(_key(n))
+    return st, (1, journal_store.genesis_id(), "gap", "")
+
+
+@pytest.mark.parametrize("case", ["delete_marker", "every_object_removed"])
+def test_a_journal_whose_first_object_is_gone_fails_rather_than_reads_empty(
+    ring: AuditKeyRing, case: str
+) -> None:
+    """Fails when verification takes a journal whose first object does not read for an
+    empty one: a delete marker over that object hides every record, and the check would
+    pass with none read."""
+    st, expected = _first_object_gone(ring, case)
+    reader = st.twin(read_only=True)
+    assert asyncio.run(reader.head()) is None
+    result = asyncio.run(verify_range(reader))
+    assert (result.ok, result.broken_seq, result.broken_record, result.reason) == (
+        False,
+        *expected[:3],
+    )
+    assert result.shown_by == expected[3]
+
+
+def _claims_earlier(ring: AuditKeyRing) -> MemoryJournalStore:
+    """Objects 1 to 3 holding records 1, 2 to 6 and 7 to 10, then an object 4 written once,
+    create-if-absent, whose header claims record 7 and a far later committed_at, holding
+    copies of notes 7 and 8: nothing is written over or deleted."""
+    st = _chain(ring)
+    asyncio.run(st.append(_rows(4, start=T0 + timedelta(minutes=1))))
+    later = T0 + timedelta(days=365)
+    st.rewrite(_key(4), journal_store.object_bytes(7, later, _notes(st, 3)[:2]))
+    return st
+
+
+@pytest.mark.parametrize("first", [1, 7, 8, 10, 11])
+def test_an_object_whose_header_claims_records_another_holds_fails_from_any_anchor(
+    ring: AuditKeyRing, first: int
+) -> None:
+    """Fails when an anchored verification places records by the objects' headers alone:
+    from record 8 on it would read object 4's copies, never records 9 and 10, and pass.
+    From an anchor before object 4, the read reaches it and its copies do not follow
+    record 10; from one the headers place in it, object 4 does not follow object 3."""
+    reader = _claims_earlier(ring).twin(read_only=True)
+    head = asyncio.run(reader.head())
+    assert head is not None and (head.object, head.seq) == (4, 8)
+    result = asyncio.run(verify_range(reader, first=first))
+    assert (result.ok, result.reason) == (False, "gap")
+    if first <= 7:
+        assert (result.broken_seq, result.shown_by) == (7, "")
+    else:
+        assert (result.broken_seq, result.shown_by) == (11, _key(4))
+
+
+@pytest.mark.parametrize("seq", [0, 2])
+def test_a_postgres_head_row_moved_off_the_last_record_fails_and_stops_appends(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, seq: int
+) -> None:
+    """Fails when the Postgres chain ends where the head row says: the server's role may
+    update that row, so setting it back would hide the records after it from every
+    verification, and at 0 stall the drain on a genesis the journal holds."""
+    db = JournalPg()
+    db.install(monkeypatch)
+    st = PostgresStore()
+    asyncio.run(st.append([genesis_pending(ring, store="postgres")]))
+    asyncio.run(st.append(_rows(3)))
+    db.head |= {"seq": seq, "record_hash": db.rows[seq]["record_hash"] if seq else bytes(32)}
+    head = asyncio.run(st.head())
+    assert head is not None and head.seq == 4
+    result = asyncio.run(verify_range(st, first=asyncio.run(journal_store.anchor_seq(st, T0))))
+    assert (result.ok, result.broken_seq, result.reason, result.at) == (
+        False,
+        seq + 1,
+        "gap",
+        f"record {seq + 1} (loom.governance_journal_head)",
+    )
+    for call in (st.ping, lambda: st.append(_rows(1, start=T0 + timedelta(minutes=1)))):
+        with pytest.raises(journal_store.JournalUnavailable, match="journal's last record"):
+            asyncio.run(call())
+    assert max(db.rows) == 4
+
+
+def _store_fault(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, case: str
+) -> journal_store.JournalStore:
+    if case == "postgres_head_row_moved":
+        db = JournalPg()
+        db.install(monkeypatch)
+        st = PostgresStore()
+        asyncio.run(st.append([genesis_pending(ring, store="postgres")]))
+        asyncio.run(st.append(_rows(3)))
+        db.head |= {"seq": 0, "record_hash": bytes(32)}
+        return PostgresStore(read_only=True)
+    bucket = {
+        "head_written_over_no_first_seq": lambda: _written_over(ring, "no_first_seq"),
+        "listed_once_no_first_seq": lambda: _not_following(ring, "no_first_seq")[0],
+        "first_object_delete_marker": lambda: _first_object_gone(ring, "delete_marker")[0],
+        "claims_earlier_records": lambda: _claims_earlier(ring),
+    }[case]()
+    return bucket.twin(read_only=True)
+
+
+def _reconcile(monkeypatch: pytest.MonkeyPatch, st: journal_store.JournalStore) -> list[Any]:
+    """`loom reconcile` set to run on `st`, its steps recorded rather than run."""
+    from server.cli import restore as cli_restore
+
+    reached: list[Any] = []
+
+    async def reconcile(*a: Any, **k: Any) -> int:
+        reached.append(a)
+        return 0
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(journal_store, "open_store", lambda *a, **k: st)
+    monkeypatch.setattr(cli_restore, "reconcile", reconcile)
+    monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(None)))
+    return reached
+
+
+def _reconcile_args() -> argparse.Namespace:
+    point = (T0 + timedelta(days=1)).isoformat()
+    return argparse.Namespace(
+        restored="clickhouse", point=point, dry_run=True, allow_live=False, json=False
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "head_written_over_no_first_seq",
+        "listed_once_no_first_seq",
+        "first_object_delete_marker",
+        "claims_earlier_records",
+        "postgres_head_row_moved",
+    ],
+)
+def test_reconcile_exits_4_on_a_fault_the_store_shows_and_applies_nothing(
+    ring: AuditKeyRing,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+) -> None:
+    """Fails when `loom reconcile` reaches a step past a journal that does not verify, or
+    tells an operator of an unreadable journal when the store shows a fault: a head that
+    names no record would fail the anchor's read before the fault is named."""
+    from server.cli import restore as cli_restore
+
+    reached = _reconcile(monkeypatch, _store_fault(ring, monkeypatch, case))
+    assert cli_restore._cmd_reconcile(_reconcile_args()) == 4
+    assert reached == []
+    err = capsys.readouterr().err
+    assert "the governance journal does not verify; nothing was applied" in err
+    assert "could not be read" not in err
+
+
+def test_reconcile_exits_2_on_a_journal_it_cannot_read_and_applies_nothing(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom reconcile` goes on to its steps while the journal does not answer."""
+    from server.cli import restore as cli_restore
+
+    reader = _chain(ring).twin(read_only=True)
+    reader.down = True
+    reached = _reconcile(monkeypatch, reader)
+    assert cli_restore._cmd_reconcile(_reconcile_args()) == 2
+    assert reached == []
+    assert "could not be read: bucket unreachable" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -204,7 +400,7 @@ def test_reconcile_names_a_control_record_that_does_not_state_its_keys(
     st.tamper(key, st.objects[key].replace(b'"current_kid"', b'"current_kix"', 1))
     monkeypatch.setattr(journal_store, "open_store", lambda *a, **k: st.twin(read_only=True))
     assert asyncio.run(cli_restore.verify_journal(T0 + timedelta(days=1))) == 4
-    assert "governance journal record 1 (): no_genesis" in capsys.readouterr().err
+    assert "governance journal record 1: no_genesis" in capsys.readouterr().err
 
 
 def test_a_deleted_record_is_a_gap_and_swapped_records_break_the_hash(

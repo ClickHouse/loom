@@ -451,7 +451,10 @@ transaction under a lock on `loom.governance_journal_head`; `loom.governance_jou
 holds the month data keys, which `loom secrets reseal` reseals with the other stored
 values. Triggers refuse every update, delete and truncate, and the server's role holds
 only `SELECT` and `INSERT` on the journal table once its ownership moves to another role
-([setup](../operations/backup-and-recovery.md#governance-journal-store)). A Postgres
+([setup](../operations/backup-and-recovery.md#governance-journal-store)). The chain ends
+at the journal's last row, never where the head row says, since the server's role may
+update that row: a head row that disagrees with the last row fails verification (`gap`),
+each drainer pass and the health check. A Postgres
 store covers ClickHouse restores only: a restore of that Postgres takes its journal back too.
 
 ## Notes and the chain
@@ -553,10 +556,19 @@ objects from the one holding the record before the range on, one listing page pe
 fails on a second version or a delete marker (`overwritten`) and on an object number
 missing below a listed one (`gap`). It then reads every note through the head object,
 whatever seq the head object's header implies, so an object whose notes go back fails
-too.
+too. A header is only its writer's word, so the object the read starts in must follow the
+object before it (`gap`, or `malformed` for a header that names no first seq), and the
+drainer refuses to take over at, or chain after, an object that does not. A journal whose
+first object does not read is empty only while the listing shows no version of that
+object and the genesis marker is absent: a delete marker over it fails (`overwritten`),
+and so does a held genesis whose object is gone (`gap`), and the drainer fails each pass
+rather than append a second genesis.
 
 `loom reconcile` verifies the journal from the last note appended an hour before its replay
-start through the head before any step, and exits 4 when it does not verify.
+start through the head before any step, and exits 4 when it does not verify, naming the
+record and the fault, and for a fault the store shows the object or row that shows it.
+An anchor whose bisection meets a record that does not read starts from record 1, so the
+fault is named, never reported as a read failure.
 `loom governance-journal export` writes the notes and the audit keys for an offline check
 with a standard signed-note verifier.
 

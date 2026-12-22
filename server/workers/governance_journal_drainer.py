@@ -284,8 +284,9 @@ async def _append(
 
 async def _genesis(st: journal_store.JournalStore, ch: Any, out: _Out) -> bool:
     """Append the genesis once every live replica runs the outbox migration; whether
-    the journal has one now. It names the active key and every key before it, never one
-    a rotation made that signs only later: that key's rotation record introduces it."""
+    the journal has one now, JournalUnavailable when it holds one that does not read. It
+    names the active key and every key before it, never one a rotation made that signs only
+    later: that key's rotation record introduces it."""
     if not await machines.fleet_at(ch, OUTBOX_MIGRATION):
         out.genesis_waiting = 1
         return False
@@ -313,7 +314,11 @@ async def _genesis(st: journal_store.JournalStore, ch: Any, out: _Out) -> bool:
     genesis = journal_store.control("genesis", journal_store.genesis_id(), _STATE.watermark, body)
     await _append(st, [genesis], out)
     _STATE.head = await st.head()
-    return _STATE.head is not None
+    if _STATE.head is None:
+        # The store holds the genesis and no record reads: a delete marker over the
+        # bucket's first object hides the journal, and nothing may chain after it.
+        raise JournalUnavailable("the journal holds its genesis, and no record of it reads")
+    return True
 
 
 async def _rotation(st: journal_store.JournalStore, out: _Out) -> None:
