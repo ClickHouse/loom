@@ -230,6 +230,7 @@ def _read(result: Any, name: str) -> Any:
 
 # The most call results a `live.query` answer holds: its input's bound on `calls`
 # (`server.live.api.models.CALLS_WIRE_MAX`, which a unit test pins it to).
+# not a setting: the wire's own bound on `calls`, alike on every deployment
 _LIVE_CALLS_MAX: Final = 256
 
 
