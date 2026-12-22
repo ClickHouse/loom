@@ -275,6 +275,28 @@ def test_python_dotenv_disabled_copies_nothing(cwd: Path, monkeypatch: pytest.Mo
     assert "ZZ_DOTENV_A" not in os.environ
 
 
+def test_an_unreadable_file_copies_nothing_and_a_changed_library_raises(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that cannot be read or decoded copies nothing, as `Settings` still reads the
+    LOOM_* lines it can; a python-dotenv whose reader moved raises instead of leaving every
+    provider key unset: fails when the load swallows either."""
+    import os
+
+    from server.cli import _entrypoint
+
+    (cwd / ".env").write_bytes(b"ZZ_DOTENV_A=\xff\xfe\n")
+    _load_dotenv_like_the_container()
+    assert "ZZ_DOTENV_A" not in os.environ
+
+    def moved(_: str) -> dict[str, str]:
+        raise ImportError("cannot import name 'DotEnv' from 'dotenv.main'")
+
+    monkeypatch.setattr(_entrypoint, "dotenv_copies", moved)
+    with pytest.raises(ImportError):
+        _load_dotenv_like_the_container()
+
+
 @pytest.mark.parametrize("flag", ["1", "TRUE", "t", "Yes", "y", "0", "false", "no", "on", ""])
 def test_python_dotenv_disabled_reads_as_load_dotenv_reads_it(
     cwd: Path, monkeypatch: pytest.MonkeyPatch, flag: str

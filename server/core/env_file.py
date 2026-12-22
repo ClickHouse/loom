@@ -30,8 +30,11 @@ def dotenv_copies(env_file: str) -> dict[str, str]:
 
     - none while PYTHON_DOTENV_DISABLED is true;
     - a `${VAR}` value filled from the environment first;
-    - on Windows, a name's first spelling alone, but every spelling of a LOOM_* name, the
-      last one set winning, as `Settings` reads the file;
+    - on Windows, a name's first spelling alone;
+
+    and two rules of Loom's own, so the copy matches what `Settings` reads:
+
+    - on Windows, every spelling of a LOOM_* name, the last one set winning;
     - no LOOM_* name the environment holds in another letter case, which `Settings` would
       read in place of the shell's.
 

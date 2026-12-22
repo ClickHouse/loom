@@ -23,7 +23,7 @@ def _load_dotenv_like_the_container() -> None:
         return
     try:
         os.environ.update(dotenv_copies(env_file))
-    except Exception:  # noqa: BLE001 — best effort; pydantic still reads LOOM_*
+    except (OSError, ValueError):  # unreadable or undecodable; pydantic still reads LOOM_*
         pass
 
 
