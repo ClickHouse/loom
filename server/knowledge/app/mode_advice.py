@@ -7,19 +7,18 @@ settles (`clear`).
 
 Only the governance pass's advice leg (`run_pass`) and `clear` write: a card read never
 does, and the leg writes nothing until every live replica runs the stats table's
-migration. A signal read that fails writes nothing for the namespace, which stays due for
-the next pass: a transient error drops no move for a day.
+migration. A read that fails carries the namespace's stored advice to a new generation
+unchanged: its moves stand, and the namespace waits a day like any other.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, cast
 
 from server.core import leases, org_registry
 from server.core.background import gather_or_cancel
@@ -53,6 +52,7 @@ from server.knowledge.store import mode_signals
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.catalog import Clocked, StatKind
 from server.live.app import broker
+from server.memory.app import read_receipts
 from server.observability import metrics
 from server.settings import settings
 from server.workers import pass_context
@@ -159,14 +159,12 @@ async def run_pass(reads: PassReads, *, stop_at: float) -> Tally:
     return tally
 
 
-async def _read[T](name: str, read: Awaitable[T], unreadable: list[str]) -> T | None:
-    """`read`'s answer; None, with `name` in `unreadable`, when it failed."""
+async def _read[T](name: str, read: Awaitable[T]) -> T:
+    """`read`'s answer; its failure as BackendUnavailableError naming it."""
     try:
         return await read
-    except Exception as e:  # noqa: BLE001 — every failed read is named before the namespace stops
-        unreadable.append(name)
-        log.warning("mode advice: the %s read failed: %s", name, type(e).__name__)
-        return None
+    except Exception as e:
+        raise BackendUnavailableError(f"the {name} read failed: {type(e).__name__}") from e
 
 
 def _covered(detail: Mapping[str, object], since: datetime) -> bool:
@@ -186,24 +184,23 @@ async def _signals(
     days: int,
     now: datetime,
 ) -> dict[str, Signals]:
-    """{source id: its figures}: the three namespace-wide reads at once, each one's
-    failure logged; when one failed, BackendUnavailableError naming them. A mirrored
-    source's indexed reads and spend are its mirror's, which this read does not reach:
-    they are unread, so no move drops its copies."""
+    """{source id: its figures}: the three namespace-wide reads at once, the first to fail
+    cancelling the others. A mirrored source's indexed reads and spend are its mirror's,
+    which this read does not reach. While answers write no receipt
+    (`read_receipts.recording`), a receipt missing is no read missing, so no source's
+    reads are counted. Unread figures give no move that drops copies."""
     own = [s.source_id for s in srcs if s.access == NAMESPACE_ACCESS]
+    counted = read_receipts.recording()
+    asked = own if counted else []  # no source asked, no statement sent
     lags = {sid: st.bounds.permissions_s for sid, st in standings.items()}
-    unreadable: list[str] = []
-    reads, costs, legs = await asyncio.gather(
-        _read("reads", mode_signals.source_reads(org, namespace, own, days=days), unreadable),
-        _read(
-            "sync_cost",
-            catalog_store.source_costs(org, namespace, own, days=days),
-            unreadable,
-        ),
-        _read("live_legs", broker.leg_signals(org, namespace, days=days, lags=lags), unreadable),
+    found = await gather_or_cancel(
+        _read("receipts", mode_signals.source_reads(org, namespace, asked, days=days)),
+        _read("sync_cost", catalog_store.source_costs(org, namespace, own, days=days)),
+        _read("live_legs", broker.leg_signals(org, namespace, days=days, lags=lags)),
     )
-    if reads is None or costs is None or legs is None:
-        raise BackendUnavailableError(f"the signal reads failed: {', '.join(unreadable)}")
+    reads = cast(dict[str, int], found[0])
+    costs = cast(dict[str, tuple[float, float]], found[1])
+    legs = cast(dict[str, broker.LegSignals], found[2])
     since = now - timedelta(days=days)
     out: dict[str, Signals] = {}
     for src in srcs:
@@ -215,7 +212,7 @@ async def _signals(
             live_p95_share=leg.p95_share if leg else None,
             rate_limited_share=leg.rate_limited_share if leg else None,
             repeat_share=leg.repeat_share if leg else None,
-            reads_per_week=reads.get(sid, 0) * 7 / days if home else None,
+            reads_per_week=reads.get(sid, 0) * 7 / days if home and counted else None,
             sync_cost_usd=sum(costs.get(sid, (0.0, 0.0))) if home else None,
             identity_skips=leg.identity_skips if leg else 0,
             window_covered=home and _covered(details.get(sid, {}), since),
@@ -232,13 +229,78 @@ def _moves(standing: contract_view.Standing, signals: Signals, t: Thresholds) ->
     return [m for at in standing.data_set_modes().values() if (m := advise(at, signals, t))]
 
 
+async def _advice_of(
+    org: str, namespace: str, srcs: Sequence[KnowledgeSource], *, days: int, now: datetime
+) -> dict[str, Advice]:
+    """{source id: its advice now}: the sources' cards and sync states read at once, then
+    their signals."""
+    cards, states = await gather_or_cancel(
+        _read(
+            "cards",
+            catalog_store.read_shown_cards(org, namespace, [(s.name, s.source_id) for s in srcs]),
+        ),
+        _read(
+            "sync_states",
+            source_store.read_states_of(org, {(namespace, s.name): s.source_id for s in srcs}),
+        ),
+    )
+    details = {
+        s.source_id: json_object((states.get((namespace, s.name)) or {}).get("detail", ""))
+        for s in srcs
+    }
+    standings = {
+        s.source_id: contract_view.standing(
+            s,
+            details[s.source_id],
+            contract_choice.card_contract(cards.get((s.name, s.source_id))),
+        )
+        for s in srcs
+    }
+    signals = await _signals(org, namespace, srcs, standings, details, days=days, now=now)
+    t = thresholds()
+    return {
+        s.source_id: Advice(days, tuple(_moves(standings[s.source_id], signals[s.source_id], t)))
+        for s in srcs
+    }
+
+
+async def _write(
+    org: str,
+    namespace: str,
+    srcs: Sequence[KnowledgeSource],
+    bodies: Mapping[str, str],
+    *,
+    at: datetime,
+) -> None:
+    """One generation of the sources' advice computed `at`: a row per source, its body
+    `bodies[source id]`, in one insert."""
+    await catalog_store.write_stats(
+        [
+            catalog_store.stat_row(
+                org,
+                namespace,
+                s.source_id,
+                home_namespace=namespace,
+                source_name=s.name,
+                kind="advice",
+                computed_at=at,
+                body=bodies[s.source_id],
+            )
+            for s in srcs
+        ]
+    )
+
+
 async def advise_namespace(org: str, namespace: str, srcs: Sequence[KnowledgeSource]) -> int | None:
     """The advice of the namespace's sources `srcs`, one generation of one row per
     source written in one insert, under the namespace's lease (LeaseBusy when another
     replica holds it); the moves written, or None when every source was advised within
     ADVICE_EVERY_S, by another replica since the pass looked. Each statement has
-    ADVICE_STATEMENT_S. Every read is required: a failed one raises, and nothing is
-    written, so the namespace stays due."""
+    ADVICE_STATEMENT_S. A failed read of the cards, sync states or signals writes a
+    generation of each source's stored advice unchanged (the marker for one with none)
+    before the error is raised: the moves stand, none is counted dismissed, and the
+    namespace waits a day, where it would go first in every pass while the read kept
+    failing."""
     ids = [s.source_id for s in srcs]
     async with leases.cluster_lease(lease_name(org, namespace), ttl_s=LEASE_TTL_S, wait_s=0):
         with query_tag(QUERY_TAG), statement_timeout(ADVICE_STATEMENT_S):
@@ -246,47 +308,23 @@ async def advise_namespace(org: str, namespace: str, srcs: Sequence[KnowledgeSou
             now = utc_now()
             if not any(_due(_at(previous, s.source_id), now) for s in srcs):
                 return None
-            cards, states = await gather_or_cancel(
-                catalog_store.read_shown_cards(
-                    org, namespace, [(s.name, s.source_id) for s in srcs]
-                ),
-                source_store.read_states_of(org, {(namespace, s.name): s.source_id for s in srcs}),
-            )
-            details = {
-                s.source_id: json_object((states.get((namespace, s.name)) or {}).get("detail", ""))
-                for s in srcs
-            }
-            standings = {
-                s.source_id: contract_view.standing(
-                    s,
-                    details[s.source_id],
-                    contract_choice.card_contract(cards.get((s.name, s.source_id))),
-                )
-                for s in srcs
-            }
             days = settings.knowledge_mode_advice_window_days
-            signals = await _signals(org, namespace, srcs, standings, details, days=days, now=now)
-            t = thresholds()
-            advice = {
-                s.source_id: Advice(
-                    days, tuple(_moves(standings[s.source_id], signals[s.source_id], t))
+            try:
+                advice = await _advice_of(org, namespace, srcs, days=days, now=now)
+            except Exception as e:
+                log.warning(
+                    "mode advice: %s; the stored moves stand for a day",
+                    e,
+                    extra={"org": org, "namespace": namespace},
                 )
-                for s in srcs
-            }
-            await catalog_store.write_stats(
-                [
-                    catalog_store.stat_row(
-                        org,
-                        namespace,
-                        s.source_id,
-                        home_namespace=namespace,
-                        source_name=s.name,
-                        kind="advice",
-                        computed_at=now,
-                        body=advice_json(advice[s.source_id]),
-                    )
-                    for s in srcs
-                ]
+                marker = advice_json(Advice(days))
+                kept = {
+                    sid: row[1] if (row := previous.get((sid, "advice"))) else marker for sid in ids
+                }
+                await _write(org, namespace, srcs, kept, at=now)
+                raise
+            await _write(
+                org, namespace, srcs, {sid: advice_json(a) for sid, a in advice.items()}, at=now
             )
     issued = dismissed = 0
     for sid, new in advice.items():
@@ -368,19 +406,12 @@ async def clear(src: KnowledgeSource, applied: Mapping[str, Rung | None]) -> Non
             gone = [m for m in advice.moves if m.data_set in applied]
             if not gone:
                 return
-            await catalog_store.write_stats(
-                [
-                    catalog_store.stat_row(
-                        src.org,
-                        src.namespace,
-                        src.source_id,
-                        home_namespace=src.namespace,
-                        source_name=src.name,
-                        kind="advice",
-                        computed_at=as_aware_utc(row[0]) + timedelta(milliseconds=1),
-                        body=advice_json(without(advice, list(applied))),
-                    )
-                ]
+            await _write(
+                src.org,
+                src.namespace,
+                [src],
+                {src.source_id: advice_json(without(advice, list(applied)))},
+                at=as_aware_utc(row[0]) + timedelta(milliseconds=1),
             )
         for move in gone:
             metrics.record_mode_advice(

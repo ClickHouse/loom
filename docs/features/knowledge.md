@@ -2309,11 +2309,13 @@ it to choose where to search.
   over a window advise, computed once a day
   ([mode advice](../architecture/source-contract.md#mode-advice)): each move's
   `data_set`, its rung now (`current`), the rung advised (`to`) and its `reasons` as
-  codes. A namespace admin applies a move with `knowledge.source.update`,
-  sending `to` unchanged as the data set's `modes` value, which clears it; nothing moves
-  a mode on its own. Only a namespace or platform admin reads a move's figures
-  (`signals`, which include spend), and `applicable` is true for a caller who may set the
-  mode. It is null when no move applies now.
+  codes. A namespace admin applies a move with `knowledge.source.update`, sending `to`
+  unchanged as the data set's `modes` value, or, on a rolling Drive source, which refuses
+  `modes`, sending `to.days` as `kind_options.rolling_days`
+  ([the admin's choice](../architecture/source-contract.md#the-admins-choice)). Either
+  call clears the move, and nothing moves a mode on its own. Only a namespace or platform
+  admin reads a move's figures (`signals`, which include spend), and `applicable` is true
+  for a caller who may set the mode. It is null when no move applies now.
 - An item answers its key, name, follow state, confirmation, listing state, description
   and tags, its copies' count and date range, and `content_state` (`behind` past the
   content bound). A chat channel's `tags` end with the `channel:<name>` facet its copies

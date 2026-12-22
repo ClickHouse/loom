@@ -543,7 +543,10 @@ Once a day for each namespace, the governance pass's advice leg
 and each with a 60-second deadline:
 
 - the requests that read the source's indexed copies, from both receipt tables, a live
-  leg's receipts aside (`mode_signals.source_reads`);
+  leg's receipts aside (`mode_signals.source_reads`). While answers write no receipt
+  (`read_receipts_enabled` off, or a live replica older than the receipts' migration), a
+  missing receipt is no missing read: the statement is not sent and no source's reads
+  are counted;
 - its embedding and extraction spend, the card's ledger read over the window
   (`catalog.source_costs`);
 - its `live.leg` audit rows (`audit_reads.leg_signals`): legs a day, the p95 of a leg's
@@ -565,11 +568,13 @@ data set, the first rule that holds and gives one:
 
 A move's target is one the admin could set: its words proven, at most the lower of the
 capability and terms ceilings (`check_choice`), a cache within the permission bound, and
-above (a promotion) or below (a demotion) the rung the data set is read at now. A failed
-read writes nothing for the namespace: its stored moves stand, no move is counted
-dismissed, the failure is noted on the pass, and the namespace stays due for the next
-pass, so a transient error drops no move for a day. A leg, a receipt and a ledger row name
-no data set, so the figures are a source's, and a source that declares more than one data
+above (a promotion) or below (a demotion) the rung the data set is read at now. A figure
+left unread gives no rule that needs it a move. A failed read of the cards, sync states
+or figures cancels the namespace's other reads and writes a generation that carries each
+source's stored advice unchanged: its moves stand, none is counted dismissed, the failure
+is noted on the pass, and the namespace waits a day like any other, so one whose read
+keeps failing never goes first in every pass. A leg, a receipt and a ledger row name no
+data set, so the figures are a source's, and a source that declares more than one data
 set gets no move. A mirrored source's copies are read and paid for in its mirror, which
 the leg does not read, so it is never advised to drop them. A rolling Drive source's mode
 is its window, which only a rolling rung can change.
@@ -603,7 +608,7 @@ sets it set, one millisecond after the generation it replaces so the daily clock
 The counter `loom.mode_advice` counts each move `issued` by a run, `applied` when the rung
 set is the move's target and `dismissed` when the admin set another rung or a later run
 no longer gives it. Each run logs `mode advice computed` with the namespace, its sources
-and moves, and a failed read is logged by name.
+and moves, and a failed read is logged by name with the org and namespace.
 
 ## The four clocks
 

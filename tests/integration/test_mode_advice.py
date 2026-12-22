@@ -24,12 +24,16 @@ DOCUMENTS = "documents"
 LEGS = 60 * 30
 
 
-async def _source(org: str, ns: str) -> Any:
-    """An active page source on a person's connection, which proves every rung, with a
-    card."""
-    from server.knowledge.app import catalog_admin
+async def _source(org: str, ns: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """An active page source on a person's connection, with a card, whose kind's release
+    also proves its live operations, so every rung is proven."""
+    from server.knowledge.app import catalog_admin, conformance
+    from server.knowledge.domain.native_proof import NATIVE_PROVEN
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources
+
+    proven = {**NATIVE_PROVEN, "notion": NATIVE_PROVEN["notion"] | {"live_ops"}}
+    monkeypatch.setattr(conformance, "NATIVE_PROVEN", proven)
 
     src = KnowledgeSource(
         org=org,
@@ -64,6 +68,9 @@ async def _slow_legs(src: Any) -> None:
                 credential_mode=src.credential_mode,
                 state="cut_off",
                 reason="deadline",
+                rows=0,
+                bytes=0,
+                locators=(),
                 params_digest=f"params-{n}",
                 digest="search",
                 stats=LegStats(elapsed_ms=10_000, upstream_calls=1),
@@ -117,11 +124,13 @@ async def _stored_moves(src: Any) -> list[Any]:
 # or clears the advice, the admin's change to the target is not audited once or leaves
 # the advice, or the clear moves the daily run's clock so the namespace is advised again
 # within the day.
-async def test_an_admin_applies_the_advised_move_and_the_advice_clears(served: Any) -> None:
+async def test_an_admin_applies_the_advised_move_and_the_advice_clears(
+    served: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from server.knowledge.app import mode_advice
 
     org, ns = unique_org("mode-advice"), f"ma-{uuid.uuid4().hex[:8]}"
-    src = await _source(org, ns)
+    src = await _source(org, ns, monkeypatch)
     admin, viewer = person(org, ns, "admin-a", "admin"), person(org, ns, "viewer-v", "viewer")
     at = {"org": org, "namespace": ns, "name": src.name}
     r = await _update(
