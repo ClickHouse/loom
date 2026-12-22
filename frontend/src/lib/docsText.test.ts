@@ -108,6 +108,44 @@ const LINKS: Record<string, string> = {
   "ui.links.none": "No document here matches these filters.",
 };
 
+// The document view's Links section, each key with its wording.
+const ITEM_LINKS: Record<string, string> = {
+  "ui.item_links.heading": "Links",
+  "ui.item_links.depth": "Depth",
+  "ui.item_links.step_one": "1 step",
+  "ui.item_links.step_two": "2 steps",
+  "ui.item_links.direction": "Direction",
+  "ui.item_links.both": "Both",
+  "ui.item_links.outgoing": "Outgoing",
+  "ui.item_links.incoming": "Incoming",
+  "ui.item_links.leads": "Show leads",
+  "ui.item_links.relations": "Relations",
+  "ui.item_links.all_relations": "All relations",
+  "ui.item_links.hop_direct": "Directly linked",
+  "ui.item_links.hop_two": "Two steps away",
+  "ui.item_links.hop_more": "{n} steps away",
+  "ui.item_links.edge_out": "outgoing",
+  "ui.item_links.edge_in": "incoming",
+  "ui.item_links.asserter_count": "asserted by {n}",
+  "ui.item_links.lead_badge": "Lead",
+  "ui.item_links.state.revised": "Revised",
+  "ui.item_links.state.gone": "Deleted",
+  "ui.item_links.state.unresolved": "Not found",
+  "ui.item_links.moved_from": "moved from {address}",
+  "ui.item_links.node_cut": "{n} more links",
+  "ui.item_links.node_cut_one": "1 more link",
+  "ui.item_links.node_cut_uncounted": "More links",
+  "ui.item_links.hub": "Hub: {n} links, not expanded",
+  "ui.item_links.more": "Show more",
+  "ui.item_links.cut_nodes": "Stopped at the node limit.",
+  "ui.item_links.cut_reply": "Stopped at the reply size limit.",
+  "ui.item_links.depth_clamped": "Depth limited to {n} by this server.",
+  "ui.item_links.empty_strong": "No strong links.",
+  "ui.item_links.empty_all": "No links.",
+  "ui.item_links.missing": "This document is not available.",
+  "ui.item_links.retry": "Retry",
+};
+
 // The `ui.review.*` group: a place's Agent drafts and protected prefixes, a collection's
 // Document rules dialog, a document's protection and the Protected filter, each with its wording.
 const REVIEW: Record<string, string> = {
@@ -345,6 +383,11 @@ describe("DOCS_TEXT", () => {
   it("holds the ui.links group, each key with its wording and no key past it", () => {
     const served = Object.fromEntries(Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.links.")));
     expect(served).toEqual(LINKS);
+  });
+
+  it("holds the ui.item_links group, each key with its wording and no key past it", () => {
+    const served = Object.fromEntries(Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.item_links.")));
+    expect(served).toEqual(ITEM_LINKS);
   });
 
   it("holds the ui.review group, each key with its wording and no key past it", () => {

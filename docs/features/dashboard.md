@@ -2186,6 +2186,24 @@ by …**), property filters and **Hide replaced** narrow the list (`property_equ
 (`knowledge.update_metadata`) ([living documents in the
 dashboard](living-documents.md#documents-page)).
 
+The document view's **Links** section, folded until it is opened, lists the document's
+links (`knowledge.get` `links`) by hop: **Directly linked**, then **Two steps away** at a
+depth of **2 steps**. It opens on the strong links one step away in either direction, as
+a fetch that names no option reads them. Changing **Depth**, **Direction** (both,
+outgoing or incoming), **Show leads** (which adds the leads, each marked **Lead**) or
+**Relations** reads the links again; **Relations** offers the relations of the last read
+that filtered none. Each row names the linked document, which it opens when the document
+is current or revised, then the relation as read from the side nearer the document, its
+direction and, when more than one source asserts the link, how many do. A badge says when
+the linked document is revised, deleted or not found, and the row says when it moved from
+another address. Each cut the server made shows where it applies: a node's links left
+past its limit, with **Show more**; a hub's link count, never expanded; **Stopped at the
+node limit.**, with **Show more**; and a depth the server walked short of the one asked.
+A link whose other end the reader cannot read is neither listed nor counted. A server of
+the earlier build ignores `links`, and the section says that server does not support
+them instead of showing an empty list ([reading an item's
+links](knowledge.md#reading-an-items-links)).
+
 A document whose original hid text carries a **Hidden text** badge (**New hidden text**
 when a passage arrived after a person's review), one whose extraction did not check for
 it **Not checked for hidden text**, and **Holds hidden text**, in the **Filters** menu
