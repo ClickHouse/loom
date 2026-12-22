@@ -7023,8 +7023,10 @@ bucket for a trivial answer), and while it does not answer, the job goes back to
 with its attempt refunded, `error_code` `dependency_hold`, and its next try at the hold's
 end. The hold starts at 30 seconds and doubles to at most 5 minutes while the dependency
 stays down; the ingest worker takes no job until it ends, and the transcribe worker goes
-on. A transcription held after its call reached the transcriber keeps its attempt, since
-that call may be paid for whatever became of it; one whose transcriber could not be
+on. A transcriber that does not answer holds only the transcribe worker's jobs routed to
+it, which wait for it with no call (`extractor_unavailable`): document ingest and syncs
+go on. A transcription held after its call reached the transcriber keeps its attempt,
+since that call may be paid for whatever became of it; one whose transcriber could not be
 reached sent nothing and gets its attempt back. A dependency that answers the check
 charges the attempt as any failure does, so a job that only fails on a working dependency
 still reaches `retries_exhausted`. An extractor that refuses the server's credential is

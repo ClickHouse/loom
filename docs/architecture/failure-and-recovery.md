@@ -307,10 +307,12 @@ format no extractor takes is.
   when an extractor service returns an extraction or a transcript to any caller, or, for
   the stores, when an ingest job or a sync item commits its write. A write whose vectors
   were all reused asked the embedder nothing, so it ends no embedder hold. The
-  extractors' hold covers every extractor service, a transcriber included: it waits on
-  each service a check found down and ends once each has answered, since one service's
-  answer says nothing of another's outage. An upstream hold belongs to the source and is
-  stored in its sync state (`sync.dependency_hold`).
+  extractors' hold covers every document extractor service: it waits on each service a
+  check found down and ends once each has answered, since one service's answer says
+  nothing of another's outage. A transcriber's outage is held apart, by its URL
+  (`dependency_holds.hold_transcriber`): document ingest and syncs never call a
+  transcriber, so only the transcribe lane's jobs of its route wait for it. An upstream
+  hold belongs to the source and is stored in its sync state (`sync.dependency_hold`).
 - **What a shared hold stops.** An embedder, extractor or store hold stops every ingest
   and sync pass of the process, work that needs no extractor included (a chat or page
   source, a Markdown upload). The passes read one hold before they take work, not each
@@ -328,7 +330,10 @@ format no extractor takes is.
   transcriber could not be reached sent nothing and is refunded. Each run books its call
   under its own name, so a run after `knowledge.ingest_retry` is never taken for a
   repeat of an earlier one. The ingest worker takes no job while an embedder, extractor
-  or store hold lasts; the transcribe worker goes on sending its jobs to their routes.
+  or store hold lasts; the transcribe worker goes on taking its jobs, and one whose
+  route's transcriber is held waits for that hold (`extractor_unavailable`, its attempt
+  refunded) with no call. A transcription the transcriber serves, or its answer at a
+  check, ends its hold.
 - **A sync turn** sets a dependency failure aside uncharged. A later item that writes
   shows that the store and the upstream answered, so the failures set aside for those are
   charged; the embedder's and the extractor's wait, since that item may have reused its

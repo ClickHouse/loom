@@ -71,6 +71,21 @@ async def down(
     return is_down
 
 
+async def transcriber_down(url: str) -> bool:
+    """Whether the transcriber at `url` does not answer its capabilities now, read past
+    their cache. Its answer ends its hold (`dependency_holds.extractors_asked`). Found down,
+    it never joins the services the extractors' shared hold waits on, as `down` would make
+    it: its outage holds the transcribe lane alone (`dependency_holds.hold_transcriber`).
+    A check that raises counts as down, as `down`'s does."""
+    try:
+        answered = (await extractors.answers((url,)))[url]
+    except Exception:  # noqa: BLE001 — a check that cannot answer holds; it never charges a job
+        return True
+    if answered:
+        dependency_holds.extractors_asked({url: True})
+    return not answered
+
+
 async def _stores_answer() -> bool:
     """Whether every store a knowledge write reaches answers: ClickHouse, Postgres when it
     is the authority, and the document bucket when one is configured."""

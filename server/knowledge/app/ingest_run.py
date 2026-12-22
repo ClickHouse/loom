@@ -1652,7 +1652,11 @@ async def _after_failure(job: dict[str, Any], e: Exception, *, refund: bool = Tr
     if isinstance(e, _TRANSIENT):
         # A dependency confirmed down holds the job uncharged; one that answers (this
         # job's own input draws the failure) charges it. An extractor is asked through
-        # the service that failed.
+        # the service that failed; a transcriber holds the transcribe lane alone.
+        if isinstance(e, ExtractorUnavailable) and e.url and media.in_transcribe_lane(job):
+            if await dependency_checks.transcriber_down(e.url):
+                return await _hold(job, e, dependency_holds.hold_transcriber(e.url), refund=refund)
+            return await _retry_or_fail(job, e)
         dep = failures.dependency_of(e)
         services = (e.url,) if isinstance(e, ExtractorUnavailable) else ()
         if dep is not None and await dependency_checks.down(dep, services=services):
@@ -1966,11 +1970,13 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
     route and the call booked (`_media_call`), the transcript stored before the hand-off
     (`_hand_on`). A job whose route cannot be read fails what needs no route (`original_gone`,
     `too_large`) and waits on the route, unless its namespace's quota or cost share holds it
-    (`app_media.held`). A wait goes back to pending, the attempt refunded; a transient
-    failure is retried (`_retry_or_fail`); anything else ends it. Answers the job's state,
-    the end `_transcribe` counts and the backend of the route the run read; a run whose job
-    an erasure deleted (`JobGone`, from the run or from the save that ends it) is counted
-    cut here, under that backend."""
+    (`app_media.held`); one whose route's transcriber a run of this process found down
+    waits out that hold with no call (`dependency_holds.transcriber_held`). A wait goes
+    back to pending, the attempt refunded; a transient failure is retried
+    (`_retry_or_fail`), or held when it is a dependency's (`_after_failure`); anything else
+    ends it. Answers the job's state, the end `_transcribe` counts and the backend of the
+    route the run read; a run whose job an erasure deleted (`JobGone`, from the run or from
+    the save that ends it) is counted cut here, under that backend."""
     backend = "none"
     try:
         if int(job["attempts"]) >= settings.knowledge_ingest_max_attempts:
@@ -1991,6 +1997,11 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
         setting_s = settings.knowledge_stt_max_media_seconds
         try:
             await _refuse_early(job)  # the review and the org's room, before any spend
+            url = extractors.endpoint_for(str(job["format"]), job["content_type"])
+            if (held := dependency_holds.transcriber_held(url)) is not None:
+                # Another run of this process found the route's transcriber down: no call.
+                wait = app_media.Wait(media.Waits.EXTRACTOR_UNAVAILABLE, to_naive_utc(held.until))
+                return await _wait(job, wait), "waiting", backend
             try:
                 route = await extractors.media_route(str(job["format"]), job["content_type"])
             except ExtractorUnavailable:  # what `admit` asks with no route, before the wait

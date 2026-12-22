@@ -1355,3 +1355,63 @@ def test_an_ingest_pass_takes_no_job_while_a_shared_dependency_is_held(
     finally:
         pass_context.clear()
     assert result.state is None and ctx.idle
+
+
+def test_a_transcriber_outage_holds_the_transcribe_lane_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transcription whose transcriber does not answer its check holds that job, by the
+    transcriber's hold, and never the process: the ingest worker reads its queue, and a
+    sync turn that calls no transcriber fetches and writes. The transcriber's answer ends
+    its hold, and the extractors' shared hold never waited on it."""
+    from server.core import org_registry
+    from server.knowledge.app import ingest_run
+
+    url = "http://stt"
+
+    async def answers(services: Any = ()) -> dict[str, bool]:
+        return {u: False for u in services}
+
+    saved: list[dict[str, Any]] = []
+
+    async def save(job: dict[str, Any], **fields: Any) -> dict[str, Any]:
+        saved.append(fields)
+        return {**job, **fields}
+
+    async def retired(job: dict[str, Any]) -> None:
+        return None
+
+    monkeypatch.setattr(extractors, "answers", answers)
+    monkeypatch.setattr(ingest_run, "_save", save)
+    monkeypatch.setattr(ingest_run, "_retire_unpublished", retired)
+    job = {"ingestion_id": "j1", "format": "audio", "transcript_sha256": "", "attempts": 1}
+    failed = extractors.ExtractorUnavailable("the extractor is unreachable", url=url)
+    assert asyncio.run(ingest_run._after_failure(job, failed)) == "pending"
+    assert (saved[-1]["error_code"], saved[-1]["attempts"]) == ("dependency_hold", 0)
+    held = dependency_holds.transcriber_held(url)
+    assert held is not None and dependency_holds.held_shared() is None
+
+    read: list[int] = []
+
+    async def due(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        read.append(1)
+        return []
+
+    async def refused() -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(ingest_jobs, "due", due)
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    pass_context.begin("knowledge_ingest")
+    try:
+        asyncio.run(ingest_worker.run_pass())
+    finally:
+        pass_context.clear()
+    assert read == [1], "document ingest reads its queue"
+
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world)["status"] == "ok" and _fetched(world, "doc1") == 1
+
+    dependency_holds.extractors_asked({url: True})  # the transcriber served a call
+    assert dependency_holds.transcriber_held(url) is None

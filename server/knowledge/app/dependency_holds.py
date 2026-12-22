@@ -8,7 +8,9 @@ down (`dependency_checks.down`). A confirmed outage holds the dependency in this
 until the hold ends, and nothing is charged to an item meanwhile. Each process learns of
 an outage itself and sends at most one try per hold, so nothing replica-wide lives here.
 An upstream hold is one source's, stored in its sync state (`source_sync`) and renewed
-from there (`renew_upstream`), never in this registry.
+from there (`renew_upstream`), never in this registry. A transcriber's hold is the
+transcribe lane's alone (`hold_transcriber`): document ingest and syncs never call a
+transcriber, so its outage never holds them.
 
 The registry alone, with no I/O, so a call that shows a dependency answering (an
 embedding, an extraction) ends its hold from any layer; the checks that confirm an
@@ -55,6 +57,9 @@ _RECOVERED_AT: dict[str, datetime] = {}
 # and not answered since. The hold ends once none is left, so one service's answer never
 # ends a hold another one's outage set.
 _EXTRACTORS_DOWN: set[str] = set()
+# Each transcriber held now or lately, by URL: its last hold, which the next renewal
+# doubles and keeps the start of. Only the transcribe lane reads it.
+_TRANSCRIBERS: dict[str, Hold] = {}
 
 
 def hold_shared(dep: Dependency) -> Hold:
@@ -77,6 +82,32 @@ def hold_shared(dep: Dependency) -> Hold:
         held.until.isoformat(),
     )
     return held
+
+
+def hold_transcriber(url: str) -> Hold:
+    """Hold the transcriber at `url` in this process from now, as `hold_shared` holds a
+    shared dependency: confirmed again while its hold runs, the hold stands; one that ended
+    more than `failures.HOLD_MAX_S` ago was another outage. The transcribe lane's jobs of
+    that route wait for it (`transcriber_held`); nothing else reads it."""
+    now = utc_now()
+    last = _TRANSCRIBERS.get(url)
+    if last is not None and last.until > now:
+        return last
+    last = _same_outage(last, now)
+    held = _after("extractor", last, now)
+    _TRANSCRIBERS[url] = held
+    log.log(
+        logging.WARNING if last is None else logging.INFO,
+        "knowledge transcriptions: a transcriber is unavailable; its jobs held until %s",
+        held.until.isoformat(),
+    )
+    return held
+
+
+def transcriber_held(url: str) -> Hold | None:
+    """The hold of the transcriber at `url`, while it runs."""
+    held = _TRANSCRIBERS.get(url)
+    return held if held is not None and held.until > utc_now() else None
 
 
 def renew_upstream(previous: Hold | None) -> Hold:
@@ -125,11 +156,12 @@ def recovered_since(at: datetime | None) -> frozenset[str]:
 def extractors_asked(answers: Mapping[str, bool]) -> None:
     """Whether each extractor service, by URL, answered: at a check, or by serving an
     extraction or a transcript to any caller. One that did not joins the services a hold
-    of the extractors waits on, one that did leaves them, and the hold ends once none is
-    left."""
+    of the extractors waits on, one that did leaves them and ends its own transcriber hold,
+    and the extractors' hold ends once none is left."""
     for url, ok in answers.items():
         if ok:
             _EXTRACTORS_DOWN.discard(url)
+            _TRANSCRIBERS.pop(url, None)
         else:
             _EXTRACTORS_DOWN.add(url)
     if not _EXTRACTORS_DOWN:
@@ -140,3 +172,4 @@ def _reset_for_tests() -> None:
     _LAST.clear()
     _RECOVERED_AT.clear()
     _EXTRACTORS_DOWN.clear()
+    _TRANSCRIBERS.clear()

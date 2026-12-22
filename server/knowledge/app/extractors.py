@@ -633,7 +633,7 @@ async def extract(
     except _TooLarge as e:  # the artifact, not the original: the service's own code for it
         raise ExtractionFailed("resource_limit", str(e), answered=True) from e
     # The service served a call, whoever asked (an ingest, a transcription, a source
-    # sync): off the services a hold of the extractors waits on.
+    # sync): off the services a hold of the extractors waits on, its own hold ended.
     dependency_holds.extractors_asked({url: True})
     try:
         # Off the event loop: decoding and checking up to the artifact bound takes a while.
