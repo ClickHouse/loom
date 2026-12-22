@@ -65,7 +65,8 @@ async def test_agents_list_returns_the_live_agents_of_the_namespace(ch) -> None:
     assert out.agents == ["alpha", "beta"]  # a blank agent is not listed
     ((sql, params),) = fake.sql_for("loom.memory_embeddings")
     assert "tombstoned_at IS NULL" in sql and "DISTINCT agent" in sql
-    assert params == {"org": "o", "ns": "ns"}
+    assert params == {"org": "o", "ls_t0": "ns"}
+    assert "FINAL" in sql and "namespace = {ls_t0:String}" in sql
 
 
 async def test_allowlist_list_maps_rows_and_passes_the_limit(ch) -> None:

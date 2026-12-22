@@ -8,8 +8,10 @@ right hit, so the leg finds it by meaning as well as by words:
 1. **Locate** the namespaces' profile keys without FINAL. That reads the small
    sort-key columns and lets the ``memory_type`` skip index prune, where a
    ``SELECT * FROM loom.memory FINAL`` would read every column of every row in
-   the searched namespaces.
-2. **Fetch** the live rows of those keys alone, under FINAL.
+   the searched namespaces. Before the merge only the namespace names apply
+   (``label_scope.key_sql``).
+2. **Fetch** the live rows of those keys alone, under FINAL, that the request may
+   read (``label_scope.namespaces_sql``).
 3. **Score by cosine** against each section's current vector. The query
    vector is the one the other legs embed at the same moment: ``cached_embed``
    runs one provider call per text in flight. The gate is ``semantic_pass``:
@@ -35,6 +37,7 @@ from collections.abc import Callable
 from typing import Any
 
 from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.embedding.documents import fit_inputs
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.llm import endpoint_posture
@@ -51,7 +54,7 @@ Ident = tuple[str, str, str, str, str]  # namespace, agent, user_id, session_id,
 PROFILE_LOCATE_SQL = """
 SELECT DISTINCT namespace, agent, user_id, session_id, memory_key
 FROM loom.memory
-PREWHERE org = {org:String} AND namespace IN {ns:Array(String)} AND memory_type = 'profile'
+PREWHERE org = {org:String} AND {names} AND memory_type = 'profile'
   {read_scope}
 LIMIT {lim:UInt32}
 """
@@ -59,7 +62,7 @@ LIMIT {lim:UInt32}
 # Step 2: the live rows of exactly those keys. The key tuple is the sort key,
 # so PREWHERE is safe under FINAL: every version of a key
 # shares it. memory_type, tombstoned_at and status are not key columns, so they
-# stay in WHERE, after the merge.
+# stay in WHERE, after the merge, with the search's label condition after them.
 PROFILE_FETCH_SQL = f"""
 SELECT namespace, agent, user_id, session_id, memory_key, value, created_at,
        cityHash64(concat(memory_key, '\\n', value)) AS text_hash,
@@ -204,13 +207,17 @@ async def search_profile(
     # (profile rows are a handful per namespace; the consistent read is ~10 ms
     # and runs beside the search's vector legs).
     with own_write_reads():
-        params: dict[str, Any] = {"org": org, "ns": namespaces, "lim": 200}
-        locate_sql = PROFILE_LOCATE_SQL.replace("{read_scope}", scope_and(scope, params))
+        label = await label_scope.scope(org, namespaces)
+        params: dict[str, Any] = {"org": org, "lim": 200}
+        locate_sql = PROFILE_LOCATE_SQL.replace(
+            "{names}", label_scope.key_sql(label, params)
+        ).replace("{read_scope}", scope_and(scope, params))
         located = await ch.query_all(locate_sql, params=params)
         if not located:
             return []  # the common case: no profile, no fetch, no embed
-        keys = [_ident(r) for r in located]
-        rows = list(await ch.query_all(PROFILE_FETCH_SQL, params={"org": org, "keys": keys}) or [])
+        fetch: dict[str, Any] = {"org": org, "keys": [_ident(r) for r in located]}
+        fetch_sql = f"{PROFILE_FETCH_SQL}  AND {label_scope.namespaces_sql(label, fetch)}\n"
+        rows = list(await ch.query_all(fetch_sql, params=fetch) or [])
     if not rows:
         return []
     hard = float(settings.mcp_loom_search_profile_min_similarity)
@@ -218,17 +225,23 @@ async def search_profile(
     margin = float(settings.mcp_loom_search_profile_margin)
     sims: dict[Ident, float] = {}
     if hard > 0:
-        sims = await _similarities(ch, org, rows, query, embedder=embedder)
+        sims = await _similarities(ch, org, rows, query, label, embedder=embedder)
     return rank_profile_hits(
         query, rows, sims, hard=hard, soft=soft, margin=margin, top_k=top_k, lexical=lexical
     )
 
 
 async def _similarities(
-    ch: Any, org: str, rows: list[dict[str, Any]], query: str, *, embedder: Any = None
+    ch: Any,
+    org: str,
+    rows: list[dict[str, Any]],
+    query: str,
+    label: LabelScope,
+    *,
+    embedder: Any = None,
 ) -> dict[Ident, float]:
-    """Cosine of the query against each row's CURRENT vector. A stale or
-    missing vector scores nothing and is queued for a re-embed."""
+    """Cosine of the query against each row's CURRENT vector the request may read
+    (`label`). A stale or missing vector scores nothing and is queued for a re-embed."""
     if embedder is None:
         from server.embedding import get_embedder
 
@@ -240,15 +253,15 @@ async def _similarities(
         log.debug("profile leg: query embed failed: %s", e)
         return {}
     by_ident = {_ident(r): r for r in rows}
+    params: dict[str, Any] = {
+        "org": org,
+        "keys": list(by_ident),
+        "model": embedder.model_name,
+        "dim": len(qv),
+        "qv": [float(x) for x in qv],
+    }
     vecs = await ch.query_all(
-        PROFILE_VECTORS_SQL,
-        params={
-            "org": org,
-            "keys": list(by_ident),
-            "model": embedder.model_name,
-            "dim": len(qv),
-            "qv": [float(x) for x in qv],
-        },
+        f"{PROFILE_VECTORS_SQL}  AND {label_scope.namespaces_sql(label, params)}\n", params=params
     )
     sims: dict[Ident, float] = {}
     settled: set[Ident] = set()  # fresh, or a re-embed already queued

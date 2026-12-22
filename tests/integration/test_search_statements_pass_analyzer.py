@@ -22,6 +22,9 @@ import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
+# The namespace names the key-match statements read, as the statements bind them here.
+_NAMES = "namespace = {ns:String}"
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
@@ -619,8 +622,8 @@ async def test_key_match_statements_pass_the_analyzer(ch_client) -> None:
         "pool_keys": ["user_task_worktree", "user_task_status"],
     }
     for label, sql in (
-        ("full FINAL", key_match_sql(where)),
-        ("component FINAL", key_match_component_sql(where)),
+        ("full FINAL", key_match_sql(where, _NAMES)),
+        ("component FINAL", key_match_component_sql(where, _NAMES)),
     ):
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+from server.core.label_scope import LabelScope
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain.search_types import RowKey
@@ -18,6 +19,12 @@ from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, VEC, chunk_cand,
 from tests.analyzer.cases.search import _q
 from tests.analyzer.corpus import Case, RecordingCH
 from tests.unit.memory_rows import memory_head
+
+# The request's label scope of the namespace: the plain filter, as a scope with no lapsed
+# removal renders it.
+_LABEL = LabelScope(targets=(NS,))
+# The key-match statements' namespace names (`label_scope.key_sql` of `_LABEL`).
+_NAMES = "namespace IN {lk_n:Array(String)}"
 
 MS = "server.memory.app.retrieval"
 HS = "server.memory.app.search.sql"
@@ -119,8 +126,8 @@ async def _anchor_pool(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The entity / temporal anchor pool, with the tag and agent filters."""
     from server.memory.app.search.sql import _anchor_pool_where, anchor_pool_sql
 
-    params: dict[str, Any] = {"org": ORG, "ns": NS, "limit": 30, "qv": VEC, "model": MODEL}
-    where = _anchor_pool_where(_leg_input(c), params)
+    params: dict[str, Any] = {"org": ORG, "limit": 30, "qv": VEC, "model": MODEL}
+    where = _anchor_pool_where(_leg_input(c), params, _LABEL)
     preds = []
     if c["entities"]:
         params["ents"] = ["nate"]
@@ -144,15 +151,15 @@ async def _digest_descent(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The digest descent's per-session read, with the tag filter."""
     from server.memory.app.search.sql import _digest_descent_where, digest_descent_sql
 
-    params: dict[str, Any] = {"org": ORG, "ns": NS, "sid": "s1", "k": 5, "qv": VEC, "model": MODEL}
-    where = _digest_descent_where(_leg_input(c), params)
+    params: dict[str, Any] = {"org": ORG, "sid": "s1", "k": 5, "qv": VEC, "model": MODEL}
+    where = _digest_descent_where(_leg_input(c), params, _LABEL)
     await ch.query_all(digest_descent_sql(" AND ".join(where)), params)
 
 
 _KEY_WHERE = " AND ".join(
     [
         "e.org = {org:String}",
-        "e.namespace = {ns:String}",
+        "(e.namespace = {ls_t0:String})",
         "e.embedding_model = {model:String}",
         "e.embedding_dim > 0",
         "e.tombstoned_at IS NULL",
@@ -162,7 +169,8 @@ _KEY_WHERE = " AND ".join(
 )
 _KEY_PARAMS = {
     "org": ORG,
-    "ns": NS,
+    "ls_t0": NS,
+    "lk_n": [NS],
     "model": MODEL,
     "agent": AGENT,
     "run_id": "r",
@@ -183,14 +191,14 @@ async def _key_match(ch: RecordingCH, c: dict[str, Any]) -> None:
     for term in hard_tag_where(_leg_input(c), params):
         where += f" AND {term}"
     fn = key_match_component_sql if c["component"] else key_match_sql
-    await ch.query_all(fn(where), params)
+    await ch.query_all(fn(where, _NAMES), params)
 
 
 async def _key_match_precheck(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.search.sql import key_match_precheck_sql
 
     await ch.query_all(
-        key_match_precheck_sql(), {"org": ORG, "ns": NS, "stems": _KEY_PARAMS["stems"]}
+        key_match_precheck_sql(_NAMES), {"org": ORG, "lk_n": [NS], "stems": _KEY_PARAMS["stems"]}
     )
 
 
@@ -436,7 +444,7 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         as_of = past_time_search.as_of_set(
             search, record_ns, scope=scope, since_s=1_700_000_000, margin_s=60
         )
-        sql, params = past_time_search.vector_leg(as_of, ORG, NS, MODEL, VEC, 60)
+        sql, params = past_time_search.vector_leg(as_of, ORG, NS, MODEL, VEC, 60, label=_LABEL)
         await past_time_search.candidates(sql, params, "value_distance", ch=ch)
         score_params: dict[str, Any] = {}
         score = _lexical_score_expr(words, score_params)

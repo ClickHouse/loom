@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
 from server.core.tag_sql import TagFilter, exact_tag_filter, tag_where
 from server.memory.domain.search_types import SearchQuery
@@ -92,6 +94,27 @@ def reads_whole_namespace(q: Any) -> bool:
     return q.user_id is None and q.session_id is None and not q.session_ids
 
 
+def label_of(q: SearchQuery) -> LabelScope:
+    """What `q` may read of its namespace: its request's label scope, or for a query built
+    outside a search, the namespace's plain filter."""
+    return q.label if q.label is not None else LabelScope(targets=(q.namespace,))
+
+
+def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
+    """`q`'s namespace condition over a table of memory rows (`alias.` on each column; ""
+    for none), its values bound in `params` (`label_scope.namespaces_sql`). It decides which
+    rows a read serves, so it goes where versions are resolved: a FINAL read's WHERE, never
+    its PREWHERE."""
+    return label_scope.namespaces_sql(label_of(q), params, alias=alias)
+
+
+def names_key_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
+    """`q`'s namespace names alone (`label_scope.key_sql`), the same for every version of a
+    row: the pruning term of a PREWHERE, and the term of a read that serves no row of its
+    own (a key set, a date), which leaves the rows to `names_sql`."""
+    return label_scope.key_sql(label_of(q), params, alias=alias)
+
+
 def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
     """The read's user, session and run bounds over a table of memory rows (`alias.` on
     each column; "" for none), binding `user_id`, `session_id`, `session_ids` and
@@ -124,8 +147,9 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     vector): the rows the leg would serve, whatever their vectors. With `q.as_of_set` the
     WHERE is the identity, the vector's model and the semi-join on that set."""
     vector = ("e.embedding_model = {model:String}", "e.embedding_dim > 0") if ranked else ()
-    identity = ["e.org = {org:String}", "e.namespace = {ns:String}", "e.scope = {scope:String}"]
+    # `ns` stays bound for the tables the legs read beside the rows (categories, digests).
     params: dict[str, Any] = {"org": q.org, "ns": q.namespace, "scope": q.scope}
+    identity = ["e.org = {org:String}", names_sql(q, params), "e.scope = {scope:String}"]
     if ranked:
         params.update(model=q.embedding_model, q=q.query_vec, top_k=int(q.top_k))
     if q.as_of_set is not None:

@@ -18,6 +18,7 @@ from server.core.llm_free import reads_llm_free
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_search import MemorySearchFields
+from server.memory.app.retrieval.label import labelled
 from server.memory.app.search.filters import read_filters
 from server.memory.domain.query_spelling import apply_spellings, pick_spellings, spelling_candidates
 from server.memory.domain.search_types import SearchQuery
@@ -121,7 +122,7 @@ async def _scan_own_rows(q: SearchQuery, tokens: list[str]) -> dict[str, str] | 
     if _failed.get(where, (0, 0.0))[1] > started:
         return None
     try:
-        rows = await _bounded(spelling_rows(get_client(), q, tokens))
+        rows = await _bounded(spelling_rows(get_client(), await labelled(q), tokens))
     except Exception as e:  # noqa: BLE001 — the spelling is a recall aid; the query embeds as typed
         degradations.partial("memory.search", "query_spellings_skipped", e)
         _back_off(where, started, e)

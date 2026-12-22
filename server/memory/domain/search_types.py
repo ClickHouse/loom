@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
+from server.core.label_scope import LabelScope
+
 if TYPE_CHECKING:
     from clickhouse_connect.driver.external import ExternalData
 
@@ -238,6 +240,10 @@ class SearchQuery:
     # Under the Postgres authority, the namespace's revisions ClickHouse may not hold yet,
     # scored beside the fact leg (`Overlay`). None = the fact leg reads ClickHouse alone.
     overlay: Overlay | None = None
+    # What the request may read of the namespace (`label_scope.scope`), loaded once where the
+    # search starts (`retrieval.label.labelled`); every leg renders its namespace condition
+    # from it. None = the namespace's plain filter, as a query built outside a search reads.
+    label: LabelScope | None = None
     # Recency-intent boost. When the query is asking about
     # CURRENT state ("what is my latest X", "where do I work now",
     # "what is my most recent Y"), bias the rank_score toward rows

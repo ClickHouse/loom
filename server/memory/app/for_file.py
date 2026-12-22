@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
 from server.code.domain.index.repos import derived_once
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import get_client, statement_timeout, stops_when_cut
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
@@ -141,7 +141,9 @@ _READ_BYTES = f"if({_WHOLE_ROW}, {{whole_bytes:UInt32}}, {_VALUE_BYTES})"
 def _select(scope: str, columns: str = "") -> str:
     """The rows read for a file, of the namespaces `scope` names, on the line
     `fact_scope.in_line_params` binds: a row off it, and with `standing_only` an undecided,
-    refuted or set-aside row, leaves before the LIMIT, so it takes no served row's place."""
+    refuted or set-aside row, leaves before the LIMIT, so it takes no served row's place.
+    `_NAMES` in `scope` stands for the namespace condition the caller takes from
+    `label_scope` (`_with_names`)."""
     return f"""
 SELECT
     memory_key, memory_type,
@@ -170,13 +172,20 @@ WHERE org = {{org:String}} AND {scope}
 """
 
 
-_SELECT = _select("namespace = {ns:String}")
+_NAMES = "__NAMES__"
+
+
+async def _with_names(sql: str, params: dict[str, Any], org: str, namespaces: list[str]) -> str:
+    """`sql` reading what the request may read of `namespaces` (`label_scope.where`)."""
+    return sql.replace(_NAMES, await label_scope.where(params, org=org, targets=namespaces))
+
+
+_SELECT = _select(_NAMES)
 # The caller's other namespaces in one statement: the rows the caller wrote there, under
 # any spelling of their principal; every row only for a call with no principal on a
 # deployment with auth off, where `any_actor` says so. Otherwise no spelling reads nothing.
 _OWN_SELECT = _select(
-    "namespace IN {nss:Array(String)} "
-    "AND ({any_actor:UInt8} = 1 OR actor IN {actors:Array(String)})",
+    f"{_NAMES} AND ({{any_actor:UInt8}} = 1 OR actor IN {{actors:Array(String)}})",
     ", CAST(namespace AS String) AS row_namespace",
 )
 _ORDER_BY = f"""
@@ -192,8 +201,7 @@ _OWN_LINKED_SQL = f"{_OWN_SELECT}  AND memory_id IN {{linked:Array(UUID)}}{_ORDE
 # repository's alone, so it is read only for a request that carries its tag; a row with
 # no `repo:` tag is read by its path.
 _TAKEN_UP_SELECT = _select(
-    "namespace IN {nss:Array(String)} "
-    "AND (NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
+    f"{_NAMES} AND (NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
     "OR hasAny(tags, {repo_tags:Array(String)}))",
     ", CAST(namespace AS String) AS row_namespace",
 )
@@ -1019,9 +1027,8 @@ async def _rows_for(
     `whole_only` keeps decisions and constraints only (the rows printed whole);
     `standing_only` leaves out undecided, refuted and set-aside rows."""
     statuses = ["active", "conflicted"] if input.include_conflicted else ["active"]
-    params = {
+    params: dict[str, Any] = {
         "org": input.org,
-        "ns": namespace,
         "p": path,
         "tags": tags,
         "statuses": statuses,
@@ -1033,8 +1040,10 @@ async def _rows_for(
         "include_source_links": int(include_source_links),
         **fact_scope.in_line_params(line),
     }
+    files_sql = await _with_names(_FILES_SQL, params, input.org, [namespace])
+    linked_sql = await _with_names(_LINKED_SQL, params, input.org, [namespace])
     ch = get_client()
-    found, read = await asyncio.gather(ch.query_all(_FILES_SQL, params), linked)
+    found, read = await asyncio.gather(ch.query_all(files_sql, params), linked)
     links_of = read or {}
     if include_source_links:
         # A restored copy can retain an ID without owning the original link.
@@ -1047,7 +1056,7 @@ async def _rows_for(
     # a hot file's links are bound a slice at a time; the best of the files match and
     # of each slice's own top `lim` are the namespace's
     if ids:
-        found = found + await query_all_sliced(ch, _LINKED_SQL, params | {"linked": ids}, "linked")
+        found = found + await query_all_sliced(ch, linked_sql, params | {"linked": ids}, "linked")
     unique = {
         (
             str(r["memory_id"]),
@@ -1336,9 +1345,8 @@ async def _read_own(
     any_actor = not actors and not settings.auth_actually_required()
     if not mine or not (any_actor or actors):
         return None
-    params = {
+    params: dict[str, Any] = {
         "org": input.org,
-        "nss": mine,
         "actors": actors,
         "any_actor": int(any_actor),
         "p": path,
@@ -1352,20 +1360,20 @@ async def _read_own(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
+    files_sql = await _with_names(_OWN_FILES_SQL, params, input.org, mine)
+    linked_sql = await _with_names(_OWN_LINKED_SQL, params, input.org, mine)
     ch = get_client()
     # The memory and link statements end on ClickHouse at the bound the wait for them has.
     # The namespaces and the principal are resolved above, outside the scope: their loads
     # are shared with other requests.
     with statement_timeout(_OWN_ROWS_SECONDS):
         found, links = await asyncio.gather(
-            ch.query_all(_OWN_FILES_SQL, params), _linked(input, path, mine)
+            ch.query_all(files_sql, params), _linked(input, path, mine)
         )
         links_of = links or {}
         ids = sorted(m for m, held in links_of.items() if {a["state"] for a in held} != {"missing"})
         # a hot file's links are bound a slice at a time
-        found = found + await query_all_sliced(
-            ch, _OWN_LINKED_SQL, params | {"linked": ids}, "linked"
-        )
+        found = found + await query_all_sliced(ch, linked_sql, params | {"linked": ids}, "linked")
     rows = []
     # One row a key in a namespace, the best first, as the request's own rows are told
     # apart; a copy restored into another namespace keeps its id, and a row's links are
@@ -1462,9 +1470,8 @@ async def _read_taken_up(
     its `files` alone: its links to code are not, so it carries no code state. The
     request's `repo:` tags say which repository's rows are read; its other tags filter
     the caller's namespace only."""
-    params = {
+    params: dict[str, Any] = {
         "org": input.org,
-        "nss": namespaces,
         "repo_tags": [t for t in input.tags or [] if t.startswith("repo:")],
         "p": path,
         "tags": [],
@@ -1477,9 +1484,10 @@ async def _read_taken_up(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
+    sql = await _with_names(_TAKEN_UP_FILES_SQL, params, input.org, namespaces)
     # The statement ends on ClickHouse at the bound the wait for it has.
     with statement_timeout(_TAKEN_UP_SECONDS):
-        found = await get_client().query_all(_TAKEN_UP_FILES_SQL, params)
+        found = await get_client().query_all(sql, params)
     # One row a key in a namespace, the best first, as the request's own rows are told
     # apart: the statement answers them in the block's order.
     best: dict[tuple[str, str], dict[str, Any]] = {}

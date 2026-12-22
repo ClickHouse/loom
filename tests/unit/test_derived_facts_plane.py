@@ -388,7 +388,8 @@ async def test_aggregate_without_identity_reads_the_namespace() -> None:
     sql, params = await _agg_where(agent="*")
     assert "agent =" not in sql and "user_id =" not in sql and "session_id =" not in sql
     assert "session_id IN {" not in sql
-    assert set(params) == {"org", "ns", "subject"}
+    # `ls_t0`: the liveness test's namespace condition over loom.memory (`label_scope`)
+    assert set(params) == {"org", "ns", "subject", "ls_t0"}
 
 
 @pytest.mark.asyncio
@@ -409,7 +410,7 @@ async def test_both_statements_keep_only_operands_of_a_memory_that_holds_facts()
     live = (
         " AND (agent, user_id, session_id, memory_key) IN ("
         "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "WHERE org = {org:String} AND (namespace = {ls_t0:String}) "
         "AND (agent, user_id, session_id, memory_key) IN ("
         "SELECT agent, user_id, session_id, memory_key "
         f"FROM loom.derived_facts WHERE {matched}) AND {GRAPH_HOLDER_SQL})"
@@ -418,4 +419,4 @@ async def test_both_statements_keep_only_operands_of_a_memory_that_holds_facts()
     for sql, params in ch.calls:
         assert f"FROM loom.derived_facts WHERE {matched}{live}" in sql
         assert sql.endswith(" SETTINGS use_skip_indexes = 0")
-        assert (params["org"], params["ns"]) == ("dev", "ns")
+        assert (params["org"], params["ns"], params["ls_t0"]) == ("dev", "ns", "ns")

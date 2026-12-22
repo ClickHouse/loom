@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.memory import store as memory_repo
 from server.memory.store.reads import CONTAINS_PREDICATE
 from server.memory.store.rows import MemoryRow
@@ -404,7 +405,14 @@ async def test_the_graph_walk_never_seeds_from_a_high_rows_entities() -> None:
         f"('o', 'n', 'a', '-', '-', '{_B}', 'door', 'semantic', 'v', 'active', 'high', 1, ['4412'])",
     )
     sql, params = recent_seeds.build_query(
-        org="o", namespace="n", agent=None, user_id=None, session_id=None, memories=10, limit=10
+        org="o",
+        namespace="n",
+        agent=None,
+        user_id=None,
+        session_id=None,
+        memories=10,
+        limit=10,
+        label=LabelScope(targets=("n",)),
     )
     rows = await ch.query_all(sql, params)
     assert [r["entity"] for r in rows] == ["oolong"]

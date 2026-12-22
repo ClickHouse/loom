@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.memory.app import recent_seeds as R
 
 
@@ -18,13 +19,15 @@ def test_query_is_scoped_to_the_identity_and_bounded() -> None:
         session_id="s9",
         memories=5,
         limit=8,
+        label=LabelScope(targets=("shop",)),
     )
     assert "loom.memory FINAL" in sql and "notEmpty(entities)" in sql
+    assert "(namespace = {ls_t0:String})" in sql
     assert "agent = {agent:String}" in sql and "user_id = {uid:String}" in sql
     assert "session_id = {sid:String}" in sql
     assert params == {
         "org": "acme",
-        "ns": "shop",
+        "ls_t0": "shop",
         "n": 5,
         "lim": 8,
         "agent": "bot",
@@ -39,7 +42,9 @@ def test_query_is_scoped_to_the_identity_and_bounded() -> None:
         session_id=None,
         memories=0,
         limit=0,
+        label=LabelScope(targets=("shop",), unheld={"shop": ("shop#1:r",)}),
     )
+    assert "NOT hasAny(reach_removed, {ls_u0:Array(String)})" in sql
     assert "agent =" not in sql and "user_id =" not in sql and "session_id =" not in sql
     assert params["n"] == 1 and params["lim"] == 1
 
