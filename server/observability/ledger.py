@@ -239,11 +239,12 @@ def _judged_call_read(op_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
     `operation` names no op, an op whose row keeps no argument (`retains_no_payload`) or
     `policy.check` itself, whose `args` hold a call in turn that no model reads and no
     rule judges, and when they are no object or cannot be read. Of the arguments
-    `policy.check` does not declare, only a key the server reads of any op stays, with a
-    value it reads there (`event_args.declared_args`); an `operation` that names no op
-    is left out too. A judged call sent under another name than `args`, beside
-    `operation` or as its value lands there, and what stays of `operation` is the name
-    of an op."""
+    `policy.check` does not declare, only a key the server reads of any op stays
+    (`event_args.declared_args`), whatever its value: the projection of the row keeps it
+    only with a value the server reads there (`event_args.read_args`). An `operation`
+    that names no op is left out too. A judged call sent under another name than `args`,
+    beside `operation` or as its value lands there, and what stays of `operation` is the
+    name of an op."""
     if op_name != "policy.check":
         return raw_args
     from server.observability.event_args import declared_args, held_args

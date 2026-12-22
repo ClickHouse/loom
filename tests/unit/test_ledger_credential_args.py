@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, TypedDict, get_args
 
 import pytest
 from pydantic import (
@@ -365,7 +365,11 @@ def test_every_input_refuses_an_object_and_a_list_under_a_key_of_any_op_it_decla
     read = []
     for op in ALL_OPERATIONS:
         model = op.input_model
-        declared = event_args._declared(model) if model else frozenset()
+        if model is None:
+            continue
+        # The fields too: a model that keeps undeclared arguments declares none to the
+        # map, and still reads what its fields take.
+        declared = event_args._declared(model) | set(model.model_fields)
         for key in sorted(event_args._ANY_OP_KEYS & declared):
             for value in ({"k": "v"}, ["v"]):
                 try:
@@ -392,6 +396,7 @@ class _HoldsATree(BaseModel):
 def test_a_root_model_that_holds_itself_is_read_once() -> None:
     """Fails when the walk of the models an input holds does not end on a root model that
     holds itself: the row of a call of such an input would lose its arguments."""
+    assert _Tree in get_args(_Tree.model_fields["root"].annotation)  # the root holds the model
     body = {"name": "eng", "tree": [[], [[]]]}
     short, longer = (project_args({**body, "password": s}, _HoldsATree) for s in (SHORT, LONG))
     assert short == longer == project_args(body, _HoldsATree) and "_sha256" in short
