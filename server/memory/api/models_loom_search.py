@@ -453,7 +453,7 @@ class LiveSearchResults(BaseModel):
 
     live: Literal[True] = True
     results: list[LiveSearchHit] = Field(default_factory=list)
-    # Rows of the live sources' search operations, after the connected-source hits; at
+    # Hits of the live sources' search operations, after the connected-source hits; at
     # most `top_k` and `knowledge_live_search_max_hits`. Absent when none answered.
     # `fields` and `format` shape `results` only: these stay whole objects.
     op_results: list[LiveRowHit] = Field(default_factory=list)
@@ -718,7 +718,8 @@ TRACKER_HIT_FIELDS: tuple[str, ...] = (
     "fixed_in_source",
     "backported_to",
 )
-# The hit fields `fields` may name: those of a hit of any section but the profile's.
+# The hit fields `fields` may name: those of a hit of any section but the profile's, and
+# not those only the live section's `op_results` carry, which `fields` leaves whole.
 SEARCH_HIT_FIELDS: frozenset[str] = frozenset().union(
     _SearchHit.model_fields,
     _MemorySearchHit.model_fields,
