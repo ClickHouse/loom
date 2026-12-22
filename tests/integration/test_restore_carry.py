@@ -1427,6 +1427,102 @@ async def test_a_delete_carried_over_an_older_head_keeps_a_later_write_s_rows(
     assert statuses == ["would issue", "issued", "skipped: deleted in the copy"]
 
 
+@pytest.mark.parametrize("case", ["a later decision", "an episodic head before it"])
+async def test_a_decision_delete_carried_over_an_older_head_retires_only_its_writer_s_record(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """The backup copied loom.memory while the key's head was older than a delete of a
+    decision there, and the record tables after. A decision recorded again at the key a
+    second after the delete keeps its record: the apply closes the deleted writer's
+    records below the delete's version only. A copy's head of another type, an episodic
+    row the decision replaced, still has the deleted decision's record retired: the apply
+    retires by the types the delete removed, not the head's."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.app.decisions import decision_key
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    fields = {
+        "category": "storage",
+        "scenario": f"which store holds the ledger {uuid.uuid4().hex[:8]}",
+        "reasoning": "a single table fits the read path",
+        "outcome": "a single table",
+        "alternatives": ["one table per tenant"],
+    }
+    key = decision_key(fields["category"], fields["scenario"])
+    k = {"agent": "decider", "user_id": "-", "memory_key": key}
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    episodic = case.startswith("an episodic head")
+    if episodic:
+        await o.call("memory.set", {**k, "value": "an episode", "memory_type": "episodic"})
+        backup = {"memory": _rows(ch_client, o.org, "memory")}
+    await o.call("decision.record", {"agent": "decider", **fields})
+    if not episodic:
+        backup = {"memory": _rows(ch_client, o.org, "memory")}
+    records = (
+        "memory_records",
+        "memory_record_versions",
+        "memory_record_fields",
+        "memory_record_conflicts",
+    )
+    if episodic:  # the record tables before the delete, which retired the record
+        backup |= {t: _rows(ch_client, o.org, t) for t in records}
+    assert (await o.call("memory.delete", k))["tombstoned"]
+    if not episodic:
+        await asyncio.sleep(1.1)  # the next record is made after the delete's second
+        later = {**fields, "outcome": "one table per tenant", "alternatives": ["one table"]}
+        await o.call("decision.record", {"agent": "decider", **later})
+    copied = (*_TABLES, *records)
+    backup |= {t: _rows(ch_client, o.org, t) for t in copied if t not in backup}
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    active = (
+        "SELECT count() FROM loom.memory_records FINAL WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND status = 'active' AND tombstoned_at IS NULL"
+    )
+    held = _count(ch_client, active, o.org, k=key)
+    assert held == 1, held
+    assert await o.served("-", key, agent="decider")
+    statuses = []
+    for apply in (False, True, True):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        (line,) = [x for x in out.splitlines() if f"memory_delete {o.org}/{o.ns} " in x]
+        statuses.append(line.split(": ", 1)[1])
+        # The later decision's record stays; the deleted one's goes with its carry.
+        kept = 1 if not episodic or not apply else 0
+        assert _count(ch_client, active, o.org, k=key) == kept, out
+        assert await o.served("-", key, agent="decider") is not apply, out
+    assert statuses == ["would issue", "issued", "skipped: deleted in the copy"]
+
+
 @pytest.mark.parametrize(
     "shape", ["hashed", "placeholder hash", "a copy at the head", "redacted after the apply"]
 )

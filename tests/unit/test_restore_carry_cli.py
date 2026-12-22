@@ -1750,7 +1750,8 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
     # The apply's own trace on each (`carry_tombstone` announces nothing and retires
     # strictly, by the sweep's time).
     marked = {"expire_reason": "blacklist.sweep:p-1", "trace": f"restore-carry:{_iso(NOW)}@10/1"}
-    assert calls == [marked | {"before": AFTER.replace(tzinfo=None)}] * 2
+    bound = {"before": AFTER.replace(tzinfo=None), "types": frozenset({"semantic"})}
+    assert calls == [marked | bound] * 2
     # The audit row of the op the tombstones came from, once: the sweep, naming its pattern.
     ((op, audit),) = copy.audits
     assert op == "blacklist.sweep" and audit["subject"]["pattern_id"] == "p-1"
@@ -1847,7 +1848,7 @@ def test_a_tombstone_an_earlier_apply_stopped_after_is_finished_and_then_trusted
     copy = _Copy(monkeypatch, _carry_log(carried))
     retired: list[Any] = []
 
-    async def retire_tombstoned(tombstone: Any, *, before: datetime) -> None:
+    async def retire_tombstoned(tombstone: Any, **_: Any) -> None:
         retired.append(tombstone)
 
     monkeypatch.setattr(handlers, "retire_tombstoned", retire_tombstoned)
@@ -2016,7 +2017,7 @@ def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(
     assert f"v60 at {_iso(AFTER)}: skipped: deleted in the copy" in capsys.readouterr().out
     # Its finish is the entry of its kind's: either delete of the key reads it as its own.
     copy.heads = {"k1": _head(61, tombstoned=True, source_trace=traces[0])}
-    monkeypatch.setattr(handlers, "retire_tombstoned", lambda head, before: asyncio.sleep(0))
+    monkeypatch.setattr(handlers, "retire_tombstoned", lambda head, **_: asyncio.sleep(0))
     assert _run(path, apply=True, ch=copy.ch) == 0
     assert "issued: finished an earlier apply's tombstone" in capsys.readouterr().out
 
@@ -2040,7 +2041,7 @@ def test_a_sweep_is_audited_once_every_tombstone_of_it_this_run_wrote_stands(
 
     retired: list[str] = []
 
-    async def retire_tombstoned(tombstone: Any, *, before: datetime) -> None:
+    async def retire_tombstoned(tombstone: Any, **_: Any) -> None:
         retired.append(tombstone.key)
 
     monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
@@ -2079,7 +2080,7 @@ def test_a_key_the_record_holds_a_sweep_and_a_delete_of_is_finished_by_its_own_e
     copy = _Copy(monkeypatch, _carry_log(carried))
     retired: list[Any] = []
 
-    async def retire_tombstoned(tombstone: Any, *, before: datetime) -> None:
+    async def retire_tombstoned(tombstone: Any, **_: Any) -> None:
         retired.append(tombstone)
 
     monkeypatch.setattr(handlers, "retire_tombstoned", retire_tombstoned)
@@ -2120,7 +2121,7 @@ def test_a_tombstone_the_apply_wrote_for_a_key_s_other_entry_is_finished_by_that
     )
     retired: list[Any] = []
 
-    async def retire_tombstoned(tombstone: Any, *, before: datetime) -> None:
+    async def retire_tombstoned(tombstone: Any, **_: Any) -> None:
         retired.append(tombstone)
 
     async def retire_headless(*args: Any, **kwargs: Any) -> bool:

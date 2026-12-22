@@ -702,12 +702,16 @@ async def test_a_carried_tombstone_is_traced_retired_strictly_and_never_announce
     monkeypatch.setattr(handlers, "_write_tombstone_row", write)
     monkeypatch.setattr(handlers, "_retire_derived", retire)
     deleted = datetime(2026, 1, 2)
-    await handlers.carry_tombstone(_memory_row("k"), expire_reason="", trace="t", before=deleted)
+    await handlers.carry_tombstone(
+        _memory_row("k"), expire_reason="", trace="t", before=deleted, types={"semantic"}
+    )
     (kwargs,) = written
     version = kwargs.pop("version")
     assert kwargs == {"trace": "t", "expire_reason": ""} and version > 10
     # Finishing a tombstone retires at its own version, strictly, too.
-    await handlers.retire_tombstoned(_memory_row("k", version=version), before=deleted)
+    await handlers.retire_tombstoned(
+        _memory_row("k", version=version), before=deleted, types={"semantic"}
+    )
     assert retired == [(version, True), (version, True)] and announced == []
 
 
@@ -756,7 +760,9 @@ async def test_a_failed_retire_write_is_logged_or_raised_when_strict(
     row = _memory_row("k", memory_type=memory_type)
     if strict:
         with pytest.raises(RuntimeError, match=f"the {fails} write failed"):
-            await handlers.retire_tombstoned(row, before=datetime(2026, 1, 2))
+            await handlers.retire_tombstoned(
+                row, before=datetime(2026, 1, 2), types={memory_type}
+            )
     else:
         assert await handlers._retire_derived(row, version=11, op="memory.delete") == (0, 0)
 

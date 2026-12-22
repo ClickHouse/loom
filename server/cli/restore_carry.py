@@ -3190,9 +3190,11 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     if not run.apply:
         run.tombstoned.add(identity_key(e))  # for a later delete of the key
         return f"{WOULD}: finish an earlier apply's tombstone" if finish else WOULD
-    before, _ = run.deleted[identity_key(e)]  # what the deletes retired is bounded by it
+    # What the deletes retired is bounded by their time, and their records by the types of
+    # the rows they removed: a copy's head older than them may be of another type.
+    before, types = run.deleted[identity_key(e)]
     if finish:
-        await handlers.retire_tombstoned(head, before=before)
+        await handlers.retire_tombstoned(head, before=before, types=types)
     else:
         # The head's history row first, which a backup may lack (`keep_history_row`): a
         # redaction of its version the record carries reaches it there, and the tombstone,
@@ -3201,7 +3203,9 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
         await memory_repo.keep_history_row(key, *at, ch=run.ch)
         trace = _trace(run, e, int(head.version))
         swept = str(e["swept"])
-        await handlers.carry_tombstone(head, expire_reason=swept, trace=trace, before=before)
+        await handlers.carry_tombstone(
+            head, expire_reason=swept, trace=trace, before=before, types=types
+        )
     run.tombstoned.add(identity_key(e))
     if (sweep := _sweep(e)) is not None:
         run.sweeps.add(sweep)
