@@ -849,8 +849,8 @@ test("a degraded duplicate check denies an issue search only for a duplicate it 
   const command = 'gh issue list --search "merge hangs"';
   const judgeSearch = (dir) => judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample());
   const checks = (seen) => seen.filter((s) => s.url === "/v1/tracker.duplicate_check").length;
-  // A degraded none or related is no clearance: gh runs at once, and the query's denial is
-  // spent, so its repeat passes without asking the record again.
+  // A degraded none or related does not hold the answer in full: gh runs at once, and the
+  // query's denial is spent, so its repeat passes without asking the record again.
   for (const [verdict, items] of [
     ["none", []],
     ["related", [{ number: 7, title: "merge stalls", score: 0.3 }]],

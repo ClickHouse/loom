@@ -113,8 +113,9 @@ function foundDuplicate(result) {
   return String(result.verdict) === "duplicate_of";
 }
 
-/** Whether the answer is worth a denial: a `degraded` check cannot clear a
- *  draft, so only a duplicate it found answers the search. */
+/** Whether the answer is worth a denial: a `degraded` check lacks what the
+ *  missing leg or tracker would have found, so only a duplicate it found
+ *  answers the search. */
 function answersSearch(result) {
   return result.epistemic !== "degraded" || foundDuplicate(result);
 }
