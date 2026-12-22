@@ -259,6 +259,12 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="audit_verifier_behind_interval_seconds",
     ),
     _Worker(
+        "credential_upkeep",
+        "server.identity.workers.credential_upkeep",
+        None,
+        3600,
+    ),
+    _Worker(
         "adoption_telemetry",
         "server.insights.workers.adoption_telemetry",
         "adoption_telemetry_enabled",
@@ -1338,6 +1344,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
     "recalibration": "probes the embedder for one deployment-wide row",
     "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",
+    "credential_upkeep": "counts the deployment's overdue credentials; writes no org's rows",
     "retention_reconcile": "sets table TTLs, which delete by age",
     "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
     "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",

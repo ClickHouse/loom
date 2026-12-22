@@ -506,6 +506,10 @@ class AuthSettings(BaseModel):
     # Seconds between re-reads of loom.signing_keys in every process (at least
     # 1); `loom signing-key rotate` waits out two of the slowest process's.
     jwt_keyring_refresh_seconds: float = Field(default=30.0, ge=1.0)
+    # Days a stored credential may go unrotated before credentials.list and Users ->
+    # Credentials mark it overdue and LoomCredentialRotationDue fires; the age counts from
+    # the owning scope's last rotation, which a reseal keeps. 0 = no mark and no alert.
+    credential_max_age_days: Annotated[int, LIVE] = Field(default=0, ge=0, le=3650)
     # This cell's name (1 to 32 of a-z, 0-9, '-') behind a router, "" = not a cell; set,
     # the process serves only while its cell's rows accept it (docs/architecture/cells.md).
     cell: str = ""
@@ -9117,6 +9121,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
+    # One keyed read per sealed-column entry, the org's active sources and their sync
+    # states, the read-service accounts, the bot registry, the live consents and the
+    # tracker sources' feed reports; a namespace admin's call adds one gate check per
+    # namespace its rows name.
+    "credentials.list": 1500,
     # One read of the cell's month of meters, about 5 s at a full cell, once a month.
     "usage.month": 10000,
     # Side by side, the eight prerequisites of a request; then the namespace's newest

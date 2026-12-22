@@ -72,6 +72,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person confirms a vocabulary entry still matches its code: an agent on their
         # token is them, and a confirm says the person read the change.
         "namespace.confirm_ontology",
+        # An admin's inventory of stored credentials, read on the dashboard or the CLI:
+        # nothing a chat needs, and no credential an agent should be shown.
+        "credentials.list",
         # A person removes a live source and its stored credential.
         "live.source.remove",
         # A person approves a live source's spec by its digest: what agents may run.
