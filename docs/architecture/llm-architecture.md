@@ -1126,13 +1126,14 @@ process that applies the configuration publishes the zero for each worker it sup
 that `none` holds (`WorkerSupervisor.publish_llm_holds`), whatever wait the worker is in:
 its interval, a failure hold, which can last the whole interval, or a failed-leg retry. A
 held worker's look at the setting publishes no streak, and a pass that ends while `none`
-still holds publishes 0. Its `loom.worker.success_age_seconds` is not exported while it is
-held, for the same reason: the apply and each held look clear it, a pass that ends held
-publishes none, and its first look once an LLM is in force starts a new age, so
+still holds publishes 0. The supervisor reads the setting for that zero and for the held
+wait when the pass ends, so a pass that `none` reached and that ends after an LLM is
+configured again keeps its streak and waits its own interval. Its
+`loom.worker.success_age_seconds` is not exported while it is held, for the same reason as
+the streak: the apply and each held look clear it, a pass that ends held publishes none,
+and its first look once an LLM is in force starts a new age, so
 [`LoomWorkerSuccessOld`](../operations/alerts.md#loomworkersuccessold) does not fire for
-it. The supervisor reads the setting for that zero and for the held wait when the pass
-ends, so a pass that `none` reached and that ends after an LLM is configured again keeps
-its streak and waits its own interval.
+it.
 
 `entity_extractor` has no `needs_llm`, since its mirror heal calls no model: under `none`
 its pass reads no candidate and calls no model, so it stamps no sentinel on a row whose
