@@ -468,7 +468,7 @@ def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> 
     [
         ("builtin:openai", "builtin:openai", None),
         ("none", "", None),
-        ("builtin:openai", "", "the rerank arm did not run"),
+        ("builtin:openai", "", "the arm names 'builtin:openai': it did not run"),
         ("none", "builtin:openai", "names none"),
     ],
     ids=["rerank-ran", "baseline", "rerank-never-ran", "baseline-reranked"],
@@ -509,12 +509,28 @@ def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
     ("default", "reranked_by", "why"),
     [
         ("builtin:openai", "builtin:openai", None),
+        ("builtin:openai ", "builtin:openai", None),
         ("", "", None),
         ("none", "", None),
-        ("builtin:openai", "", "the default did not run"),
-        ("", "builtin:openai", "sets none"),
+        (" none", "", None),
+        (
+            "builtin:openai",
+            "",
+            "knowledge_search_rerank_default names 'builtin:openai': it did not run",
+        ),
+        ("", "builtin:openai", "knowledge_search_rerank_default names none"),
+        ("none ", "builtin:openai", "knowledge_search_rerank_default names none"),
     ],
-    ids=["default-ran", "unset", "set-none", "default-skipped", "unset-reranked"],
+    ids=[
+        "default-ran",
+        "padded-default-ran",
+        "unset",
+        "set-none",
+        "padded-none",
+        "default-skipped",
+        "unset-reranked",
+        "padded-none-reranked",
+    ],
 )
 def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_default(
     default: str, reranked_by: str, why: str | None

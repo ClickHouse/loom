@@ -291,7 +291,7 @@ def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
     leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
     answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
     queries, qrels, params = {"q1": "x"}, {"q1": {"d1": 1}}, {"rerank": "builtin:openai"}
-    with pytest.raises(SystemExit, match="the rerank arm did not run"):
+    with pytest.raises(SystemExit, match="the arm names 'builtin:openai': it did not run"):
         bk.search(lambda p, b: answer, "o", "beir-x", queries, qrels, params, "search.query")
     answer["knowledge"]["reranked_by"] = "builtin:openai"
     sent: list[dict] = []
@@ -310,12 +310,13 @@ def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
 
 def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_default() -> None:
     """Fails when a `search.query` arm that leaves `rerank` out writes a report though no
-    answer names the default reranker the run recorded: the default did not run."""
+    answer names the default reranker the run recorded: the default did not run. An unset
+    default names none, which an answer with no reranker meets."""
     hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
     leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
     answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
     queries, qrels = {"q1": "x"}, {"q1": {"d1": 1}}
-    with pytest.raises(SystemExit, match="the default did not run"):
+    with pytest.raises(SystemExit, match="rerank_default names 'builtin:openai': it did not run"):
         bk.search(
             lambda p, b: answer,
             "o",

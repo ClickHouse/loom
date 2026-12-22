@@ -253,8 +253,16 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
             {"knowledge_search_rerank_default": "builtin:openai"},
             None,
         ),
-        ("search_rewrite_enabled", (False, True), {"rerank": "none"}, {}, "rewrite leg"),
-        ("search_rewrite_enabled", (False, True), {"rewrite": "on"}, {}, None),
+        (
+            "knowledge_search_rerank_timeout_s",
+            (8.0, 2.0),
+            {"rerank": "partner-rerank"},
+            {},
+            "'partner-rerank' is an operator endpoint",
+        ),
+        ("knowledge_search_rerank_timeout_s", (8.0, 2.0), {"rerank": "builtin:cohere"}, {}, None),
+        ("search_rewrite_enabled", (False, True), {"rerank": "none"}, {}, "field arm"),
+        ("search_rewrite_enabled", (False, True), {"rewrite": "on"}, {}, "field arm"),
     ],
     ids=[
         "default-sent",
@@ -263,30 +271,37 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
         "top-default-unset",
         "top-sent-named",
         "excerpt-default-set",
+        "timeout-operator-endpoint",
+        "timeout-builtin",
         "rewrite-not-asked",
         "rewrite-asked",
     ],
 )
-def test_a_setting_arm_no_request_read_is_refused(
+def test_a_setting_arm_the_reports_cannot_measure_is_refused(
     setting: str,
     values: tuple[Any, Any],
     params: dict[str, Any],
     settings: dict[str, Any],
     why: str | None,
 ) -> None:
-    """Fails when two runs pass as an arm of a setting no request of theirs read, so a
-    treatment that changed nothing could pass: the default reranker under a sent `rerank`,
-    a reranker's setting in runs that rerank nothing (sent `none`, or a `search.query` run
-    whose recorded default is unset), and the rewrite switch in runs that never ask for the
-    leg. Runs that read the setting are judged."""
+    """Fails when two runs pass as an arm of a setting they cannot measure, so a treatment
+    that changed nothing could pass: the default reranker under a sent `rerank`, a
+    reranker's setting in runs that rerank nothing (sent `none`, or a `search.query` run
+    whose recorded default is unset), its timeout under an operator endpoint, whose own
+    `timeout_s` overrides it, and the rewrite switch, which a run served off fails on, so
+    only a field arm measures it. Runs that read the setting are judged, and a refusal comes
+    before the one that asks a run to record the setting, so no run is repeated for it."""
     reports = [
         _report(_scores(300, 0.5), params=params, settings={**settings, setting: v}) for v in values
     ]
     if why:
-        with pytest.raises(SystemExit, match=f"^no request of either report read {setting}: "):
+        with pytest.raises(SystemExit, match=f"^the reports cannot measure {setting}: "):
             gate(*reports, arm_setting=setting)
         with pytest.raises(SystemExit, match=why):
             gate(*reports, arm_setting=setting)
+        unrecorded = [_report(_scores(300, 0.5), params=params, settings=settings)] * 2
+        with pytest.raises(SystemExit, match=f"^the reports cannot measure {setting}: "):
+            gate(*unrecorded, arm_setting=setting)
         return
     (verdict,) = gate(*reports, arm_setting=setting)
     assert verdict.verdict == "pass"

@@ -410,41 +410,29 @@ def check_corpus(
     return sum(int(row.get("chunk_count") or 0) for row in rows)
 
 
-def check_reranked(rerank: str, reranked: int) -> None:
-    """Fail an arm whose reranker did not run as it says: `rerank="none"` with an answer
-    naming a reranker (a deployment default reached the baseline), or a named reranker
-    no answer names. A reranker that keeps the fused order names none, so a rerank arm
+def check_reranked(rerank: str, reranked: int, named_by: str = "the arm") -> None:
+    """Fail an arm whose reranker did not run as `named_by` names it: `none` with an
+    answer naming a reranker (a deployment default reached the baseline), or a named
+    reranker no answer names (the server refused the name, or a read that may call no
+    model skipped it). A reranker that keeps the fused order names none, so a rerank arm
     needs one reranked answer, not every one."""
     if rerank == "none" and reranked:
-        raise SystemExit(f"{reranked} answers name a reranker, though the arm names none")
+        raise SystemExit(f"{reranked} answers name a reranker, though {named_by} names none")
     if rerank != "none" and not reranked:
-        raise SystemExit("no answer names a reranker: the rerank arm did not run")
-
-
-def check_default_reranked(default: str, reranked: int) -> None:
-    """Fail a `search.query` arm that leaves `rerank` out whose answers disagree with the
-    default reranker its report records (`QUERY_RERANK_SETTING`): one set that no answer
-    names, which the server refused or a read that may call no model skipped, or none set
-    though an answer names one. `none` sets none, as on a request."""
-    name = default.strip()
-    if name not in ("", "none") and not reranked:
         raise SystemExit(
-            f"no answer names a reranker, though {QUERY_RERANK_SETTING} is {name!r}: the"
-            " default did not run"
-        )
-    if name in ("", "none") and reranked:
-        raise SystemExit(
-            f"{reranked} answers name a reranker, though {QUERY_RERANK_SETTING} sets none"
+            f"no answer names a reranker, though {named_by} names {rerank!r}: it did not run"
         )
 
 
 def check_arm_reranked(sent: dict, reranked: int, default: str | None) -> None:
     """Hold an arm to the reranker it ran with: the `rerank` it sent, or, for a
-    `search.query` arm that leaves it out, the recorded `default` when there is one."""
+    `search.query` arm that leaves it out, the default its report records
+    (`QUERY_RERANK_SETTING`) when there is one, stripped as the server strips it, an empty
+    one naming none."""
     if "rerank" in sent:
         check_reranked(sent["rerank"], reranked)
     elif default is not None:
-        check_default_reranked(default, reranked)
+        check_reranked(default.strip() or "none", reranked, QUERY_RERANK_SETTING)
 
 
 def sent_params(op: Op, params: dict) -> dict:
