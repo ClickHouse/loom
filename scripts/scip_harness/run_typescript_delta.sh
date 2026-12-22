@@ -514,7 +514,8 @@ CONVERT_ARGS=(--index "$WORK/index.scip" --commit "$HEAD_SHA")
 # counts, the configs every member reads included, adds or deletes a TypeScript file that
 # can move a member an umbrella's include covers, or adds or deletes a file or changes a
 # link that moves an alias the paths rewrite writes, or without it a file the compiler
-# can resolve an entry of a package linked in node_modules to; a check that fails, rather
+# can resolve an entry of a package linked in node_modules to, or one a package's own
+# files import it by its name, or by a `#` import, resolve to; a check that fails, rather
 # than answering no, fails the run.
 has_config() {
   local rc=0 projects=() rewrite=()
@@ -570,7 +571,8 @@ if [[ "$BASE" != "--full" ]]; then
     # through a workspace link in node_modules and the paths rewrite writes into every
     # member's config, or a file it adds or deletes or a link it changes that moves an
     # alias the rewrite writes, or without it a file the compiler can take for an entry of
-    # a linked package
+    # a linked package; one that moves an import a package's own files make by its name,
+    # or by a `#` import, keeps the members whose configs make it
     rewrite=()
     [[ "$SCIP_TS_PATHS" == "1" ]] && rewrite=(--workspace-paths)
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" --tree "$WORK/tree.json" \

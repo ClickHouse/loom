@@ -1074,18 +1074,20 @@ memory the workers process has. The full index of such a tree takes about an hou
   to `src/index/index.ts` moves each other package's imports of that package. Only a
   package whose aliases the rewrite writes into another package's or member's config
   counts for an alias, so the one package of a checkout counts for none. A package's own
-  files import it by its name, by its `exports`, and a `#` import by its `imports`, with
-  no link and no alias, under `node16`, `nodenext` and `bundler` resolution (which
-  `moduleResolution` names or `module` implies; the config the harness generates for a
-  member with none is `nodenext`; one whose `extends` chain cannot be read counts as
-  any), or through a link that leads from a config the package holds back to it. Where
-  one of the package's own sources names the package, or a `#` specifier, in quotes,
-  each config the package holds innermost, whose directory holds it, or whose own
-  `include` or `files` reach into it, reaches it so, under its own suffixes (under
-  unknown ones, any module whose name begins with an entry's name), by each target as
-  written, and where the config lies in the package and sets `outDir` or
-  `declarationDir`, by each form the target can be emitted from too, as the compiler
-  reads an output path as its source there. A window that moves such an import rebuilds
+  files import it by its name, by its `exports`, and a `#` import by the `imports` of the
+  nearest `package.json`, named or not, with no link and no alias, under `node16`,
+  `nodenext` and `bundler` resolution (which `moduleResolution` names or `module`
+  implies; the config the harness generates for a member with none is `nodenext`; one
+  whose `extends` chain cannot be read counts as any), or through a link that leads from
+  a config the package holds back to it, by every entry. Where one of the package's own
+  sources names the package, or a `#` specifier, in quotes, each config the package
+  holds innermost, whose directory holds it, or whose own `include` or `files` reach
+  into it, reaches it so, under its own suffixes (under unknown ones, any module whose
+  name begins with an entry's name), by each target as written, and where the config
+  lies in the package and sets `outDir` or `declarationDir`, which the compiler reads an
+  output path below as its source below the root of the sources, by any module of the
+  package with the target's file name, and any module of it for a pattern target. A
+  window that moves such an import rebuilds
   those configs' projects, not every member, and the config check then counts it: every
   member the window rebuilds converts whole, and with no member list the whole
   workspace. Without the rewrite only a

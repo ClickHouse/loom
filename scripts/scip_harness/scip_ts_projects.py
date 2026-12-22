@@ -2243,13 +2243,15 @@ def sources_moved_for(
         sys.path.insert(0, str(_HERE))
     rewrite = importlib.import_module("scip_ts_paths")
     root = checkout.resolve()
-    packages = rewrite.workspace_packages(root)
+    scopes = rewrite.package_scopes(root)
+    packages = [package for package in scopes if package[0]]  # `workspace_packages`
     real = {pkg_dir for _name, pkg_dir, _data in packages}
     projects = list(projects)
-    # each config with the project it is of, "" for a package's config with no project
+    # each config with the project it is of, "" for a package scope's config with no
+    # project, which the rewrite patches where the package has a name
     configs = [(root / project_scope(p), _indexer_config(root, p), p) for p in projects] or [
         (pkg_dir, pkg_dir / "tsconfig.json", "")
-        for _name, pkg_dir, _data in packages
+        for _name, pkg_dir, _data in scopes
         if (pkg_dir / "tsconfig.json").exists()
     ]
     members = [root / posix_path(project).rstrip("/") for project in projects]
@@ -2274,13 +2276,19 @@ def sources_moved_for(
     unknown: set[Path] = set()
     bare: set[Path] = set()
     held: dict[str, frozenset[str] | None] = {}  # what each `node_modules` lists (`_linked`)
-    patched = {config_file for _config, config_file, _project in configs}
+    patched = {
+        config_file
+        for config, config_file, _project in configs
+        if projects or config in real  # `scip_ts_paths.main`: each package's `tsconfig.json`
+    }
     by_dir = {pkg[1]: pkg for pkg in packages}
-    # the packages whose files can import them by their own name or a `#` import
+    # the package scopes, a stub's among them, and those whose files can import them by
+    # their own name, or by a `#` import, which needs no name
+    scoped = [*scopes, *(pkg for pkg in seen if not pkg[0])]
     fielded = [
         pkg
-        for pkg in packages
-        if pkg[2].get("exports") is not None or isinstance(pkg[2].get("imports"), dict)
+        for pkg in scopes
+        if (pkg[0] and pkg[2].get("exports") is not None) or isinstance(pkg[2].get("imports"), dict)
     ]
     # each of `configs`, and each config a reference of one reaches, which the indexer
     # builds under its own options and the rewrite patches only where it is one of them
@@ -2299,17 +2307,20 @@ def sources_moved_for(
             shape = (frozenset(options.paths or ()), options.tried)
             shape_id = shapes.setdefault(shape, len(shapes))
         holder = rewrite.owner(config, seen)
-        reached: dict[Path, tuple[str, Path, dict[str, Any]]] = {}
+        # each package the config reaches by its own name: by its fields, or through a link
+        # (True), which the compiler reads by every entry
+        reached: dict[Path, tuple[tuple[str, Path, dict[str, Any]], bool]] = {}
         if options is None or options.package_scoped:
             for top in (config, *_included_elsewhere(config, config_file)):
-                reached |= {
-                    pkg[1]: pkg for pkg in _self_named(top, rewrite.owner(top, seen), fielded)
-                }
+                for pkg in _self_named(top, rewrite.owner(top, scoped), fielded):
+                    reached[pkg[1]] = (pkg, False)
         if holder in by_dir and holder not in reached:
             pkg = by_dir[holder]
-            reached |= {holder: pkg} if _linked(root, config, pkg[0], holder, held) else {}
-        for pkg_dir, pkg in reached.items():
-            tries = (None if own is None else frozenset(own), _emitted(config, pkg_dir, options))
+            if _linked(root, config, pkg[0], holder, held):
+                reached[holder] = (pkg, True)
+        for pkg_dir, (pkg, by_link) in reached.items():
+            tried = None if own is None else frozenset(own)
+            tries = (tried, _emitted(config, pkg_dir, options), by_link)
             named.setdefault(pkg_dir, (pkg, {}))[1].setdefault(tries, set()).add(project)
         # the rewrite gives a config the aliases of each package but its holder (`received`)
         for pkg in seen:
@@ -2328,13 +2339,13 @@ def sources_moved_for(
             if own is None:
                 unknown.add(pkg[1])
     at_base = _FilesAtBase(root, added, deleted)
-    naming = _naming_themselves(root, rewrite, [pkg for pkg, _tries in named.values()])
+    naming = _naming_themselves(root, [pkg for pkg, _tries in named.values()], scoped)
     by_name = frozenset(
         project
         for pkg, tries in named.values()
         if pkg[1] in naming
-        for (tried, emitted), reaching in tries.items()
-        if _named_moved(root, rewrite, pkg, tried, emitted, (at_base, added | deleted, relinked))
+        for how, reaching in tries.items()
+        if _named_moved(root, rewrite, pkg, how, (at_base, added | deleted, relinked))
         for project in reaching
     )
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, held)
@@ -2410,22 +2421,22 @@ def _aliased_moved(
 
 
 def _named_entries(
-    rewrite: Any, package: tuple[str, Path, dict[str, Any]], emitted: bool
+    rewrite: Any, package: tuple[str, Path, dict[str, Any]], by_link: bool
 ) -> list[tuple[tuple[str, Path, dict[str, Any]], frozenset[str] | None]]:
     """The entries the files of `package` import it by with no alias (`_self_named`), as
-    `_resolution_moved` reads them: its own, by its `exports` and fields, and its `#`
-    imports, by its `imports`, read as the targets of an `exports` of that name. Each by
-    the target's own form alone (each key of `scip_ts_paths.export_entries`, of the
-    module `rewrite`), or where a config that reaches it reads an output path as its
-    source (`emitted`, `_emitted`), by each form it can be emitted from too (None)."""
+    `_resolution_moved` reads them: its own, by its `exports` and fields, where it has a
+    name, and its `#` imports, by its `imports`, read as the targets of an `exports` of
+    that name. Each by the target's own form alone (each key of
+    `scip_ts_paths.export_entries`, of the module `rewrite`), and through a link
+    (`by_link`) by each entry and form, as for a package another config links (None)."""
     name, pkg_dir, data = package
-    fields = [data]
+    fields = [data] if name else []
     if isinstance(imports := data.get("imports"), dict):
         fields.append({"exports": imports})
     return [
         (
             (name, pkg_dir, entry),
-            None if emitted else frozenset(key for key, _ in rewrite.export_entries(entry)),
+            None if by_link else frozenset(key for key, _ in rewrite.export_entries(entry)),
         )
         for entry in fields
     ]
@@ -2436,8 +2447,8 @@ def _emitted(config: Path, pkg_dir: Path, options: Any) -> bool:
     (`scip_ts_paths.InEffect`, None where unknown), reads the target of an export or a `#`
     import of the package in `pkg_dir` as the source it is emitted from: the compiler
     does so where `outDir` or `declarationDir` is set and the config lies in the package
-    (`tryLoadInputFileForPath`), from a source root this check does not compute, so each
-    form the target can be emitted from counts (`resolution_candidates`)."""
+    (`tryLoadInputFileForPath`), from a source root this check does not compute
+    (`_emitted_moved`)."""
     inside = config == pkg_dir or pkg_dir in config.parents
     return inside and (options is None or options.emits)
 
@@ -2470,30 +2481,34 @@ def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
     return out
 
 
-# the module suffixes a config tries, None where unknown, and whether it reads an export's
-# output path as its source (`_emitted`)
-_Tries = tuple[frozenset[str] | None, bool]
+# the module suffixes a config tries, None where unknown, whether it reads an export's
+# output path as its source (`_emitted`), and whether it reaches the package through a link
+_Tries = tuple[frozenset[str] | None, bool, bool]
 
 
 def _named_moved(
     root: Path,
     rewrite: Any,
     package: tuple[str, Path, dict[str, Any]],
-    tried: frozenset[str] | None,
-    emitted: bool,
+    how: _Tries,
     window: tuple[_FilesAtBase, frozenset[str], frozenset[str]],
 ) -> bool:
     """Whether a `window`, the base it reads (`_FilesAtBase`), the paths it adds or deletes
-    and those it relinks, moves an import the files of `package` make by its own name
-    (`_named_entries`, `emitted`) under the module suffixes `tried` (`_resolution_moved`).
-    Where those are unknown (None), a module whose name starts with an entry's file name
-    less its extension counts too, as the compiler puts a suffix between the two
-    (`_suffixed`), and an entry whose file name is all extension takes any module of its
-    directory."""
+    and those it relinks, moves an import the files of `package` make by its own name, or
+    by a `#` import (`_named_entries`), under configs that try the module suffixes, read
+    output paths and reach the package as `how` says (`_Tries`): by each entry's target as
+    written, through a link by every form (`_resolution_moved`), and where they read an
+    output path as its source, by its file name (`_emitted_moved`). Where the suffixes are
+    unknown (None), a module whose name starts with an entry's file name less its
+    extension counts too, as the compiler puts a suffix between the two (`_suffixed`), and
+    an entry whose file name is all extension takes any module of its directory."""
+    tried, emitted, by_link = how
     at_base, touched, relinked = window
-    entries = _named_entries(rewrite, package, emitted)
+    entries = _named_entries(rewrite, package, by_link)
     suffixes = {package[1]: {"", *(tried or ())}}
     if _resolution_moved(root, rewrite, entries, at_base, touched, relinked, suffixes, set()):
+        return True
+    if emitted and _emitted_moved(root, rewrite, entries, touched, tried):
         return True
     if tried is not None:
         return False
@@ -2509,20 +2524,65 @@ def _named_moved(
     return any(module.startswith(stem) for module in modules for stem in stems)
 
 
+def _emitted_moved(
+    root: Path,
+    rewrite: Any,
+    entries: list[tuple[tuple[str, Path, dict[str, Any]], frozenset[str] | None]],
+    touched: frozenset[str],
+    tried: frozenset[str] | None,
+) -> bool:
+    """Whether the window adds or deletes, in the package of `entries` (`_named_entries`), a
+    module an import of one of them can take where its config reads an output path as the
+    source it is emitted from (`_emitted`). The compiler takes the target's path below the
+    config's `outDir` or `declarationDir` below the root of the sources, which this check
+    does not compute, so a module whose path ends with the target's file name, less its
+    extension, and one of the suffixes `tried` counts wherever it lies in the package
+    (where they are unknown, one whose path holds that name), and any module of it for a
+    pattern target."""
+    for (_name, pkg_dir, data), _keys in entries:
+        top = os.path.relpath(pkg_dir, root)
+        inside = "" if top == "." else f"{top}/"
+        modules = [
+            "/" + _SUFFIXED_EXT.sub("", m)
+            for m in touched
+            if m.startswith(inside) and m.endswith(rewrite.RESOLVED_EXTS)
+        ]
+        for _key, target in rewrite.export_entries(data):
+            for leaf in rewrite.leaves(target):
+                if "*" in leaf:
+                    if modules:
+                        return True
+                    continue
+                name = "/" + _SUFFIXED_EXT.sub("", os.path.basename(leaf))
+                if any(
+                    name in module
+                    if tried is None
+                    else any(module.endswith(name + suffix) for suffix in tried | {""})
+                    for module in modules
+                ):
+                    return True
+    return False
+
+
 def _naming_themselves(
-    root: Path, rewrite: Any, packages: list[tuple[str, Path, dict[str, Any]]]
+    root: Path,
+    packages: list[tuple[str, Path, dict[str, Any]]],
+    scopes: list[tuple[str, Path, dict[str, Any]]],
 ) -> set[Path]:
     """The directories of `packages` one of whose own tracked sources (`is_typescript_path`),
-    those the package is the innermost one holding (`scip_ts_paths.owner`), names the
-    package's name, or a `#`
-    specifier where it has `imports`, after a quote: the files that can import it by its
-    own name (`_self_named`), read in one `git grep` of the checkout `root`. A name in a
-    comment, or one that begins another package's, counts too, which rebuilds more, never
-    less."""
+    those the package is the nearest scope above of `scopes` (`scip_ts_paths.owner`),
+    names the package's name, or a `#` specifier where it has `imports`, after a quote:
+    the files that can import it by its own name (`_self_named`), read in one `git grep`
+    of the checkout `root`. A name in a comment, or one that begins another package's,
+    counts too, which rebuilds more, never less."""
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    rewrite = importlib.import_module("scip_ts_paths")
     quotes = ('"', "'", "`")
     names: dict[str, set[Path]] = {}
     for name, pkg_dir, data in packages:
-        for spec in (name, *(["#"] if isinstance(data.get("imports"), dict) else [])):
+        imports = ["#"] if isinstance(data.get("imports"), dict) else []
+        for spec in [*([name] if name else []), *imports]:
             for quote in quotes:
                 names.setdefault(quote + spec, set()).add(pkg_dir)
     if not names:
@@ -2536,12 +2596,11 @@ def _naming_themselves(
     )
     if proc.returncode > 1:  # 1: no file names any
         raise subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
-    every = rewrite.workspace_packages(root)
     found: set[Path] = set()
     for line in proc.stdout.decode(errors="replace").splitlines():
         path, _, spec = line.partition("\0")
         if is_typescript_path(path):  # a source that can import, not its `package.json`
-            found |= {rewrite.owner((root / path).parent, every)} & names.get(spec, set())
+            found |= {rewrite.owner((root / path).parent, scopes)} & names.get(spec, set())
     return found
 
 

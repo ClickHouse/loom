@@ -4237,21 +4237,28 @@ def test_sources_moved_takes_the_entries_a_package_s_own_files_import_it_by(
 
 @pytest.mark.parametrize("emits", [False, True])
 @pytest.mark.parametrize("imported", [False, True])
+@pytest.mark.parametrize(
+    ("exports", "out_dir"),
+    [({"./*": "./dist/*.js"}, "dist"), ({"./feature": "./dist/esm/feature.js"}, "dist/esm")],
+    ids=["pattern", "esm"],
+)
 def test_an_import_by_a_package_s_own_name_reads_an_output_path_as_a_source_where_it_emits(
-    tmp_path: Path, emits: bool, imported: bool
+    tmp_path: Path, emits: bool, imported: bool, exports: dict[str, str], out_dir: str
 ) -> None:
-    """`@x/lib` exports `./*` as `./dist/*.js`, and its own NodeNext config sets `outDir` or
-    not. Where it does, the compiler reads `dist/feature.js` as the source it is emitted
-    from (`tryLoadInputFileForPath`), and the check takes any module below `src/`, so
-    adding `src/feature.ts` moves an import of `@x/lib/feature` that `src/use.ts` makes by
-    the package's name; where it does not, it reads `dist/` alone, which the checkout
-    lacks, and the window moves nothing. Nor does it where no source of the package names
-    the package (`_naming_themselves`)."""
-    exports = {"./*": "./dist/*.js"}
+    """`@x/lib` exports `./*` as `./dist/*.js`, or `./feature` as `./dist/esm/feature.js`,
+    and its own NodeNext config sets `rootDir` `src` with `outDir` the export's directory,
+    or neither. Where it does, the compiler reads `dist/feature.js`, or
+    `dist/esm/feature.js`, as `src/feature.ts`, the source it is emitted from
+    (`tryLoadInputFileForPath`), so adding `src/feature.ts` moves an import of
+    `@x/lib/feature` that `src/use.ts` makes by the package's name; where it does not, it
+    reads the target alone, which the checkout lacks, and the window moves nothing. Nor
+    does it where no source of the package names the package (`_naming_themselves`)."""
     _write(
         tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib", "exports": exports})
     )
-    options: dict[str, Any] = {"module": "NodeNext"} | ({"outDir": "dist"} if emits else {})
+    options: dict[str, Any] = {"module": "NodeNext"}
+    if emits:
+        options |= {"rootDir": "src", "outDir": out_dir}
     config = {"compilerOptions": options, "include": ["src"]}
     _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
     _write(tmp_path, "packages/lib/src/a.ts", "export const a = 1;\n")
@@ -4263,6 +4270,52 @@ def test_an_import_by_a_package_s_own_name_reads_an_output_path_as_a_source_wher
     added = ["packages/lib/src/feature.ts"]
     moved = _MOD.sources_moved(tmp_path, base, added, [], ["packages/lib"], paths=False)
     assert moved is (emits and imported)
+
+
+@pytest.mark.parametrize("projects", [[], ["."]], ids=["no-member-list", "member"])
+def test_a_hash_import_reads_the_imports_of_a_package_scope_with_no_name(
+    tmp_path: Path, projects: list[str]
+) -> None:
+    """The checkout's `package.json` names no package but maps `#lib` to `./src/lib.js`,
+    and its NodeNext config sets `[".native", ""]`: the compiler resolves `src/use.ts`'s
+    import of `#lib` by the nearest `package.json`, named or not, so adding
+    `src/lib.native.ts` moves it, with a member list or without one."""
+    root = {"private": True, "type": "module", "imports": {"#lib": "./src/lib.js"}}
+    _write(tmp_path, "package.json", json.dumps(root))
+    _write(tmp_path, "tsconfig.json", json.dumps({"compilerOptions": _NATIVE}))
+    _write(tmp_path, "src/lib.ts", "export const f = 1;\n")
+    _write(tmp_path, "src/use.ts", 'import { f } from "#lib";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "src/lib.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    assert _MOD.sources_moved(tmp_path, base, ["src/lib.native.ts"], [], projects, paths=False)
+
+
+@pytest.mark.parametrize("hoisted", [False, True], ids=["unlinked", "hoisted-link"])
+def test_a_package_linked_back_to_itself_imports_its_own_name_by_every_entry(
+    tmp_path: Path, hoisted: bool
+) -> None:
+    """Under Node10, which reads no `exports`, `@x/lib`'s `src/use.ts` imports `@x/lib`
+    through a hoisted `node_modules/@x/lib` that leads back to the package, by its `main`
+    `./src/index.js`, though its `exports` names no `.`. `lib` sets `[".native", ""]`, so
+    adding `src/index.native.ts` moves the import; with no link, Node10 resolves no import
+    of the package's own name."""
+    manifest = {"name": "@x/lib", "main": "./src/index.js", "exports": {"./f": "./src/f.js"}}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+    options = {"moduleResolution": "Node10", "moduleSuffixes": [".native", ""]}
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"compilerOptions": options}))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/lib/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    if hoisted:
+        _write(tmp_path, ".gitignore", "node_modules/\n")
+        (tmp_path / "node_modules/@x").mkdir(parents=True)
+        (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    added = ["packages/lib/src/index.native.ts"]
+    moved = _MOD.sources_moved(tmp_path, base, added, [], ["packages/lib"], paths=False)
+    assert moved is hoisted
 
 
 @pytest.mark.parametrize("extends", ["@repo/tsconfig/base.json", "./base.json"])

@@ -116,6 +116,14 @@ def workspace_packages(root: Path) -> list[tuple[str, Path, dict]]:
     `root` outside node_modules and dot-directories, sorted by path so every
     run sees the packages in the same order. The converter maps symbols to
     directories through the same list."""
+    return [package for package in package_scopes(root) if package[0]]
+
+
+def package_scopes(root: Path) -> list[tuple[str, Path, dict]]:
+    """(name, directory, package.json) for every package.json under `root` outside
+    node_modules and dot-directories that holds an object, its name "" where it names
+    none, sorted by path: the package scopes the compiler finds a file's nearest
+    `package.json` in, whose `imports` a `#` import resolves by, named or not."""
     found = []
     for top, dirs, files in os.walk(root):
         # the walk does not go into what the list leaves out
@@ -128,8 +136,9 @@ def workspace_packages(root: Path) -> list[tuple[str, Path, dict]]:
             data = json.loads(pj.read_text(encoding="utf-8", errors="replace"))
         except (OSError, ValueError):
             continue
-        if isinstance(data, dict) and isinstance(data.get("name"), str) and data["name"]:
-            out.append((data["name"], pj.parent, data))
+        if isinstance(data, dict):
+            name = data.get("name")
+            out.append((name if isinstance(name, str) else "", pj.parent, data))
     return out
 
 
@@ -219,13 +228,13 @@ RESOLVED_EXTS = (
 _MODULE_EXT = re.compile(r"\.d\.[mc]?ts$|\.[mc]?[jt]s$|\.[jt]sx$")
 
 
-def _leaves(target: Any) -> Iterator[str]:
+def leaves(target: Any) -> Iterator[str]:
     """Each target an `exports` value names, under any condition or in a fallback list."""
     if isinstance(target, str):
         yield target
     elif isinstance(target, (dict, list)):
         for value in target.values() if isinstance(target, dict) else target:
-            yield from _leaves(value)
+            yield from leaves(value)
 
 
 def _star_of(pattern: str, rel: str) -> str | None:
@@ -289,7 +298,7 @@ def resolution_candidates(
         leaf
         for key, target in export_entries(data)
         if keys is None or key in keys
-        for leaf in _leaves(target)
+        for leaf in leaves(target)
     ]
     if keys is None or "." in keys:
         named += ["index"]
@@ -406,11 +415,11 @@ class InEffect(NamedTuple):
     # `compilerOptions.moduleSuffixes`, None where no config of the chain sets them
     suffixes: list[str] | None
     # `compilerOptions.moduleResolution` and `module`, lower case, None where unset
-    resolution: str | None = None
-    module: str | None = None
+    resolution: str | None
+    module: str | None
     # whether `compilerOptions.outDir` or `declarationDir` is set, where the compiler reads
     # a package's own export of an output path as the source it is emitted from
-    emits: bool = False
+    emits: bool
 
     @property
     def package_scoped(self) -> bool:
@@ -502,7 +511,7 @@ def in_effect(config: Path) -> InEffect | None:
     read (`_read`), which `_patch` then leaves as it is: its suffixes and aliases are
     unknown."""
     if not os.path.isfile(config):
-        return InEffect(None, config.parent, None, None, "nodenext", "nodenext")
+        return InEffect(None, config.parent, None, None, "nodenext", "nodenext", False)
     try:
         return _read(config)[1]
     except (OSError, ValueError, ExtendsNotFollowed):
