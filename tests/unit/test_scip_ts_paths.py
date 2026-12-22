@@ -99,6 +99,21 @@ def test_the_converter_reads_a_package_json_as_scip_typescript_does(
     assert _load("scip_to_delta").ts_package_dirs(tmp_path) == {"@x/lib": "packages/lib"}
 
 
+def test_the_converter_passes_over_a_package_json_that_is_a_link(tmp_path: Path) -> None:
+    """scip-typescript reads a `package.json` only where the name is a file itself
+    (`Packages.symbol`: `fs.lstatSync(p).isFile()`), and passes over one that is a link as
+    if it were not there. So `packages/lib/__fixtures__/package.json`, a link to
+    `../package.json`, maps no name, and `@x/lib` maps to `packages/lib`; the compiler
+    follows the link, so for the rewrite the fixture is a scope that names `@x/lib`."""
+    lib = tmp_path / "packages" / "lib"
+    (lib / "__fixtures__").mkdir(parents=True)
+    (lib / "package.json").write_text(json.dumps({"name": "@x/lib"}))
+    (lib / "__fixtures__" / "package.json").symlink_to("../package.json")
+    assert _load("scip_to_delta").ts_package_dirs(tmp_path) == {"@x/lib": "packages/lib"}
+    rewrite = _load("scip_ts_paths")
+    assert [d for _n, d, _ in rewrite.workspace_packages(tmp_path)] == [lib / "__fixtures__", lib]
+
+
 def _proc(root: Path, *flags: str, timeout: float | None = None):
     return subprocess.run(
         [sys.executable, str(_HARNESS / "scip_ts_paths.py"), str(root), *flags],

@@ -263,8 +263,9 @@ _JVM_DEFS: dict[str, tuple[str, str]] | None = None
 def ts_package_dirs(source_root: Path | None) -> dict[str, str]:
     """{package name: repo-relative dir} for the checkout's workspace packages
     (scip_ts_paths.workspace_packages), each manifest read as scip-typescript reads it to
-    name the package of a file (scip_ts_paths.indexed_manifest); the root package maps to
-    ''. A name two package.json files declare maps to the first in path order."""
+    name the package of a file (scip_ts_paths.indexed_manifest), one that is a link passed
+    over as it passes over one; the root package maps to ''. A name two package.json files
+    declare maps to the first in path order."""
     if source_root is None or not source_root.exists():
         return {}
     if str(_HERE) not in sys.path:
@@ -272,7 +273,7 @@ def ts_package_dirs(source_root: Path | None) -> dict[str, str]:
     from scip_ts_paths import indexed_manifest, workspace_packages
 
     out: dict[str, str] = {}
-    for name, pkg_dir, _data in workspace_packages(source_root, indexed_manifest):
+    for name, pkg_dir, _data in workspace_packages(source_root, indexed_manifest, linked=False):
         rel = pkg_dir.relative_to(source_root).as_posix()
         out.setdefault(name, "" if rel == "." else rel)
     return out

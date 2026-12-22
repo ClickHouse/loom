@@ -148,22 +148,24 @@ def _no_constant(name: str) -> NoReturn:
 
 
 def workspace_packages(
-    root: Path, read: Callable[[bytes], Any] = manifest
+    root: Path, read: Callable[[bytes], Any] = manifest, *, linked: bool = True
 ) -> list[tuple[str, Path, dict]]:
     """(name, directory, package.json) for every named package.json under
     `root` outside node_modules and dot-directories, sorted by path so every
-    run sees the packages in the same order (`package_scopes`, each read by `read`).
-    The converter maps symbols to directories through the same list, each manifest read
-    as scip-typescript reads it (`indexed_manifest`)."""
-    return [package for package in package_scopes(root, read) if package[0]]
+    run sees the packages in the same order (`package_scopes`, each read by `read`, one
+    that is a link only where `linked`). The converter maps symbols to directories
+    through the same list, each manifest read as scip-typescript reads it
+    (`indexed_manifest`), which passes over one that is a link."""
+    return [package for package in package_scopes(root, read, linked=linked) if package[0]]
 
 
 def package_scopes(
-    root: Path, read: Callable[[bytes], Any] = manifest
+    root: Path, read: Callable[[bytes], Any] = manifest, *, linked: bool = True
 ) -> list[tuple[str, Path, dict]]:
     """The package scopes under `root` (`package_tree`), each `package.json` read by `read`,
-    by default as the compiler reads it (`manifest`)."""
-    return package_tree(root, read).scopes
+    by default as the compiler reads it (`manifest`), one that is a link only where
+    `linked`."""
+    return package_tree(root, read, linked=linked).scopes
 
 
 class PackageTree(NamedTuple):
@@ -174,15 +176,19 @@ class PackageTree(NamedTuple):
     linking: list[Path]
 
 
-def package_tree(root: Path, read: Callable[[bytes], Any] = manifest) -> PackageTree:
+def package_tree(
+    root: Path, read: Callable[[bytes], Any] = manifest, *, linked: bool = True
+) -> PackageTree:
     """(name, directory, package.json) for every package.json under `root` outside
     node_modules and dot-directories, its name "" where it names none, sorted by path:
     the package scopes the compiler finds a file's nearest `package.json` in, whose
     `imports` a `#` import resolves by, named or not. Each is read by `read`, by default
     as the compiler reads it (`manifest`), past a byte order mark; one that holds no JSON
     object reads as `{}`, as the compiler reads one it cannot parse (`readJson`), a scope
-    that names nothing. Also each directory the walk passes that holds a `node_modules`,
-    from which a file below it can resolve a package's name, sorted."""
+    that names nothing. A `package.json` that is a link counts only where `linked`: the
+    compiler follows it, while scip-typescript passes over it (`Packages.symbol`:
+    `fs.lstatSync(p).isFile()`). Also each directory the walk passes that holds a
+    `node_modules`, from which a file below it can resolve a package's name, sorted."""
     found = []
     linking = []
     for top, dirs, files in os.walk(root):
@@ -190,7 +196,7 @@ def package_tree(root: Path, read: Callable[[bytes], Any] = manifest) -> Package
             linking.append(Path(top))
         # the walk does not go into what the list leaves out
         dirs[:] = [d for d in dirs if d != "node_modules" and not d.startswith(".")]
-        if "package.json" in files:
+        if "package.json" in files and (linked or not os.path.islink(Path(top, "package.json"))):
             found.append(Path(top) / "package.json")
     out = []
     for pj in sorted(found):
