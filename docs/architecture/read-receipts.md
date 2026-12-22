@@ -1958,7 +1958,7 @@ receipt removed, altered or moved across windows after its window closed is a br
   markers again, and its check finds the markers on such a replica. A failed insert, a
   count above zero after the slice's last run, or a ledger that names no start for the
   receipt stream fails the step, or the purge's pass, before the delete. Only receipts
-  from the receipt stream's start (migration 350's apply time, bound as a value) are
+  from the receipt stream's start (migration 351's apply time, bound as a value) are
   marked. The verifier deletes a marker once the `expired` marker covers its window;
   its TTL, two days past the longest retention `retention_read_receipts_days` accepts, is
   the outer bound, so the `expired` marker covers its window first whatever the retention
