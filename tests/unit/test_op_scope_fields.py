@@ -123,6 +123,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ),
     # names the namespaces the source creates; a taken one is refused
     ("tracker.source.add", "namespaces"): "server.tracker.app.sources._namespace_taken",
+    # names the namespace the external add creates; a taken one is refused
+    ("code.repo.add", "index_namespace"): "server.code.app.repo_admin._namespace_taken",
     ("code.repo.set_source", "tracker_namespaces"): "server.code.app.repo_admin._tracker_or_refuse",
     # each listed branch passes row_reach at ADMIN or is answered NOT_A_REPO, unretired
     ("code.repo.remove_all", "namespaces"): (

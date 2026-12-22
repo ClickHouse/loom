@@ -163,12 +163,14 @@
           "question",
           "history",
           "namespace",
+          "answer_chars",
           "read_timeout_s"
         ],
         "stream": [
           "question",
           "history",
           "namespace",
+          "answer_chars",
           "read_timeout_s"
         ]
       }
@@ -5279,8 +5281,10 @@
     "AgentTools",
     "AssistantAnswer",
     "AssistantCitation",
+    "AssistantCompletion",
     "AssistantStep",
     "AssistantText",
+    "AssistantUsage",
     "AuthInsufficient",
     "AuthInvalid",
     "BackendUnavailable",

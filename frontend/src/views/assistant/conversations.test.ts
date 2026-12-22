@@ -125,6 +125,44 @@ describe("stored conversations", () => {
     expect(back?.turns[1]).not.toHaveProperty("scope");
   });
 
+  it("keeps a turn's cost and time only when they read as a completion", () => {
+    const estimated = { costUsd: 0.0123, costStatus: "estimated" as const, durationMs: 4100 };
+    const unknown = { costUsd: null, costStatus: "unknown" as const, durationMs: 900 };
+    const broken = [
+      { costUsd: 0, costStatus: "unknown", durationMs: 900 },
+      { costUsd: null, costStatus: "reported", durationMs: 900 },
+      { costUsd: 0.5, costStatus: "guessed", durationMs: 900 },
+      { costUsd: 0.5, costStatus: "reported" },
+      "Cost $0.50",
+    ];
+    // A key no completion has is not kept.
+    const extra = { ...estimated, note: "edited" };
+    const turns = [estimated, unknown, extra, ...broken].map((completion, i) => ({
+      ...turn(i),
+      completion: completion as Turn["completion"],
+    }));
+    saveConversation(conv("c1", turns));
+    const back = readConversation("c1", alice)?.turns ?? [];
+    expect(back.map((t) => t.completion)).toEqual([estimated, unknown, estimated, ...broken.map(() => undefined)]);
+    expect(back.every((t, i) => t.answer === `a${i}`)).toBe(true);
+  });
+
+  it("keeps of a turn's stored steps only those with a label, as an older build stored none", () => {
+    const labelled = {
+      op: "knowledge.search",
+      ok: true,
+      origin: "model_tool",
+      durationMs: 3,
+      phase: "searching",
+      label: "Searching Wiki",
+    };
+    const older = { op: "memory.search", text: "Searched memories", ok: true };
+    saveConversation(conv("c1", [{ ...turn(0), steps: [labelled, older] } as unknown as Turn, turn(1)]));
+    const back = readConversation("c1", alice)?.turns ?? [];
+    expect(back[0].steps).toEqual([labelled]);
+    expect(back[1]).not.toHaveProperty("steps");
+  });
+
   it("keeps a turn saved mid-stream as it is when asked to, for a save to write it back", () => {
     saveConversation(conv("c1", [turn(0), { ...turn(1, "answering"), at: Date.now() }]));
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("answering");

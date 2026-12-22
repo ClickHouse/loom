@@ -41,6 +41,8 @@ function contract(rung: string | RungView, sets = 1): ContractView {
     deletion_lag_action: "flag",
     qualification: null,
     qualify_requested_at: null,
+    link_pattern: null,
+    revision: null,
   };
 }
 const text = (s: KnowledgeSource) => Object.fromEntries(sourceColumns(s).map((c) => [c.key, c.text]));
