@@ -501,13 +501,21 @@ describe("HealthSources for an org admin", () => {
     expect(screen.queryByText("No document sources in this org.")).toBeNull();
   });
 
-  // Fails when an older server's unfiltered rows read as rows of the picked state.
-  it("says when the server answered without reading the state filter", async () => {
+  // Fails when an older server's unfiltered rows read as rows of the picked state, on the
+  // page that named the filter or on the pages its `next` leads to, which carry none.
+  it("says when the server answered without reading the state filter, on every later page", async () => {
     answer((body) =>
-      page({
-        sources: [synced({ name: "handbook" })],
-        ...(body.states ? { ignored_args: ["states"] } : {}),
-      }),
+      body.cursor === "c2"
+        ? page({ sources: [synced({ name: "second" })] })
+        : page({
+            sources: [synced({ name: "handbook" })],
+            ...(body.states ? { ignored_args: ["states"] } : {}),
+            // An older server's `next.arguments` are its own input, which dropped `states`.
+            next: {
+              op: "knowledge.source.list_org",
+              arguments: { org: "acme", rows: "synced", page_size: 50, cursor: "c2" },
+            },
+          }),
     );
     render(<HealthSources />);
     await rowOf("Synced sources", "handbook");
@@ -515,6 +523,11 @@ describe("HealthSources for an org admin", () => {
     await pickState(STATE_WORDS.paused);
     expect(await screen.findByText("This server does not filter by state yet.")).toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Synced sources" })).toHaveTextContent("handbook");
+    const pager = screen.getByRole("navigation", { name: "Pages of synced sources" });
+    await userEvent.click(within(pager).getByRole("button", { name: "Next" }));
+    await rowOf("Synced sources", "second");
+    expect(orgCalls("synced").at(-1)?.[0]).not.toHaveProperty("states");
+    expect(screen.getByText("This server does not filter by state yet.")).toBeInTheDocument();
   });
 
   // Fails when another org is read with the cursor of the org shown before.
@@ -828,22 +841,25 @@ describe("HealthSources for a namespace admin", () => {
   });
 
   // Fails when the totals count a source of a namespace the caller does not administer, or
-  // one whose details its namespace's readers are not shown.
+  // one the server does not judge: its details are not shown to its namespace's readers, or
+  // an older server judges none.
   it("totals the loaded rows of the namespaces the caller administers", async () => {
     asNamespaceAdmin(["team-a"]);
     useStore.setState({ myNamespaces: [grant("team-a"), { ...grant("team-b"), role: "viewer" }] });
+    // A source shown to every reader of its namespace, which the server judges.
+    const judged = (name: string, status: string) => entry(name, { status, health: "not_syncing" });
     vi.mocked(listKnowledgeSources).mockImplementation(async (id) => ({
       sources:
         id.namespace === "team-a"
           ? [
-              entry("handbook", { status: "failed" }),
-              entry("limited", { status: "rate_limited" }),
-              entry("faq", { status: "ok" }),
-              entry("waiting", { status: "dependency_hold" }),
+              judged("handbook", "failed"),
+              judged("limited", "rate_limited"),
+              judged("faq", "ok"),
+              judged("waiting", "dependency_hold"),
               entry("mirror", { status: "failed" }, null, { access: "mirrored" }),
               entry("worker", { status: "failed" }, null, { kind: "mcp", credential_mode: "worker" }),
             ]
-          : [entry("theirs", { status: "failed" })],
+          : [judged("theirs", "failed")],
       enabled: true,
     }));
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });

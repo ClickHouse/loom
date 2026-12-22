@@ -1678,10 +1678,10 @@ registrations answers no live rows, with a note. A failed state read fails the c
 
 `kinds` filters in the registry read, on the kind rows show (`mcp` for any worker marker).
 `states` filters after the judgement, since a state needs the row's sync state and budget:
-a filtered call reads registry pages of `page_size` rows, at most three
+a filtered call reads registry pages of `page_size` rows, at most two
 (`source_health.SCAN_PAGES`, not a setting), keeps the rows in the states asked for, and
 stops when its page is full, cutting `next` after the last row it read. A rare state costs
-the caller more pages, never a longer call: a filtered first page makes at most nine keyed
+the caller more pages, never a longer call: a filtered first page makes at most six keyed
 reads and the totals' one, against three and one unfiltered. The totals
 (`store.org_sources_totals`) are one count over the registry under the same scope fragment
 as the rows: the active sources, and the served ones whose stored status is not a pass

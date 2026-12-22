@@ -64,7 +64,7 @@ _OP = "knowledge.source.list_org"
 _START = ("", "")
 # Pages of sources a call filtered by state reads at most, so a rare state costs more
 # calls rather than a longer one.
-SCAN_PAGES = 3  # not a setting: bounds a filtered call's reads
+SCAN_PAGES = 2  # not a setting: bounds a filtered call's reads
 # A page's rows and the (namespace, name) the next page starts after, when more follow.
 _Page = tuple[SourceListOrgOutput, tuple[str, str] | None]
 # What a synced page reads at once: its sync states, its budgets (the error when unread),

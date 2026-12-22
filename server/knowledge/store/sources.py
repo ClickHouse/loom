@@ -2203,8 +2203,8 @@ async def org_sources_totals(
             "passed": list(PASSED_STATUSES),
         },
     )
-    row = rows[0] if rows else {}
-    return OrgTotals(int(row.get("sources") or 0), int(row.get("failing") or 0))
+    # An ungrouped count answers one row.
+    return OrgTotals(int(rows[0]["sources"]), int(rows[0]["failing"]))
 
 
 async def notice_waiting_sources(

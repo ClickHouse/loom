@@ -212,7 +212,11 @@ def _sent(ch: RecordingCH) -> list[Any]:
 def _recorded() -> dict[str, list[Any]]:
     out: dict[str, list[Any]] = {}
     for label, call in CALLS.items():
-        ch = RecordingCH(strict=False).on("count() AS n", [{"n": 0}])
+        ch = (
+            RecordingCH(strict=False)
+            .on("count() AS n", [{"n": 0}])
+            .on("count() AS sources", [{"sources": 0, "failing": 0}])
+        )
         asyncio.run(call(ch))
         out[label] = json.loads(json.dumps(_sent(ch), default=str))
     return out

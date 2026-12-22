@@ -137,6 +137,8 @@ function OrgHealth({ org }: { org: string }) {
 }
 
 interface Pages {
+  /** The request of the page shown: the first page's, or the `next.arguments` it followed. */
+  request: OrgSourcesRequest;
   answer: OrgSourcePage | null;
   /** The first page's totals, kept while paging; null before one answered them. */
   totals: OrgSourceTotals | null;
@@ -217,6 +219,7 @@ function useOrgPages(org: string, rows: "synced" | "live", onRefused: () => void
 
   const after = answer?.next?.arguments;
   return {
+    request,
     answer,
     totals,
     error,
@@ -243,8 +246,9 @@ function OrgSources({ org, onRefused }: { org: string; onRefused: () => void }) 
   const unread = (effect: string, page: Pages) =>
     !!page.answer?.degraded?.some((note) => note.startsWith(`knowledge.source.list_org: ${effect}`));
   const liveRows = live.answer?.live ?? [];
-  // An older server reads no filter: it names `states` and answers every state.
-  const ignored = !!synced.answer?.ignored_args?.includes("states");
+  // An older server reads no filter: it names `states` and answers every state, and its
+  // `next.arguments` drop them, so a later page's request carries none to name.
+  const ignored = state !== null && (!synced.request.states || !!synced.answer?.ignored_args?.includes("states"));
   const filtered = state !== null && !ignored;
   return (
     <div className="space-y-8">
@@ -507,17 +511,17 @@ async function readNamespace(
 // `PASSED_STATUSES`, which a unit test holds this set equal to.
 const PASSED_STATUSES = new Set(["", "ok", "provider_removed", "upstream_budget_unavailable", "dependency_hold"]);
 
-type NamespaceEntry = Pick<KnowledgeSource, "name" | "kind" | "sync" | "credential_mode" | "access"> & {
+type NamespaceEntry = Pick<KnowledgeSource, "name" | "kind" | "sync"> & {
   rate?: KnowledgeSourceRate | null;
 };
 
 /** Whether the totals count a namespace entry as failing, as the org-wide totals do: a
- *  source shown to every reader of its namespace (a shared, unmirrored one no worker
- *  syncs) whose last pass failed. It reads the status as the list shows it, and the
- *  org-wide totals the stored one: a governance block set after the last pass shows
- *  `blocked`, which counts here and not there until the next pass. */
-const failingEntry = (s: NamespaceEntry) =>
-  s.credential_mode === "shared" && s.access === "namespace" && s.kind !== "mcp" && !PASSED_STATUSES.has(s.sync.status);
+ *  source shown to every reader of its namespace, the one the server judges (`sync.health`),
+ *  whose last pass failed. An older server judges none, so counts none failing. It reads the
+ *  status as the list shows it, and the org-wide totals the stored one: a governance block
+ *  set after the last pass shows `blocked`, which counts here and not there until the next
+ *  pass. */
+const failingEntry = (s: NamespaceEntry) => s.sync.health != null && !PASSED_STATUSES.has(s.sync.status);
 
 /** A namespace's lists as the tables draw them. An older server's `knowledge.source.list`
  *  holds no state, age or bound, and `live.source.list` answers a breaker and outcomes to a

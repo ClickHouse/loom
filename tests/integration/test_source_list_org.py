@@ -6,9 +6,9 @@ this process on a server that requires a token: an org admin's pages over two na
 sources never; a cursor read back for another org or the other table refused; a namespace
 admin refused and a platform admin listed; a standing registration's live leg out of the
 caller's scope left out; the first page's totals and the state and kind filters within the
-same scope; a kind filter matching each row by the kind it shows; and a registration whose breaker three failing `live.query` calls opened in
-this process, listed open with its outcomes by another server process on the same
-stores."""
+same scope; a kind filter matching each row by the kind it shows; and a registration whose
+breaker three failing `live.query` calls opened in this process, listed open with its
+outcomes by another server process on the same stores."""
 
 from __future__ import annotations
 

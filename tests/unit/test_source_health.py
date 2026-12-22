@@ -418,7 +418,7 @@ async def test_a_state_filter_pages_matching_rows_and_reads_at_most_scan_pages(
     """Fails when a filtered page holds a row of another state, reads more than
     `SCAN_PAGES` pages of sources, or ends the walk at a short or empty page that has more
     to read after it."""
-    _filtered(world, {"r01", "r02", "r05", "r16"}, 16)
+    _filtered(world, {"r01", "r02", "r05", "r12"}, 12)
     pages: list[list[str]] = []
     reads: list[int] = []
     out = await _list(page_size=2, states=["not_syncing"])
@@ -431,9 +431,9 @@ async def test_a_state_filter_pages_matching_rows_and_reads_at_most_scan_pages(
             break
         assert out.next.arguments["states"] == ["not_syncing"]
         out = await _list(**{k: v for k, v in out.next.arguments.items() if k != "org"})
-    assert pages == [["r01", "r02"], ["r05"], [], ["r16"]]
+    assert pages == [["r01", "r02"], ["r05"], [], ["r12"]]
     assert reads == [1, source_health.SCAN_PAGES, source_health.SCAN_PAGES, 1]
-    assert source_health.SCAN_PAGES == 3
+    assert source_health.SCAN_PAGES == 2
 
 
 async def test_a_page_filled_mid_batch_reads_on_from_its_last_row(world: World) -> None:

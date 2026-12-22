@@ -261,7 +261,7 @@ async def org_totals(
         " AND c.namespace = s.namespace AND c.scope = s.name AND c.source_id = s.source_id",
         *args.values,
     )
-    return (int(found["sources"]), int(found["failing"])) if found else (0, 0)
+    return int(found["sources"]), int(found["failing"])
 
 
 async def configs(org: str, namespace: str) -> list[str]:
