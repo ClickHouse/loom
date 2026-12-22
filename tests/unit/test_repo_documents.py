@@ -467,8 +467,10 @@ class World:
         moved_from: Any = None,
         **kw: Any,
     ) -> Any:
-        # the mirror writes through its own route, which no text-owner verdict refuses
-        assert duplicate_hints is False and review_route == "internal:repo-documents" and not kw
+        # the mirror writes through its own route, which no text-owner verdict refuses, and
+        # a repository's file names no author kind
+        assert duplicate_hints is False and review_route == "internal:repo-documents"
+        assert kw == {"author_kind": ""}
         assert request.org == ORG
         space = self.space(request.namespace)
         stamp = writes.authorship(request)

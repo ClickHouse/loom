@@ -134,8 +134,14 @@ type AssistantAskOutput = wire.AssistantAskOutput
 // AssistantCitation is a model used by Loom operations.
 type AssistantCitation = wire.AssistantCitation
 
+// AssistantCompletion is a model used by Loom operations.
+type AssistantCompletion = wire.AssistantCompletion
+
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage = wire.AssistantMessage
+
+// WireAssistantUsage is a model used by Loom operations.
+type WireAssistantUsage = wire.AssistantUsage
 
 // AttributionPreview is a model used by Loom operations.
 type AttributionPreview = wire.AttributionPreview
@@ -298,6 +304,12 @@ type CatalogColumn = wire.CatalogColumn
 
 // CatalogItem is a model used by Loom operations.
 type CatalogItem = wire.CatalogItem
+
+// CatalogSearchHit is a model used by Loom operations.
+type CatalogSearchHit = wire.CatalogSearchHit
+
+// CatalogSearchSection is a model used by Loom operations.
+type CatalogSearchSection = wire.CatalogSearchSection
 
 // CatalogTable is a model used by Loom operations.
 type CatalogTable = wire.CatalogTable
@@ -2854,6 +2866,9 @@ type KnowledgeSourceWorkerAttention = wire.KnowledgeSourceWorkerAttention
 
 // KnowledgeSourceWorkerBudget is a model used by Loom operations.
 type KnowledgeSourceWorkerBudget = wire.KnowledgeSourceWorkerBudget
+
+// KnowledgeSourceWorkerCanary is a model used by Loom operations.
+type KnowledgeSourceWorkerCanary = wire.KnowledgeSourceWorkerCanary
 
 // KnowledgeSourceWorkerCapabilitiesInput is the request to knowledge.source.worker_capabilities.
 type KnowledgeSourceWorkerCapabilitiesInput = wire.KnowledgeSourceWorkerCapabilitiesInput
@@ -15088,11 +15103,12 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.list_ontology":                {{"names", ""}},
 	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}},
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}},
-	"knowledge.source.update":                {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}},
+	"knowledge.source.sync_now":              {{"qualify", ""}},
+	"knowledge.source.update":                {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}},
-	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lines", ""}, {"reply_offset", ""}, {"turns_cursor", ""}},
+	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lines", ""}, {"machine_authored", ""}, {"reply_offset", ""}, {"turns_cursor", ""}},
 	"knowledge.catalog":                      {{"cursor", ""}},
 	"knowledge.citations.check":              {{"include_turns", ""}},
 	"knowledge.grep":                         {{"include_hidden", ""}},
@@ -15100,9 +15116,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.list":                         {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}},
 	"knowledge.ingest":                       {{"recheck_hidden", ""}, {"transcription", ""}},
 	"knowledge.outline":                      {{"include_hidden", ""}},
-	"knowledge.search":                       {{"collapse_documents", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"page", ""}, {"reply_chars", ""}, {"sources", ""}},
-	"knowledge.source.worker_assign":         {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}},
-	"knowledge.source.worker_assign_preview": {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}, {"modes", ""}, {"lag_bounds", ""}, {"terms", ""}},
+	"knowledge.search":                       {{"collapse_documents", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"machine_authored", ""}, {"page", ""}, {"reply_chars", ""}, {"sources", ""}},
+	"knowledge.source.worker_assign":         {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}},
+	"knowledge.source.worker_assign_preview": {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}, {"modes", ""}, {"lag_bounds", ""}, {"terms", ""}, {"deletion_lag_action", ""}},
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}},
 	"knowledge.update_metadata":              {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}},
 	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},

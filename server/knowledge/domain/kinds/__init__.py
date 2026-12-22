@@ -75,7 +75,7 @@ def parse_kind_options(
     `prior` holds that this build does not know kept as stored; a key sent null keeps
     what is stored. BAD_CONFIG (reason `kind_options`) naming the first key sent with a
     value that the kind does not take or whose value its option refuses
-    (`OptionSpec.expects`)."""
+    (`OptionSpec.expects`), or what the kind's `check` refuses of the result."""
     out = dict(prior)
     for key, value in raw.items():
         if value is None:
@@ -91,6 +91,10 @@ def parse_kind_options(
             raise BadConfigError(
                 f"kind_options.{key}: {found.expects}", reason="kind_options"
             ) from None
+    found_spec = SPECS.get(kind)
+    refused = found_spec.check(out) if found_spec and found_spec.check else None
+    if refused is not None:
+        raise BadConfigError(f"kind_options.{refused}", reason="kind_options")
     return out
 
 

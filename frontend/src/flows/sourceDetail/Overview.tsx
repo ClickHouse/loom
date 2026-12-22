@@ -16,6 +16,8 @@ import {
   rateWords,
   RECORDING_LINKS_LABEL,
   RETIREMENT_HELD,
+  rollingLine,
+  ROLLING_NOT_MINED,
   rpsWords,
   SHOW_ITS_DOCUMENTS,
   sourceConfigText,
@@ -87,6 +89,8 @@ export function Overview({
   // The notice posted in each channel names the reaction: every reader is told it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const archived = detail.card?.lifecycle?.status === "archived" ? detail.card.lifecycle : null;
+  // A Drive source derives each copy again within its window, and is never mined.
+  const rolling = hidden ? "" : rollingLine(detail);
   return (
     <div className="space-y-4">
       <CardBlock org={org} namespace={namespace} name={detail.name} card={detail.card} onEdit={onEditCard} />
@@ -182,6 +186,10 @@ export function Overview({
           ))
         )}
         {!!detail.include?.length && <MetaRow label="File kinds">{detail.include.join(", ")}</MetaRow>}
+        {!!rolling && <MetaRow label="Derived copies">{rolling}</MetaRow>}
+        {!!rolling && detail.credential_mode === "shared" && detail.access === "namespace" && (
+          <MetaRow label="Decision mining">{ROLLING_NOT_MINED}</MetaRow>
+        )}
         {/* The person whose account reads the source, and who alone reconnects it:
             answered to them and to the place's administrators. */}
         {!!detail.owner_subject && (

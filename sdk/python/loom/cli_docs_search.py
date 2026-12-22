@@ -3,7 +3,8 @@ first, with the stored session.
 
   loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]
       [--until DATE] [--date modified|created] [--folder PREFIX ...] [--source NAME ...]
-      [--exact TEXT [--whole]] [--order relevance|recent] [--cursor C] [--reply-chars N]
+      [--exact TEXT [--whole]] [--order relevance|recent]
+      [--machine-authored demote|include|exclude] [--cursor C] [--reply-chars N]
       [--page HANDLE] [--explain] [--namespace NS] [--org O] [--server URL] [--profile P]
       [--json] [name=value ...]
 
@@ -16,6 +17,7 @@ first, with the stored session.
   loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>
   loom docs search 'token validation' --top-k 20 --reply-chars 4000
   loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>
+  loom docs search 'refund policy' --machine-authored exclude
   loom docs search 'token validation' brute_force=true --explain
 
 A hit is a block of lines. The first is the document's address, its date (the source's
@@ -38,6 +40,8 @@ that `--page` prints the passages it left out, in their order, each read again u
 access now. When the answer is not complete (a source behind, a part of the search that
 could not run), or the search asked for a record time, what it did not cover and its
 summary are printed on standard error, also with `--json`.
+`--machine-authored` places the passages bots and agents wrote: `demote` (the server's
+default) after the rest, `include` where they rank, `exclude` not at all.
 
 Every other field of the operation is a `name=value` token after the query, such as
 `match=all`, `search_mode=lexical`, `rerank=none`, `formats=sql formats=toml` or
@@ -153,6 +157,12 @@ def add_search_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         "one passage a document, matched by words",
     )
     p.add_argument(
+        "--machine-authored",
+        choices=("demote", "include", "exclude"),
+        help="the passages bots and agents wrote: after the rest (demote, the default), "
+        "where they rank (include) or left out (exclude)",
+    )
+    p.add_argument(
         "--cursor",
         metavar="C",
         help="the next page of a search ordered by date: the cursor the page before printed",
@@ -193,6 +203,7 @@ def _search_body(args: argparse.Namespace, agent: Agent) -> dict[str, Any]:
         "date": args.date,
         "cursor": args.cursor,
         "order": args.order,
+        "machine_authored": args.machine_authored,
         "reply_chars": args.reply_chars,
         "page": args.page,
     }

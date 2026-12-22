@@ -644,6 +644,11 @@ _CENSUS: tuple[Substrate, ...] = (
     # under its mirror's name with the access lists its copies carry: derived, rebuilt by
     # the next refresh from the copies a person erasure rewrote, and gone after 7 days.
     Substrate("loom.knowledge_source_stats", None, "knowledge_source_stats.delete", None),
+    # The catalogue index: each card's line (its configured name and admin text, an item's
+    # name of a source shown to the whole namespace) and its vector, tombstones, and each
+    # namespace's refresh marker, which holds a time alone.
+    # Derived and rebuilt by the next refresh; no user's content, so no user step.
+    Substrate("loom.knowledge_catalog_index", None, "knowledge_catalog_index.delete", None),
     # Source-scoped ACL evidence, under the mirror: retain none after its erasure.
     Substrate("loom.knowledge_group_members", None, "knowledge_group_members.delete", None),
     # A replayed response body quotes whatever the op returned. The rows name the
@@ -1145,14 +1150,16 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "personal.retire": ("loom.namespaces",),
     # Deactivates the namespace's sources and clears their credentials, and a crawl's
     # selected addresses, approval and registrant: configuration an admin wrote (ids,
-    # names, a filter's name fragment), and each source's retention controls, pending
-    # changes (values, change ids, counts and admin subjects) and kept items (item ids,
-    # item times, reasons), deleted by the step; no memory or document content. And the
-    # exclusion rules (typed values, which may name a participant, and notes; a document
-    # rule's note is the excluded document's title): deleted with the namespace; not by a
-    # user erasure, since a rule naming a person keeps that person's meetings out; a
-    # speaker erasure rewrites a document rule's note that names the person
-    # (source_rules.retitle_document_notes), so no title naming an erased speaker stays.
+    # names, a filter's name fragment), and each source's controls, pending changes
+    # (values, change ids, counts and admin subjects) and kept items (item ids, item times,
+    # reasons), deleted by the step; no memory or document content. And the exclusion
+    # rules (typed values, which may name a participant, and notes; a document rule's note
+    # is the excluded document's title) and the controls' `exclude_authors` (upstream
+    # member or bot ids, which may name a person): deleted with the namespace; not by a
+    # user erasure, since a rule naming a person keeps that person's meetings out and a
+    # list naming a person keeps that person's posts out; a speaker erasure rewrites a
+    # document rule's note that names the person (source_rules.retitle_document_notes),
+    # so no title naming an erased speaker stays.
     # And the source cards: an admin's description and tags of a source and its items,
     # the contract choices and note on the terms an admin set, and who wrote them; no
     # memory content.
@@ -1275,8 +1282,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.document_removals": (
         "Addresses, address hashes, causes, item times and hold numbers of removed "
         "documents, with how each removal was decided: mechanisms, listing sizes and "
-        "digests, profile digests; no title or text. The record a removal or retirement "
-        "leaves so the purge and knowledge.restore know why the document went."
+        "digests, profile digests, and the author entries that emptied a chat copy, each "
+        "member or bot id as its digest; no title or text. The record a removal or "
+        "retirement leaves so the purge and knowledge.restore know why the document went."
     ),
     # -- telemetry derived from the ledger -----------------------------------
     "loom_telemetry.sli_minute": (

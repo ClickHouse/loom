@@ -153,7 +153,7 @@ from server.memory.domain.pg_followers import (
     lock_late_sql,
     lock_markers_sql,
 )
-from server.memory.domain.sealed_memory import key_sql, open_row
+from server.memory.domain.sealed_memory import key_sql
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
 from server.settings import settings
 from server.tasks.domain import outbox
@@ -669,7 +669,7 @@ async def _capture_history(
     from server.erasure.store.refusals import capture_native_chunks, record_with_twin
 
     async def capture(batch: list[dict[str, Any]]) -> None:
-        payloads = [open_row(source["row"], source["content_key"]) for source in batch]
+        payloads = [source["row"] for source in batch]
         await record_with_twin(
             conn,
             payloads,

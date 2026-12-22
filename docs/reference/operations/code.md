@@ -1532,8 +1532,9 @@ Report a shipped index: a batch's parts and how far it is applied, and, asked wi
 | `format_version` | `int` | The shipment format version this deployment reads. |
 | `shape` | `dict[str, str]` | The entry a shipment must be built for (a header's `shape`), each value as canonical JSON; {} when the namespace has no entry indexed elsewhere. |
 | `extractor_stamp` | `str` | The extractor stamp the entry's rows were recorded at; '' when none is. |
-| `stage_stamps` | `dict[str, str]` | The stamp recorded per ingest stage (chunk, symbol, edge, guard); '' where none is. |
-| `language_stamps` | `dict[str, str]` | The stamp recorded per language family; '' where none is. |
+| `stage_stamps` | `dict[str, str]` | The stamp per ingest stage a delta's header must carry, as the last complete snapshot recorded them; {} while no delta applies. |
+| `language_stamps` | `dict[str, str]` | The stamp per language family a delta's header must carry, as the last complete snapshot recorded them; {} while no delta applies, as for `stage_stamps`. |
+| `settings` | `dict[str, str]` | The row-shaping settings the entry's rows were built with (a header's `settings`), as its last complete snapshot recorded them; {} when none are. |
 
 ## `code.pr_check`
 

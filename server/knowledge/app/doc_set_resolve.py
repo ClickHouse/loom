@@ -381,16 +381,16 @@ class _Reads:
     async def _keep(self, versions: Sequence[_Member], out: Collected, *, mirrored: bool) -> bool:
         """Keep, in order, the first version of each document the set has not read, with
         what its document row says, until the set is full; whether it has room left. A
-        copy whose source passed the withhold bound since the order read is left out, as
-        a search hit is."""
+        document a read has left out since the order read (`copy_freshness.kept_at`) is
+        left out, as a search hit is."""
         fresh: dict[str, _Member] = {}
         for v in versions:
             if v.source_uri not in out.seen:
                 fresh.setdefault(v.source_uri, v)
         if not fresh:
             return True
-        held = await copy_freshness.withheld_at(self.org, [v.stored for v in fresh.values()])
-        kept = [v for v in fresh.values() if not held.hides(*v.stored)]
+        served = set(await copy_freshness.kept_at(self.org, [v.stored for v in fresh.values()]))
+        kept = [v for v in fresh.values() if v.stored in served]
         found = {
             (r["namespace"], r["source_uri"]): r
             for r in await documents.set_members(self.org, [v.stored for v in kept])

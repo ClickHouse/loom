@@ -830,8 +830,12 @@ async def judge(
     the write stores) replaces are judged with `links`' (`link_targets.judged`).
     `replaces_existing` says whether the write's `replaces` names a live document, for a
     batch, which judges its entries' `replaces` apart (`replaced_refusals`) and sends no
-    `links`. Every text route judges twice: before it embeds, from the row it read then,
-    and inside the source's claim, from the head read there."""
+    `links`. A caller's text write that would store a new document at a `catalog://`
+    address is refused first, 422 `card_address` (`document_review.refuse_card_address`).
+    Every text route judges twice: before it embeds, from the row it read then, and inside
+    the source's claim, from the head read there."""
+    exists = prior is not None and prior.superseded_at is None
+    document_review.refuse_card_address(route_name, uri, exists=exists)
     owner = text_owner_of(prior, uri=uri, write_tags=write_tags)
     read: dict[str, ReviewRules] | None = None
     if rules is None:
@@ -849,7 +853,7 @@ async def judge(
         actor=actor,
         owner_kind=owner.kind,
         uri=uri,
-        exists=prior is not None and prior.superseded_at is None,
+        exists=exists,
         protected_by=prior.protected_by if prior is not None else "",
         protected_at=prior.protected_at if prior is not None else None,
         rules=rules,

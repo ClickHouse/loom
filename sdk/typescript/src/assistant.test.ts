@@ -125,9 +125,11 @@ describe("loom.assistant.stream", () => {
         unknownNames: ["memory.frobnicate"],
         steps: [],
         stepsCut: false,
-        // An older server sends neither: the answer reads them as empty.
+        // An older server sends none of these: the answer reads them as empty.
         searched: [],
         coverage: null,
+        completion: null,
+        ignoredArgs: [],
       },
     });
     expect(out).toHaveLength(3);
@@ -203,6 +205,71 @@ describe("loom.assistant.stream", () => {
       return collect(loom);
     };
     expect(await answerOf(future, ...known, future, citations, future)).toEqual(await answerOf(...known, citations));
+  });
+
+  it("carries the completion and the ignored options on the answer, with no event of their own", async () => {
+    const completion = {
+      cost_usd: 0.0123,
+      cost_status: "estimated",
+      duration_ms: 4100,
+      queue_ms: 12,
+      usage: { input: 900, output: 120, cache_read: 4000, cache_write: 300, reasoning: null },
+      steps: 2,
+      tool_calls: 1,
+      run_id: "chatcmpl-1",
+      model: "m",
+      request_id: "req-1",
+      outcome: "ok",
+    };
+    const done = { object: "loom.done", id: "chatcmpl-1", completion, ignored_args: ["loom.colour"] };
+    const { loom } = client(
+      () => new Response(body(ANSWER.replace("data: [DONE]", `data: ${JSON.stringify(done)}\n\ndata: [DONE]`))),
+    );
+    const out = await collect(loom);
+    expect(out.map((e) => e.type)).toEqual(["text", "text", "answer"]);
+    const last = out.at(-1);
+    expect(last?.type === "answer" && last.answer.completion).toEqual({
+      costUsd: 0.0123,
+      costStatus: "estimated",
+      durationMs: 4100,
+      queueMs: 12,
+      usage: { input: 900, output: 120, cacheRead: 4000, cacheWrite: 300, reasoning: null },
+      steps: 2,
+      toolCalls: 1,
+      runId: "chatcmpl-1",
+      model: "m",
+      requestId: "req-1",
+      outcome: "ok",
+    });
+    expect(last?.type === "answer" && last.answer.ignoredArgs).toEqual(["loom.colour"]);
+  });
+
+  it("reads an unknown cost, or a status it does not know, as null and unknown, never 0", async () => {
+    const answerWith = async (cost: unknown, status: unknown) => {
+      const done = { object: "loom.done", id: "chatcmpl-1", completion: { cost_usd: cost, cost_status: status } };
+      const { loom } = client(() => new Response(body(sse(chunk("Seven."), done))));
+      const last = (await collect(loom)).at(-1);
+      return last?.type === "answer" ? last.answer.completion : undefined;
+    };
+    for (const [cost, status] of [
+      [null, "unknown"],
+      [0, "unknown"],
+      [0.5, "guessed"],
+      [null, "reported"],
+    ]) {
+      const completion = await answerWith(cost, status);
+      expect([completion?.costUsd, completion?.costStatus]).toEqual([null, "unknown"]);
+    }
+    expect((await answerWith(0, "reported"))?.costUsd).toBe(0);
+  });
+
+  it("sends the length hint in the loom object, and no loom object without one", async () => {
+    const { loom, sent } = client(() => new Response(body(ANSWER)));
+    await collect(loom, { namespace: "handbook", question: "q", answerChars: 400 });
+    await collect(loom, { namespace: "handbook", question: "q" });
+    const [hinted, plain] = sent.map(({ init }) => JSON.parse(String(init.body)));
+    expect(hinted.loom).toEqual({ answer_chars: 400 });
+    expect(plain).not.toHaveProperty("loom");
   });
 
   it("reads every display field of a verified citation", async () => {

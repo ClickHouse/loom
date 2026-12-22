@@ -61,6 +61,7 @@ def definitions(
                 member_prints=prints.members,
                 members_sig=members_sig,
                 member_lines=member_lines,
+                head_hash=prints.head,
             )
             for b, s in zip(starts, syms, strict=True)
         )

@@ -146,10 +146,12 @@ class ChunkHit:
     score: float = 0.0
     # When the chunk's document was written; None from a source without it.
     ingested_at: datetime | None = None
-    # The document's provenance: the agent and session that wrote it, its class.
+    # The document's provenance: the agent and session that wrote it, its class, and
+    # who wrote the chunk's text ('' unknown, person, bot or agent).
     agent: str = "-"
     session_id: str = "-"
     source_class: str = ""
+    author_kind: str = ""
     # The chunk's stored context (title, description, breadcrumb), for a reranker.
     context: str = ""
     # The document revision and format the chunk was written as; for an extracted
@@ -431,6 +433,7 @@ class _Provenance(TypedDict):
     agent: str
     session_id: str
     source_class: str
+    author_kind: str
 
 
 def _provenance(row: dict[str, Any]) -> _Provenance:
@@ -438,6 +441,7 @@ def _provenance(row: dict[str, Any]) -> _Provenance:
         "agent": str(row.get("agent") or "-"),
         "session_id": str(row.get("session_id") or "-"),
         "source_class": str(row.get("source_class") or ""),
+        "author_kind": str(row.get("author_kind") or ""),
     }
 
 
@@ -445,7 +449,8 @@ async def _where(
     q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
 ) -> tuple[list[str], dict[str, Any]]:
     """The scope and filters of a statement that reads the request's namespaces'
-    chunks, without the copies of an assigned source nobody verified within the bound
+    chunks, without the copies of an assigned source nobody verified within the bound or
+    the documents of a native source withheld past its deletion bound
     (`copy_freshness`). Every such statement takes its WHERE from here or from
     `_held_where` and `_leaving_out`, so none can read without the check. `other_models`
     turns the scope to the chunks no leg reads: those stored under any embedding model
@@ -457,9 +462,9 @@ async def _where(
 async def _held_where(
     q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
 ) -> tuple[list[str], dict[str, Any], copy_freshness.Withheld]:
-    """`_where` before the term that leaves the withheld copies out, and what that term
-    leaves out: a ranked statement that counts them (`copy_freshness.counted_rows`)
-    selects the term's positive form instead."""
+    """`_where` before the term that leaves the withheld documents out, and what that
+    term leaves out: a ranked statement that counts the withheld copies
+    (`copy_freshness.counted_rows`) selects the term's positive form instead."""
     where, params = _common_where(q, other_models=other_models)
     return where, params, await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
 
@@ -467,7 +472,8 @@ async def _held_where(
 def _leaving_out(
     where: list[str], params: dict[str, Any], held: copy_freshness.Withheld
 ) -> list[str]:
-    """`where` with the term that leaves out the copies `held` names, bound in `params`."""
+    """`where` with the term that leaves out the documents `held` withholds, bound in
+    `params`."""
     term = held.sql(params)
     return [*where, term] if term else where
 

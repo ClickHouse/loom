@@ -15923,6 +15923,52 @@ def test_a_link_shared_mirrored_copy_is_discovered_by_no_reader_its_list_does_no
     assert got["found"] and probe.word in got["content"], got
 
 
+def test_a_qualification_turns_access_probe_is_read_by_no_principal(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A mirrored source's qualification turn puts an access probe whose list names a
+    member no reader can be. No principal, the reader of the source's other copy and the
+    namespace's admin included, finds the probe, its title or either of its addresses
+    through any read while the turn runs or once its last commit retired it, and only a
+    namespace admin is shown the source's qualification; fails when any is."""
+    from server.knowledge.domain.assigned_source import assigned_uri
+    from tests.integration.fixtures.access import (
+        READER,
+        Principal,
+        assert_unnamed,
+        leak_probe,
+    )
+    from tests.integration.test_source_qualify import put_probe, qualified, qualifying
+    from tests.integration.test_source_worker_turn_ch import HOME, HOST
+
+    probe = leak_probe(control_plane_url, mint_test_token, ch_client, worker_source_org)
+    admin = mint_test_token(org=probe.org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    canary = qualifying(probe, admin)
+    put = put_probe(probe, canary)
+    document_id, uri = canary["document_id"], put["source_uri"]
+    probed = dataclasses.replace(
+        probe,
+        word=document_id,
+        title=f"Page {document_id}",
+        address=assigned_uri(uri.rsplit("#", 1)[1], document_id),
+        copy_uri=uri,
+    )
+    viewer, writer, owner = (
+        Principal("cy"),
+        Principal("ben", ("writer",)),
+        Principal("dee", ("admin",)),
+    )
+    principals = [READER, viewer, writer, owner, Principal("eve", ("admin",), foreign=True)]
+    assert_unnamed(probed, principals)
+    assert qualified(probe)["qualification"] == "stored"
+    assert_unnamed(probed, principals)
+    for principal, admits in ((viewer, False), (writer, False), (owner, True)):
+        inspected = probe.read(principal, "knowledge.source.inspect", {"name": probe.source})
+        assert inspected.status_code == 200, (principal.name, inspected.text[:300])
+        contract = inspected.json()["contract"]
+        assert (contract["qualification"] is not None) is admits, (principal.name, contract)
+
+
 async def _alias_accounts(ch: Any, org: str, emails: dict[str, str]) -> None:
     """Active SSO accounts of `org`, each handle with the verified email `emails` maps it to."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)

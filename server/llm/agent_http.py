@@ -21,6 +21,7 @@ from server.llm.agent import (
     ToolCall,
     Turn,
     Usage,
+    cache_marker,
     count,
     model_stream,
     sse,
@@ -173,12 +174,21 @@ class HTTPAgentModel:
         results: list[SearchResult] = []
         if anthropic:
             headers.update({"x-api-key": bearer, "anthropic-version": "2023-06-01"})
+            converted = anthropic_messages(messages, results)
+            system: str | list[dict[str, Any]] = messages[0]["content"]
+            if (marker := cache_marker(self.model)) is not None:
+                # The prefix is tools, then system, then messages: the system block's marker
+                # caches the tools with it, for every answer, and the last message's caches
+                # the conversation so far, which the answer's next turn reads. Two of the
+                # provider's four breakpoints, on one lifetime.
+                system = [{"type": "text", "text": system, "cache_control": marker}]
+                converted[-1]["content"][-1]["cache_control"] = dict(marker)
             body = {
                 "model": self.model,
                 "stream": True,
                 "max_tokens": max_tokens,
-                "system": messages[0]["content"],
-                "messages": anthropic_messages(messages, results),
+                "system": system,
+                "messages": converted,
                 "tools": [
                     {
                         "name": t["function"]["name"],
@@ -247,6 +257,7 @@ class HTTPAgentModel:
                 if response.is_error:
                     await _log_refusal(response, self.provider, self.model)
                 response.raise_for_status()
+                turn.streaming()
                 parser: AnthropicStream | ResponsesStream | ChatCompletionsStream = (
                     AnthropicStream(turn, results)
                     if self.provider == "anthropic"

@@ -38,7 +38,7 @@ from tests.integration._eventually import eventually
 from tests.integration._held_insert import HeldInsert
 from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import past_rate_limit, unique_org
-from tests.integration._stored_memory import stored_row, stored_rows
+from tests.integration._stored_memory import seal_as_boot, stored_row, stored_rows
 
 if TYPE_CHECKING:
     from server.memory.store.pg_memory import Admission, Committed
@@ -689,7 +689,7 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
     from server.core import pg
     from server.erasure.store.exports import export_memory_heads
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.domain.head_row import TYPED_HEAD_FIELDS, typed_over
     from server.memory.store import pg_memory
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -711,6 +711,7 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
             ns,
             row,
         )
+        await seal_as_boot(pg_conn)
 
     # The row as a build storing every field would: the defaults filled back in.
     full: dict[str, dict[str, Any]] = {}
@@ -742,8 +743,8 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
             org,
             ns,
         )
-        assert {c: v for c, v in revision.items() if c != "seq"} == pg_memory.decode_head(
-            {**dict(typed), "row": full["memory_journal"]}
+        assert {c: v for c, v in revision.items() if c != "seq"} == pg_memory.decode_row(
+            typed_over(full["memory_journal"], typed)
         )
         (across,) = await pg_memory.key_heads_across_sessions(
             org, ns, "a", "-", ["k"], scope=WHOLE_NAMESPACE
@@ -8878,14 +8879,15 @@ async def test_a_redaction_waits_for_a_commit_holding_its_namespace(
     )
     await holding.tx.commit()
     await asyncio.wait_for(redacting, timeout=10)
-    scrubbed = await pg_conn.fetchval(
-        "SELECT payload->'row'->>'value' FROM loom.memory_journal WHERE org = $1 "
-        "AND namespace = $2 AND version = $3",
+    scrubbed = await stored_row(
+        pg_conn,
+        "memory_journal",
+        "org = $1 AND namespace = $2 AND version = $3",
         org,
         ns,
         first["version"],
     )
-    assert "hunter2" not in scrubbed
+    assert "hunter2" not in str(scrubbed["value"])
 
 
 async def test_erasing_a_namespace_leaves_its_restored_copy_writable(
@@ -9634,8 +9636,8 @@ async def test_an_org_blacklist_sweep_reaches_a_head_clickhouse_keeps_refusing(
     secret = f"tok-{uuid.uuid4().hex[:10]}"
     assert (await call("memory.set", _set(ns, "k", "nothing to refuse"))).status_code == 200
     await _published(pg_conn, org)
-    # The authority's head carries the secret, stored plain, and its delivery is parked:
-    # ClickHouse holds only the older text.
+    # The authority's head carries the secret, sealed as the boot seals it, and its
+    # delivery is parked: ClickHouse holds only the older text.
     head = await stored_row(pg_conn, "memory_current", "org = $1 AND namespace = $2", org, ns)
     await pg_conn.execute(
         "UPDATE loom.memory_current SET row = $3 WHERE org = $1 AND namespace = $2",
@@ -9643,6 +9645,7 @@ async def test_an_org_blacklist_sweep_reaches_a_head_clickhouse_keeps_refusing(
         ns,
         {**head, "value": json.dumps(f"the key is {secret}")},
     )
+    await seal_as_boot(pg_conn)
     seq = await pg_conn.fetchval(
         "SELECT max(seq) FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, ns
     )
@@ -10145,12 +10148,13 @@ async def test_an_episodic_batch_preserves_occurrences_and_replays_once(
     assert replay.status_code == 200, replay.text
     assert replay.json()["written"] == first.json()["written"]
     assert [r["memory_key"] for r in first.json()["written"]] == ["first", "second"]
+    from server.memory.domain.head_row import typed_over
     from server.memory.store import pg_memory
 
     stored = await stored_rows(pg_conn, "memory_current", "org = $1 AND namespace = $2", org, ns)
     assert len(stored) == 2
     for key, entry in zip(("first", "second"), stored, strict=True):
-        row = pg_memory.decode_head(dict(entry))
+        row = pg_memory.decode_row(typed_over(entry["row"], entry))
         assert tuple(row[c] for c in ("org", "namespace", "agent", "user_id", "session_id")) == (
             org,
             ns,

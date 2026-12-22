@@ -129,6 +129,12 @@ _SENTENCES: dict[str, tuple[str, str, bool | None, str | None]] = {
         "input",
     ),
     "turn_key": ("misconfigured", "The request's turn key is invalid.", False, "input"),
+    "option": (
+        "misconfigured",
+        "The request carries an option Loom does not accept. Fix the named option and ask again.",
+        False,
+        "input",
+    ),
     "other": (
         "error",
         "The assistant is unavailable right now; try again in a minute.",
@@ -571,6 +577,49 @@ def test_annotated_is_idempotent_and_keeps_an_unverified_check_retryable(
     assert outcomes.annotated({"message": "bad"}, 422)["outcome"] == "misconfigured"
 
 
+_OPTIONS = frozenset({"answer_chars"})
+
+
+def test_a_refused_option_is_the_callers_and_another_field_is_not() -> None:
+    def reason(loc: list[str], **detail: Any) -> str:
+        listed = {"errors": [{"loc": loc, "type": "greater_than_equal"}], **detail}
+        return outcomes.infer_reason("VALIDATION_FAILED", listed, option_fields=_OPTIONS)
+
+    assert reason(["answer_chars"]) == "option_invalid"
+    assert reason(["org"]) == ""
+    # Without the options named, no field reads as one.
+    assert outcomes.infer_reason("VALIDATION_FAILED", {"errors": [{"loc": ["answer_chars"]}]}) == ""
+    over = {"code": "VALIDATION_FAILED", "errors": [{"loc": ["answer_chars"]}]}
+    _expect(outcomes.annotated(over, 422, option_fields=_OPTIONS), "option")
+    # A reason the raiser named is never replaced.
+    named = {**over, "reason": "turn_key_invalid"}
+    assert outcomes.annotated(named, 422, option_fields=_OPTIONS)["reason"] == "turn_key_invalid"
+
+
+@pytest.mark.parametrize(
+    ("support", "wrapped_up", "clarification", "outcome"),
+    [
+        ("supported", False, False, "ok"),
+        ("unchecked", False, False, "ok"),
+        ("supported", True, False, "ok_partial"),
+        ("unsupported", False, False, "ok_unsupported"),
+        ("unsupported", True, False, "ok_partial"),
+        ("none", False, False, "no_answer"),
+        ("none", True, False, "no_answer"),
+        ("supported", True, True, "needs_choice"),
+    ],
+)
+def test_an_answer_that_ended_has_one_outcome(
+    support: str, wrapped_up: bool, clarification: bool, outcome: str
+) -> None:
+    got = outcomes.answer_outcome(
+        support=support, wrapped_up=wrapped_up, clarification=clarification
+    )
+    assert got == outcome
+    # One vocabulary with the refusals' outcomes.
+    assert got in get_args(outcomes.Outcome)
+
+
 def test_an_older_servers_detail_still_has_its_class() -> None:
     """A detail from a replica of the previous build names no reason, outcome or next
     step: it keeps its class, and a client maps it by its code."""
@@ -671,6 +720,11 @@ def test_the_op_hook_runs_on_both_transports(monkeypatch: pytest.MonkeyPatch, vi
     too_long = ask({"namespace": "n", "question": "q" * 20_001})
     assert (too_long["code"], too_long["reason"]) == ("VALIDATION_FAILED", "question_too_long")
     _expect(too_long, "too_long")
+    # An option out of its bounds: the caller's, with the chat route's reason and sentence.
+    option = ask({"namespace": "n", "question": "q", "answer_chars": 0})
+    assert (option["code"], option["reason"]) == ("VALIDATION_FAILED", "option_invalid")
+    assert "answer_chars" in json.dumps(option)
+    _expect(option, "option")
     _refused_rate(monkeypatch)
     rate = ask({"namespace": "n", "question": "q"})
     assert (rate["code"], rate["retry_after_s"]) == ("RATE_LIMITED", 7)

@@ -13,8 +13,16 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import AssistantAnswer, AssistantCitation, AssistantStep, AssistantText
+from loom import (
+    AssistantAnswer,
+    AssistantCitation,
+    AssistantCompletion,
+    AssistantStep,
+    AssistantText,
+    AssistantUsage,
+)
 from loom.agent import Agent
+from loom.assistant import _read, _Reading
 from loom.errors import AuthInsufficient, BackendUnavailable, LoomError, RateLimited
 from loom.sync import SyncAgent
 
@@ -506,3 +514,99 @@ def test_display_fields_of_the_wrong_shape_read_as_empty() -> None:
 def test_a_citation_with_a_locator_stays_hashable() -> None:
     (cited,) = _cited(SHOWN)
     assert {cited, cited} == {cited}
+
+
+# The completion an answer's `loom.done` carries, every field set.
+COMPLETION = {
+    "cost_usd": 0.0123,
+    "cost_status": "estimated",
+    "duration_ms": 4200,
+    "queue_ms": 35,
+    "usage": {"input": 900, "output": 120, "cache_read": 3000, "cache_write": 0, "reasoning": 40},
+    "steps": 2,
+    "tool_calls": 3,
+    "run_id": "chatcmpl-1",
+    "model": "m",
+    "request_id": "req-1",
+    "outcome": "ok",
+}
+DONE = {
+    "object": "loom.done",
+    "id": "chatcmpl-1",
+    "completion": COMPLETION,
+    "ignored_args": ["loom.colour"],
+}
+
+
+def test_the_completion_rides_the_answer_and_its_event_yields_nothing() -> None:
+    stream = _sse(
+        _chunk("Seven."),
+        {"id": "chatcmpl-1", "choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 4}},
+        {"object": "loom.citations", "id": "chatcmpl-1", "citations": [], "support": "none"},
+        DONE,
+    )
+    events = _collect(_agent(lambda r: httpx.Response(200, content=stream)))
+    assert [type(e) for e in events] == [AssistantText, AssistantAnswer]
+    answer = events[-1]
+    assert isinstance(answer, AssistantAnswer)
+    assert answer.completion == AssistantCompletion(
+        cost_usd=0.0123,
+        cost_status="estimated",
+        duration_ms=4200,
+        queue_ms=35,
+        usage=AssistantUsage(900, 120, 3000, 0, 40),
+        steps=2,
+        tool_calls=3,
+        run_id="chatcmpl-1",
+        model="m",
+        request_id="req-1",
+        outcome="ok",
+    )
+    assert answer.ignored_args == ("loom.colour",)
+    assert (answer.prompt_tokens, answer.completion_tokens) == (9, 4)
+
+
+def test_an_older_servers_stream_has_no_completion_and_the_same_counts() -> None:
+    stream = _sse(
+        _chunk("Seven."),
+        {"id": "chatcmpl-1", "choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 4}},
+        {"object": "loom.citations", "id": "chatcmpl-1", "citations": []},
+    )
+    answer = _collect(_agent(lambda r: httpx.Response(200, content=stream)))[-1]
+    assert isinstance(answer, AssistantAnswer)
+    assert (answer.completion, answer.ignored_args) == (None, ())
+    assert (answer.prompt_tokens, answer.completion_tokens) == (9, 4)
+
+
+def test_a_reader_that_folds_the_completion_as_a_chunk_keeps_its_counts() -> None:
+    """The completion's figures sit under `completion`: a reader that folds the event as
+    a chunk, as one older than the `loom.` events does, reads no usage from it."""
+    reading = _Reading()
+    _read({"id": "chatcmpl-1", "choices": [], "usage": {"prompt_tokens": 9}}, reading)
+    _read({**DONE, "object": "chat.completion.chunk"}, reading)
+    assert reading.prompt_tokens == 9 and "usage" not in DONE
+
+
+@pytest.mark.parametrize(
+    "cost", [{"cost_status": "unknown", "cost_usd": None}, {"cost_status": "later"}]
+)
+def test_an_unknown_cost_reads_as_none_never_0(cost: dict[str, Any]) -> None:
+    reading = _Reading()
+    _read({**DONE, "completion": {**COMPLETION, **cost}}, reading)
+    completion = reading.answer().completion
+    assert completion is not None
+    assert (completion.cost_usd, completion.cost_status) == (None, "unknown")
+
+
+def test_answer_chars_is_sent_in_the_loom_object() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=ANSWER)
+
+    _collect(_agent(handler), answer_chars=600)
+    _collect(_agent(handler))
+    asked, plain = (json.loads(r.content) for r in sent)
+    assert asked["loom"] == {"answer_chars": 600}
+    assert "loom" not in plain

@@ -304,10 +304,11 @@ LOOM_CODE_REPOS_JSON='[
 ```
 
 This deployment's workers do not clone, fetch or index such an entry, and no replica keeps a
-mirror of it. This build stages the index another instance ships for it
-([shipped index uploads](#shipped-index-uploads)) and applies none of it, so the entry has
-no index: `code.index_status` reports `indexer: external` and, in `quality_warnings`, "No
-index of this entry has been received from its indexer yet."
+mirror of it. Its index is the one another instance ships for it
+([shipped index uploads](#shipped-index-uploads)), which the `code_paths_apply` worker
+applies ([the apply](#the-apply-of-a-shipped-index)). Until the first shipment is applied
+the entry has no index: `code.index_status` reports `indexer: external` and, in
+`quality_warnings`, "No index of this entry has been received from its indexer yet."
 
 - A read that needs git history answers
   `no_git_mirror: acme/code-myrepo is indexed by another Loom instance` on every host,
@@ -351,9 +352,11 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
   the repository (host and path of its remote), namespace, branch, path prefixes, excludes,
   contrib paths, generated-file rule and ignore file. The refusal names the first
   difference, and is recorded on the entry's ingest tier (`kind: shipment`). The indexer's
-  build, extractor stamps and row-shaping settings travel in the header and are not
-  compared. `code.paths_status` without a `batch_id` shows the format version and the shape
-  this deployment holds the entry to, the stamps recorded on it and its newest batch.
+  build, extractor stamps and row-shaping settings travel in the header, and the upload
+  does not compare them: the apply holds a delta to the stamps and settings the entry
+  records ([the apply](#the-apply-of-a-shipped-index)). `code.paths_status` without a
+  `batch_id` shows the format version and the shape this deployment holds the entry to,
+  the stamps and settings recorded on it and its newest batch.
 - **A stored header or part never changes.** An upload of the same content again is taken
   and writes nothing; other content under the same batch id or part number answers 422
   `BATCH_CONFLICT`. A part before its batch's part 0 answers 422 `BATCH_NOT_STARTED`. A
@@ -372,7 +375,9 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
   of the namespace that was left is marked `failed`, with an `error` that names the new
   batch, and its parts are deleted. An uploader that lost its parts frees their room by
   starting over, and left parts never count against a start. A left batch that no later
-  batch ends keeps its parts until they expire.
+  batch ends keeps its parts until they expire, each 7 days after it was stored. Under the
+  Postgres authority its job and the hash row of each part it recorded stay until the
+  retention sweep deletes the job.
 - **Staging is transient.** A batch row lasts 30 days in `code_paths_batches` and a part 7
   days in `code_paths_parts`, by their TTLs. Under the Postgres authority a batch is a
   `code_paths` job instead, which `code_pg_retention_sweep` deletes 30 days after its part
@@ -384,6 +389,51 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
 
 With `LOOM_MCP_CODE_UPLOAD_TOOLS=true` both operations are served over MCP too
 ([MCP](../reference/mcp.md)).
+
+#### The apply of a shipped index
+
+The `code_paths_apply` worker runs while `LOOM_CODE_PATHS_APPLY_ENABLED=true`, every 60
+seconds. It takes each namespace's ready batches (every part stored, or the apply begun)
+in the order they were started and merges them into the entry's index with the key-diffs
+the built-in ingest uses: a chunk that only moved keeps its row and its vector, a chunk
+the entry lacks is embedded here, and a replayed batch writes nothing. A batch larger than
+one pass, such as a first index, continues at its cursor in the next pass;
+`code.paths_status` shows `paths_applied`.
+
+- **Who runs it.** ClickHouse-only, the leader runs it, one namespace at a time under the
+  namespace's lease. Under the Postgres authority every workers pod runs it and claims the
+  `code_paths` jobs of its [shard group's](#shard-groups) namespaces, one job of a
+  namespace at a time; a pass hands back a job it did not finish at its cursor, a round
+  still running 30 seconds before the pass's deadline included, and a job whose runs
+  stopped three times without a hand-back (a lost lease, a process that stopped) is failed.
+- **What a delta needs.** A delta applies only on the commit it follows, while no other
+  shipment is half applied, and at the extractor stamps and row-shaping settings the entry
+  records, which the last complete snapshot set from its header. Otherwise it fails with
+  "ship a complete snapshot". A complete snapshot applies at any head and any stamps, and
+  records its header's; this deployment's own build and extractor decide nothing, so a
+  release that moves a stamp leaves an external entry taking deltas. `code.paths_status`
+  without a `batch_id` returns the recorded stamps and `settings`, and no stage or
+  language stamps while no delta applies (before a complete snapshot, or after a pass of
+  this deployment recorded its own stamps), so a sender picks a complete snapshot before a
+  delta would fail.
+- **When the extractors differ.** While the entry's recorded stamps are not this
+  deployment's, `code.index_status` names the stages and language families that differ in
+  `quality_warnings`. The index serves as the indexer built it; constructor coverage, which
+  needs this deployment's parser, answers partial until the indexer ships at its stamps.
+- **What a failure leaves.** A batch that fails part way leaves the rounds it applied
+  under the head before it, and the entry answers `stale_reason: shipment_unfinished`
+  ([freshness](../features/code-index/freshness.md#an-index-another-loom-instance-ships))
+  until a complete snapshot is applied. The failure is recorded on the entry's `ingest`
+  tier with kind `shipment`. An org that takes no work on the cell, an erasure under way
+  and an org whose model calls are switched off leave the batch waiting, not failed.
+
+`loom.code.paths_apply_pending` and `loom.code.paths_apply_lag_seconds` read the backlog
+every pass, and [`LoomCodePathsApplyBehind`](alerts.md#loomcodepathsapplybehind) fires
+when the oldest ready batch has waited more than 15 minutes for 15 minutes. The batches of
+an org that takes no work on the cell, or whose model calls are switched off, wait for
+the org and are left out of both. One pod applies a namespace's batches one after another
+and embeds their new chunks inline, so its rate is bounded by the embedder: under the
+Postgres authority add workers pods to apply more namespaces at once.
 
 ## First index
 

@@ -869,6 +869,58 @@ describe("AssistantChat", () => {
   });
 });
 
+describe("an answer's cost and time", () => {
+  const ran = { duration_ms: 4100, queue_ms: 3, steps: 2, tool_calls: 1, run_id: "msg-1", outcome: "ok" };
+  const done = (completion: object) => `data: ${JSON.stringify({ object: "loom.done", id: "msg-1", completion })}\n\n`;
+  const step = { op: "memory.search", text: "Searched memories", ok: true };
+
+  /** One answered turn whose stream carries `events` after its text. */
+  async function answered(...events: string[]) {
+    const s = sse();
+    answers.push(() => s);
+    await ask("When?");
+    await act(async () => {
+      s.text("On Fridays.");
+      for (const e of events) s.raw(e);
+      s.done();
+    });
+    await waitFor(() => expect(useChat.getState().answering).toBe(false));
+  }
+
+  it("shows what an answer that read nothing cost and how long it took, in its row", async () => {
+    const { container } = render(<AssistantChat namespace="team" blocked={null} />);
+    await answered(citationsEvent([], "none"), done({ ...ran, cost_usd: 0.0123, cost_status: "estimated" }));
+    expect(lastAnswer()).toHaveTextContent("Cost $0.0123 (estimated) · Took 4s");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("says a cost Loom could not price is unknown, never $0", async () => {
+    render(<AssistantChat namespace="team" blocked={null} />);
+    await answered(citationsEvent([], "none"), done({ ...ran, cost_usd: null, cost_status: "unknown" }));
+    expect(lastAnswer()).toHaveTextContent("Cost unknown · Took 4s");
+    expect(lastAnswer().textContent).not.toMatch(/\$0/);
+  });
+
+  it("opens the answer's disclosure with the line, before what it read", async () => {
+    render(<AssistantChat namespace="team" blocked={null} />);
+    const read = `data: ${JSON.stringify({ object: "loom.citations", id: "msg-1", choices: [], citations: [], support: "none", steps: [step] })}\n\n`;
+    await answered(read, done({ ...ran, cost_usd: 0.25, cost_status: "reported" }));
+    const line = within(lastAnswer()).getByText("Cost $0.25 · Took 4s");
+    expect(line).not.toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "What it read (1)" }));
+    expect(line).toBeVisible();
+    expect(line.parentElement?.firstElementChild).toBe(line);
+    expect(line.nextElementSibling).toBe(within(lastAnswer()).getByTestId("assistant-steps"));
+  });
+
+  it("shows no line from a server that sends no completion", async () => {
+    render(<AssistantChat namespace="team" blocked={null} />);
+    await answered(citationsEvent([], "none"));
+    expect(lastAnswer()).not.toHaveTextContent("Cost");
+    expect(useChat.getState().turns.at(-1)?.completion).toBeUndefined();
+  });
+});
+
 describe("asking again", () => {
   /** One answered turn: its question, its answer text and the event before [DONE]. */
   async function answered(question: string, text: string, extra = "") {

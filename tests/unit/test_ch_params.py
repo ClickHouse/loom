@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
+from server.core.ch import driver_params
 from server.core.ch_params import (
     FIELD_BYTES,
     chunks,
@@ -22,6 +23,7 @@ from server.core.ch_params import (
     one_of,
     text,
 )
+from server.core.errors import ValidationError
 from tests.unit import clickhouse_local
 
 _binary = pytest.mark.skipif(
@@ -142,6 +144,26 @@ def test_a_parameter_utf8_can_carry_encodes(value: object) -> None:
 
 # 1,100 names of 64 characters: 74,800 bytes rendered, more than one field carries.
 _LONG = [f"{i:04d}".ljust(64, "n") for i in range(1100)]
+
+
+@pytest.mark.parametrize(
+    "bind",
+    [
+        lambda: one_of("namespace", ["a", "gone\ud800"], "ns")[1],
+        lambda: none_of("namespace", [*_LONG, "gone\ud800"], "ns")[1],
+        lambda: has_one_of("tags", ["gone\ud800"], "tags")[1],
+        lambda: {"keys": next(chunks(["gone\ud800"]))},
+        lambda: text("gone\ud800" * 20_000, "body")[1],
+    ],
+    ids=["one of", "none of, cut", "has one of", "chunks", "text, in parts"],
+)
+def test_a_value_holding_a_lone_surrogate_is_bound_for_the_client_to_refuse(
+    bind: Callable[[], dict[str, Any]],
+) -> None:
+    """Fails when measuring a value that holds a lone surrogate raises (an internal
+    error) instead of binding it, so the client refuses it with 422."""
+    with pytest.raises(ValidationError, match="lone surrogate"):
+        driver_params(bind())
 
 
 def test_a_list_that_fits_one_field_is_one_term_under_the_name_given() -> None:

@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
+from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL
 from server.core.read_envelope import Coverage
 from server.memory.api.models_common import (
@@ -78,6 +79,8 @@ class _BulkSetEntry(BaseModel):
     # `external` / `imported` only — a downgrade the caller may declare; the
     # server decides the rest.
     source_class: str | None = None
+    # How the writer knows the fact, as memory.set's.
+    evidence_class: EvidenceClass = ""
     ttl_seconds: int | None = None
     tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Extracted named things for memory.related + search entity_filter. Normally

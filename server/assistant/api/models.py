@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
+from server.assistant.domain.outcomes import AnswerOutcome
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import Coverage
 from server.operations.arguments import PerItemInput
@@ -26,7 +27,27 @@ class AssistantMessage(BaseModel):
     )
 
 
-class AssistantAskInput(PerItemInput):
+class AskOptions(BaseModel):
+    """What one answer may be asked for beyond its question.
+
+    `assistant.ask` takes each option as a top-level field, the chat route in its `loom`
+    body object. Every default leaves the answer as it would be without the option."""
+
+    answer_chars: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "About how many characters (not bytes) the answer should be, a hint the model is "
+            "told and never a cut; none by default."
+        ),
+    )
+
+
+# The options of a request that sets none; shared, so never mutated.
+NO_OPTIONS: Final = AskOptions()
+
+
+class _AskFields(PerItemInput):
     org: str
     namespace: str
     question: str = Field(
@@ -45,6 +66,12 @@ class AssistantAskInput(PerItemInput):
             "Loom stores none."
         ),
     )
+
+
+# Pydantic lists the fields of the last base first: the question and its history, then
+# the options, so every option follows the fields a caller must fill.
+class AssistantAskInput(AskOptions, _AskFields):
+    pass
 
 
 class AssistantCitation(BaseModel):
@@ -119,6 +146,65 @@ class AssistantCitation(BaseModel):
     )
 
 
+# How sure an answer's cost is: every part reported by its provider, some of it an estimate
+# (a send whose usage never came back is booked at its reservation), or not known at all.
+CostStatus = Literal["reported", "estimated", "unknown"]
+
+
+class AssistantUsage(BaseModel):
+    """The tokens of an answer's model turns, summed."""
+
+    input: int = Field(ge=0, description="Input tokens the provider read uncached.")
+    output: int = Field(ge=0, description="Output tokens, reasoning included.")
+    cache_read: int = Field(ge=0, description="Input tokens read from the provider's cache.")
+    cache_write: int = Field(ge=0, description="Input tokens written to the provider's cache.")
+    reasoning: int | None = Field(
+        default=None,
+        ge=0,
+        description="Reasoning tokens; null unless every model turn reported a count.",
+    )
+
+
+class AssistantCompletion(BaseModel):
+    """How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome.
+
+    Sent once the answer ended and its checks passed."""
+
+    cost_usd: float | None = Field(
+        ge=0,
+        description=(
+            "What the answer cost in USD: its model turns as priced, its tool calls as they "
+            "reported, and every estimate; null when not known, never 0 for unknown."
+        ),
+    )
+    cost_status: CostStatus = Field(
+        description="reported, estimated (part of the cost is a reservation) or unknown."
+    )
+    duration_ms: int = Field(ge=0, description="From the answer's start to its end.")
+    queue_ms: int = Field(
+        ge=0,
+        description="From the request's arrival to the answer's start, its admission included.",
+    )
+    usage: AssistantUsage
+    steps: int = Field(ge=0, description="The answer's model turns.")
+    tool_calls: int = Field(ge=0, description="The tool calls it made, the host's and the model's.")
+    run_id: str = Field(description="The answer's id: its tool calls' run_id on the ledger.")
+    model: str = Field(description="The model that answered.")
+    request_id: str = Field(description="The request's id, as its response header echoes it.")
+    outcome: AnswerOutcome = Field(
+        description=(
+            "What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or "
+            "needs_choice, in the vocabulary of an error's detail.outcome."
+        )
+    )
+
+    @model_validator(mode="after")
+    def _unknown_is_null(self) -> Self:
+        if (self.cost_usd is None) != (self.cost_status == "unknown"):
+            raise ValueError("cost_usd is null exactly when cost_status is unknown")
+        return self
+
+
 class AssistantAskOutput(BaseModel):
     mirrored: bool = Field(
         default=False,
@@ -153,4 +239,8 @@ class AssistantAskOutput(BaseModel):
             "The union of the coverage blocks of the answer's searches; null when it made "
             "no search that reports one."
         ),
+    )
+    completion: AssistantCompletion | None = Field(
+        default=None,
+        description="How the answer ran: its cost, time, usage, ids and outcome.",
     )

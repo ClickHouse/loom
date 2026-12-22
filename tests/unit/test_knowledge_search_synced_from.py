@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -21,6 +22,7 @@ from server.knowledge.app import synced_from
 from server.knowledge.domain import kinds
 from server.knowledge.domain.mcp_identity import resource_uri
 from server.knowledge.domain.sources import KINDS, REPO_DOCUMENTS_ACTOR
+from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
 from server.observability import degradations
 from tests.unit.synced_from_world import (
     LINK,
@@ -488,8 +490,9 @@ def test_the_search_tool_names_the_source_and_its_age_and_marks_the_hit_as_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the tool's text does not name the source, its age and the host's id
-    under an imported hit, when a stored value can start a line of its own, or when the
-    structured hit loses the class that marks its text as imported."""
+    under an imported hit, when a stored value can start a line of its own, when the
+    hit's text is not fenced as data, or when the structured hit loses the class that
+    marks its text as imported."""
     checked = datetime(2031, 2, 3, 4, 5, 6, tzinfo=UTC)
     synced = SyncedFrom(
         name="notes",
@@ -510,10 +513,14 @@ def test_the_search_tool_names_the_source_and_its_age_and_marks_the_hit_as_data(
     )
     out = _answer(hit, monkeypatch, checked + timedelta(hours=3, minutes=10))
     lines = out["content"][0]["text"].splitlines()
+    nonce = re.search(r"<</data ([0-9a-f]{8})>>", lines[-2])
+    assert nonce is not None
     assert lines[-2:] == [
-        f"  - [{copy_address('page-1')}] The quillfeather lamp is trimmed at dusk.",
+        f"  - [{copy_address('page-1')}] <<data content {nonce[1]}>> The quillfeather lamp is "
+        f"trimmed at dusk. <</data {nonce[1]}>>",
         "    imported from notes, checked 3 h ago; current document: id page-1",
     ]
+    assert lines[0] == UNTRUSTED_NOTE
     (served,) = out["structuredContent"]["knowledge"]["results"]
     assert served["source_class"] == "imported"
     assert served["synced_from"] == synced.model_dump()
