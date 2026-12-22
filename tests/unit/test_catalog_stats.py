@@ -406,12 +406,12 @@ def test_the_clocks_round_trip_and_each_lag_is_observed(stores: Stores) -> None:
     }
     _refresh(source())
     [row] = stores.rows("clocks")
-    clocks = catalog_stats.clocks_from_body(row["body"])
+    clocks = modes.clocks_from_body(row["body"])
     assert clocks is not None
     assert clocks.content.state == "current" and clocks.deletion.state == "current"
     assert dict(stores.lags) == {"content": 30.0, "deletion": 90.0}
-    assert catalog_stats.clocks_from_body("{}") is None
-    assert catalog_stats.clocks_from_body('{"clocks": {"content": {}}}') is None
+    assert modes.clocks_from_body("{}") is None
+    assert modes.clocks_from_body('{"clocks": {"content": {}}}') is None
 
 
 def test_the_listing_state_follows_the_permissions_clock() -> None:

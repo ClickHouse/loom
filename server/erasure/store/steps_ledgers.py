@@ -1086,6 +1086,20 @@ async def delete_source_stats_by_namespace(
     )
 
 
+async def delete_catalog_index_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The catalogue index's rows of the namespace: its cards' lines and tombstones, and
+    its refresh marker."""
+    return await delete_scoped(
+        "loom.knowledge_catalog_index",
+        org=org,
+        scope_where=NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+    )
+
+
 async def delete_query_history_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:

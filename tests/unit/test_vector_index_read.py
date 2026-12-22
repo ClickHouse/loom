@@ -884,15 +884,19 @@ async def test_the_keyed_read_leaves_out_a_withheld_sources_copies(
     [
         {"pairs": frozenset({("docs", "11111111-1111-4111-8111-111111111111")})},
         {"unread": frozenset({"docs"})},
+        # A native source past its deletion bound, and withhold cards that were not read.
+        {"org": ORG, "tagged": frozenset({("docs", "source:wiki")})},
+        {"org": ORG, "unread_native": frozenset({"docs"})},
     ],
 )
 async def test_a_namespace_with_a_withheld_source_is_scanned_as_a_filtered_request_is(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch, held: dict[str, Any]
 ) -> None:
-    """Fails when a namespace that holds a withheld source, or whose stamps could not be
-    read, is read through its index: the term would cut the graph's page short, so the
-    scan ranks it under the term, the reason is `filtered`, no read of the index is
-    counted as failed, and a namespace beside it with nothing withheld keeps its index."""
+    """Fails when a namespace that holds a withheld source, or whose stamps or withhold
+    cards could not be read, is read through its index: the term would cut the graph's
+    page short, so the scan ranks it under the term, the reason is `filtered`, no read of
+    the index is counted as failed, and a namespace beside it with nothing withheld keeps
+    its index."""
     from server.knowledge.app import copy_freshness
 
     left_out = copy_freshness.Withheld(**held)
@@ -912,6 +916,6 @@ async def test_a_namespace_with_a_withheld_source_is_scanned_as_a_filtered_reque
     assert report.ranked == {"docs": vi.BRUTE_FORCE, "wiki": vi.HNSW}
     assert ch.of("candidates")[1]["idx"] == ["wiki"]
     sql, params, _settings = ch.of("scan")
-    assert "NOT (startsWith(source_uri, {wh_prefix:String}) AND (" in sql
+    assert left_out.sql({}) in sql
     assert params["nss"] == ["docs"]
     assert degradations.current() == [] and len(vector_index_read._skips) == 0

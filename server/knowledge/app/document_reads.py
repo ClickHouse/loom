@@ -84,6 +84,7 @@ from server.knowledge.domain import (
     list_filters,
     list_order,
     mark_notes,
+    rolling,
     source_fields,
 )
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -151,6 +152,22 @@ BAD_RESUME = (
 Key = tuple[str, str]  # (namespace, source_uri)
 
 
+async def rolling_window(
+    org: str, namespace: str, metadata: Mapping[str, Any]
+) -> rolling.Rolling | None:
+    """The window a document's copy is under (`rolling.document_rolling`): its
+    `source_terms` stamp, or for an unstamped Drive copy its source's, the one its
+    `source_name` names in `namespace`. The source is read only when the copy may be
+    rolling (`rolling.may_be_rolling`); a failed read raises."""
+    if not rolling.may_be_rolling(metadata):
+        return None
+    from server.knowledge.store import sources as source_store
+
+    name = str(metadata.get("source_name") or "")
+    src = await source_store.get_source(org, namespace, name) if name else None
+    return rolling.document_rolling(metadata, src)
+
+
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
     """How many current documents the namespace holds, and the newest ingest."""
     from server.knowledge.store import documents as documents_repo
@@ -170,8 +187,9 @@ async def document_heads(
 ) -> dict[str, DocumentHead]:
     """Each live document's row version, stored `content_sha256`, user and revision,
     read where its last write is and without its title or text; a source with no live
-    document is absent, and so is a copy of an assigned source nobody verified within
-    the bound."""
+    document is absent, and so is a document a read leaves out: a copy of an assigned
+    source nobody verified within the bound, or a document of a native source withheld
+    past its deletion bound."""
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
@@ -440,7 +458,8 @@ async def run_checked_list(
     if input.org != plan.org:
         raise ValueError("document read scope changed")
     # Whatever the mirror plan does: the copies of an assigned source nobody verified
-    # within the bound are left out of the namespaces' own documents.
+    # within the bound, and the documents of a native source withheld past its deletion
+    # bound, are left out of the namespaces' own documents.
     withheld = await copy_freshness.withheld(input.org, request.namespaces)
     selection = await list_living.select(
         input, request.namespaces, repo_id=request.repo_id, unknown=request.repo_unknown
@@ -866,7 +885,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         document_rules.require_person("include_hidden")
     plan = await source_access.prepare(input.org, [input.namespace])
     doc = None
-    # A withheld copy is not read: the outline goes on as for an address that holds
+    # A withheld document is not read: the outline goes on as for an address that holds
     # nothing.
     if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         with own_write_reads():
@@ -1014,9 +1033,20 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     `chars` or `lines` asked, a page at a time past the reply budget (`_fit_page`); with
     `known_as_of` or `revision`, the namespace's own document as recorded then
     (`past_time.get_past`). A meeting or chat document answers its `discussion`, with a
-    page of turns when `include_turns`."""
-    from server.knowledge.app import past_time, source_access
+    page of turns when `include_turns`. The address of a catalogue card of the namespace
+    the reader is shown answers the card (`catalog_fetch`); any other is a document's."""
+    from server.knowledge.app import catalog_fetch, past_time, source_access
 
+    name = catalog_fetch.card_of(input)
+    # The card is read before its refused fields are checked: an address that names no
+    # card the reader is shown is a document's, which takes them.
+    card = await catalog_fetch.get(input, name) if name is not None else None
+    if card is not None:
+        catalog_fetch.check(input)
+        _check_lines(input, past=False)
+        _check_chars(input, past=False)
+        _fit_page(card, input)
+        return card
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
@@ -1384,8 +1414,8 @@ async def ordinary_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
-    nothing, and for a copy of an assigned source nobody verified within the bound,
-    which is not read."""
+    nothing, and for a copy of an assigned source nobody verified within the bound or a
+    document of a native source withheld past its deletion bound, which is not read."""
     # served: hidden_text.served
     from server.knowledge.store import documents as documents_repo
 
@@ -1642,8 +1672,8 @@ async def served_chunks(
     chunks the original hid were left out. A chunk the original hid is read only with
     `include_hidden` (a person's read), and any chunk with a hidden-text reason is led by
     its label for the model. Empty for a document chunked under another model, until
-    `loom rechunk`, and for a copy of an assigned source nobody verified within the
-    bound."""
+    `loom rechunk`, and for a copy of an assigned source nobody verified within the bound
+    or a document of a native source withheld past its deletion bound."""
     # served: hidden_text.served
     from server.knowledge.store import chunks as knowledge_repo
 

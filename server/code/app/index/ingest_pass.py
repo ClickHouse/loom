@@ -1236,7 +1236,8 @@ async def _record_stage_stamps(
     recorded: dict[str, str],
     reason: str,
 ) -> None:
-    """Write every stage key at the running stamps, `detail[reason] = True`."""
+    """Write every stage key at the given stamps (`current_stages`), with
+    `detail[reason] = True`."""
     import json
 
     from server.code.domain.extract.extractor_stamp import STAGES
@@ -1295,7 +1296,7 @@ async def _record_language_stamps(
     recorded: Mapping[str, str],
     reason: str,
 ) -> None:
-    """Write every family key at the running stamps."""
+    """Write every family key at the given stamps (`current`)."""
     import json
 
     from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,31 @@ async def test_every_source_of_the_namespaces_is_named_active_or_not() -> None:
     ]
     assert await store.sources_in("other", names, ch=ch) == []
     assert await store.sources_in("o", [], ch=ch) == []
+
+
+@pytest.mark.asyncio
+async def test_the_sources_retired_since_a_time_are_read() -> None:
+    ch = LocalCH(
+        ddl("knowledge_sources"),
+        _row("team-a", "decks", True, 1),
+        _row("team-a", "decks", False, 2),
+        _row("team-b", "wiki", True, 1, "now() - INTERVAL 1 HOUR"),
+        _row("team-b", "wiki", False, 2, "now() - INTERVAL 1 HOUR"),
+        # Added again under the name since: its newest version is active.
+        _row("team-a", "notes", True, 1),
+        _row("team-a", "notes", False, 2),
+        _row("team-a", "notes", True, 3),
+        # Retired before the window.
+        _row("team-c", "old", True, 1, "now() - INTERVAL 2 DAY"),
+        _row("team-c", "old", False, 2, "now() - INTERVAL 2 DAY"),
+        _row("team-c", "live", True, 1),
+    )
+    since = datetime.now(UTC) - timedelta(days=1)
+    retired = await store.retired_since(since, ch=ch)
+    assert sorted((s.namespace, s.name, s.active) for s in retired) == [
+        ("team-a", "decks", False),
+        ("team-b", "wiki", False),
+    ]
 
 
 @pytest.mark.asyncio

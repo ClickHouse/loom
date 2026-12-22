@@ -294,3 +294,12 @@ def effective_embedding_dim() -> int:
     Use this everywhere the actual emitted vector length matters
     (coded column widths, sanity checks on insert)."""
     return _probed_dim if _probed_dim is not None else settings.embedding_dim
+
+
+async def emitted_embedding_dim() -> int:
+    """The width the embedder emits. A process that did not probe at boot (the workers
+    child, or a web process whose boot probe failed) probes at its first call, and again
+    at each call while the probe fails, which answers the configured width."""
+    if _probed_dim is None:
+        await probe_embedding_dim()
+    return effective_embedding_dim()

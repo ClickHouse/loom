@@ -134,7 +134,7 @@ async def test_vertex_assistant_replays_parallel_and_sequential_calls(
     assert "memory_key" in memory_get["parametersJsonSchema"]["properties"]
     [user_content] = first["contents"]
     assert user_content["role"] == "user"
-    assert user_content["parts"][0] == {"text": question}
+    assert user_content["parts"][0] == {"text": f"Caller context: viewer\n\n{question}"}
     host_parts = user_content["parts"][1:]
     assert len(host_parts) == 2 and all(
         p["text"].startswith("Loom retrieved context:") for p in host_parts

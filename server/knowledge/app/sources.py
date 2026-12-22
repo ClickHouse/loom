@@ -56,11 +56,10 @@ from server.code.domain.index.remote import written_ref
 from server.core import ch, governance_journal, leases, pg, request_work, rmt_carry
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
-from server.core.ch_errors import is_passing_state, no_answer
+from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import (
-    BACKEND_NOT_NOW,
     AuthInsufficientError,
     BackendUnavailableError,
     BadConfigError,
@@ -119,6 +118,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog_admin,
+    conformance,
     contract_admin,
     contract_view,
     copy_bounds,
@@ -138,7 +138,7 @@ from server.knowledge.app import (
     sync_health,
 )
 from server.knowledge.app.code_readers import readable_repo
-from server.knowledge.domain import kinds, rate_budget
+from server.knowledge.domain import kinds, rate_budget, rolling
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
@@ -1883,6 +1883,7 @@ async def _add_shared(
     from server.knowledge.app import slack_sources  # it imports this module
 
     await _require_source_admin(input.org, input.namespace)
+    mine = _mined_on_add(input, kind, options)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
     # Before any Slack request: the notice is what the person must post first.
@@ -1934,7 +1935,7 @@ async def _add_shared(
         source_id=source_id,
         config=config,
         items=items,
-        mine_decisions=input.mine_decisions,
+        mine_decisions=mine,
         repo=repo,
         kind_options=options,
         rate_budget=budget,
@@ -2009,6 +2010,7 @@ async def _add_shared(
         if card_changes:
             await catalog_admin.insert_add_card(src, card_changes)
         await store.insert_source(src)
+    catalog_admin.start_index(src)
     return out
 
 
@@ -2508,7 +2510,7 @@ async def _update(
         # Before the mining check: `paused` beside any other change of a worker source,
         # mining turned on included, is refused as one (SOURCE_WORKER_OWNED).
         return await _set_paused(src, input, input.paused)
-    _require_mined(src, input.mine_decisions)
+    _require_mined(src, input.mine_decisions, input.kind_options)
     _require_native(src)
     if input.repo is not None and not domain.served(src):
         raise BadConfigError(_MIRRORED_REPO)
@@ -2987,9 +2989,36 @@ def _registered(
         raise
 
 
-def _require_mined(src: KnowledgeSource, mine_decisions: bool | None) -> None:
-    """Refuse turning mining on for a source this build never mines (`domain.mines`)."""
-    if not mine_decisions or domain.served(src):
+# Why a rolling source is not mined: a decision outlives the copy it was mined from.
+_ROLLING_MINED = (
+    "mine_decisions: a rolling Drive source's copies are derived again within its "
+    "rolling_days window and a decision would outlive them, so its documents are not mined"
+)
+
+
+def _mined_on_add(input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any]) -> bool:
+    """Whether a source added with `options` is mined, as the add stores it and its audit
+    row records it: as sent, and off for a rolling source, which refuses it sent on."""
+    if rolling.window_of(kind, options) is None:
+        return input.mine_decisions
+    if input.mine_decisions and "mine_decisions" in input.model_fields_set:
+        raise BadConfigError(_ROLLING_MINED, reason="mine_decisions")
+    return False
+
+
+def _require_mined(
+    src: KnowledgeSource,
+    mine_decisions: bool | None,
+    kind_options: KnowledgeSourceKindOptions | None,
+) -> None:
+    """Refuse turning mining on for a source this build never mines (`domain.mines`),
+    a rolling source among them, judged with the `kind_options` the call sends."""
+    if not mine_decisions:
+        return
+    if domain.served(src):
+        merged = {**src.kind_options, **sent_options(kind_options)}
+        if rolling.rolling_of(dataclasses.replace(src, kind_options=merged)) is not None:
+            raise BadConfigError(_ROLLING_MINED, reason="mine_decisions")
         return
     if domain.is_assigned(src):
         raise BadConfigError("A source filled by a document worker is never mined.")
@@ -3204,7 +3233,8 @@ async def handle_knowledge_source_remove(
         await source_rules.require_privacy_fleet()
     # The links go first, outside the lease: a large source's retraction outlasts the
     # lease's bound on one write. It is idempotent, and a removal refused after it leaves
-    # the items to the source's next syncs (`_links_left`), as a failed retraction does.
+    # the items to the next sync turns the server runs for the source (`_links_left`), as
+    # a failed retraction does.
     with sequential_reads():
         first = await _source_to_remove(input, name)
     async with (
@@ -3259,6 +3289,7 @@ async def handle_knowledge_source_remove(
 
             await retire(src)
             await _write_removed(retired, queued)
+            await _mark_removed(src, stamp)
             await _drop_exclusions(src)
             await catalog_admin.blank_card(src)
             unsettled = await _drop_governance(src.org, src.namespace, [src])
@@ -3267,6 +3298,7 @@ async def handle_knowledge_source_remove(
             await _retract_late_links(src)  # last: a slow pass costs no other step
     # After the lease: candidates are paged, and a failure leaves them to governance.
     await _cancel_candidates(src, unsettled.get(src.name, []))
+    catalog_admin.start_index(src)
     withheld = src.access == domain.MIRRORED_ACCESS
     if change is not None:
         # Outside the sources lease: the change is written and the row inactive, so the
@@ -3328,25 +3360,19 @@ async def _links_retracted(
         raise
 
 
-def _retry_may_pass(e: Exception) -> bool:
-    """What a retraction meets when the store cannot answer now: ClickHouse down, busy or
-    past the statement's deadline, a socket error, no answer from a server (`no_answer`),
-    or a state of ClickHouse's own that clears by itself (`is_passing_state`)."""
-    return isinstance(e, (*BACKEND_NOT_NOW, OSError)) or is_passing_state(e) or no_answer(e)
-
-
 async def _retract_links(src: KnowledgeSource) -> None:
     """Before anything of a removal is written: the links and aliases the source's items
-    own, tombstoned. A failure a retry may pass (`_retry_may_pass`) answers 503 and
+    own, tombstoned. A failure a retry may pass (`retry_may_pass`) answers 503 and
     leaves the source active; the pages of items the retraction finished read
     `retracted` and the rest `pending`, so the retry starts where it stopped. Until then
-    a sync that marks copies behind (`item_links_write.behind`) derives the items left
-    again at its next turn, and any other sync an item that changes upstream. Any other
-    error, such as a refused statement, raises as it is: no retry would pass it."""
+    every sync turn the server runs for the source takes up the `pending` records left
+    (`item_links_write.catch_up`); a source assigned to a worker subject runs none, and
+    its items wait for their next write. Any other error, such as a refused statement,
+    raises as it is: no retry would pass it."""
     try:
         await item_links_write.retract_source(src)
     except Exception as e:  # re-raised unless a retry may pass it; the source stays active
-        if not _retry_may_pass(e):
+        if not retry_may_pass(e):
             raise
         log.warning("links of a removed source in %s not retracted: %s", src.org, type(e).__name__)
         raise BackendUnavailableError(
@@ -3360,9 +3386,10 @@ async def _links_left(reached: Sequence[KnowledgeSource]) -> None:
     """A removal refused or failed once its retraction may have run: every `current`
     record of each source it reached marked `pending`
     (`item_links_write.mark_source_pending`). A wave that wrote one while the retraction
-    ran may hold it over tombstoned rows, and a pending record reads behind, so the
-    source's next syncs derive the item again. A failure is logged: the removal's own
-    error answers."""
+    ran may hold it over tombstoned rows, and a pending record reads behind, so the next
+    sync turns the server runs for the source derive the item again; a source assigned
+    to a worker subject runs none, and its items wait for their next write. A failure is
+    logged: the removal's own error answers."""
     for src in reached:
         try:
             await item_links_write.mark_source_pending(src)
@@ -3377,12 +3404,39 @@ async def _links_left(reached: Sequence[KnowledgeSource]) -> None:
 LATE_RETRACT_SHARE = 0.9  # not a setting: a bound inside one write
 
 
+async def _mark_removed(src: KnowledgeSource, at: datetime) -> None:
+    """Once the registry row is retired: the removal's mark in the source's sync state
+    (`domain.REMOVAL_MARK`, its id and `at`), the only cause the governance pass's link
+    repair reads. Under the sources lease, as every sync-state write: a turn writes no
+    state for a source no longer registered, and an add of the name starts a new one. A
+    failure is logged: the source is removed, and the repair leaves it alone."""
+    mark = {"source_id": src.source_id, "at": at.isoformat()}
+    try:
+        await _update_state(src, await _read_state(src), {domain.REMOVAL_MARK: mark})
+    except Exception as e:  # noqa: BLE001 — the source is retired; unmarked, the repair leaves what a late wave wrote
+        log.warning("a removed source in %s not marked: %s", src.org, type(e).__name__)
+
+
+async def mark_removal_done(src: KnowledgeSource, at: datetime) -> None:
+    """The governance pass's link repair left removed `src` holding no item, under its
+    turn lease: `done_at` on the removal's mark, so later passes skip it. Under the
+    namespace's sources lease, as every sync-state write; nothing when the state no
+    longer carries this source's mark."""
+    async with sources_lease(src.org, src.namespace):
+        state = await _read_state(src)
+        if domain.removal_mark(state.get("detail", ""), src.source_id) is None:
+            return
+        mark = domain.json_object(state["detail"])[domain.REMOVAL_MARK]
+        await _update_state(src, state, {domain.REMOVAL_MARK: {**mark, "done_at": at.isoformat()}})
+
+
 async def _retract_late_links(src: KnowledgeSource) -> None:
     """Once the registry row is retired: what a sync turn still running wrote after the
     first retraction, tombstoned, within `LATE_RETRACT_SHARE` of what is left of the
     lease's block (`item_links_write.retract_late`). A derive that writes after this reads
     the source retired and retracts its own rows. A failure, a cut pass included, is
-    logged: the source is removed."""
+    logged: the source is removed, and for a day after the governance pass retracts what
+    it left (`source_governance._retired_links`)."""
     try:
         await item_links_write.retract_late(src, share=LATE_RETRACT_SHARE)
     except Exception as e:  # noqa: BLE001 — the source is retired; a derive's own check retracts what a late wave wrote
@@ -3708,6 +3762,8 @@ async def handle_knowledge_source_sync_now(
     input: KnowledgeSourceSyncNowInput,
 ) -> KnowledgeSourceSyncNowOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
+    if input.qualify:
+        return await _request_qualification(input, src)
     if domain.is_assigned(src):
         return await _request_assigned_sync(input, src)
     if domain.is_worker_source(src):
@@ -3815,6 +3871,54 @@ async def _request_assigned_sync(
             await _update_state(fresh, state, {**asked, "full_again": False})
         elif not domain.json_object(state.get("detail", "")).get("requested_at"):
             await _update_state(fresh, state, {"requested_at": stamp, "full": bool(input.full)})
+    return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
+
+
+_QUALIFY_NOT_APPLICABLE = (
+    "only a source assigned to a worker runs a qualification turn; a native kind is "
+    "qualified by its release's conformance run; read its words with "
+    "knowledge.source.inspect"
+)
+
+
+async def _request_qualification(
+    input: KnowledgeSourceSyncNowInput, src: KnowledgeSource
+) -> KnowledgeSourceSyncNowOutput:
+    """Record a namespace admin's request that the worker's next turn of `src`, a source
+    assigned to a worker subject, qualify its spec (`schedule.QUALIFY_REQUESTED_KEY`): it
+    waits until a turn claimed after it reports on the assigned digest. A plain sync
+    request is recorded beside it when none waits, and a turn that ends with the one that
+    waits records another (`schedule.ended`), so the worker's next claim starts that
+    turn. It clears the count of probed turns that sent no report
+    (`conformance.UNREPORTED_KEY`), so the turns it asks name the access probe again, as
+    many as that count allows. A resend records the qualification again. Refused for
+    anyone but a namespace admin, for any other source, which no qualification turn
+    reaches, beside `full` or `accept_absent`, and for a paused source, which no turn
+    reaches."""
+    await _require_source_admin(
+        input.org, input.namespace, "a namespace administrator asks for a qualification"
+    )
+    if not domain.is_assigned(src):
+        raise BadConfigError(_QUALIFY_NOT_APPLICABLE, reason="qualify_not_applicable")
+    if input.full or input.accept_absent:
+        raise BadConfigError(
+            "qualify goes alone: ask for a full sync pass in a request of its own",
+            reason="qualify_alone",
+        )
+    async with sources_lease(input.org, input.namespace):
+        fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
+        try:
+            config, _items = decode_assigned_source(fresh)
+        except AssignedSourceRefused:
+            raise BadConfigError(_QUALIFY_NOT_APPLICABLE, reason="qualify_not_applicable") from None
+        if config.paused:
+            raise _paused(fresh)
+        state = await _read_state(fresh)
+        stamp = _request_stamp()
+        asked: dict[str, Any] = {schedule.QUALIFY_REQUESTED_KEY: stamp}
+        if not domain.json_object(state.get("detail", "")).get("requested_at"):
+            asked |= {"requested_at": stamp, "full": False}
+        await _update_state(fresh, state, asked, dropped=(conformance.UNREPORTED_KEY,))
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
 
 
@@ -3961,11 +4065,17 @@ async def _read_state(src: KnowledgeSource) -> dict[str, str]:
 
 
 async def _update_state(
-    src: KnowledgeSource, state: dict[str, str], changes: dict[str, Any]
+    src: KnowledgeSource,
+    state: dict[str, str],
+    changes: dict[str, Any],
+    *,
+    dropped: Sequence[str] = (),
 ) -> None:
-    """Merge `changes` into the sync state `state` read under the lease, keeping its
-    stamp."""
+    """Merge `changes` into the sync state `state` read under the lease, without the keys
+    `dropped`, keeping its stamp."""
     detail = domain.json_object(state.get("detail", ""))
+    for key in dropped:
+        detail.pop(key, None)
     detail.update(changes)
     await store.write_state(
         src.org,
@@ -4231,7 +4341,8 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "items": response["items"],
         "include": response["include"],
         "config": response["config"],
-        "mine_decisions": input.mine_decisions,
+        # As stored: the add passed `_mined_on_add`'s check.
+        "mine_decisions": _mined_on_add(input, response["kind"], sent_options(input.kind_options)),
         "dry_run": input.dry_run,
         **_card_audit(input),
         **_option_audit(input),
@@ -4352,6 +4463,7 @@ __all__ = [
     "document_address",
     "document_addresses_in",
     "failing_sources",
+    "mark_removal_done",
     "notice_waiting_sources",
     "retire_sources_of",
     "request_full_sync",

@@ -119,8 +119,34 @@ async def test_a_caller_with_no_tracker_namespace_has_no_tracker_section(
     namespace, so the answer names a leg that does not exist for them."""
     plan = await loom_plan.build_plan(_input())
     assert asked.trackers == 1
-    assert plan.sections == {"memory", "knowledge", "profile", "conversations"}
+    assert plan.sections == {"memory", "knowledge", "profile", "conversations", "catalog"}
     assert plan.tracker is None
+
+
+async def test_the_catalogue_is_a_first_page_section_a_request_or_the_deployment_leaves_out(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a first page that names no sections misses the catalogue, when a later
+    page or a request that leaves it out of `sections` plans it, or when
+    `mcp_loom_search_catalog_enabled` off still plans it unasked: a request that names it
+    then plans it, and its section answers it skipped as not configured."""
+    from server.knowledge.app import catalog_section
+    from server.settings import settings
+
+    async def sections(**fields: Any) -> frozenset[str]:
+        return (await loom_plan.build_plan(_input(**fields))).sections
+
+    assert "catalog" in await sections()
+    assert await sections(sections=["catalog"]) == {"catalog"}
+    assert "catalog" not in await sections(sections=["memory", "knowledge"])
+    assert "catalog" not in await sections(page="p_next")
+    assert await sections(sections=["catalog", "memory"], page="p_next") == {"memory"}
+    monkeypatch.setattr(settings, "mcp_loom_search_catalog_enabled", False)
+    assert "catalog" not in await sections()
+    named = await loom_plan.build_plan(_input(sections=["catalog"]))
+    assert named.sections == {"catalog"}
+    leg = catalog_section.CatalogSection().applies(named)
+    assert leg is not None and (leg.state, leg.reason) == ("skipped", "not_configured")
 
 
 async def test_a_request_without_the_tracker_section_prepares_no_tracker_search(

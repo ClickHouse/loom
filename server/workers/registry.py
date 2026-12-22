@@ -100,10 +100,11 @@ class WorkerSpec:
     # (`pass_context.mark_behind()`); None → `interval_seconds`. A worker that catches up
     # in bounded passes runs the next one soon instead of an interval later.
     behind_interval_seconds: float | None = None
-    # A code worker whose work is per entry and reads the entry's mirror: it runs on every
-    # workers pod over the code entries the pod owns, whether or not it leads, where
-    # `leader.runs_shards()` (the mirrors follow the shard); elsewhere with the leader like
-    # any worker.
+    # A code worker whose work is per entry and reads the entry's mirror, or is claimed as
+    # Postgres jobs whose lease fences its writes: it runs on every workers pod, whether or
+    # not it leads, where `leader.runs_shards()`, over the code entries the pod owns (the
+    # mirrors follow the shard) or the jobs of its shard group's namespaces; elsewhere with
+    # the leader like any worker.
     sharded: bool = False
 
     def deadline_seconds(self, git_fetch_timeout_s: float | None = None) -> float:
@@ -740,6 +741,18 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.code.workers.scip_apply",
         "code_scip_apply_enabled",
         "code_scip_apply_interval_seconds",
+    ),
+    # Applies the indexes other Loom instances ship. A first index is larger than a
+    # pass: each pass stops starting rounds at three quarters of its deadline, and the
+    # next continues at the batch's cursor. In Postgres mode every workers pod claims the
+    # shipped batches of its shard group's namespaces as jobs (`sharded`).
+    _Worker(
+        "code_paths_apply",
+        "server.code.workers.paths_apply",
+        "code_paths_apply_enabled",
+        60,
+        max_pass_attr="MAX_PASS_SECONDS",
+        sharded=True,
     ),
     # The per-merge compiler tiers: scip-clang, scip-typescript, scip-python,
     # scip-go and scip-java. Each pass runs under its harness timeout plus headroom, not
@@ -1513,6 +1526,20 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "code_ingest": _picks("server.code.app.index.ingest_pass._run"),
     "code_scip_apply": _picks("server.code.workers.scip_apply._run"),
+    "code_paths_apply": _picks(
+        (
+            "server.code.workers.paths_apply._run",
+            "server.code.workers.paths_apply._listed",
+            "server.code.workers.paths_apply._next_ready",
+            "server.code.workers.paths_apply._run_jobs",
+        ),
+        (
+            "server.code.workers.paths_apply._apply_namespace",
+            "server.code.workers.paths_apply._apply_owned",
+            "server.code.workers.paths_apply._publish_bounds",
+            "server.code.workers.paths_apply._settle",
+        ),
+    ),
     "code_scip_delta": _CODE_TIER,
     "code_scip_ts_delta": _CODE_TIER,
     "code_scip_py_delta": _CODE_TIER,
