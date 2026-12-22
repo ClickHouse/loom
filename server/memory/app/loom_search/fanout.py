@@ -52,6 +52,7 @@ from server.core.read_envelope import (
 )
 from server.identity.app.request_scope import request_scope
 from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass, shaping_arguments
+from server.knowledge.api.models_live_search import LiveSourceRef
 from server.knowledge.app import (
     catalog_section,
     coverage_sources,
@@ -971,7 +972,8 @@ class _TrackerSection:
 
 class _LiveSection:
     """The asker's connected sources and the search operations of the live sources of the
-    namespaces read (`search_ops`), all read live and never stored, each source its own
+    namespaces read (`search_ops`), all read live and stored only as the live handle of the
+    connected-source hits a reply budget cuts (`parked.park_live`), each source its own
     leg (`live:<name>`) listed after the section's, the connected ones first. A caller
     with neither to search is skipped, for the connected sources' reason. The section's
     leg is searched when every source's leg was, partly searched when some were, and
@@ -1068,8 +1070,13 @@ class _LiveSection:
                     url=hit.url,
                     provider=hit.provider,
                     content=hit.content if bodies else "",
+                    source=LiveSourceRef(
+                        namespace=part.authority.source.namespace,
+                        name=part.authority.source.name,
+                    ),
                 )
-                for hit in found.hits
+                for part in found.contributions
+                for hit in part.hits
             ]
         return hits, found.legs, None
 

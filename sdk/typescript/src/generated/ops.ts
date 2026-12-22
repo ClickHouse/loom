@@ -23790,6 +23790,7 @@ export interface LiveSearchHit {
   content?: string;
   live?: true;
   source_class?: "external";
+  source?: LiveSourceRef | null;
 }
 
 export interface LiveRowHit {

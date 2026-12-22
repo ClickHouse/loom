@@ -77,6 +77,23 @@ def test_a_hidden_op_renders_only_as_a_tool_the_listing_shows() -> None:
     assert render_next(NextCall(op=hidden), HTTP) == {"op": hidden, "arguments": {}}
 
 
+def test_a_live_continuation_names_loom_query_where_listed_and_loom_op_elsewhere() -> None:
+    """A search cut's `next_live` pages its live handle with `live.query`: `loom_query` on
+    a `context` listing, `loom_op` on one that does not list it, the op on HTTP."""
+    arguments = {"org": "acme", "handle": "lh_acme_" + "0" * 32, "offset": 0, "limit": 3}
+    call = NextCall(op="live.query", arguments=arguments)
+    assert "loom_query" not in CORE.tools
+    assert render_next(call, mcp_listing("context", None)) == {
+        "tool": "loom_query",
+        "arguments": arguments,
+    }
+    assert render_next(call, CORE) == {
+        "tool": LOOM_OP_TOOL_NAME,
+        "arguments": {"op": "live.query", "arguments": arguments},
+    }
+    assert render_next(call, HTTP) == {"op": "live.query", "arguments": arguments}
+
+
 def test_an_unknown_op_renders_nothing() -> None:
     assert render_next(NextCall(op="memory.nonexistent"), HTTP) is None
     assert render_next(NextCall(op="memory.nonexistent"), CORE) is None

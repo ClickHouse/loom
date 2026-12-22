@@ -125576,6 +125576,8 @@ pub struct LiveSearchHit {
     pub live: LiveSearchHitLive,
     #[serde(default = "default_live_search_hit_source_class")]
     pub source_class: LiveSearchHitSourceClass,
+    #[serde(default = "default_live_search_hit_source")]
+    pub source: Option<LiveSourceRef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -157952,6 +157954,9 @@ fn default_live_search_hit_live() -> LiveSearchHitLive {
 }
 fn default_live_search_hit_source_class() -> LiveSearchHitSourceClass {
     serde_json::from_str("\"external\"").expect("schema default")
+}
+fn default_live_search_hit_source() -> Option<LiveSourceRef> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_live_search_results_results() -> Vec<LiveSearchHit> {
     serde_json::from_str("[]").expect("schema default")

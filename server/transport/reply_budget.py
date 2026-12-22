@@ -9,15 +9,21 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
   `cut.dropped`, clips at most one item that does not fit alone (in a text field,
   `ReplyShape.clip`), and names the call that reads the rest in `cut.next`: a parker's
   (`PARKERS`), else the shape's resume. A parker that cannot store the items leaves the
-  reply cut with no `next`, which its `degraded` names (`CUT_NEXT_DROPPED`). A field
-  rendered from a list the cut shortened or clipped in (`ReplyShape.derived`) is left out,
-  and so is a continuation of the answer's own that the cut's `next` reads past
-  (`ReplyShape.replaced_by_next`), which a cut that names none keeps. A shape's `lead`
-  text is served before the items: a reply it alone overflows is cut in it, and one where
-  it leaves no room for the first item, clipped or whole, serves it alone, each with every
-  item left out. A list the shape pairs with an item list (`ReplyShape.paired`) keeps one
-  entry per item: it is cut to the kept prefix, and a continuation skips past its entries
-  with the items they ride beside.
+  reply cut with no `next`, which its `degraded` names (`CUT_NEXT_DROPPED`). A live item
+  (`ReplyShape.live_paths`) is never clipped: one that does not fit is left out, and a
+  reply whose first item is live (one with no stored item) is refused when that item does
+  not fit whole. The live items a cut left out are read through the live handle their own
+  parker stores (`LIVE_PARKERS`), named in `cut.next_live`, which is stored once the fit
+  settles on its cut, and only for a connection that reaches its read; a handle that is
+  not stored leaves the cut with no `next_live`, which its `degraded` names
+  (`LIVE_HANDLE_UNSTORED`). A field rendered from a list the cut shortened or clipped in
+  (`ReplyShape.derived`) is left out, and so is a continuation of the answer's own that
+  the cut's `next` reads past (`ReplyShape.replaced_by_next`), which a cut that names
+  none keeps. A shape's `lead` text is served before the items: a reply it alone
+  overflows is cut in it, and one where it leaves no room for the first item, clipped or
+  whole, serves it alone, each with every item left out. A list the shape pairs with an
+  item list (`ReplyShape.paired`) keeps one entry per item: it is cut to the kept prefix,
+  and a continuation skips past its entries with the items they ride beside.
 - `rows` drops trailing rows into `cut.dropped`, with no continuation.
 - `ranges` cuts its text field, at the top level or nested (`document.text`), and leaves
   out the fields that describe the span it held (`ReplyShape.derived`).
@@ -58,11 +64,12 @@ non-blank character, or, when the cut names a continuation, one character of a t
 whitespace alone or a page of the whitespace before that first character when the page
 cannot hold both: a reply that cannot is refused with `ReplyBudgetTooSmallError`, which
 names the least budget that serves one with its continuation. Fitting measures the skeleton
-once, each item once and a text by the escaped length of its slices, and measures the whole
-reply only to find it over, to confirm the result, to size the least reply that keeps a
-range's text, which bounds the cut, to size a page of the whitespace that leads a text and
-the page after it, cut and whole, when that least reply is over, and, for a refusal, the
-least reply that keeps an item, so a large reply costs a few full measures.
+once (twice when a reply holds stored and live items), each item once and a text by the
+escaped length of its slices, and measures the whole reply only to find it over, to confirm
+the result, to size the least reply that keeps a range's text, which bounds the cut, to
+size a page of the whitespace that leads a text and the page after it, cut and whole, when
+that least reply is over, and, for a refusal, the least reply that keeps an item, so a
+large reply costs a few full measures.
 """
 
 from __future__ import annotations
@@ -133,12 +140,17 @@ _PLACEHOLDER_ARG: Final = ("page", "0" * 64)
 _PLACEHOLDER_ARGS: Final[Mapping[str, tuple[str, str]]] = {
     "code.search": ("cursor", "0" * search_cursor.CUT_CURSOR_CHARS),
 }
+# The read of a live handle, which a connection reaches by its op alone (`render`).
+_LIVE_READ: Final = NextCall(op="live.query")
 # The tries a range cut makes while the continuation a cut names outgrows the one its
 # least reply names, each shorter by what the last went over.
 _RANGE_TRIES: Final = 4
 # What a cut reply's `degraded` names when its parker could not store the items it left
 # out: its `cut` names no `next`, so they are not read again.
 CUT_NEXT_DROPPED: Final = "cut_next_dropped"
+# What it names when no live handle holds the live items it left out, for a connection
+# that reaches the read of one: its `cut` names no `next_live`.
+LIVE_HANDLE_UNSTORED: Final = "live_handle_unstored"
 
 # The connection's `?reply_chars=`, bound per MCP request; None when it sends none.
 _CONNECTION: ContextVar[int | None] = ContextVar("loom_connection_reply_chars", default=None)
@@ -177,6 +189,12 @@ PARKERS: dict[str, Callable[[Any, AuthInfo | None, BaseModel], ParkFn]] = {
     "procedure.match": search_pages.hit_list_parker(
         "procedure.match", "matches", "situation", procedure.parked_goal_similarity
     ),
+}
+# The same, of the live items a cut of a relevance search left out
+# (`ReplyShape.live_paths`): never parked with the rest, but stored as one live handle
+# that `live.query` pages (`parked.park_live`).
+LIVE_PARKERS: dict[str, Callable[[Any, AuthInfo | None, BaseModel], ParkFn]] = {
+    op: parked.live_parker(op) for op in _NOTING_OPS
 }
 
 
@@ -383,6 +401,10 @@ class Fitted:
     dropped: list[Any] = dataclasses.field(default_factory=list)
     cut: Cut | None = None
     kept: dict[str, tuple[int, int, int]] = dataclasses.field(default_factory=dict)
+    # Of `dropped`, the count of live items (`ReplyShape.live_paths`), and whether a live
+    # handle holds them (`cut.next_live`).
+    live_dropped: int = 0
+    live_handle: bool = False
 
 
 class ResumeAt(NamedTuple):
@@ -426,6 +448,7 @@ class _Fit:
     result: Any
     park: ParkFn | None
     render: Callable[[NextCall], dict[str, Any] | None]
+    park_live: ParkFn | None = None
     # The text field the answer's op paged (`_paged_text`), where the answer's own
     # `cut.next` reads on from; None for an answer no op paged.
     paged: str | None = None
@@ -475,19 +498,26 @@ class _Fit:
         )
 
     def with_cut(
-        self, payload: dict[str, Any], cut: Cut, next_call: NextCall | None
+        self,
+        payload: dict[str, Any],
+        cut: Cut,
+        next_call: NextCall | None,
+        next_live: NextCall | None = None,
     ) -> dict[str, Any]:
         """`payload` marked cut, merged with what still holds of the cut the answer carried
-        (`_merged_cut`), its continuation rendered for the connection, without the answer's
-        own continuations it reads past (`ReplyShape.replaced_by_next`), and the answer's
-        own continuation field (`ReplyShape.resume_field`) set to the continuation's
-        argument, or to null when it has none: the field pointed past what the cut left
-        out."""
+        (`_merged_cut`), its continuations rendered for the connection, without the
+        answer's own continuations its `next` reads past (`ReplyShape.replaced_by_next`),
+        and the answer's own continuation field (`ReplyShape.resume_field`) set to the
+        continuation's argument, or to null when it has none: the field pointed past what
+        the cut left out."""
         merged = _merged_cut(self.payload.get("cut"), cut, stale=self.stale)
         rendered = self.render(next_call) if next_call is not None else None
         if rendered is not None:
             merged["next"] = rendered
             payload = without(payload, self.shape.replaced_by_next)
+        rendered_live = self.render(next_live) if next_live is not None else None
+        if rendered_live is not None:
+            merged["next_live"] = rendered_live
         out = {**payload, "truncated": True, "cut": merged}
         if self.paged is not None and not self.keeps_page:
             out = evidence.as_partial(out)
@@ -501,12 +531,13 @@ class _Fit:
         """The items earlier pages of an answer continued by offset served whole."""
         return self.offset.resumed.skipped if self.offset is not None else []
 
-    def first_clip(self, item: Any) -> str | None:
-        """The field a cut clips in `item`, the first item the reply holds: of a page
-        continued by offset, the field the uncut item is clipped in on every page."""
+    def first_clip(self, item: Any, path: str) -> str | None:
+        """The field a cut clips in `item`, the first item the reply holds, of the list at
+        `path`: of a page continued by offset, the field the uncut item is clipped in on
+        every page."""
         if self.offset is not None:
             return self.offset.resumed.first_clip
-        return _clip_field(item, self.shape)
+        return _clip_field(item, path, self.shape)
 
     def replay_from(self, offset: int, item_offset: int = 0) -> NextCall | None:
         """The replay that serves an answer continued by offset from position `offset`,
@@ -519,21 +550,26 @@ class _Fit:
         )
 
     async def next_call(
-        self, dropped: list[Any], kept: int, clipped: int | None = None
+        self, items: list[Any], is_live: Sequence[bool], k: int, clipped: int | None = None
     ) -> NextCall | None:
-        """The call that reads what a cut leaves out after the first `kept` items, the last
-        clipped to `clipped` characters when it was: a parker's, else the resume's; rows
-        have none. An answer continued by offset reads on inside a clipped item."""
-        if self.shape.kind == "rows":
+        """The call that reads the stored items a cut that keeps the first `k` of `items`
+        leaves out, `is_live` marking the live ones, the last kept clipped to `clipped`
+        characters when it was: a parker's, given those items and the count of stored items
+        kept, else the resume's from that count. Rows have none, and nor has a cut that
+        leaves out live items alone, which only `next_live` reads. An answer continued by
+        offset reads on inside a clipped item."""
+        stored = [item for item, live in zip(items[k:], is_live[k:], strict=True) if not live]
+        if self.shape.kind == "rows" or (not stored and any(is_live[k:])):
             return None
+        kept = k - sum(is_live[:k])
         if self.park is not None:
-            return await self.park(dropped, kept)
+            return await self.park(stored, kept)
         if self.offset is not None:
             if clipped is not None:
                 return self.replay_from(
                     self.offset.items_at, self.offset.resumed.item_offset + clipped
                 )
-            return self.replay_from(self.offset.items_at + kept) if dropped else None
+            return self.replay_from(self.offset.items_at + kept) if stored else None
         if callable(self.shape.resume):
             return self.shape.resume(self.args, self.result, kept)
         return None
@@ -556,6 +592,33 @@ class _Fit:
         name, value = _PLACEHOLDER_ARGS.get(self.op, _PLACEHOLDER_ARG)
         return NextCall(op=self.op, arguments={**self.args, name: value})
 
+    def placeholders(
+        self, is_live: Sequence[bool], k: int
+    ) -> tuple[NextCall | None, NextCall | None]:
+        """The `next` and `next_live` placeholders of a cut that keeps the first `k` items,
+        as long as the real ones, for a measure; `is_live` marks the live items in serve
+        order. No `next` when only live items are left out."""
+        live_left_out = sum(is_live[k:])
+        stored = len(is_live) - k - live_left_out
+        return (
+            self.placeholder() if stored or not live_left_out else None,
+            self.live_placeholder(live_left_out),
+        )
+
+    @cached_property
+    def live_reached(self) -> bool:
+        """Whether the live items a cut leaves out can be stored: the op has a live parker
+        and the connection reaches the read of a live handle. A handle no reply can name is
+        never stored."""
+        return self.park_live is not None and self.render(_LIVE_READ) is not None
+
+    def live_placeholder(self, live_count: int) -> NextCall | None:
+        """A live continuation at least as long as the one `parked.park_live` names for
+        `live_count` items, for a measure; None when no live handle can be stored."""
+        if not live_count or not self.live_reached:
+            return None
+        return parked.live_next(self.args, _PLACEHOLDER_ARG[1], live_count)
+
 
 async def fit_reply(
     payload: dict[str, Any],
@@ -569,19 +632,21 @@ async def fit_reply(
     result: Any = None,
     render: Callable[[NextCall], dict[str, Any] | None] | None = None,
     resume_at: ResumeAt | None = None,
+    park_live: ParkFn | None = None,
 ) -> Fitted:
     """`payload` fitted to `budget` by `shape`, measured by `measure`. A call's `reply_chars`
     that a lower bound clamped is named in `applied`. `args` are the call's arguments as
     validated, or the function that dumps them, called only when a cut needs them; `result`
     the handler's answer (a resume hook reads it), `park` the parker of the dropped items,
-    or of the rest of an answer that holds part of a list, `render` the continuation as
-    the connection calls it (HTTP's `{op, arguments}` when None) and `resume_at` where the
-    earlier pages of a call replayed by an `OFFSET` shape stopped, from which the answer is
-    served with no budget too. Each list the shape pairs with an item list
-    (`ReplyShape.paired`) is cut to the same prefix as those items and, on a continuation,
-    skipped past by as many entries. Raises `ReplyBudgetTooSmallError` when no cut keeps an
-    item, clipped or whole, or a range's text through its first non-blank character or a
-    page of the whitespace before it, or a `whole` reply does not fit."""
+    or of the rest of an answer that holds part of a list, `park_live` the parker of the
+    dropped live items (`ReplyShape.live_paths`), which `park` never gets, `render` the
+    continuation as the connection calls it (HTTP's `{op, arguments}` when None) and
+    `resume_at` where the earlier pages of a call replayed by an `OFFSET` shape stopped,
+    from which the answer is served with no budget too. Each list the shape pairs with an
+    item list (`ReplyShape.paired`) is cut to the same prefix as those items and, on a
+    continuation, skipped past by as many entries. Raises `ReplyBudgetTooSmallError` when
+    no cut keeps an item, clipped or whole, or a range's text through its first non-blank
+    character or a page of the whitespace before it, or a `whole` reply does not fit."""
     if budget.chars is None and resume_at is None:
         return Fitted(payload)
     if budget.clamped_from is not None:
@@ -617,6 +682,7 @@ async def fit_reply(
         render=render or (lambda call: {"op": call.op, "arguments": call.arguments}),
         paged=paged,
         offset=offset,
+        park_live=park_live,
     )
     if shape.kind == "whole":
         raise fit.refuse(size)
@@ -775,26 +841,35 @@ def derived_of(shape: ReplyShape, paths: Iterable[str]) -> list[str]:
 async def _fit_items(fit: _Fit) -> Fitted:
     lists = lists_at(fit.payload, fit.shape.paths)
     flat = [item for _, items in lists for item in items]
+    is_live, stored = _live_flags(fit, lists)
     # The list of the first item in serve order, which a clip measures it in.
     first = next((path for path, items in lists if items), "")
-    placeholder = Cut(reason=fit.reason, dropped=len(flat))
-    skeleton = fit.with_cut(_shortened(fit, lists, flat, 0, False), placeholder, fit.placeholder())
-    base = fit.measure.whole(skeleton)
-    key = fit.first_clip(flat[0]) if flat else None
-    if base > fit.chars:
-        raise fit.refuse(await _least_kept(fit, lists, flat, key, base) if flat else base)
+    empty = _shortened(fit, lists, flat, 0, False)
+    base = _skeleton(fit, empty, is_live, 0)
+    key = fit.first_clip(flat[0], first) if flat else None
     # A list's paired entries ride with their items, and its derived fields with its last
     # item: the skeleton left them out.
     riding = _riding_sizes(fit, lists)
     sizes = [size for path, items in lists for size in fit.measure.entries(path, items)]
+    lean = _lean_skeleton(fit, empty, is_live, stored)
+    # A reply that keeps its one stored item alone, clipped or whole, before live items
+    # leaves out live items alone: its first item is measured against the lean skeleton.
+    head = lean if lean is not None and stored == 1 else base
+    all_stored = _all_stored_size(lean, stored, sizes, riding)
     k, used = 0, base
-    for size in sizes:
+    if all_stored is not None and all_stored <= fit.chars:
+        # Every stored item fits whole: the cut leaves out live items alone, and each live
+        # item after them is measured as such a cut is.
+        k, used = stored, all_stored
+    if k == 0 and head > fit.chars:
+        raise await _too_small(fit, lists, is_live, flat, key, head, all_stored)
+    for size in sizes[k:]:
         used += size + riding.get(k, 0)
         if used > fit.chars:
             break
         k += 1
-    room, clip = fit.chars - base, None
-    if k == 0 and flat and base + fit.measure.entry(first, flat[0]) + riding.get(0, 0) <= fit.chars:
+    room, clip = fit.chars - head, None
+    if k == 0 and flat and head + fit.measure.entry(first, flat[0]) + riding.get(0, 0) <= fit.chars:
         # The first item's size counted the head of a table of every item (`Measure.form`),
         # with columns that only later items carry: a table of it alone may fit, and
         # `whole` decides.
@@ -802,17 +877,17 @@ async def _fit_items(fit: _Fit) -> Fitted:
     if k == 0 and flat:
         # The first item does not fit whole: it is clipped, or a page that holds lead text
         # serves that text alone, or the reply of no item that would be left is refused for
-        # the least a clip, or the item, needs.
+        # the least reply that keeps one.
         clip = _clipped(flat[0], key, first, room, fit)
         if clip is None:
-            alone = await _lead_alone(fit, lists, flat)
+            alone = await _lead_alone(fit, lists, is_live, flat)
             if alone is None:
-                raise fit.refuse(await _least_kept(fit, lists, flat, key, base))
+                raise await _too_small(fit, lists, is_live, flat, key, head, all_stored)
             return alone
         k = 1
     while True:
         items = [clip[0], *flat[1:]] if clip is not None else flat
-        payload, cut = await _cut_items(fit, lists, items, k, clip[1] if clip else None)
+        payload, cut = await _cut_items(fit, lists, is_live, items, k, clip[1] if clip else None)
         size = fit.measure.whole(payload)
         if size <= fit.chars:
             break
@@ -829,18 +904,106 @@ async def _fit_items(fit: _Fit) -> Fitted:
         room -= size - fit.chars
         clip = _clipped(flat[0], key, first, room, fit) if flat else None
         if clip is None:
-            alone = await _lead_alone(fit, lists, flat)
+            alone = await _lead_alone(fit, lists, is_live, flat)
             if alone is None:
                 if fit.park is None and flat:
                     # Without a parker the least reply is exact: named rather than this size.
-                    size = await _least_kept(fit, lists, flat, key, base)
+                    size = await _least_kept(fit, lists, is_live, flat, key, head)
                 raise fit.refuse(size)
             return alone
-    return Fitted(payload, [*fit.skipped, *flat[k:]], cut, _kept_counts(lists, k, fit.offset))
+    return await _fitted(fit, lists, is_live, flat, k, payload, cut)
+
+
+def _live_flags(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> tuple[list[bool], int]:
+    """Whether each of `lists`' items, in serve order, is live (`ReplyShape.live_paths`),
+    and how many are stored. Live lists come last, so the stored items lead."""
+    is_live = [path in fit.shape.live_paths for path, items in lists for _ in items]
+    return is_live, is_live.count(False)
+
+
+def _skeleton(fit: _Fit, empty: dict[str, Any], is_live: list[bool], k: int) -> int:
+    """The size of `empty`, the reply that keeps no item, marked cut with every item left
+    out and the continuations a cut that keeps the first `k` items names, as long as the
+    real ones (`_Fit.placeholders`)."""
+    marked = Cut(reason=fit.reason, dropped=len(is_live))
+    return fit.measure.whole(fit.with_cut(empty, marked, *fit.placeholders(is_live, k)))
+
+
+def _lean_skeleton(
+    fit: _Fit, empty: dict[str, Any], is_live: list[bool], stored: int
+) -> int | None:
+    """The skeleton of a cut that keeps every one of the `stored` stored items and leaves
+    out live ones, which names the live items' continuation alone: such a cut names no
+    `next`. None for a reply that holds no stored item before live ones, whose cuts are
+    all measured against the skeleton that keeps no item."""
+    return _skeleton(fit, empty, is_live, stored) if 0 < stored < len(is_live) else None
+
+
+def _all_stored_size(
+    lean: int | None, stored: int, sizes: list[int], riding: Mapping[int, int]
+) -> int | None:
+    """The size of the reply that keeps every one of the `stored` stored items whole and
+    leaves out every live one: the lean skeleton `lean` (`_lean_skeleton`) and the stored
+    items with what rides beside them. None when there is no lean skeleton."""
+    if lean is None:
+        return None
+    return lean + sum(sizes[:stored]) + sum(size for at, size in riding.items() if at < stored)
+
+
+async def _too_small(
+    fit: _Fit,
+    lists: list[tuple[str, list[Any]]],
+    is_live: list[bool],
+    flat: list[Any],
+    key: str | None,
+    head: int,
+    all_stored: int | None,
+) -> ReplyBudgetTooSmallError:
+    """The refusal of a reply that keeps no item, for the least reply that keeps one: its
+    first item alone, clipped in `key` when it can be, over the skeleton `head`, or, when
+    `all_stored` names its size, every stored item whole before live ones, if smaller."""
+    least = await _least_kept(fit, lists, is_live, flat, key, head) if flat else head
+    return fit.refuse(least if all_stored is None else min(least, all_stored))
+
+
+async def _fitted(
+    fit: _Fit,
+    lists: list[tuple[str, list[Any]]],
+    is_live: list[bool],
+    flat: list[Any],
+    k: int,
+    payload: dict[str, Any],
+    cut: Cut,
+) -> Fitted:
+    """The fit's answer: `payload`, the cut that keeps the first `k` of `flat`, with the
+    live placeholder it was measured with replaced by the call that reads the live handle
+    holding the live items it left out, stored here once, for the cut the fit settled on,
+    or, when no handle is stored, by a note of that in its `degraded`
+    (`LIVE_HANDLE_UNSTORED`). Either is no longer than the placeholder, so the reply
+    still fits."""
+    live = [item for item, flag in zip(flat[k:], is_live[k:], strict=True) if flag]
+    park_live = fit.park_live if fit.live_reached else None
+    rendered = None
+    if live and fit.park_error is None and park_live is not None:
+        next_live = await park_live(live, sum(is_live[:k]))
+        rendered = fit.render(next_live) if next_live is not None else None
+        marks = {name: value for name, value in payload["cut"].items() if name != "next_live"}
+        if rendered is None:
+            payload = degradations.noted({**payload, "cut": marks}, fit.op, LIVE_HANDLE_UNSTORED)
+        else:
+            payload = {**payload, "cut": {**marks, "next_live": rendered}}
+    return Fitted(
+        payload,
+        [*fit.skipped, *flat[k:]],
+        cut,
+        _kept_counts(lists, k, fit.offset),
+        live_dropped=len(live),
+        live_handle=rendered is not None,
+    )
 
 
 async def _lead_alone(
-    fit: _Fit, lists: list[tuple[str, list[Any]]], flat: list[Any]
+    fit: _Fit, lists: list[tuple[str, list[Any]]], is_live: list[bool], flat: list[Any]
 ) -> Fitted | None:
     """The page of an answer continued by offset that holds lead text but no room for its
     first item, clipped or whole: the text with every item left out, and the replay that
@@ -849,10 +1012,10 @@ async def _lead_alone(
     does not fit."""
     if fit.offset is None or fit.shape.lead_of(fit.payload) is None:
         return None
-    payload, cut = await _cut_items(fit, lists, flat, 0, None)
+    payload, cut = await _cut_items(fit, lists, is_live, flat, 0, None)
     if fit.measure.whole(payload) > fit.chars:
         return None
-    return Fitted(payload, [*fit.skipped, *flat], cut, _kept_counts(lists, 0, fit.offset))
+    return await _fitted(fit, lists, is_live, flat, 0, payload, cut)
 
 
 def _riding_sizes(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> dict[int, int]:
@@ -918,32 +1081,46 @@ def _shortened(
 
 
 async def _cut_items(
-    fit: _Fit, lists: list[tuple[str, list[Any]]], items: list[Any], k: int, clipped: int | None
+    fit: _Fit,
+    lists: list[tuple[str, list[Any]]],
+    is_live: list[bool],
+    items: list[Any],
+    k: int,
+    clipped: int | None,
 ) -> tuple[dict[str, Any], Cut]:
-    """The reply holding the first `k` of `items`, the first clipped to `clipped`
-    characters when it was, marked cut with the call that reads the rest. A parker that
-    cannot store the items left out cuts the reply with no `next`, which its `degraded`
-    names (`CUT_NEXT_DROPPED`), and is not tried again by the cut's later steps."""
+    """The reply holding the first `k` of `items`, `is_live` marking the live ones, the
+    first clipped to `clipped` characters when it was, marked cut with the calls that read
+    the rest. The stored items' parker is given the stored items alone and the count of
+    stored items kept, and names `next`, unless the cut left out live items alone. The
+    live items' `next_live` is a placeholder as long as the call `_fitted` stores, once,
+    for the cut the fit settles on. A parker that cannot store the stored items cuts the
+    reply with no `next` and no `next_live`, which its `degraded` names
+    (`CUT_NEXT_DROPPED`), and is not tried again by the cut's later steps."""
     payload = _shortened(fit, lists, items, k, clipped is not None)
     cut = Cut(reason=fit.reason, dropped=len(items) - k, clipped=None if clipped is None else 1)
-    next_call = None
+    next_call = next_live = None
     if fit.park is None:
-        next_call = await fit.next_call(items[k:], k, clipped)
+        next_call = await fit.next_call(items, is_live, k, clipped)
     elif fit.park_error is None:
         try:
-            next_call = await fit.next_call(items[k:], k, clipped)
+            next_call = await fit.next_call(items, is_live, k, clipped)
         except Exception as e:  # noqa: BLE001 — a failed page store must not fail the cut reply
             log.warning("%s reply cut page not stored (fail-open): %s", fit.op, e)
             fit.park_error = e
     if fit.park_error is not None:
         payload = degradations.noted(payload, fit.op, CUT_NEXT_DROPPED, fit.park_error)
-    return fit.with_cut(payload, cut, next_call), cut
+    else:
+        next_live = fit.live_placeholder(sum(is_live[k:]))
+    return fit.with_cut(payload, cut, next_call, next_live), cut
 
 
-def _clip_field(item: Any, shape: ReplyShape) -> str | None:
-    """The field a cut clips in `item`: the longest text of the shape's `clip` fields it
-    holds; None for an item of `rows`, or one that holds none of them."""
-    return clip_field(item, shape.clip) if shape.kind == "items" else None
+def _clip_field(item: Any, path: str, shape: ReplyShape) -> str | None:
+    """The field a cut clips in `item`, of the list at `path`: the longest text of the
+    shape's `clip` fields it holds; None for an item of `rows` or of a live list, or one
+    that holds none of them."""
+    if shape.kind != "items" or path in shape.live_paths:
+        return None
+    return clip_field(item, shape.clip)
 
 
 def _clipped(item: Any, key: str | None, path: str, room: int, fit: _Fit) -> tuple[Any, int] | None:
@@ -964,7 +1141,12 @@ def _clipped(item: Any, key: str | None, path: str, room: int, fit: _Fit) -> tup
 
 
 async def _least_kept(
-    fit: _Fit, lists: list[tuple[str, list[Any]]], flat: list[Any], key: str | None, base: int
+    fit: _Fit,
+    lists: list[tuple[str, list[Any]]],
+    is_live: list[bool],
+    flat: list[Any],
+    key: str | None,
+    base: int,
 ) -> int:
     """The size a refusal names for a reply that keeps the first of `flat` at its least
     (clipped in `key` to its marker, or whole). The larger of two sizes: the sum the cut
@@ -972,13 +1154,17 @@ async def _least_kept(
     clipped) and the whole reply that keeps the item (`_least_reply`); either half of an
     MCP reply can lead."""
     riding = _riding_sizes(fit, lists).get(0, 0) if key is None else 0
-    whole = await _least_reply(fit, lists, flat, key)
+    whole = await _least_reply(fit, lists, is_live, flat, key)
     first = next(path for path, items in lists if items)
     return max(base + _least(flat[0], key, first, fit) + riding, whole)
 
 
 async def _least_reply(
-    fit: _Fit, lists: list[tuple[str, list[Any]]], flat: list[Any], key: str | None
+    fit: _Fit,
+    lists: list[tuple[str, list[Any]]],
+    is_live: list[bool],
+    flat: list[Any],
+    key: str | None,
 ) -> int:
     """The size of the least reply that keeps an item: the first of `flat` clipped in `key`
     to its marker, or whole when it cannot be clipped, measured whole, so what an item
@@ -989,11 +1175,10 @@ async def _least_reply(
     first = flat[0] if key is None else {**flat[0], key: CLIP_MARKER}
     payload = _shortened(fit, lists, [first, *flat[1:]], 1, key is not None)
     cut = Cut(reason=fit.reason, dropped=len(flat) - 1, clipped=None if key is None else 1)
-    if fit.park is not None:
-        next_call = fit.placeholder()
-    else:
-        next_call = await fit.next_call(flat[1:], 1, None if key is None else 0)
-    return fit.measure.whole(fit.with_cut(payload, cut, next_call))
+    next_call, next_live = fit.placeholders(is_live, 1)
+    if fit.park is None:
+        next_call = await fit.next_call(flat, is_live, 1, None if key is None else 0)
+    return fit.measure.whole(fit.with_cut(payload, cut, next_call, next_live))
 
 
 def _least(item: Any, key: str | None, path: str, fit: _Fit) -> int:
@@ -1087,11 +1272,14 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
     raise fit.refuse(least)
 
 
-def ledger_cut(cut: Cut | None) -> str:
-    """A cut as the ledger records it, `<reason>:<dropped>:<clipped>`; '' for none."""
+def ledger_cut(cut: Cut | None, *, live: int = 0, live_handle: bool = False) -> str:
+    """A cut as the ledger records it, `<reason>:<dropped>:<clipped>`, followed by
+    `:<live>:<true|false>` when it left out `live` items of a live list, `live_handle`
+    saying whether a live handle holds them; '' for none."""
     if cut is None:
         return ""
-    return f"{cut.reason}:{cut.dropped or 0}:{cut.clipped or 0}"
+    out = f"{cut.reason}:{cut.dropped or 0}:{cut.clipped or 0}"
+    return f"{out}:{live}:{str(live_handle).lower()}" if live else out
 
 
 async def fit_answer(
@@ -1106,19 +1294,20 @@ async def fit_answer(
     shape: ReplyShape | None = None,
 ) -> Fitted:
     """`payload`, the reply a transport sends for `result`, fitted to the request's budget
-    by `shape`, else `op`'s, with the parker `PARKERS` names for it. The ledger row records
-    the budget and the cut, the fit's or else the one an op that fits itself made
-    (`request_work.note_reply`). A cut the op made, or one that left out or clipped an item,
-    is counted: a page within its budget that names the rest of its list is no cut to the
-    budget. A reply that is no object, or of an op with no shape, is sent as it is, and so
-    is one with no budget unless its call continues a cut answer (`resume_point`)."""
+    by `shape`, else `op`'s, with the parkers `PARKERS` and `LIVE_PARKERS` name for it. The
+    ledger row records the budget and the cut, the fit's or else the one an op that fits
+    itself made (`request_work.note_reply`). A cut the op made, or one that left out or
+    clipped an item, is counted: a page within its budget that names the rest of its list
+    is no cut to the budget. A reply that is no object, or of an op with no shape, is sent
+    as it is, and so is one with no budget unless its call continues a cut answer
+    (`resume_point`)."""
     budget, at = current_budget(), resume_point(input_obj)
     shape = shape or shape_of(op)
     if shape is None or not isinstance(payload, dict) or (budget.chars is None and at is None):
         return Fitted(payload)
     if budget.chars is not None:
         request_work.note_reply(budget.chars)
-    factory = PARKERS.get(op.name)
+    factory, live_factory = PARKERS.get(op.name), LIVE_PARKERS.get(op.name)
     fitted = await fit_reply(
         payload,
         budget,
@@ -1130,10 +1319,12 @@ async def fit_answer(
         result=result,
         render=render,
         resume_at=at,
+        park_live=live_factory(result, auth, input_obj) if live_factory is not None else None,
     )
     cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
     if cut is not None and budget.chars is not None:
-        request_work.note_reply(budget.chars, ledger_cut(cut))
+        ledger = ledger_cut(cut, live=fitted.live_dropped, live_handle=fitted.live_handle)
+        request_work.note_reply(budget.chars, ledger)
         if fitted.cut is None or fitted.cut.dropped or fitted.cut.clipped:
             metrics.record_reply_cut(
                 shape.kind if op.reply_shape is not None else "default", cut.reason

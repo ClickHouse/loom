@@ -142,9 +142,12 @@ Each leg that answered (`searched` or `partial`) leaves a `live_op` row and one
 the registration), `leg` `live`, the credential mode, and the digest of the call
 (`op_digest`: of the operation and its parameters, or of an ad hoc statement's text);
 the `live_op` row also holds the number of hits the leg served and their bytes. A leg
-that was refused, skipped, cut off or unavailable read nothing and leaves none. Two
-calls of one operation with different parameters are two rows; one call made twice is
-one. A locator past 1,024 characters is stored as `sha256:` and its digest.
+that was refused, skipped, cut off or unavailable read nothing and leaves none. A hit a
+reply budget's cut left out has no `live_item` row, and its leg keeps its `live_op` row,
+counting the hits the reply served and their bytes: the legs' hits, in order, are the
+answer's live list, so they are cut with it. Two calls of one operation with different
+parameters are two rows; one call made twice is one. A locator past 1,024 characters is
+stored as `sha256:` and its digest.
 
 A leg the live broker answered from its cache, or from the call an identical leg made,
 leaves the same rows as the leg whose call read the upstream, so a `live` row can stand

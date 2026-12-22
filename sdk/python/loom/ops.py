@@ -24779,7 +24779,7 @@ class KnowledgeLiveResults(TypedDict, total=False):
 
 
 class KnowledgeLiveHit(TypedDict, total=False):
-    "One result a named source returned for this request; Loom stores none of it."
+    "One result a named source returned for this request; stored only if a budget cut drops it."
 
     id: Required[str]
     title: Required[str]
@@ -41040,7 +41040,7 @@ class SearchQueryOutput(TypedDict, total=False):
 
 
 class LiveSearchResults(TypedDict, total=False):
-    "Connected-source hits and live-source rows returned only in this response."
+    "Connected-source hits and live-source rows; a cut's dropped hits stay in its live handle."
 
     live: NotRequired[Literal[True]]
     results: NotRequired[list["LiveSearchHit"]]
@@ -41060,6 +41060,7 @@ class LiveSearchHit(TypedDict, total=False):
     content: NotRequired[str]
     live: NotRequired[Literal[True]]
     source_class: NotRequired[Literal["external"]]
+    source: NotRequired[Optional["LiveSourceRef"]]
 
 
 class LiveRowHit(TypedDict, total=False):
