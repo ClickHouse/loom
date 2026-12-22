@@ -102,6 +102,7 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
         "source_classes",
         "formats",
         "block_types",
+        "uri_prefix",
         "brute_force",
     ),
 }
