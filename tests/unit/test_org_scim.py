@@ -63,12 +63,8 @@ class _Tokens:
         if sql.startswith("INSERT INTO loom.org_scim_tokens"):
             self.rows[(args[0], args[1])] = True
             return "INSERT 0 1"
-        assert sql.startswith("UPDATE loom.org_scim_tokens SET revoked_at")
-        hit = [
-            key
-            for key, live in self.rows.items()
-            if live and key[0] == args[0] and args[1:] in ((), (key[1],))
-        ]
+        assert sql == org_scim_tokens._REVOKE_ALL
+        hit = [key for key, live in self.rows.items() if live and key[0] == args[0]]
         for key in hit:
             self.rows[key] = False
         return f"UPDATE {len(hit)}"
