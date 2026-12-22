@@ -135,9 +135,10 @@ async def _read_and_embed(
     *,
     carried: Sequence[tuple[str, str]],
 ) -> tuple[list[dict[str, Any]], list[float]] | None:
-    """A window read and the report's embedding, both run to their end: a held embed
-    (`customer.HOLDS`) is raised even when the read failed first, except one held for its
-    endpoint, which leaves the vector out (`_embed`). None when either failed.
+    """A window read and the report's embedding, both run to their end. `_embed` leaves
+    the vector out on any failure but a hold the request answers (a `customer.HOLDS` other
+    than an endpoint hold), which is raised even when the read failed first. None when
+    the read failed.
     `read` is a callable because a source without `window_prs` fails on the call.
     `carried` names the namespaces whose text `text` is, which judge its embedding."""
 
