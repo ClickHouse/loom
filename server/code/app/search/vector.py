@@ -168,7 +168,7 @@ async def _vector_leg_rows(
             degradations.partial("code_index", "vector_leg_dropped", e)
             work["vector_leg_failed"] = 1
         except customer.HOLDS:
-            raise  # the switch or the gateway held the call: the request answers that
+            raise  # any other hold is the request's answer
         except Exception as e:  # noqa: BLE001 — lexical-only degrade
             logger.warning("code.search vector leg failed: %s", e)
             # An embedder failure is already counted by the embedder's client.

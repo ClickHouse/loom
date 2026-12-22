@@ -114,7 +114,7 @@ async def ask(
             # held unsent (logged where held): lexical evidence, as for a failed embed
             degradations.partial("embedder", "question_vector_dropped", exc)
         except customer.HOLDS:
-            raise  # the switch or the gateway held the call: the request answers that
+            raise  # any other hold is the request's answer
         except Exception as exc:  # noqa: BLE001 — lexical evidence remains useful without embeddings
             degradations.partial("embedder", "question_vector_dropped", exc)
             logger.warning("code.ask question embedding unavailable: %s", error_kind(exc))
@@ -267,7 +267,7 @@ async def _grounded_answer(
         # held unsent (logged where held): the cited evidence, as for a failed synthesis
         return _synthesis_unavailable(retrieval, units, exc)
     except customer.HOLDS:
-        raise  # the switch or the gateway held the call: the request answers that
+        raise  # any other hold is the request's answer
     except Exception as exc:  # noqa: BLE001 — return cited evidence when synthesis is unavailable
         logger.warning("code.ask synthesis unavailable: %s", error_kind(exc))
         return _synthesis_unavailable(retrieval, units, exc)

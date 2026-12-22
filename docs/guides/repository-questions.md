@@ -215,8 +215,8 @@ for those failed responses.
 
 `code.ask` sends nothing for a question embedding or synthesis held for its model
 endpoint ([model endpoint posture](../architecture/security.md#model-endpoint-posture))
-and answers as when that call fails, storing nothing. To clear the hold, serve the
-endpoint over https with a key, or allow its host with a reason in
+and answers as when that call fails; the answer cache keeps nothing of it. To clear the
+hold, serve the endpoint over https with a key, or allow its host with a reason in
 `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED`.
 
 Finding the expected file is a retrieval result. Producing a complete, correct answer

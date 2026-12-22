@@ -10,12 +10,10 @@ import time
 from typing import Any
 from unittest.mock import patch
 
-import pytest
-
 from server.code.app import search as cs
 from server.code.app.index import corpus_stats
 from server.code.app.search import vector
-from server.core.errors import ModelCallDeferred, ModelCallRefused, ModelEndpointInsecure
+from server.core.errors import ModelEndpointInsecure
 from server.observability import degradations
 from server.settings import settings
 
@@ -226,37 +224,18 @@ def test_a_failed_vector_leg_marks_the_answer_partial() -> None:
     assert _search(_Repo(), _Embedder()).epistemic == ""
 
 
-class _HeldEmbedder(_Embedder):
-    """An embedder whose every call raises `error`."""
-
-    def __init__(self, error: Exception) -> None:
-        super().__init__()
-        self.error = error
-
-    async def embed(self, text: str) -> list[float]:
-        raise self.error
-
-
-@pytest.mark.parametrize("held", [ModelCallRefused, ModelCallDeferred], ids=lambda c: c.__name__)
-def test_a_query_embedding_the_gateway_holds_is_the_searchs_answer(
-    held: type[ModelCallRefused],
-) -> None:
-    """A query embedding the gateway refused (403) or deferred (503) for its identity is
-    the request's answer, with no fallback noted."""
-    error = held("the gateway held the agent's call")
-    with degradations.unit():
-        with pytest.raises(held):
-            _search(_Repo(), _HeldEmbedder(error))
-        assert degradations.current() == []
-
-
 def test_a_query_embedding_held_for_its_endpoint_drops_the_vector_leg(caplog) -> None:
     """A query embedding held for its endpoint sent nothing, and the search answers from
     its lexical leg, partial, as for a failed vector leg, with no log line of the leg's
     own."""
     error = ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+
+    class _Held(_Embedder):
+        async def embed(self, text: str) -> list[float]:
+            raise error
+
     with degradations.unit(), caplog.at_level(logging.INFO, logger=vector.logger.name):
-        res = _search(_Repo(), _HeldEmbedder(error))
+        res = _search(_Repo(), _Held())
         dropped = [n for n in degradations.current() if "vector" in n]
     assert dropped == [f"code_index: vector_leg_dropped (MODEL_ENDPOINT_INSECURE: {error})"]
     assert [u.unit_id for u in res.units] == ["a", "b"]

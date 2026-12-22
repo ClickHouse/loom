@@ -3765,10 +3765,10 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   unnarrowed, naming `spans_unnarrowed` in `degraded`. `code.ask` answers from lexical
   evidence without its question's vector (`question_vector_dropped`), and without its
   synthesis serves the cited evidence as an abstain with reason `synthesis_unavailable`
-  (`synthesis_skipped`). These optional legs are left out as for any failure of their
-  call, named in `degraded` too: a profile section's vector, the vector leg of a code
-  search, which then answers from its lexical leg (`vector_leg_dropped`), the vector leg
-  of `tracker.similar` and `tracker.duplicate_check` and its catch-up, and the report's
+  (`synthesis_skipped`). Optional legs are left out as for any failure of their call,
+  named in `degraded` too: a profile section's vector, the vector leg of a code search,
+  which then answers from its lexical leg (`vector_leg_dropped`), the vector leg of
+  `tracker.similar` and `tracker.duplicate_check` and its catch-up, and the report's
   vector rank in `code.bisect_candidates`. The other legs answer. A `memory.search` or
   `knowledge.search` whose query embedding is held answers the 503, as it answers a
   failed query embedding; in `search.query` that section is left out
