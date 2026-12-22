@@ -4780,6 +4780,12 @@
           "type": "number",
           "description": "Seconds allowed to stop one superseded or unpublished Drive channel."
         },
+        "knowledge_source_reads_as_count_max_rows_to_read": {
+          "default": 5000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of loom.documents a reads_as dry run reads to count one mirror's copies, which it reads whole; past it the mirror's targets answer no count (null), refused from the parts' index before a row is read, and the dry run's hash still confirms."
+        },
         "knowledge_source_retire_documents_per_pass": {
           "default": 40,
           "minimum": 1,

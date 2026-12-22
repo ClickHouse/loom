@@ -6,11 +6,12 @@ a list naming it, or why it admits none."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
 from server.auth.reader_identity import PersonCheck, check_persons
+from server.core.background import bounded_gather
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.knowledge.api.models_sources import ReadsAsRefusal
@@ -110,30 +111,44 @@ def refusal(target: str, checked: PersonCheck) -> ReadsAsRefusal | None:
     return READS_AS_UNCHECKED if user in checked.unread else None
 
 
+# Mirrors one dry run counts at once, each in a statement of its own.
+# not a setting: one dry run's fan-out; the ClickHouse pool bounds the total
+_MIRROR_COUNTS_AT_ONCE: Final = 4
+
+
 async def items_named(
     org: str, targets_of: Mapping[tuple[str, str], Collection[str]]
 ) -> dict[tuple[str, str], dict[str, int | None]]:
     """For each (namespace, source id) of `targets_of`, each of its targets with how many
     of the source's copies in the namespace's live mirror hold an access list naming it;
     0 where none does, and for every target of a namespace with no mirror, which holds no
-    copy. One read of the mirrors and one statement over their copies, as private work:
-    the counts leave it, never a copy or its list. None for each target of a mirror when
-    the mirrors hold more rows than one count reads (`access_store.COUNT_MAX_ROWS`)."""
+    copy. One read of the mirrors, then one statement per mirror over its sources' copies
+    (`access_store.count_named`), `_MIRROR_COUNTS_AT_ONCE` at a time, as private work: the
+    counts leave it, never a copy or its list. None for each target of a mirror that holds
+    more rows than one count reads, so a large mirror leaves the others counted."""
     from server.knowledge.app.mirrors import live_mirrors  # it imports the sources handler
 
-    homes = await live_mirrors(org, sorted({ns for ns, _ in targets_of}))
-    with private_work():
-        counted = await access_store.count_named(
-            org,
-            sorted((homes[ns], sid) for ns, sid in targets_of if ns in homes),
-            sorted(mapped_users(targets_of)),
-            sorted(mapped_groups(targets_of)),
+    by_namespace: dict[str, dict[str, Collection[str]]] = {}
+    for (ns, sid), targets in targets_of.items():
+        by_namespace.setdefault(ns, {})[sid] = targets
+    homes = await live_mirrors(org, sorted(by_namespace))
+    mirrored = sorted(ns for ns in by_namespace if ns in homes)
+
+    def count_in(ns: str) -> Awaitable[dict[str, dict[str, int]] | None]:
+        named = by_namespace[ns]
+        return access_store.count_named(
+            org, homes[ns], sorted(named), sorted(mapped_users(named)), sorted(mapped_groups(named))
         )
+
+    with private_work():
+        found = await bounded_gather(_MIRROR_COUNTS_AT_ONCE, map(count_in, mirrored))
+    counted = dict(zip(mirrored, found, strict=True))
 
     def count(ns: str, sid: str, target: str) -> int | None:
         if ns not in homes:
             return 0
-        return None if counted is None else counted.get((homes[ns], sid), {}).get(target, 0)
+        held = counted[ns]
+        return None if held is None else held.get(sid, {}).get(target, 0)
 
     return {
         (ns, sid): {t: count(ns, sid, t) for t in targets}

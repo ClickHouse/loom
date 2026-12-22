@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 _PERSONS: TtlCache[tuple[str, str, int], bool] = TtlCache(
     lambda: settings.grant_cache_ttl_seconds, name="auth.person_addresses", maxsize=10_000
 )
-# Directory reads one `persons_among` keeps in flight: each is one to three statements.
+# Directory reads one person check keeps in flight: each is one to three statements.
 _PERSON_READS_AT_ONCE: Final = 8  # not a setting: one call's fan-out, not a policy
 
 
@@ -219,17 +219,12 @@ def names_person(identity: ReaderIdentity | None) -> bool:
     return identity is None or bool(identity.emails)
 
 
-async def is_person(org: str, address: str) -> bool:
-    """Whether `address` names a person of `org` (`names_person`), for a read that must
-    not admit through it. Cached per process for `grant_cache_ttl_seconds` under the
-    org's alias generation (`aliases.generation`), so a link, an unlink or an alias change
-    this process makes misses at once and another process's within the TTL. A failed read
-    answers True and is not kept: the address admits nothing until it reads."""
-    return await _kept_person(org, address) is not False
-
-
 async def _kept_person(org: str, address: str) -> bool | None:
-    """`is_person`'s answer, None for a read that failed, which is not kept."""
+    """Whether `address` names a person of `org` (`names_person`), read and kept per
+    process for `grant_cache_ttl_seconds` under the org's alias generation
+    (`aliases.generation`), so a link, an unlink or an alias change this process makes
+    misses at once and another process's within the TTL. None for a read that failed,
+    which is not kept: the address admits nothing until it reads."""
     key = _person_key(org, address, aliases.generation(org))
     hit = _PERSONS.get(key)
     if hit is not None:
@@ -266,9 +261,10 @@ class PersonCheck:
 
 
 async def check_persons(org: str, addresses: Iterable[str]) -> PersonCheck:
-    """Each of `addresses` as `is_person` reads it: answered from its cache where it holds
-    them and the rest read at most `_PERSON_READS_AT_ONCE` at a time, a failed read
-    answered in `unread` and not kept."""
+    """Whether each of `addresses` names a person of `org`, for a read that must not admit
+    through one: answered from the kept answers where they hold it (`_kept_person`) and
+    the rest read at most `_PERSON_READS_AT_ONCE` at a time, a failed read answered in
+    `unread` and not kept."""
     asked = set(addresses)
     generation = aliases.generation(org)
     known: dict[str, bool | None] = {}
@@ -284,15 +280,17 @@ async def check_persons(org: str, addresses: Iterable[str]) -> PersonCheck:
     )
 
 
-async def persons_among(
-    org: str, addresses: Iterable[str], *, fresh: bool = False
-) -> frozenset[str]:
-    """Those of `addresses` that admit no bot: each that names a person of `org` or whose
-    read failed (`check_persons`), for a read; or with `fresh` each that names a person,
-    all read uncached, where a failed read raises, for a write that refuses a person."""
-    if not fresh:
-        found = await check_persons(org, addresses)
-        return found.persons | found.unread
+async def persons_among(org: str, addresses: Iterable[str]) -> frozenset[str]:
+    """Those of `addresses` that admit no bot, for the read path: each that names a person
+    of `org` or whose read failed (`check_persons`)."""
+    found = await check_persons(org, addresses)
+    return found.persons | found.unread
+
+
+async def refused_persons(org: str, addresses: Iterable[str]) -> frozenset[str]:
+    """Those of `addresses` that name a person of `org`, for a write that refuses one:
+    each read uncached, at most `_PERSON_READS_AT_ONCE` at a time, and a failed read
+    raises, so a directory that cannot be read refuses the write."""
     asked = sorted(set(addresses))
     named = await bounded_gather(_PERSON_READS_AT_ONCE, (_reads_person(org, a) for a in asked))
     return frozenset(a for a, person in zip(asked, named, strict=True) if person)

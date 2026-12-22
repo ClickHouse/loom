@@ -360,7 +360,7 @@ const REFUSED: Record<NonNullable<BotReadsAsTarget["refused"]>, string> = {
 function targetCount(t: BotReadsAsTarget): string {
   if (t.refused) return `${t.target} (${REFUSED[t.refused]})`;
   if (t.items === null) return `${t.target} (not counted: its mirror holds too many copies)`;
-  return `${t.target} (${t.items} items)`;
+  return `${t.target} (${plural(t.items, "item", "items")})`;
 }
 
 /** Each label with each source that maps it, and there each principal with how many of the

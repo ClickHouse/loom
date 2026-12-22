@@ -33,6 +33,7 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 SID = "11111111-2222-4333-8444-555555555555"
 PERSON = "ann@example.com"
 SERVICE = "svc-desk@example.com"
+UNREAD = "desk@example.com"
 
 
 def _source(**changes: Any) -> KnowledgeSource:
@@ -313,3 +314,31 @@ def test_the_audit_row_says_whether_the_mapping_was_a_dry_run() -> None:
         sent, {"name": "drive", "reads_as": {"desk": ["group:eng"]}}
     )
     assert subject["dry_run"] is True and subject["reads_as"] == {"desk": 1}
+
+
+async def test_inspect_lists_a_target_whose_lookup_failed_apart_from_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when inspect calls a mapped user whose lookup failed a person, so a source's
+    admins read a service mailbox as a person's address during a directory outage, or
+    leaves it unmarked, so nothing says it admits no bot."""
+
+    async def resolve(org: str, subject: str, **_: Any) -> ReaderIdentity:
+        if subject == UNREAD:
+            raise ConnectionError("directory down")
+        return ReaderIdentity(subject, frozenset(), frozenset())
+
+    class _Admin:
+        async def admin(self, src: KnowledgeSource) -> bool:
+            return True
+
+    monkeypatch.setattr(reader_identity, "resolve_reader", resolve)
+    monkeypatch.setattr(type(source_ops.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(source_ops, "current_auth", lambda: object())
+    mapping = {"desk": ("group:support", f"user:{SERVICE}", f"user:{UNREAD}")}
+    shown = await source_ops._reads_as_shown(_source(reads_as=mapping), _Admin())  # type: ignore[arg-type]
+    assert shown == {
+        "reads_as": {"desk": ["group:support", f"user:{SERVICE}", f"user:{UNREAD}"]},
+        "reads_as_person": [],
+        "reads_as_unchecked": [f"user:{UNREAD}"],
+    }

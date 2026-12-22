@@ -271,6 +271,7 @@ describe("Bots detail", () => {
               name: "handbook",
               targets: [
                 { target: "group:support", items: 12 },
+                { target: "group:escalations", items: 1 },
                 { target: "user:ann@example.com", items: 0, refused: "reads_as_person" },
                 { target: "user:desk@example.com", items: 0, refused: "unchecked" },
               ],
@@ -289,6 +290,7 @@ describe("Bots detail", () => {
     expect(api.previewBotReadsAs).not.toHaveBeenCalled();
     await userEvent.click(within(reads).getByRole("button", { name: "Count items" }));
     expect(await within(reads).findByText(/group:support \(12 items\)/)).toBeInTheDocument();
+    expect(reads).toHaveTextContent("group:escalations (1 item),");
     expect(reads).toHaveTextContent("user:ann@example.com (a person: admits nothing)");
     // A lookup that failed admits nothing too, but is not called a person.
     expect(reads).toHaveTextContent("user:desk@example.com (couldn't be checked: admits nothing for now)");

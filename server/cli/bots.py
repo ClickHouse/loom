@@ -341,9 +341,9 @@ def _counted(target: dict[str, Any]) -> str:
     """A dry run's target as printed: its copies, or why it has none or was not counted."""
     if refused := target.get("refused"):
         return _REFUSED[refused]
-    if target["items"] is None:
+    if (n := target["items"]) is None:
         return "not counted: its mirror holds more copies than a dry run reads"
-    return f"{target['items']} items"
+    return f"{n} item" if n == 1 else f"{n} items"
 
 
 def _drop(key_file: str | None) -> None:

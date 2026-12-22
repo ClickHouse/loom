@@ -532,6 +532,7 @@ def test_a_dry_run_prints_what_the_labels_read_as_and_saves_nothing(
             "name": "desk",
             "targets": [
                 {"target": "group:support-team", "items": 12},
+                {"target": "group:escalations", "items": 1},
                 {"target": "user:lee@acme.example.com", "items": 0, "refused": "reads_as_person"},
                 {"target": "user:desk@acme.example.com", "items": 0, "refused": "unchecked"},
             ],
@@ -557,6 +558,7 @@ def test_a_dry_run_prints_what_the_labels_read_as_and_saves_nothing(
     assert not key.exists()
     out = capsys.readouterr().out
     assert "  support-desk:\n    support/desk\n      group:support-team  12 items\n" in out
+    assert "      group:escalations  1 item\n" in out
     assert "user:lee@acme.example.com  a person: admits nothing" in out
     assert "user:desk@acme.example.com  not checked: admits nothing until its lookup answers" in out
     assert "    archive/drive\n      group:support-team  not counted: its mirror holds" in out

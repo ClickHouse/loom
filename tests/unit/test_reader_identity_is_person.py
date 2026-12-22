@@ -1,10 +1,11 @@
-"""Whether an address a `reads_as` mapping names is a person's (`reader_identity.is_person`):
-an account's verified email or handle, or a verified alias, read through `resolve_reader`
-and kept per process under the org's alias generation for `grant_cache_ttl_seconds`. A
-link, an unlink or an alias change in this process misses the cache at once, the TTL bounds
-every other process's, and a read that fails answers True and is not kept, while
-`check_persons` answers it apart from a person for a surface that shows it. The directory
-reads are fakes."""
+"""Whether an address a `reads_as` mapping names is a person's: an account's verified
+email or handle, or a verified alias, read through `resolve_reader`. The read path's check
+(`check_persons`, `persons_among`) keeps each answer per process under the org's alias
+generation for `grant_cache_ttl_seconds`: a link, an unlink or an alias change in this
+process misses it at once, the TTL bounds every other process's, and a read that fails
+admits nothing and is not kept, while `check_persons` answers it apart from a person for a
+surface that shows it. The write path's check (`refused_persons`) reads uncached and
+raises when a read fails. The directory reads are fakes."""
 
 from __future__ import annotations
 
@@ -18,13 +19,18 @@ from server.auth.reader_identity import (
     PersonCheck,
     ReaderIdentity,
     check_persons,
-    is_person,
     names_person,
     persons_among,
+    refused_persons,
 )
 from server.core import ttl_cache
 
 PERSON = "ann@example.com"
+
+
+async def _admits_nothing(org: str, address: str) -> bool:
+    """Whether the read path takes `address` as admitting no bot."""
+    return address in await persons_among(org, [address])
 
 
 class _Directory:
@@ -65,26 +71,26 @@ def test_a_person_is_an_address_the_directory_finds_a_contact_for(
 async def test_an_answer_is_kept_for_its_org_and_address_in_any_case(
     directory: _Directory,
 ) -> None:
-    assert await is_person("acme", PERSON) is True
-    assert await is_person("acme", "Ann@Example.com") is True
-    assert await is_person("acme", "svc@example.com") is False
-    assert await is_person("acme", "svc@example.com") is False
+    assert await _admits_nothing("acme", PERSON) is True
+    assert await _admits_nothing("acme", "Ann@Example.com") is True
+    assert await _admits_nothing("acme", "svc@example.com") is False
+    assert await _admits_nothing("acme", "svc@example.com") is False
     assert directory.reads == [PERSON, "svc@example.com"]
     # Another org reads its own directory.
-    assert await is_person("other", PERSON) is True
+    assert await _admits_nothing("other", PERSON) is True
     assert directory.reads[-1] == PERSON and len(directory.reads) == 3
 
 
 async def test_an_alias_change_in_this_process_misses_the_kept_answer_at_once(
     directory: _Directory,
 ) -> None:
-    assert await is_person("acme", "desk@example.com") is False
+    assert await _admits_nothing("acme", "desk@example.com") is False
     directory.persons.add("desk@example.com")  # proved as a person's alias
-    assert await is_person("acme", "desk@example.com") is False  # kept
+    assert await _admits_nothing("acme", "desk@example.com") is False  # kept
     before = aliases.generation("acme")
     aliases.invalidate_org("acme")
     assert aliases.generation("acme") == before + 1
-    assert await is_person("acme", "desk@example.com") is True
+    assert await _admits_nothing("acme", "desk@example.com") is True
     # An invalidation of the org's spellings bumps it too; another org's keeps its own.
     other = aliases.generation("other")
     aliases.invalidate("acme", ["desk@example.com"])
@@ -122,19 +128,19 @@ async def test_a_kept_answer_expires_after_the_ttl(
     monkeypatch.setattr(ttl_cache.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(reader_identity.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(reader_identity.settings, "grant_cache_ttl_seconds", 30)
-    assert await is_person("acme", "desk@example.com") is False
+    assert await _admits_nothing("acme", "desk@example.com") is False
     directory.persons.add("desk@example.com")
     clock[0] += 29
-    assert await is_person("acme", "desk@example.com") is False
+    assert await _admits_nothing("acme", "desk@example.com") is False
     clock[0] += 2
-    assert await is_person("acme", "desk@example.com") is True
+    assert await _admits_nothing("acme", "desk@example.com") is True
 
 
-async def test_a_failed_read_answers_true_and_is_not_kept(directory: _Directory) -> None:
+async def test_a_failed_read_admits_nothing_and_is_not_kept(directory: _Directory) -> None:
     directory.down = True
-    assert await is_person("acme", "svc@example.com") is True
+    assert await _admits_nothing("acme", "svc@example.com") is True
     directory.down = False
-    assert await is_person("acme", "svc@example.com") is False
+    assert await _admits_nothing("acme", "svc@example.com") is False
     assert directory.reads == ["svc@example.com", "svc@example.com"]
 
 
@@ -176,7 +182,7 @@ async def test_an_unread_address_is_answered_apart_from_a_person(directory: _Dir
     assert found == PersonCheck(persons=frozenset({PERSON}), unread=frozenset())
 
 
-async def test_a_fresh_read_skips_the_cache_and_raises_when_it_fails(
+async def test_the_write_paths_check_skips_the_cache_and_raises_when_a_read_fails(
     directory: _Directory,
 ) -> None:
     """Fails when the write path's check answers from the cache, or takes an unread
@@ -184,10 +190,12 @@ async def test_a_fresh_read_skips_the_cache_and_raises_when_it_fails(
     assert await persons_among("acme", [PERSON]) == frozenset({PERSON})
     directory.persons.clear()
     assert await persons_among("acme", [PERSON]) == frozenset({PERSON})  # kept
-    assert await persons_among("acme", [PERSON], fresh=True) == frozenset()
+    assert await refused_persons("acme", [PERSON]) == frozenset()
+    directory.persons.add(PERSON)
+    assert await refused_persons("acme", [PERSON, "svc@example.com", PERSON]) == frozenset({PERSON})
     directory.down = True
     with pytest.raises(ConnectionError):
-        await persons_among("acme", ["svc@example.com"], fresh=True)
+        await refused_persons("acme", ["svc@example.com"])
 
 
 async def test_the_reads_run_at_once_up_to_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -611,9 +611,9 @@ read more:
   The operator sees what a bot's labels read as before saving it:
   `loom bot create --name triage-bot --org acme --reads-as support-desk --dry-run` prints
   each source that maps the label, its targets and the copies each one's list names, and
-  saves nothing. It counts the copies of every such source in one read, with the same
-  limit: past it, each target prints `not counted`. Users → Bots in the dashboard counts
-  the same for a platform admin who asks.
+  saves nothing. It counts each mirror's copies in one read, with the same limit: past
+  it, each target of that mirror's sources prints `not counted`. Users → Bots in the
+  dashboard counts the same for a platform admin who asks.
 
 The bot's own token then reads a copy of that source whose list names a mapped email or
 a mapped group, within the bot's roles: a namespace it holds no role on is never read. A

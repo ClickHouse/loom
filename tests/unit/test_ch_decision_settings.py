@@ -787,7 +787,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "fresh read access check": _fresh_access_check,
     # Whether an address a bot mapping names is a person's, which drops it from what the bot
     # reads, and the uncached check that refuses a mapping adding one.
-    "mapped person check": lambda c: reader_identity.is_person("acme", "desk@example.com"),
+    "mapped person check": lambda c: reader_identity.check_persons("acme", ["desk@example.com"]),
     "mapping person refusal": lambda c: source_ops._refuse_persons(
         "acme", {"desk": ("user:desk@example.com", "group:support")}
     ),

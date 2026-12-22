@@ -8,10 +8,12 @@ Postgres authority the registry answers the same rows."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.auth.org_view import OrgWideView
 from server.auth.reader_identity import PersonCheck
@@ -23,7 +25,10 @@ from server.knowledge.app import source_reads_as
 from server.knowledge.app.source_reads_as import READS_AS_SOURCES_MAX, MappedSources
 from server.knowledge.domain.sources import MappedSource
 from server.knowledge.store import pg_sources
+from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as sources_store
+from server.knowledge.store.source_documents import COPY_SOURCE_SQL, MIRROR_COPY_SQL
+from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -218,101 +223,89 @@ SID = "11111111-1111-4111-8111-111111111111"
 OTHER_SID = "22222222-2222-4222-8222-222222222222"
 
 
+class _ServerCH(KeptCH):
+    """A KeptCH whose refused read raises the driver's `DatabaseError`, as a server's does."""
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        try:
+            return await super().query_all(sql, params, **kw)
+        except AssertionError as e:
+            raise DatabaseError(str(e)) from e
+
+
+def _doc(ns: str, uri: str, access: dict[str, Any], *, version: int = 1, gone: bool = False):
+    listed = json.dumps({"unread": False, **access})
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
+        f"access_json, superseded_at) VALUES ('acme', '{ns}', '{uri}', 'x', {version}, "
+        f"'{listed}', {'now()' if gone else 'NULL'})"
+    )
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_count_reads_each_sources_live_copies_naming_each_principal(
     tmp_path: Any,
 ) -> None:
-    from server.knowledge.store import source_access as access_store
-
-    def doc(ns: str, uri: str, access: dict[str, Any], *, version: int = 1, gone: bool = False):
-        listed = json.dumps({"unread": False, **access})
-        return (
-            "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
-            f"access_json, superseded_at) VALUES ('acme', '{ns}', '{uri}', 'x', {version}, "
-            f"'{listed}', {'now()' if gone else 'NULL'})"
-        )
-
     ch = KeptCH(
         tmp_path,
         ddl("documents"),
         # A list's email reads in any case; a group named twice counts once.
-        doc(MIRROR, f"gdrive:a#{SID}", {"emails": ["Svc@Example.com"], "groups": ["support"]}),
-        doc(MIRROR, f"gdrive:b#{SID}", {"groups": ["support", "support", "eng"]}),
-        doc(MIRROR, f"gdrive:c#{SID}", {"emails": ["ann@example.com"]}),
+        _doc(MIRROR, f"gdrive:a#{SID}", {"emails": ["Svc@Example.com"], "groups": ["support"]}),
+        _doc(MIRROR, f"gdrive:b#{SID}", {"groups": ["support", "support", "eng"]}),
+        _doc(MIRROR, f"gdrive:c#{SID}", {"emails": ["ann@example.com"]}),
         # Open to anyone, it names nobody.
-        doc(MIRROR, f"gdrive:d#{SID}", {"anyone": True}),
-        doc(MIRROR, f"gdrive:e#{SID}", {"emails": ["svc@example.com"]}, gone=True),
+        _doc(MIRROR, f"gdrive:d#{SID}", {"anyone": True}),
+        _doc(MIRROR, f"gdrive:e#{SID}", {"emails": ["svc@example.com"]}, gone=True),
         # Its latest version names someone else.
-        doc(MIRROR, f"gdrive:f#{SID}", {"emails": ["svc@example.com"]}),
-        doc(MIRROR, f"gdrive:f#{SID}", {"emails": ["lee@example.com"]}, version=2),
-        doc(MIRROR, f"gdrive:a#{OTHER_SID}", {"emails": ["svc@example.com"]}),
-        doc(OTHER_MIRROR, f"gdrive:a#{SID}", {"emails": ["svc@example.com"]}),
+        _doc(MIRROR, f"gdrive:f#{SID}", {"emails": ["svc@example.com"]}),
+        _doc(MIRROR, f"gdrive:f#{SID}", {"emails": ["lee@example.com"]}, version=2),
+        _doc(MIRROR, f"gdrive:a#{OTHER_SID}", {"emails": ["svc@example.com"]}),
+        # Another mirror's copy of the same source is not this mirror's.
+        _doc(OTHER_MIRROR, f"gdrive:a#{SID}", {"emails": ["svc@example.com"]}),
     )
     counted = await access_store.count_named(
-        "acme", [(MIRROR, SID)], ["svc@example.com"], ["support", "ops"], ch=ch
+        "acme", MIRROR, [SID], ["svc@example.com"], ["support", "ops"], ch=ch
     )
-    assert counted == {(MIRROR, SID): {"user:svc@example.com": 1, "group:support": 2}}
+    assert counted == {SID: {"user:svc@example.com": 1, "group:support": 2}}
     every = await access_store.count_named(
-        "acme",
-        [(MIRROR, SID), (MIRROR, OTHER_SID), (OTHER_MIRROR, SID)],
-        ["svc@example.com"],
-        [],
-        ch=ch,
+        "acme", MIRROR, [SID, OTHER_SID], ["svc@example.com"], [], ch=ch
     )
-    assert every == {
-        (MIRROR, SID): {"user:svc@example.com": 1},
-        (MIRROR, OTHER_SID): {"user:svc@example.com": 1},
-        (OTHER_MIRROR, SID): {"user:svc@example.com": 1},
-    }
+    assert every == {SID: {"user:svc@example.com": 1}, OTHER_SID: {"user:svc@example.com": 1}}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_count_past_its_row_bound_answers_none(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the count scans mirrors of any size on request, or answers a partial
+    """Fails when the count scans a mirror of any size on request, or answers a partial
     count past its bound: ClickHouse refuses it from the parts' index, and nothing is
     counted."""
-    from server.knowledge.store import source_access as access_store
-
-    listed = json.dumps({"unread": False, "emails": ["svc@example.com"]})
-    ch = KeptCH(
+    ch = _ServerCH(
         tmp_path,
         ddl("documents"),
-        *(
-            "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
-            f"access_json) VALUES ('acme', '{MIRROR}', 'gdrive:{i}#{SID}', 'x', 1, '{listed}')"
-            for i in range(3)
-        ),
+        *(_doc(MIRROR, f"gdrive:{i}#{SID}", {"emails": ["svc@example.com"]}) for i in range(3)),
     )
-    asked = ("acme", [(MIRROR, SID)], ["svc@example.com"], [])
-    assert await access_store.count_named(*asked, ch=ch) == {
-        (MIRROR, SID): {"user:svc@example.com": 3}
-    }
-    monkeypatch.setattr(access_store, "COUNT_MAX_ROWS", 2)
+    asked = ("acme", MIRROR, [SID], ["svc@example.com"], [])
+    assert await access_store.count_named(*asked, ch=ch) == {SID: {"user:svc@example.com": 3}}
+    monkeypatch.setattr(settings, "knowledge_source_reads_as_count_max_rows_to_read", 2)
     assert await access_store.count_named(*asked, ch=ch) is None
 
 
 async def test_the_count_asks_nothing_without_a_copy_or_a_principal() -> None:
-    from server.knowledge.store import source_access as access_store
-
     ch = RecordingCH()
-    assert await access_store.count_named("acme", [], ["svc@example.com"], [], ch=ch) == {}
-    assert await access_store.count_named("acme", [(MIRROR, SID)], [], [], ch=ch) == {}
+    assert await access_store.count_named("acme", MIRROR, [], ["svc@example.com"], [], ch=ch) == {}
+    assert await access_store.count_named("acme", MIRROR, [SID], [], [], ch=ch) == {}
     assert ch.calls == []
 
 
-async def test_the_statement_keeps_the_copies_whose_keys_name_a_principal(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.knowledge.store import source_access as access_store
-
+async def test_the_statement_keeps_the_copies_whose_keys_name_a_principal() -> None:
     ch = RecordingCH().on("FROM loom.documents", [])
-    await access_store.count_named("acme", [(MIRROR, SID)], ["svc@example.com"], ["support"], ch=ch)
+    await access_store.count_named("acme", MIRROR, [SID], ["svc@example.com"], ["support"], ch=ch)
     [statement] = ch.statements("FROM loom.documents")
     sql = " ".join(statement.sql.split())
     assert "FROM loom.documents FINAL WHERE org = {org:String}" in sql
-    assert "namespace IN {mirrors:Array(String)} AND superseded_at IS NULL" in sql
+    assert "namespace = {mirror:String} AND superseded_at IS NULL" in sql
+    assert f"AND {MIRROR_COPY_SQL} AND {COPY_SOURCE_SQL} IN {{sources:Array(String)}}" in sql
     assert "hasAny(access_keys, {keys:Array(String)})" in sql
     assert statement.params["keys"] == ["e:svc@example.com", "group"]
     assert statement.params["limit"] == 2
@@ -326,16 +319,19 @@ class _Counted:
 
         self.homes = {"docs": MIRROR}
         self.asked: list[tuple[Any, ...]] = []
-        self.past_bound = False
+        # The mirrors that hold more rows than one count reads.
+        self.past_bound: set[str] = set()
 
         async def live_mirrors(org: str, namespaces: Any) -> dict[str, str]:
             return {ns: m for ns, m in self.homes.items() if ns in namespaces}
 
-        async def count_named(org: str, copies: Any, emails: Any, groups: Any) -> Any:
-            self.asked.append((copies, emails, groups))
-            if self.past_bound:
+        async def count_named(
+            org: str, mirror: str, source_ids: Any, emails: Any, groups: Any
+        ) -> Any:
+            self.asked.append((mirror, source_ids, emails, groups))
+            if mirror in self.past_bound:
                 return None
-            return {(MIRROR, SID): {"user:svc@example.com": 4, "group:support": 9}}
+            return {SID: {"user:svc@example.com": 4, "group:support": 9}}
 
         monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
         monkeypatch.setattr(source_reads_as.access_store, "count_named", count_named)
@@ -356,17 +352,65 @@ async def test_each_target_counts_in_its_namespaces_mirror_and_none_without_one(
         ("docs", SID): {"user:svc@example.com": 4, "group:support": 9, "group:ops": 0},
         ("unmirrored", OTHER_SID): {"group:support": 0},
     }
-    assert counted.asked == [([(MIRROR, SID)], ["svc@example.com"], ["ops", "support"])]
-    # Past the count's bound a mirror's targets are not counted; a namespace with no mirror
-    # still holds no copy.
-    counted.past_bound = True
+    assert counted.asked == [(MIRROR, [SID], ["svc@example.com"], ["ops", "support"])]
+
+
+async def test_a_mirror_past_the_bound_leaves_the_other_mirrors_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the mirrors are counted in one statement under one bound, so one large
+    mirror leaves every source of a bot's dry run uncounted, or when a mirror is asked for
+    another's sources or targets."""
+    counted = _Counted(monkeypatch)
+    counted.homes["archive"] = OTHER_MIRROR
+    counted.past_bound.add(OTHER_MIRROR)
     found = await source_reads_as.items_named(
-        "acme", {("docs", SID): ["group:support"], ("unmirrored", OTHER_SID): ["group:support"]}
+        "acme",
+        {
+            ("docs", SID): ["group:support"],
+            ("archive", OTHER_SID): ["user:svc@example.com", "group:support"],
+            ("unmirrored", OTHER_SID): ["group:support"],
+        },
     )
     assert found == {
-        ("docs", SID): {"group:support": None},
+        ("docs", SID): {"group:support": 9},
+        ("archive", OTHER_SID): {"user:svc@example.com": None, "group:support": None},
         ("unmirrored", OTHER_SID): {"group:support": 0},
     }
+    assert sorted(counted.asked) == [
+        (MIRROR, [SID], [], ["support"]),
+        (OTHER_MIRROR, [OTHER_SID], ["svc@example.com"], ["support"]),
+    ]
+
+
+async def test_the_mirrors_are_counted_at_once_up_to_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the mirrors of a bot's dry run are counted one after another, or all at
+    once."""
+    from server.knowledge.app import mirrors
+
+    in_flight, peak = 0, 0
+    namespaces = [f"ns{i}" for i in range(3 * source_reads_as._MIRROR_COUNTS_AT_ONCE)]
+
+    async def live_mirrors(org: str, asked: Any) -> dict[str, str]:
+        return {ns: f"mirror-{ns}" for ns in asked}
+
+    async def count_named(org: str, mirror: str, *_: Any) -> dict[str, dict[str, int]]:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0)
+        in_flight -= 1
+        return {}
+
+    monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
+    monkeypatch.setattr(source_reads_as.access_store, "count_named", count_named)
+    found = await source_reads_as.items_named(
+        "acme", {(ns, SID): ["group:support"] for ns in namespaces}
+    )
+    assert found == {(ns, SID): {"group:support": 0} for ns in namespaces}
+    assert peak == source_reads_as._MIRROR_COUNTS_AT_ONCE
 
 
 async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_person(
@@ -431,5 +475,5 @@ async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_per
         {"label": "ops", "sources": []},
     ]
     # Neither the person nor the unread address is counted.
-    [(copies, emails, groups)] = counted.asked
+    [(_, _, emails, groups)] = counted.asked
     assert emails == ["svc@example.com"] and groups == ["support"]

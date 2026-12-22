@@ -53,7 +53,7 @@ from server.auth import authz, machines
 from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
-from server.auth.reader_identity import check_persons, persons_among
+from server.auth.reader_identity import check_persons, refused_persons
 from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients import _vendor
@@ -3348,7 +3348,7 @@ async def _refuse_persons(org: str, added: Mapping[str, Sequence[str]]) -> None:
     not read again, so a change that only removes targets reads no directory. A bot reads
     as a person only through that person's consented delegation, which is rechecked on
     every request; a mapping is a standing grant nobody rechecks."""
-    if persons := await persons_among(org, domain.mapped_users(added), fresh=True):
+    if persons := await refused_persons(org, domain.mapped_users(added)):
         targets = [f"user:{e}" for e in sorted(persons)]
         raise ValidationError(
             f"reads_as: {', '.join(targets)} names a person: use consented delegation for a "
