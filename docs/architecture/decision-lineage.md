@@ -441,12 +441,15 @@ other privacy cause purges the extractor's decisions only.
   heads an earlier pass already removed included), the namespace's promoted row at the
   key with its history, and under Postgres the authority's memory and shared heads. The
   extractor's row at a key the same call purges is that decision's own and is left to
-  it. Each live row first leaves every read: a memory head by the cascade's tombstone, a
-  promoted row by a demote under the cascade's actor. `decision_purge.purge_derived` then
-  removes them ([the decision purge](#the-decision-purge)). Every other row found at the
-  keys is kept: one not derived, one past the pass's budget, one that did not leave
-  reads. A key where none is kept is taken whole, and only such a key loses the tables
-  that name no writer.
+  it. Each live row first leaves every read: a memory head by the cascade's tombstone,
+  which leaves the key's procedure runs, a promoted row by a demote under the cascade's
+  actor. `decision_purge.purge_derived` then removes them
+  ([the decision purge](#the-decision-purge)). Every other row found at the keys is kept:
+  one not derived, one past the pass's budget, one that did not leave reads. A key where
+  none is kept is taken whole, and only such a key loses its procedure runs, learning
+  candidates and the suggestions naming it. The key links and graph rows go at a key no
+  other row holds live, and the cached answers and precedents citing a key go whatever is
+  kept there.
 - **Another terms decision.** An extractor decision found as a derived row whose own
   edges carry a terms mark that no delete has acted on yet is left to its own cascade,
   which purges what was derived from it first; the decision derived from it waits for
@@ -462,11 +465,14 @@ other privacy cause purges the extractor's decisions only.
   promoted row, the id it was promoted from, left out when no source row was read),
   action `deleted`, reason `derived_from:<cause>`, and the hash of the decision's first
   gone document.
-- **Cost and failures.** A pass purges at most 50 writers' groups of derived rows
-  (`DERIVED_GROUPS_PER_PASS`); the rest wait with their decisions. The suggestions and the
-  key tables go once per call, and the pass's stop is checked between groups. A row whose
-  tombstone or demote is contended waits quietly for the next pass, and one whose step
-  or group fails is logged and noted without keeping the other rows back.
+- **Cost and failures.** A pass purges at most 50 groups of derived rows
+  (`DERIVED_GROUPS_PER_PASS`), a group being at most 500 keys of one writer, so a writer
+  with more keys counts as several and the last writer taken may give only its first
+  keys; the rest wait with their decisions. The suggestions and the key tables go once
+  per call, and the pass's stop is checked before each row leaves reads and between
+  groups. A row whose tombstone or demote is contended waits quietly for the next pass,
+  and one whose step or group fails is logged and noted without keeping the other rows
+  back.
 - **Reach.** An edge names keys, not identities: a writer allowed `memory.link` in the
   namespace can declare another writer's key derived from a decision, and that writer's
   rows written since the decision's head was created are then purged with it. And an

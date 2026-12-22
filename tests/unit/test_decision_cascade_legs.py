@@ -176,6 +176,9 @@ async def test_a_retire_tombstones_exactly_with_no_refusal_and_writes_own_edges(
         "refuse_value": False,
         "exact": True,
     }
+    assert fake.named("retire_derived") == [
+        {"version": 10, "op": "decision.cascade", "keep_runs": False}
+    ]
     assert fake.named("announce") == [["memory.tombstoned"]]
     (write,) = fake.named("set_edge_state")
     assert write == (
@@ -946,6 +949,65 @@ async def test_the_pass_runs_at_most_its_budget_of_derived_groups(
     batch.counts["derived_groups"] = 3
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     assert terms.fake.named("purge_derived") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("budget", "agent_keys"), [(3, ["note:x", "note:x2", "note:x3"]), (2, ["note:x", "note:x2"])]
+)
+async def test_the_budget_counts_a_writer_with_many_keys_as_its_groups(
+    terms: _Terms, monkeypatch: pytest.MonkeyPatch, budget: int, agent_keys: list[str]
+) -> None:
+    """Two keys a group: the promoted row costs one, the agent's three keys two. A budget
+    of three takes the agent whole; one of two takes only its first keys, and the rest stay
+    with the decision."""
+    monkeypatch.setattr(acts, "GROUP_KEYS", 2)
+    monkeypatch.setattr(acts, "DERIVED_GROUPS_PER_PASS", budget)
+    more = [("acme", NS, "agent-x", "-", "-", k) for k in ("note:x2", "note:x3")]
+    terms.edges += [_into(i[5]) for i in more]
+    terms.rows |= set(more)
+    terms.history |= set(more)
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
+    ((idents, kw),) = terms.fake.named("purge_derived")
+    agent = [i[5] for i in idents if i[2:5] == ("agent-x", "-", "-")]
+    assert agent == agent_keys and PROMOTED_ROW in idents
+    assert kw["kept"] == (set(DERIVED) | set(more)) - set(idents)
+    assert batch.counts["derived_groups"] == budget
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_pass_takes_no_further_row_out_of_reads(
+    terms: _Terms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop is checked before each row: the rows after it are neither taken out of
+    reads nor purged, and wait with the decision for the next pass."""
+    asked = itertools.chain([False, False], itertools.repeat(True))
+    monkeypatch.setattr(acts.pass_context, "stop_requested", lambda: next(asked))
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
+    assert terms.order().count("tombstone") == 1 and len(terms.fake.named("demote")) == 1
+    ((idents, kw),) = terms.fake.named("purge_derived")
+    assert idents == [PROMOTED_ROW, AGENT_ROW]
+    assert kw["kept"] == {PERSON_ROW, DECISION_ROW}
+    assert terms.fake.named("purge_decisions") == []
+
+
+@pytest.mark.asyncio
+async def test_a_derived_rows_tombstone_leaves_the_keys_procedure_runs(terms: _Terms) -> None:
+    """A derived procedure leaves reads with a tombstone that keeps the key's run ledger,
+    which names no writer: a row kept at the key (here written before the decision) keeps
+    it, and a key taken whole loses it to the purge."""
+    kept = ("acme", NS, "agent-z", "-", "-", "note:x")
+    terms.rows.add(kept)
+    terms.written = {kept: CREATED - timedelta(days=1)}
+    terms.heads[AGENT_ROW].memory_type = "procedural"
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    retired = {"version": 5, "op": "decision.cascade", "keep_runs": True}
+    assert terms.fake.named("retire_derived") == [retired, retired]
+    ((_, kw),) = terms.fake.named("purge_derived")
+    assert kw["kept"] == {kept}
 
 
 @pytest.mark.asyncio

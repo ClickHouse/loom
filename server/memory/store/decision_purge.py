@@ -24,8 +24,7 @@ read decides what goes or whether it is gone: sequential, with the condition cac
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, NamedTuple
 
@@ -360,14 +359,6 @@ _IDENTITIES_AT: Final = (
 )
 
 
-@contextmanager
-def _deciding() -> Iterator[None]:
-    """A read whose answer decides what the purge deletes or whether a row is gone:
-    sequential, with the condition cache off."""
-    with sequential_reads(), decision_reads():
-        yield
-
-
 def _scope(
     org: str, namespace: str, keys: Sequence[str], identity: Identity = EXTRACTOR
 ) -> dict[str, Any]:
@@ -421,7 +412,7 @@ async def incarnations(
     """Every `memory_id` each key held in `loom.memory_versions`, every version read (no
     FINAL): a write over a tombstoned head draws a new id, so a key mined again after a
     retire has one per incarnation. Read with sequential consistency."""
-    with _deciding():
+    with sequential_reads(), decision_reads():
         rows = await query_all_sliced(
             ch or _default_client(),
             "SELECT memory_key, groupUniqArray(toString(memory_id)) AS ids"
@@ -443,7 +434,7 @@ async def record_ids(
 ) -> dict[str, set[str]]:
     """The records of each key, every version, by record id: the extractor's decision
     records, or with `derived` the identity's of any schema."""
-    with _deciding():
+    with sequential_reads(), decision_reads():
         rows = await query_all_sliced(
             ch or _default_client(),
             "SELECT memory_key, groupUniqArray(toString(record_id)) AS ids"
@@ -464,7 +455,7 @@ async def shared_keys(
     ch: _CHClient | None = None,
 ) -> set[str]:
     """Of `keys`, those another identity holds live: their links stay."""
-    with _deciding():
+    with sequential_reads(), decision_reads():
         rows = await query_all_sliced(
             ch or _default_client(),
             f"SELECT DISTINCT memory_key FROM loom.memory FINAL WHERE {_NS}{_KEYS}"
@@ -489,7 +480,7 @@ async def identities_at(
         "cascaded": CASCADE_PRIVACY_TRACE,
         "keys": sorted(set(keys)),
     }
-    with _deciding():
+    with sequential_reads(), decision_reads():
         rows = await query_all_sliced(ch or _default_client(), _IDENTITIES_AT, params, "keys")
     out: dict[IdentityKey, Held] = {}
     for r in rows:
@@ -539,7 +530,7 @@ async def holds_rows(
     params = {**_scope(org, namespace, keys, identity), "ids": _all_ids(ids)}
     if table != "memory_versions" and not params["ids"]:
         return False
-    with _deciding():
+    with sequential_reads(), decision_reads():
         return bool(await (ch or _default_client()).query_all(_HOLDS[table], params))
 
 
@@ -642,7 +633,7 @@ async def graph_owned_only(
     _, links, cols = pair
     if not keys:
         return []
-    with _deciding():
+    with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT cityHash64(namespace, {cols}) AS h FROM {links} FINAL WHERE {_NS}"
             f" AND ({cols}) IN (SELECT {cols} FROM {links} WHERE {_NS}"
@@ -774,7 +765,7 @@ async def suggestion_prints(
     any version matching: each one scan of the namespace's suggestions a slice."""
     client = ch or _default_client()
     scope = {"org": org, "ns": namespace}
-    with _deciding():
+    with sequential_reads(), decision_reads():
         found = await query_all_sliced(
             client, _SUGGESTIONS_AT, {**scope, "keys": sorted(set(whole))}, "keys"
         )
@@ -853,7 +844,7 @@ async def residue(
     by_key = [("loom.memory", _MINE), ("loom.memory_versions", _MINE)]
     if identity == SHARED:
         by_key += [(t, _NS + _KEYS) for t in _SHARED_TABLES]
-    with _deciding():
+    with sequential_reads(), decision_reads():
         for table, where in by_key:
             for r in await client.query_all(
                 f"SELECT memory_key, count() AS n FROM {table} WHERE {where} GROUP BY memory_key",
@@ -885,7 +876,7 @@ async def rows_left(
     client = ch or _default_client()
     params = _scope(org, namespace, keys)
     out: dict[str, int] = {}
-    with _deciding():
+    with sequential_reads(), decision_reads():
         for table in RESIDUE_TABLES:
             r = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {_MINE}", params)
             if n := int((r or {}).get("n") or 0):

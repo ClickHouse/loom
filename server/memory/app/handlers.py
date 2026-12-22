@@ -1747,11 +1747,18 @@ async def _write_tombstone_row(
 
 
 async def _retire_derived(
-    existing: Any, *, version: int, op: str, only_its_chunks: bool = False
+    existing: Any,
+    *,
+    version: int,
+    op: str,
+    only_its_chunks: bool = False,
+    keep_runs: bool = False,
 ) -> tuple[int, int]:
     """Retire what was derived from the row a tombstone at `version` removed: its vectors,
-    its chunks, a procedure's run ledger, a decision's record, and the summaries built from
-    it. Returns how many consolidated summaries it tombstoned and downgraded."""
+    its chunks, a procedure's run ledger (unless `keep_runs`: the ledger names no writer,
+    and a caller that may keep another row at the key leaves it to that key's purge), a
+    decision's record, and the summaries built from it. Returns how many consolidated
+    summaries it tombstoned and downgraded."""
     import server.memory.store as memory_repo
 
     ch = get_client()
@@ -1793,7 +1800,7 @@ async def _retire_derived(
     # A procedure's run ledger must not outlive the procedure.
     # Best-effort: the tombstone above is the erasure of record; a ledger
     # failure is logged, not raised, and namespace erasure sweeps it anyway.
-    if existing.memory_type == "procedural":
+    if existing.memory_type == "procedural" and not keep_runs:
         try:
             await memory_repo.delete_procedure_runs_by_key(
                 existing.org, existing.namespace, existing.memory_key

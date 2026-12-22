@@ -80,6 +80,7 @@ from server.live.store import specs as live_specs
 from server.memory.app import decision_cascade_acts, decision_people_read, decision_versions_read
 from server.memory.store import MemoryRow, entity_records, history
 from server.memory.store import decision_purge as decision_purge_store
+from server.memory.store import shared as shared_repo
 
 OFF = {"use_query_condition_cache": 0}
 # Kept before the unit suite's stand-in replaces it for every read of withheld sources.
@@ -446,11 +447,13 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
 
 
-async def _derived_purge_edge_reads(client: _SettingsRecorder) -> None:
-    """The edge reads that decide which rows a provider's terms purge with a decision: the
-    edges into its key, a derived decision's own terms marks, and the edges a wait between
-    decisions is traced along."""
+async def _derived_purge_reads(client: _SettingsRecorder) -> None:
+    """The reads that decide which rows a provider's terms purge with a decision and how:
+    the edges into its key, a derived decision's own terms marks, the edges a wait between
+    decisions is traced along, and whether a promoted row is live to be demoted."""
     acts = decision_cascade_acts
+    c: Any = client
+    await shared_repo.promotion_heads("acme", "team", ["note:s"], ch=c)
     head: Any = SimpleNamespace(created_at=datetime(2026, 12, 1, tzinfo=UTC))
     batch = acts.Batch(
         "acme", "team", "p1", {"decision:k": head}, {}, lambda ref: True, {}, Counter()
@@ -466,7 +469,7 @@ async def _derived_purge_edge_reads(client: _SettingsRecorder) -> None:
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision purge reads": _decision_purge_reads,
-    "derived purge edge reads": _derived_purge_edge_reads,
+    "derived purge reads": _derived_purge_reads,
     "erasure residue census": lambda c: census.residue_census(
         "acme",
         "user_id",
