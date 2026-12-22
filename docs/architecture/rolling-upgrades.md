@@ -13687,12 +13687,13 @@ in ClickHouse as before.
      The code-link worker reads `seq/` and `rescan/` by prefix, and its pass deletes a
      key whose first part names no live org: a deleted org's, which no other step
      removes. Either build's pass so deletes `seq/a/b/c` where `a` is no live org, and
-     N's deletes a key that names no scope where its first part is no live org's name.
-     N's keys of an org whose name holds `/` or `%`, as `seq/a%2Fb/c` and `rescan/a%2Fb/`,
-     are to N-1 the keys of an org that is not live, and each N-1 pass deletes them. N
-     then reads the org's namespaces from seq 0 again, a redo. The rescan a deleted
-     entry stood for is lost: a row of its range that this read does not reach is
-     linked at the memory's next revision or the namespace's next rescan.
+     N's deletes a key that names no scope where its first part is no live org's name
+     and leaves it where it is one. N's keys of an org whose name holds `/` or `%`, as
+     `seq/a%2Fb/c` and `rescan/a%2Fb/`, are to N-1 the keys of an org that is not live,
+     and each N-1 pass deletes them. N then reads the org's namespaces from seq 0
+     again, a redo. The rescan a deleted entry stood for is lost: a row of its range
+     that this read does not reach is linked at the memory's next revision or the
+     namespace's next rescan.
      One collision stays: an org whose name is what N writes for another org's, as
      `a%2Fb` is for `a/b`. N-1's keys of it are the keys N writes for the other org,
      and N reads them as the other org's. Where the other org is not live, N's
@@ -13711,10 +13712,10 @@ in ClickHouse as before.
      `unparsed/` or `retry/` row keeps its own repository's paths and documents alone,
      so the other's are not retried, while a link of the reader on a path the row
      holds reads as not current in its guidance.
-     Rolled back, N-1 reads its own keys again: it rechecks what N did since, and does
-     not retry the paths and documents N parked until their file changes. N's keys of
-     such an org stay unread, and N-1's code-link pass deletes those under `seq/` and
-     `rescan/`.
+     Rolled back, N-1 reads its own keys of such an org again: it rechecks what N did
+     since, and does not retry the paths and documents N parked until their file
+     changes. N's keys of the org stay unread, and N-1's code-link pass deletes those
+     under `seq/` and `rescan/`.
      An erasure reaches the keys of an org whose name holds neither character as
      before, whichever build runs it. For an org whose name holds `/` or `%`, the
      erasure steps read one spelling of its keys in each family, not both: their
