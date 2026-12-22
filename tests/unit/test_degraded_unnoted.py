@@ -7,7 +7,9 @@ names a provider whose success clears it.
 The scan reads each handler and gather branch on its own, so it does not see a result
 tested in another function, `asyncio.wait`, an `isinstance` filter that keeps the
 successes, an exception test inside a `BoolOp`, a handler of another narrow exception, or
-which call of a noting helper runs."""
+which call of a noting helper runs. A noting helper is a function of the handler's module,
+or of a scanned module it imports by name (`from package import module`), whose own body
+calls `degradations`."""
 
 from __future__ import annotations
 
@@ -103,9 +105,10 @@ def _is_degradations(node: ast.expr) -> bool:
 
 def _calls_note(nodes: list[ast.AST], helpers: set[str], failure: str | None) -> bool:
     """A call among `nodes` names the fallback: `degradations.partial` / `note` / `restore`,
-    a function of the same module that calls one (`helpers`), or `caller_text` of the
-    failure (`failure`; None for any), which keeps its text for the answer: a kept
-    failure noted on each answer served from it, or a failure field of the response."""
+    a noting helper (`helpers`: `function` of the same module, `module.function` of an
+    imported one), or `caller_text` of the failure (`failure`; None for any), which keeps
+    its text for the answer: a kept failure noted on each answer served from it, or a
+    failure field of the response."""
     for n in nodes:
         if not isinstance(n, ast.Call):
             continue
@@ -113,6 +116,12 @@ def _calls_note(nodes: list[ast.AST], helpers: set[str], failure: str | None) ->
         if isinstance(f, ast.Attribute) and f.attr in _NOTES and _is_degradations(f.value):
             return True
         if isinstance(f, ast.Name) and f.id in helpers:
+            return True
+        if (
+            isinstance(f, ast.Attribute)
+            and isinstance(f.value, ast.Name)
+            and f"{f.value.id}.{f.attr}" in helpers
+        ):
             return True
         if isinstance(f, ast.Name) and f.id == "caller_text":
             if failure is None or any(isinstance(a, ast.Name) and a.id == failure for a in n.args):
@@ -141,14 +150,37 @@ def _branch_notes(branch: list[ast.stmt] | ast.expr, helpers: set[str]) -> bool:
     return _calls_note(list(ast.walk(branch)), helpers, None)
 
 
-def _noting_helpers(tree: ast.Module) -> set[str]:
-    """The module's own functions whose body calls `degradations` itself."""
+def _noting_helpers(tree: ast.Module, imported: frozenset[str] = frozenset()) -> set[str]:
+    """The module's own functions whose body calls `degradations` itself, or one of the
+    `imported` helpers."""
     return {
         fn.name
         for fn in tree.body
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and _calls_note(_own_nodes(fn), set(), "")
+        and _calls_note(_own_nodes(fn), set(imported), "")
     }
+
+
+@functools.cache
+def _helpers_by_module() -> dict[str, set[str]]:
+    """Each scanned module's own noting helpers, by its dotted name."""
+    return {
+        rel.removesuffix(".py").removesuffix("/__init__").replace("/", "."): _noting_helpers(tree)
+        for rel, tree in _trees().items()
+    }
+
+
+def _imported_helpers(tree: ast.Module) -> frozenset[str]:
+    """`module.function` of each noting helper of a scanned module that `tree` imports by
+    name (`from package import module`)."""
+    by_module = _helpers_by_module()
+    return frozenset(
+        f"{alias.asname or alias.name}.{fn}"
+        for n in ast.walk(tree)
+        if isinstance(n, ast.ImportFrom) and n.module
+        for alias in n.names
+        for fn in by_module.get(f"{n.module}.{alias.name}", ())
+    )
 
 
 def _tests_exception(node: ast.expr) -> bool:
@@ -258,7 +290,8 @@ def _unnoted() -> list[str]:
         if rel.startswith(_INDEX) and rel not in scanned_index:
             continue
         counts: dict[str, int] = {}
-        helpers = _noting_helpers(tree)
+        imported = _imported_helpers(tree)
+        helpers = _noting_helpers(tree, imported) | imported
 
         def visit(
             node: ast.AST,

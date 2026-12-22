@@ -1341,6 +1341,7 @@ jobs:
           tests/integration/test_analysis_isolation.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
+          tests/integration/test_token_toolset.py
           tests/integration/_sdk_handoff_ci.py
           tests/integration/test_onboard_tenant.py
           tests/integration/test_session_briefs.py

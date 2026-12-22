@@ -1,7 +1,7 @@
 """The assistant answers no audience yet: an ask under a narrowed reach, with an
-audience-bound token or with an `X-Loom-Audience` header is refused 403
-`assistant_audience_unsupported` before anything is spent, with its own next step; an
-ask for the caller alone goes on to the existing checks."""
+audience-bound token, with an `X-Loom-Audience` header or by a bot that must name an
+audience is refused 403 `assistant_audience_unsupported` before anything is spent, with
+its own next step; an ask for the caller alone goes on to the existing checks."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import pytest
 from server.assistant.app import runtime
 from server.assistant.domain import outcomes
 from server.auth import reach
+from server.auth.bot_flags import BotFlags
 from server.core.errors import AuthInsufficientError
 from server.settings import settings
 from tests.unit.principals import principal
@@ -50,7 +51,10 @@ async def test_every_form_of_an_audience_is_refused(checked: list[str]) -> None:
         under_reach = await _refused(_asker())
     claimed = await _refused(_asker(aud_principal="group:g"))
     sent = await _refused(_asker(), header="group:g")
-    for refused in (under_reach, claimed, sent):
+    # A bot that must name an audience reads content only under one, which the assistant
+    # cannot keep to.
+    flagged = await _refused(_asker(bot_flags=BotFlags(require_audience=True)))
+    for refused in (under_reach, claimed, sent, flagged):
         assert refused.extra["reason"] == "assistant_audience_unsupported"
         assert refused.status_code == 403
     assert checked == [], "refused before the caller's read is checked"

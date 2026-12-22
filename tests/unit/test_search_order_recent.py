@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth.fanout import Fanout
 from server.core import errors
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import bm25 as knowledge_bm25
@@ -212,15 +213,15 @@ async def test_recent_embeds_nothing_and_reads_no_statistics(
     BM25 statistics are read (`_world` raises on both), the namespaces are read in a
     private pass and a public one, or a hit carries a score."""
 
-    async def fan_out(*_a: Any, **_k: Any) -> tuple[list[str], list[str]]:
-        return ["n", "m"], []
+    async def fan_out(org: str, *_a: Any, **_k: Any) -> Fanout:
+        return Fanout(org=org, namespaces=("n", "m"), cap=8)
 
     async def no_visibility(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("a search ordered by date split its namespaces into two passes")
 
     page = [_page_row("b", 9, ns="m"), _page_row("a", 5), _page_row("c", 2, ns="m")]
     ch = _world(monkeypatch, page)
-    monkeypatch.setattr(ks, "namespaces_to_search", fan_out)
+    monkeypatch.setattr(ks.fanout, "resolve_fanout", fan_out)
     monkeypatch.setattr(ks.namespace_visibility, "visibility_map", no_visibility)
     out = await ks.handle_knowledge_search(_input(namespaces=[], top_k=4))
 

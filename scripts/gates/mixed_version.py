@@ -902,6 +902,7 @@ class Scenario:
         self.branch_inheritance_waits_for_the_fleet()
         self.reads_as_across()
         self.audience_across()
+        self.audience_required_bots_wait_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -2789,7 +2790,8 @@ class Scenario:
     def audience_across(self) -> None:
         """A `knowledge.search` sent for the audience `everyone`, in the field or the
         `X-Loom-Audience` header. N-1 serves it for the caller alone: the field is named
-        in `ignored_args`, the header is not read, and neither answer echoes an audience.
+        in `ignored_args`, the header is not read, and neither answer echoes an audience,
+        which the Python SDK, built with that audience, raises as `NotAppliedError`.
         N narrows it: `everyone` reads no ordinary namespace, so N refuses the gate's
         namespace in the words it refuses a namespace that does not exist, apart from the
         request id and the name. While N-1 serves, N reports
@@ -2820,6 +2822,10 @@ class Scenario:
             bool(header) and "audience" not in header,
             "N-1 serves a read sent with X-Loom-Audience for the caller alone",
         )
+        self.check(
+            asyncio.run(self.audience_not_applied()),
+            "the Python SDK raises NotAppliedError for the audience N-1 did not apply",
+        )
         absent = f"absent-{uuid.uuid4().hex[:8]}"
 
         def refused(
@@ -2842,6 +2848,127 @@ class Scenario:
                 f"N narrows a read sent with the audience in the {how}, refusing the "
                 "namespace as one that does not exist",
             )
+
+    async def audience_not_applied(self) -> bool:
+        """Whether the Python SDK raises `NotAppliedError` for the audience it sends N-1 in
+        `X-Loom-Audience`, which N-1 does not read."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent, NotAppliedError
+
+        base = self.builds["N-1"].url
+        async with Agent(
+            **self.ident, base_url=base, api_key=self.token, audience="everyone"
+        ) as agent:
+            try:
+                await agent.call("knowledge.search", query="mixed-version audience")
+            except NotAppliedError as e:
+                return "audience" in e.fields
+        return False
+
+    def audience_required_bots_wait_for_the_fleet(self) -> None:
+        """While N-1 serves, N refuses to register a bot that must name an audience (422
+        naming the gate migration), and N-1 refuses such a bot's token 503
+        `bot_flags_pending` with a 30-second retry, since it cannot enforce the flag. Once
+        N-1 stops, N registers the bot and refuses its `knowledge.search` that names no
+        audience 400 `audience_required`. One sent with `X-Loom-Audience: everyone` is
+        read for that audience, which reads no ordinary namespace, so N refuses the
+        gate's namespace in the words it refuses a namespace that does not exist, apart
+        from the request id and the name (rule 666 of
+        `docs/architecture/rolling-upgrades.md`). A base build that carries the gate
+        migration is no such replica."""
+        from server.auth.bot_flags import REQUIRE_AUDIENCE_MIGRATION
+
+        base = self.builds["N-1"]
+        migrations = base.tree / "schemas" / "migrations"
+        if any(migrations.glob("*_require_audience_gate.sql")):
+            print("  skip  audience-required bots: N-1 carries the gate")
+            return
+        operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
+        ns = self.ident["namespace"]
+        flags = {"require_audience": True}
+        name = f"gate-audience-{uuid.uuid4().hex[:6]}"
+        token = mint(self.org, ns, role="viewer", subject=f"sa:{name}", bot_flags=flags)
+
+        def register() -> httpx.Response:
+            body = {
+                "name": name,
+                "org": self.org,
+                "namespace_roles": [f"{ns}=viewer"],
+                "generate_key": True,
+                **flags,
+            }
+            return httpx.post(
+                f"{self.new.url}/v1/admin/bots.create",
+                json=body,
+                headers={"Authorization": f"Bearer {operator}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+
+        def search(server: Server) -> httpx.Response:
+            return httpx.post(
+                f"{server.url}/v1/knowledge.search",
+                json={"org": self.org, "namespace": ns, "query": "gate"},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+
+        def said(r: httpx.Response) -> tuple[int, str, str | None]:
+            reason = ""
+            with contextlib.suppress(ValueError, AttributeError, KeyError):
+                reason = str(r.json()["detail"].get("reason", ""))
+            return r.status_code, reason, r.headers.get("Retry-After")
+
+        refused = register()
+        self.check(
+            refused.status_code == 422
+            and f"migration {REQUIRE_AUDIENCE_MIGRATION}" in refused.text,
+            f"N refuses a bot that must name an audience while N-1 serves ({refused.status_code})",
+        )
+        if any(migrations.glob("*_bot_flags.sql")):
+            got = said(search(base))
+            self.check(
+                got == (503, "bot_flags_pending", "30"),
+                f"N-1 refuses the token of a bot that must name an audience {got}",
+            )
+        else:
+            print("  note  N-1 reads no bot flags: a rollback to it disables the bot first")
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            saved = register()
+            while saved.status_code == 422 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                saved = register()
+            self.check(
+                saved.status_code == 200,
+                f"N registers the bot once N-1 stops ({saved.status_code})",
+            )
+            bare = said(search(self.new))
+            self.check(
+                bare[:2] == (400, "audience_required"),
+                f"N refuses the bot's search that names no audience {bare}",
+            )
+            absent = f"absent-{uuid.uuid4().hex[:8]}"
+
+            def withheld(namespace: str) -> tuple[int, str]:
+                """N's status for the bot's search sent with the audience, and its refusal
+                without the request id, `absent` read as the gate's namespace."""
+                body = {"org": self.org, "namespace": namespace, "query": "gate"}
+                sent = {"X-Loom-Audience": "everyone"}
+                status, detail = self.answer("N", "knowledge.search", body, token, sent)
+                words = json.dumps({k: v for k, v in detail.items() if k != "request_id"})
+                return status, words.replace(absent, ns)
+
+            named = withheld(ns)
+            self.check(
+                named[0] == 403 and named == withheld(absent),
+                "N reads the bot's search sent with X-Loom-Audience for that audience, "
+                f"refusing the namespace as one that does not exist ({named[0]})",
+            )
+        finally:
+            base.start()
+            with contextlib.suppress(AssertionError):
+                self.call("N", "admin/bots.disable", {"name": name}, operator)
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its

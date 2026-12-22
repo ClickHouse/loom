@@ -88,13 +88,14 @@ export function missingFields(
 /**
  * The error for an answer of `op` that did not apply `fields` (bare names):
  * `OlderReplicaError` when `expected_revision` is among them, else `NotAppliedError` with
- * the message every Loom SDK prints. `stored` is true when the write stood.
+ * the message every Loom SDK prints. `stored` is true when the write stood; `opts.answer`
+ * is the 2xx answer the error carries when the caller needs it (`answer`).
  */
 export function notAppliedError(
   op: string,
   fields: readonly string[],
   stored: boolean,
-  opts: LoomErrorOptions = {},
+  opts: LoomErrorOptions & { answer?: Readonly<Record<string, unknown>> } = {},
 ): NotAppliedError {
   const withOp = { op, ...opts };
   if (fields.includes(GUARD_FIELD)) {

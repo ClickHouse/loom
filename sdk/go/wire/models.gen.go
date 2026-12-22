@@ -431,14 +431,15 @@ type ArchiveCountsOut struct {
 
 // AssistantAskInput is the request to assistant.ask.
 type AssistantAskInput struct {
-	Audience       Optional[string]    `json:"audience,omitempty"`
-	Org            string              `json:"org"`
-	Namespace      string              `json:"namespace"`
-	Question       string              `json:"question"`
-	History        *[]AssistantMessage `json:"history,omitempty"`
-	AnswerChars    Optional[int64]     `json:"answer_chars,omitempty"`
-	TurnKey        Optional[string]    `json:"turn_key,omitempty"`
-	IncludePerItem json.RawMessage     `json:"include_per_item,omitempty"`
+	Audience           Optional[string]    `json:"audience,omitempty"`
+	Org                string              `json:"org"`
+	Namespace          string              `json:"namespace"`
+	Question           string              `json:"question"`
+	History            *[]AssistantMessage `json:"history,omitempty"`
+	AnswerChars        Optional[int64]     `json:"answer_chars,omitempty"`
+	TurnKey            Optional[string]    `json:"turn_key,omitempty"`
+	HistoryBudgetChars Optional[int64]     `json:"history_budget_chars,omitempty"`
+	IncludePerItem     json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
 // AssistantAskOutput is the response from assistant.ask.
@@ -458,6 +459,7 @@ type AssistantAskOutput struct {
 	Coverage     Optional[Coverage]            `json:"coverage,omitempty"`
 	WrappedUp    *bool                         `json:"wrapped_up,omitempty"`
 	NotChecked   *[]AssistantNotChecked        `json:"not_checked,omitempty"`
+	HistoryUsed  *AssistantHistoryUsed         `json:"history_used,omitempty"`
 	Completion   Optional[AssistantCompletion] `json:"completion,omitempty"`
 }
 
@@ -505,10 +507,19 @@ type AssistantCompletion struct {
 	Outcome        string         `json:"outcome"`
 }
 
+// AssistantHistoryUsed is a model used by Loom operations.
+type AssistantHistoryUsed struct {
+	Read    *int64 `json:"read,omitempty"`
+	LeftOut *int64 `json:"left_out,omitempty"`
+	Cut     *int64 `json:"cut,omitempty"`
+}
+
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string           `json:"role"`
+	Content string           `json:"content"`
+	Name    *string          `json:"name,omitempty"`
+	Speaker Optional[string] `json:"speaker,omitempty"`
 }
 
 // AssistantNotChecked is a model used by Loom operations.

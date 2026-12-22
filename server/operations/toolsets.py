@@ -824,6 +824,10 @@ def canonical_toolset(toolset: str | None) -> str:
     return "+".join(toolset_parts(toolset))
 
 
+# The longest toolset value a token mint takes: a union of every curated roster is shorter.
+TOOLSET_MAX_CHARS = 64
+
+
 def is_curated(toolset: str) -> bool:
     """Whether every part of the value is a curated roster (a fixed set)."""
     parts = toolset_parts(toolset)

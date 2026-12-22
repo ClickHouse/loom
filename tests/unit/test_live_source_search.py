@@ -328,7 +328,7 @@ def indexed(monkeypatch):
     """`search.query`'s handler with every indexed section answering empty and no live
     source registered, so the connected sources are the live section under test."""
     from server.auth import fanout as auth_fanout
-    from server.knowledge.app import catalog_section, knowledge_search
+    from server.knowledge.app import catalog_section
     from server.knowledge.app.source_access import ReadPlan
     from server.memory.api.models_search import MemorySearchOutput
     from server.memory.app.loom_search import fanout, handler
@@ -339,6 +339,9 @@ def indexed(monkeypatch):
 
     async def namespaces(*args, **kwargs):
         return ["allowed"], []
+
+    async def knowledge_fanout(org, *args, **kwargs):
+        return auth_fanout.Fanout(org=org, namespaces=("allowed",), cap=1, named=True)
 
     async def nothing(*args, **kwargs):
         return None
@@ -372,7 +375,7 @@ def indexed(monkeypatch):
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
     # The catalogue section resolves the knowledge scope itself: the `_prepare_knowledge`
     # stub (`knowledge_scope`) hands it no resolved request.
-    monkeypatch.setattr(knowledge_search, "namespaces_to_search", namespaces)
+    monkeypatch.setattr(auth_fanout, "fanout_to_search", knowledge_fanout)
     monkeypatch.setattr(catalog_section.catalog_store, "live_lines", catalog_lines)
     monkeypatch.setattr(catalog_section, "search", no_cards)
     monkeypatch.setattr("server.memory.app.loom_search.plan.repo_namespace_in_scope", nothing)

@@ -119,6 +119,9 @@ class AssistantSettings(BaseModel):
     # time) past which the answer is asked to finish from the evidence it holds; the
     # budgets themselves still end it.
     assistant_wrap_up_share: Annotated[float, LIVE] = Field(default=0.8, ge=0.5, le=0.95)
+    # Share of assistant_max_context_bytes the caller's earlier messages may fill, counted
+    # in UTF-8 bytes; a request's history_budget_chars may only lower it.
+    assistant_history_share: Annotated[float, LIVE] = Field(default=0.3, ge=0.05, le=0.8)
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(

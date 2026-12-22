@@ -283,6 +283,7 @@ class SyncAgent:
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
         auth: StoredLogin | MachineLogin | None = None,
+        audience: str | None = None,
     ) -> None:
         self._closed = False
         self._close_lock = threading.Lock()
@@ -315,6 +316,7 @@ class SyncAgent:
                     session_protection=session_protection,
                     declare_session_protection=declare_session_protection,
                     auth=auth,
+                    audience=audience,
                 )
 
             self._agent: Agent = self._submit(_build()).result(_CLOSE_TIMEOUT_S)
