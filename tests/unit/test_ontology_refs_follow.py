@@ -346,20 +346,21 @@ async def test_a_method_body_or_docstring_edit_in_a_referenced_class_is_quiet(
     ],
     ids=["text-edited", "removed", "added"],
 )
-@pytest.mark.parametrize("split", [False, True], ids=["one-commit", "two-commits"])
-async def test_a_docstring_and_a_method_body_edited_in_one_pass_are_quiet(
-    table: RefsTable, repo: _Repo, was: str, documented: str, split: bool
+@pytest.mark.parametrize("body_edit", ["none", "same-commit", "next-commit"])
+async def test_a_class_docstring_edit_alone_or_with_a_method_body_edit_is_quiet(
+    table: RefsTable, repo: _Repo, was: str, documented: str, body_edit: str
 ) -> None:
     """An edit of the class docstring's text moves only the own print a memory link
     stores, the body edit only the docstring-blind print; the follow compares the baseline
     with the head alone, so both land together whether one commit or two make them. A
-    docstring added or removed moves both of those prints, and the own print the ref
-    compares leaves it out all the same."""
+    docstring added or removed moves both of those prints even alone, and the own print
+    the ref compares leaves it out all the same."""
     c0 = repo.commit({"a.py": was})
     await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
-    if split:
+    body_edited = documented.replace("return True", "return bool(owner)")
+    if body_edit == "next-commit":
         repo.commit({"a.py": documented})
-    head = repo.commit({"a.py": documented.replace("return True", "return bool(owner)")})
+    head = repo.commit({"a.py": documented if body_edit == "none" else body_edited})
     row, result = await _followed(table, c0, head)
     assert (row["shown_state"], row["change_kind"], row["members_before"]) == ("current", "", [])
     assert (row["baseline_commit"], result.quiet, result.flagged) == (head, 1, 0)
