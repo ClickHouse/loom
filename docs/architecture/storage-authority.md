@@ -3268,10 +3268,11 @@ cannot tell it from a statement that never ran, and the call answers 503
 `POSTGRES_UNAVAILABLE` with `outcome_unknown: false`. That suits what a failover may lose:
 a lease, a claim, the state of a job or a delivery, a counter, a cursor, a sweep's
 deletion. A write in a transaction (`pg.transaction()`, or `pg.execute_in_transaction` for
-one statement) answers a lost commit with `outcome_unknown: true`. Some writes a failover
-must not lose are sent alone too, among them a signing key, a service account, a governance
-record and the OAuth store's rows: for those, `outcome_unknown: false` does not say that
-nothing was written.
+one statement) answers a lost commit with `outcome_unknown: true`, and so does one whose
+wait the bound of its claim cut (`leases.holding`): that 503 is `BACKEND_UNAVAILABLE`. Some
+writes a failover must not lose are sent alone too, among them a signing key, a service
+account, a governance record and the OAuth store's rows: for those, `outcome_unknown: false`
+does not say that nothing was written.
 
 The settings an org's admin writes commit in a transaction: `org.sso.set`, `org.sso.delete`,
 `org.issuers.set`, `org.issuers.delete`, `org.scim.issue`, `org.scim.revoke`,

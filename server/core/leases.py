@@ -1573,9 +1573,10 @@ async def _claim_block(
     """The block one claim covers, for one lease or several taken for it: it ends
     `_WORK_SHARE` of the TTL after the earliest winning attempt was sent (with
     `settle_writes`, early enough that every insert ends before the TTL), each statement
-    within `_STATEMENT_SHARE`; ClaimExpired past that, LeaseUnavailable when a send is
-    unanswered at the end, whose keys are then left to expire. Releases every lease, to
-    its end even when cancelled."""
+    within `_STATEMENT_SHARE`; ClaimExpired past that, `outcome_unknown` when the cut
+    came from a Postgres COMMIT on, which stays on the primary with its answer unheard;
+    LeaseUnavailable when a send is unanswered at the end, whose keys are then left to
+    expire. Releases every lease, to its end even when cancelled."""
     from server.core import rmt_carry
     from server.core.ch import statement_timeout
 
@@ -1601,8 +1602,12 @@ async def _claim_block(
                 else:
                     yield
     except TimeoutError as e:
+        # The timeout's cause is the cancel that cut the block, which `pg.transaction`
+        # marks from its COMMIT on.
         raise ClaimExpired(
-            f"the work under claim {name} did not finish in time", operation=name
+            f"the work under claim {name} did not finish in time",
+            operation=name,
+            outcome_unknown=e.__cause__ is not None and pg.may_have_committed(e.__cause__),
         ) from e
     finally:
         if pending:

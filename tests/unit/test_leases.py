@@ -13,10 +13,11 @@ from typing import Any
 
 import pytest
 
-from server.core import leases
+from server.core import leases, pg
 from server.core.errors import BackendUnavailableError
 from tests.unit.claims_fake import FakeLockTable
 from tests.unit.clock_fake import ManualClock
+from tests.unit.pg_pool_fake import LostAnswers, pooled
 
 
 class _ScheduledLockTable(FakeLockTable):
@@ -1019,3 +1020,32 @@ async def test_a_renewal_thread_that_fails_to_start_leaves_no_key_and_no_registr
         await leases.take("job", ttl_s=0.6, renew=True)
     assert keeper.table.keys == {}
     assert not leases._thread_renewals._held
+
+
+async def test_a_block_cut_off_from_a_commit_on_says_its_write_may_be_in_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A claim's bound can end a commit's standby wait before the client's command timeout
+    does: the statement is committed on the primary and its answer is never heard, so the
+    refusal must not read as a call that wrote nothing."""
+
+    class _SilentStandbys(LostAnswers):
+        async def commit(self) -> None:
+            self.landed += self._open or []
+            self._open = None
+            await asyncio.Event().wait()
+
+    conn = _SilentStandbys()
+    pooled(monkeypatch, conn)
+    with pytest.raises(leases.ClaimExpired) as cut:
+        async with leases.holding("signup:x", ttl_s=0.5, ch=FakeLockTable()) as held:
+            assert held
+            await pg.execute_in_transaction("UPDATE t SET a = 1")
+    assert conn.landed == ["UPDATE t SET a = 1"]
+    assert cut.value.extra["outcome_unknown"] is True
+
+    with pytest.raises(leases.ClaimExpired) as slow:
+        async with leases.holding("signup:y", ttl_s=0.5, ch=FakeLockTable()) as held:
+            assert held
+            await asyncio.sleep(5)
+    assert slow.value.extra["outcome_unknown"] is False, "cut off before any commit"
