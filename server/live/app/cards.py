@@ -121,9 +121,9 @@ CARDS_STEPS_AT_ONCE: Final = 2
 # not a setting: an applied remove's inline retirement of every schema card, below the
 # op's client timeout
 RETIRE_S: Final = 150.0
-# not a setting: its wait for a cards step that holds the claim; the `_removing` mark's
-# lease is derived from it and RETIRE_S, whose sum stays under `live.source.remove`'s
-# client timeout of 180 s
+# not a setting: an applied remove's wait for a cards step that holds the claim; the
+# `_removing` mark's lease is derived from it and RETIRE_S, whose sum stays under
+# `live.source.remove`'s client timeout of 180 s
 RETIRE_WAIT_S: Final = 20.0
 # not a setting: schema cards one retirement deletes at once
 RETIRE_AT_ONCE: Final = 4
