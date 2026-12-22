@@ -13962,7 +13962,20 @@ in ClickHouse as before.
      that a base build that does not know it names it in `ignored_args`
      (`search_rerank_across`).
 
-625. **The ledger's digest of a call leaves its credential out** (no migration, no
+625. **A term preview's relation fields** (no migration; wire change: `inverse`,
+     `direction`, `authority_class`, `from_types`, `to_types` and `attributes` on
+     `namespace.try_ontology`'s `entry`): N builds from them the relation verb a register
+     would store and checks the aliases it would serve, the seed relation's for one left
+     with every relation field at its default. N-1 refuses an `entry` that holds one of
+     them with 422 `VALIDATION_FAILED`, as an unknown key, and renders nothing. N's term
+     dialog sends them only for a relation whose graph rules the person changed, so while
+     N-1 serves, such an edit can show the preview's failure in place of the line; the
+     save is not affected, and a refusal of it still shows on its field. Nothing is
+     stored, so a rollback leaves nothing behind. `tests/unit/test_namespace_try_ontology.py`
+     and `frontend/src/flows/TermDialog.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
+626. **The ledger's digest of a call leaves its credential out** (no migration, no
      statement; the stored form is `args['_sha256']` of a `loom.agent_events` row): N
      builds the `args` map of a call without the input fields its op marks as carrying
      a credential, at any depth, so the digest of such a call is the same whatever the
