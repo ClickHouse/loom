@@ -82,9 +82,9 @@ def transport(monkeypatch: pytest.MonkeyPatch):
     # resume fields) and `audience`, whose answers these cases cannot assert. A budget below
     # the synthetic reply refuses it (tests/unit/test_reply_budget_receipts.py). Only a cut's
     # `next` sends the resume fields: a `reply_offset` past the one row serves an empty page,
-    # and the other two without a `reply_offset` are refused (tests/unit/test_reply_resume.py).
-    # Every audience is refused here, since no group has members and no person, directory or
-    # grant can be read (tests/unit/test_reach_audience.py,
+    # and a nonzero `reply_item_offset` or a `reply_set` without a `reply_offset` is refused
+    # (tests/unit/test_reply_resume.py). Every audience is refused here, since no group has
+    # members and no person, directory or grant can be read (tests/unit/test_reach_audience.py,
     # tests/integration/test_audience_reads.py). The HTTP transport validates the body and
     # resolves an audience in the token's org before authorization, so those 422s answer
     # ahead of the cross-scope case's 403.
