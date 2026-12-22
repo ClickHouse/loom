@@ -26,6 +26,9 @@ def _now(**changed: str) -> Prints:
         # a docstring or a comment alone: the doc-blind print is equal
         ("function", "leaf", BASE._replace(body="b2"), False),
         ("class", "container", BASE._replace(body="b2"), False),
+        # a line break moved in a head (a C# base list joined onto its class's line):
+        # the head print moves, the doc-blind print does not
+        ("class", "container", BASE._replace(sig="s2", body="b2"), False),
         # a method body: the head is equal
         ("method", "leaf", _now(), False),
         ("method", "leaf", _now(sig="s2"), True),

@@ -2247,7 +2247,9 @@ to one, or from a tab to a space, keeps them, where a grammar lane's prints move
 
 Where whitespace beside punctuation is layout (SQL, proto, Thrift, Prisma, FlatBuffers,
 GraphQL, C#, Kotlin, PHP, Jsonnet, HCL), a layout pass runs over the comment-blanked lines
-before that fold (`_LAYOUT`, `_kept`):
+before that fold (`_LAYOUT`, `_kept`). Ruby, the shell, Swift, Scala, YAML and markup have
+none, as a space there can separate arguments or tokens (`empty_? : Boolean` is not
+`empty_?: Boolean` in Scala): their prints only fold whitespace. In the pass:
 
 - A string runs from a quote (`"` or `'`) to the next same quote on its line, past a
   backslash escape, or to the line's end when none follows, and is held as written. A
@@ -2273,10 +2275,7 @@ backtick (such as `!=`, `@>` or `~=`) and to the operator characters after the s
 (`<->`), and HCL's `<<-` opens a heredoc, so `!= -1` edited to `!=-1`, `a <-> b` to
 `a < -> b` and `<<-EOT` to `<< -EOT` print the same. `#`, `@` and a backtick are not
 operator characters here, so `x # -1` prints as `x #-1` does, though PostgreSQL reads `#-`
-as one operator. PHP's `1 . 2`, a concatenation, prints as the number `1.2`. Ruby, the
-shell, Swift, Scala, YAML and markup have no layout pass, as a space there can separate
-arguments or tokens (`empty_? : Boolean` is not `empty_?: Boolean` in Scala): their prints
-only fold whitespace.
+as one operator. PHP's `1 . 2`, a concatenation, prints as the number `1.2`.
 
 A head runs from the definition's first line through the attribute and annotation lines
 before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter
