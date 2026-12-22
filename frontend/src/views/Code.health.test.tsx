@@ -249,7 +249,7 @@ describe("HealthTab: compiler-tier cards", () => {
 
   it("says a tier the entry runs awaits its first run instead of also indexed and Unset", async () => {
     const ran = { commit: "abc123def456", lag: 0, updated_at: "2026-09-18 20:54:08", note: "", workers: [] };
-    sharedIndexStatus.mockResolvedValueOnce({
+    codeIndexStatus.mockResolvedValueOnce({
       ...ST,
       compiler_tiers: [
         { ...ran, producer: "clang", tool: "scip-clang", label: "C++", watermark_key: "scip_commit", primary: true },
