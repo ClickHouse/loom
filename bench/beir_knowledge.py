@@ -39,8 +39,9 @@ never fired, and an arm whose reranker did not run as it says
 (`check_reranked`), fail. `--op search.query` scores the knowledge section of
 `search.query` instead, as `knowledge_retrieval.py --op search.query` does: under the
 similarity floor, with that op's own defaults, its knobs only, and the deployment's
-default reranker. On either op, `literal_ran` counts the queries whose literal
-passes ran, and a query whose passes failed fails the run.
+default reranker, which the report records in `settings`. On either op, `literal_ran`
+counts the queries whose literal passes ran, and a query whose passes failed fails the
+run.
 
 A search returns at most 100 hits, which are chunks: recall@100 is over the
 documents they hold (`depth` in the report: 100 when every passage is one chunk,
@@ -88,6 +89,7 @@ from bench.knowledge_retrieval import (
     run_namespace,
     search_hits,
     sent_params,
+    settings_to_record,
 )
 from bench.quality import run_metadata
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -369,7 +371,7 @@ def main() -> int:
             if args.phase == "ingest":
                 return 0
             instrument["chunks"] = check_corpus(post, args.org, namespace, docs, tag)
-            recorded = read_settings(post, args.setting)
+            recorded = read_settings(post, settings_to_record(args.setting, args.op))
             report = search(post, args.org, namespace, queries, qrels, params, args.op)
     report = {"instrument": instrument, "settings": recorded, **report}
     if args.out:

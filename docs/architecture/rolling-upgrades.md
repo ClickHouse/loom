@@ -13704,12 +13704,16 @@ in ClickHouse as before.
      none cuts the cursor N-1 cuts for it and its pages continue on either build (rule
      560). N's knowledge-gap rule for `search.query` counts as an answer the three kinds
      of knowledge hit `knowledge.search` counts, a close hit, a literal match or an
-     exact-key match, where a close hit is one the similarity floor keeps under `off`, so
-     a match by words alone under the floor answers nothing. So for a call that sends no
-     `literal`, N records no miss where a literal or exact-key match under the floor
-     answers and N-1, which runs no passes and floors those hits, records one; for a call
-     that sends `literal: "auto"`, N records a miss where N-1 counted a match by words
-     under the floor as an answer. While both builds serve, the miss counts
+     exact-key match, and holds a close hit to the request's `min_similarity` by its own
+     similarity, not by the copies folded into it, so a match by words alone under the
+     floor answers nothing. N-1 counts every served knowledge hit as an answer. So for a
+     call that sends no `literal`, N records no miss where a literal or exact-key match
+     under the floor answers and N-1, which runs no passes and floors those hits, records
+     one; for a call that sends `literal: "auto"`, N records a miss where N-1 counted a
+     match by words under the floor as an answer; and for a call with `dedupe` on, the
+     default of `search.query`, whatever its `literal`, N records a miss where the only
+     knowledge hit is under the floor and served because a copy folded into it clears
+     the floor, which N-1 counted as an answer. While both builds serve, the miss counts
      follow the replica that served each call; a miss is stored in the same shape by
      both. A rollback needs no step. `tests/unit/test_loom_search_literal.py` checks
      N's default and the listing's cursor, `tests/unit/test_knowledge_gaps.py` the gap

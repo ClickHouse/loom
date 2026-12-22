@@ -24,9 +24,11 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time
 from server.memory.app.loom_search import parked
 from server.memory.app.loom_search.fanout import (
+    ANSWER_MATCHES,
     SERVED_APPLIED,
     SERVED_LIVE_LEGS,
     SERVED_MEMORY_HITS,
+    clears_floor,
     memory_section,
     search_sections,
 )
@@ -235,26 +237,16 @@ async def _listing(
 _ANSWER_LED = frozenset({"home_fact_leads", "tracker_verdict_leads"})
 
 
-# The match kinds that answer a query at any similarity, as `knowledge.search` counts them.
-_ANSWER_MATCHES = frozenset({"literal", "key"})
-
-
 def _knowledge_answers(knowledge: dict[str, Any], min_similarity: float) -> bool:
     """Whether a hit of the served knowledge section answers its query. It counts the kinds
     of answer `knowledge.search` counts (`knowledge_search.answered`), a literal match, an
-    exact-key match or a close hit, but a close hit here is one whose own similarity clears
-    the request's `min_similarity`, not `knowledge.search`'s close-hit threshold. So a
-    match by words alone that `literal: "auto"` keeps under the floor answers nothing; a
-    hit with no similarity answers, as the floor keeps it, and so does any hit under a
-    floor of 0."""
+    exact-key match or a close hit, but holds a close hit to the request's `min_similarity`
+    by its own similarity, not by a copy folded into it, and not to `knowledge.search`'s
+    close-hit threshold. So a match by words alone that `literal: "auto"` keeps under the
+    floor answers nothing; a hit with no similarity answers, as the floor keeps it, and so
+    does any hit under a floor of 0."""
     return any(
-        isinstance(h, dict)
-        and (
-            min_similarity <= 0
-            or h.get("similarity") is None
-            or not _ANSWER_MATCHES.isdisjoint(h.get("matched_by") or ())
-            or float(h["similarity"]) >= min_similarity
-        )
+        clears_floor(h.get("similarity"), h.get("matched_by") or (), min_similarity, ANSWER_MATCHES)
         for h in knowledge.get("results") or ()
     )
 

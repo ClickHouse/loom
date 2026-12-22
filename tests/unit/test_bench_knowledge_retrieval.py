@@ -26,6 +26,7 @@ from bench.knowledge_retrieval import (
     run_namespace,
     score_query,
     search,
+    settings_to_record,
 )
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app.writes import chunk_text
@@ -396,6 +397,18 @@ def test_a_recorded_setting_is_the_value_in_force_of_that_name_alone() -> None:
     assert asked == [("/v1/admin/settings.list", {"prefix": "search_fusion_weights"})]
     with pytest.raises(SystemExit, match="search_fusion_rrf_k"):
         read_settings(post, ["search_fusion_rrf_k"])
+
+
+def test_a_search_query_report_records_the_default_reranker_unasked() -> None:
+    """Fails when a `search.query` arm, which the deployment's default reranker ranks,
+    can write a report that does not record that reranker, so the gate could pair two arms
+    whose reranker changed; or when a `knowledge.search` arm, which pins its reranker,
+    reads a setting it was not asked for."""
+    rerank, weights = "knowledge_search_rerank_default", "search_fusion_weights"
+    assert settings_to_record([], "search.query") == [rerank]
+    assert settings_to_record([weights, rerank], "search.query") == [weights, rerank]
+    assert settings_to_record([], "knowledge.search") == []
+    assert settings_to_record([weights], "knowledge.search") == [weights]
 
 
 def test_a_search_query_arm_sets_only_the_knobs_that_op_takes() -> None:

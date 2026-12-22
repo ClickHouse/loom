@@ -589,14 +589,14 @@ PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
 alone and scores that section's hits as an agent gets them: under the similarity floor,
 and with `literal` at that op's default unless the arm sets it. An arm sets only the
 knobs `search.query` takes, its floor `min_similarity` among them. The op takes no
-reranker, so the section reranks as the deployment does by default, and the report counts
-the reranked answers in `reranked`. On either op the report counts in `literal_ran` the
+reranker, so the section reranks as the deployment does by default: the report counts
+the reranked answers in `reranked` and records the reranker in force
+(`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
+the gate refuses a pair whose reranker changed between the arms. On either op the report counts in `literal_ran` the
 queries whose literal passes ran (the knowledge leg's `literal` in `coverage` reads `first`
 or `none`), and a query whose passes failed (`dropped`) fails the run, so no report scores
 a failed pass as a ranking without one. A default of `search.query`, such as `literal`, is
-judged on two such reports of one ingest (SciFact holds 300 judged test queries), each
-recording the deployment's reranker with `--setting knowledge_search_rerank_default`, so
-the gate refuses a pair whose reranker changed between the arms:
+judged on two such reports of one ingest (SciFact holds 300 judged test queries):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch scifact
@@ -605,7 +605,7 @@ PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/b
 for arm in off auto; do
   PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
     --namespace beir-scifact --phase search --op search.query --param literal=$arm \
-    --setting knowledge_search_rerank_default --out /tmp/beir_literal_$arm.json
+    --out /tmp/beir_literal_$arm.json
 done
 PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
   /tmp/beir_literal_off.json /tmp/beir_literal_auto.json --arm-field literal

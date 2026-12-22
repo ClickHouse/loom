@@ -24,9 +24,9 @@ Progress goes to standard error. The report is written to --out as parity-report
 and parity-report.md, each readable by its owner alone; --json prints the JSON report
 on standard output in place of the summary. Exit 0 when every threshold passes and 1
 when one fails; 1 too when the run was refused, not answered, or answered without
-applying a field every search sends (known_as_of, but for --op search.query), which
-writes no report; 2 on bad flags or input; 130 when interrupted, with the report so far
-written and marked incomplete.
+applying a field every search sends (known_as_of, which --op search.query does not
+send), which writes no report; 2 on bad flags or input; 130 when interrupted, with the
+report so far written and marked incomplete.
 """
 
 from __future__ import annotations

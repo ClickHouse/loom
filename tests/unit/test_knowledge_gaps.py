@@ -5,6 +5,7 @@ worker's build with its erasure fence."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -711,6 +712,23 @@ def test_loom_search_counts_the_answers_knowledge_search_counts(
     q = SearchInput(org="o", namespace="ns", query="what is arr")
     handler._record_gap_miss(plan_of(q), {**_EMPTY, "knowledge": {"results": [hit]}}, _SEARCHED)
     assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
+
+
+@pytest.mark.parametrize("similarity", [0.1, -0.1])
+def test_loom_search_counts_any_knowledge_hit_as_an_answer_under_a_floor_of_zero(
+    misses: list[dict[str, Any]], similarity: float
+) -> None:
+    """Fails when `min_similarity: 0`, which turns the floor off, still holds a far match
+    by words, a cosine similarity below 0 among them, to a floor and records a miss."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import handler
+
+    q = SearchInput(org="o", namespace="ns", query="what is arr", min_similarity=0)
+    # `build_plan` takes the request's floor; `plan_of` sets the default one.
+    plan = dataclasses.replace(plan_of(q), min_similarity=0.0)
+    hit = {"similarity": similarity, "matched_by": ["words"]}
+    handler._record_gap_miss(plan, {**_EMPTY, "knowledge": {"results": [hit]}}, _SEARCHED)
+    assert misses == []
 
 
 @pytest.mark.parametrize(

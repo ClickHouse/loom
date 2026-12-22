@@ -45,9 +45,11 @@ that section's hits, as an agent gets them: under the similarity floor and with
 `literal` at that op's default unless the arm sets it. Its arms set the knobs
 `search.query` takes (`QUERY_FIELDS`), the floor `min_similarity` among them. It takes
 no reranker, so its section reranks as the deployment does by default, which the
-report counts in `reranked`. On either op, `literal_ran` counts the queries whose
-literal passes ran (the knowledge leg's `literal` in `coverage`), and a query whose
-passes failed (`dropped`) fails the run.
+report counts in `reranked` and records in `settings`
+(`knowledge_search_rerank_default`, read with an admin token as `--setting` reads). On
+either op, `literal_ran` counts the queries whose literal passes ran (the knowledge
+leg's `literal` in `coverage`), and a query whose passes failed (`dropped`) fails the
+run.
 
 Reports recall@1/5/10 (a query counts when any relevant passage is in the top k,
 so a query listing two accepted passages counts either), MRR, all-gold recall@10
@@ -287,6 +289,18 @@ def read_settings(post: SyncPost, names: list[str]) -> dict[str, Any]:
             raise SystemExit(f"--setting {name}: the server has no such setting")
         out[name] = found[0]
     return out
+
+
+# The setting that ranks every `search.query` arm, which takes no reranker.
+QUERY_RERANK_SETTING = "knowledge_search_rerank_default"
+
+
+def settings_to_record(names: list[str], op: Op) -> list[str]:
+    """The runtime settings a report records, each once: the `--setting` names, and on
+    `search.query` its default reranker, so the gate refuses a pair whose reranker
+    changed between the arms."""
+    rerank = [QUERY_RERANK_SETTING] if op == "search.query" else []
+    return list(dict.fromkeys([*names, *rerank]))
 
 
 # Every namespace the harness writes starts with this; a named one must too, so the
@@ -632,7 +646,7 @@ def main() -> int:
             if args.phase == "ingest":
                 return 0
             instrument["chunks"] = check_corpus(post, args.org, namespace, docs)
-            recorded = read_settings(post, args.setting)
+            recorded = read_settings(post, settings_to_record(args.setting, args.op))
             report = search(post, args.org, namespace, queries, params, args.op)
     report = {"instrument": instrument, "settings": recorded, **report}
     if args.out:
