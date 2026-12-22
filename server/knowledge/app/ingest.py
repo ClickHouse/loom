@@ -506,8 +506,8 @@ def _due(job: dict[str, Any]) -> datetime | None:
 
 async def _require_rerunnable(job: dict[str, Any]) -> None:
     """409 with a `reason` for a failed job that cannot run again as it is: cancelled,
-    its upload no longer stored, or its document written or deleted since it was
-    submitted, which its older file would overwrite or bring back."""
+    its upload no longer stored, or its document's text written, or the document deleted,
+    since it was submitted, which its older file would overwrite or bring back."""
     from server.knowledge.store import blobs
     from server.knowledge.store import documents as documents_repo
 

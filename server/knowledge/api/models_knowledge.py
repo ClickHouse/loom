@@ -2792,8 +2792,8 @@ class KnowledgeIngestRetryInput(BaseModel):
     sent again. The job keeps its identity and its first writer's authorship; its
     attempts start over. Refused with 409 PRECONDITION_FAILED and a `reason`:
     `cancel_requested` for a cancelled job, `original_gone` once its upload is no longer
-    stored, `superseded` when the document was written or deleted after the job was
-    submitted. A namespace administrator's call."""
+    stored, `superseded` when the document's text was written, or the document deleted,
+    after the job was submitted. A namespace administrator's call."""
 
     org: str
     namespace: str

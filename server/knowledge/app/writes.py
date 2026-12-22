@@ -349,8 +349,8 @@ def _live_id(prior: DocumentRow | None) -> str:
 def _keeps_author(prior: DocumentRow | None, content: str, fresh_sha: str = "") -> bool:
     """Whether a write leaves a live document's text as it was (a re-save, a title or tag
     edit, with no original or the same one): the document stays whoever wrote that text
-    and file, and the time they were written (`_Plan.written_at`). A new original makes
-    its uploader the author, whatever the text."""
+    and file, and keeps the time they were written (`_Plan.written_at`). A new original
+    makes its uploader the author, whatever the text."""
     same_file = not fresh_sha or (prior is not None and fresh_sha == prior.blob_path)
     return (
         prior is not None and prior.superseded_at is None and prior.content == content and same_file
@@ -765,7 +765,7 @@ def _plan(
         require_live_card_writer(body.source_uri, stamp["actor"])
     revision = next_revision(head)
     live = head if head is not None and head.superseded_at is None else None
-    keeps_text = live is not None and _keeps_author(live, body.content, fresh_sha)
+    keeps_text = _keeps_author(live, body.content, fresh_sha)
     if live is None or not (keep_kind or keeps_text):
         if kind is None:
             return _Plan(revision, author)

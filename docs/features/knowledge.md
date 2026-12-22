@@ -7904,14 +7904,16 @@ upload: nothing is uploaded again, the job keeps its id and its writer, and its 
 start over. A namespace administrator's call, audited. A job in any other state is
 answered as it stands (`retried: false`), so a second call queues nothing. It is refused
 with 409 `PRECONDITION_FAILED` and a `reason`: `cancel_requested` for a cancelled job,
-`original_gone` once the upload is no longer stored, and `superseded` when the document
-was written or deleted after the job was submitted, which the older file would overwrite
-or bring back; ingest the file again then. An id that names no job of the namespace
-answers `found: false`. The dashboard's failed upload, in Add document and in a batch
-upload's rows, shows the job's `ingestion_id` with **Copy**; for a namespace admin it adds
-the `loom call` line to retry it later, and Add document a **Retry** button, and for
-anyone else it says an admin of the namespace can retry it. A batch upload's
-**Retry failed** sends its failed files again.
+`original_gone` once the upload is no longer stored, and `superseded` when the document's
+text was written, or the document deleted, after the job was submitted, which the older
+file would overwrite or bring back; ingest the file again then. A write that keeps the
+document's text (a metadata edit, with or without `reindex`, `loom rechunk`, a save of
+the same text) keeps `ingested_at` and does not refuse the retry. An id that names no
+job of the namespace answers `found: false`. The dashboard's failed upload, in Add
+document and in a batch upload's rows, shows the job's `ingestion_id` with **Copy**; for
+a namespace admin it adds the `loom call` line to retry it later, and Add document a
+**Retry** button, and for anyone else it says an admin of the namespace can retry it. A
+batch upload's **Retry failed** sends its failed files again.
 
 ### Transcript uploads
 
