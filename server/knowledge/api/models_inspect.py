@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_findings import FindingContract, ReportCoverage
 from server.knowledge.api.models_anchors import (
     AnchorOut,
@@ -79,7 +80,7 @@ class CheckTextIn(BaseModel):
     content: str = Field(max_length=CHECK_TEXTS_BYTES_MAX)
 
 
-class KnowledgeInspectInput(ReplyResume, PerItemInput):
+class KnowledgeInspectInput(ReplyResume, PerItemInput, AudienceInput):
     """Report a namespace's documents, read-only.
 
     Counts by format, source and revision; the newest live documents with their live chunks,
@@ -836,7 +837,7 @@ class CheckTextResult(BaseModel):
     links_broken: list[CheckTextLink] = Field(default_factory=list)
 
 
-class KnowledgeInspectOutput(BaseModel):
+class KnowledgeInspectOutput(AudienceEcho):
     org: str
     namespace: str
     # When the report started (UTC).

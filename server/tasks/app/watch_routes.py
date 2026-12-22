@@ -126,9 +126,9 @@ async def _bearer_auth(request: Request) -> Any:
     server runs with LOOM_AUTH_REQUIRED=false and its tests still mint
     tokens for strangers); a missing bearer is a 401 only when auth is on,
     and None (no principal, every scope check answers yes) otherwise."""
-    from server.auth.bearer import missing_bearer, verify_bearer_header
+    from server.auth.bearer import missing_bearer, verify_request_bearer
 
-    auth = await verify_bearer_header(request.headers.get("Authorization"), serves_delegation=True)
+    auth = await verify_request_bearer(request, serves_delegation=True)
     if auth is None and settings.auth_actually_required():
         raise missing_bearer()
     return auth

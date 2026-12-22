@@ -39,6 +39,8 @@ from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import (
     Applied,
+    AudienceEcho,
+    AudienceInput,
     Coverage,
     CoverageNotes,
     CoverageView,
@@ -174,7 +176,7 @@ ReplacesEntry = Annotated[str, Field(min_length=1, max_length=2048)]
 DecisionEntry = Annotated[str, Field(min_length=1, max_length=300)]
 
 
-class KnowledgeAddInput(PerItemInput):
+class KnowledgeAddInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The document's stable identifier in the namespace; `get`, `upsert` and `delete` name
@@ -323,7 +325,7 @@ class _TextWriteAnswer(_DocumentWriteAnswer):
     last_decision: LastDecisionOut | None = None
 
 
-class KnowledgeAddOutput(_TextWriteAnswer):
+class KnowledgeAddOutput(_TextWriteAnswer, AudienceEcho):
     # Id of the document version this call wrote (a fresh UUID per write); with
     # `unchanged` or `conflict`, the live document's ('' when none is live).
     doc_id: str
@@ -357,7 +359,7 @@ class KnowledgeUpsertInput(KnowledgeAddInput):
     content while the rows stay for audit and time-travel."""
 
 
-class KnowledgeUpsertOutput(_TextWriteAnswer):
+class KnowledgeUpsertOutput(_TextWriteAnswer, AudienceEcho):
     # Id of the document version this call wrote (a fresh UUID per write); with
     # `unchanged` or `conflict`, the live document's ('' when none is live).
     doc_id: str
@@ -641,7 +643,7 @@ class _SearchHit(Evidence):
         return self.content if self._passage is None else self._passage
 
 
-class KnowledgeSearchInput(ReplyChars, PerItemInput):
+class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
@@ -947,7 +949,7 @@ class GlossaryResult(BaseModel):
     definitions: list[GlossaryDefinition] = Field(default_factory=list)
 
 
-class KnowledgeSearchOutput(BaseModel):
+class KnowledgeSearchOutput(AudienceEcho):
     # Hits best first (empty when nothing matched): when `reranked_by` is set, the
     # reranked head in the reranker's order, then the rest by `score`; else by `score`
     # (then similarity). With `knowledge_noise_filter` on, noise sections then move
@@ -1134,7 +1136,7 @@ class _KnowledgeBulkEntry(BaseModel):
     )
 
 
-class KnowledgeBulkAddInput(PerItemInput):
+class KnowledgeBulkAddInput(PerItemInput, AudienceInput):
     """Batched ingestion: many documents in one CH round-trip.
 
     Same per-doc behavior as `knowledge.add`: each entry replaces the document at its
@@ -1243,7 +1245,7 @@ class DocumentChecksHeld(BaseModel):
     content_sha256: str = ""
 
 
-class KnowledgeBulkAddOutput(BaseModel):
+class KnowledgeBulkAddOutput(AudienceEcho):
     # One result per entry written, in input order: its `source_uri`, new `doc_id` and
     # chunk count.
     written: list[_KnowledgeBulkEntryResult]
@@ -1309,7 +1311,7 @@ class FetchItem(ClosedModel):
     chars: CharRange | None = None
 
 
-class KnowledgeGetInput(ReplyResume, PerItemInput):
+class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     """Fetch a single document by source_uri, or a `catalog://` catalogue card, or several
     by `items`.
 
@@ -1367,8 +1369,8 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
     # (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`, `since`,
     # `history_coverage`) and what says which span the answer holds and how it continues
     # (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`,
-    # and with `fresh` `fresh` and `fresh_unavailable`); an unknown name is refused
-    # (reason `unknown_field`). Unset = every field.
+    # and with `fresh` `fresh` and `fresh_unavailable`), and the answer's `audience`; an
+    # unknown name is refused (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # Also read each document served from its source now, answered in `fresh` or
     # `fresh_unavailable` and never stored; false serves the stored copy alone.
@@ -1447,7 +1449,7 @@ class DocumentPassage(BaseModel):
     hidden: str = ""
 
 
-class KnowledgeOutlineInput(ReplyResume, PerItemInput):
+class KnowledgeOutlineInput(ReplyResume, PerItemInput, AudienceInput):
     """A document's table of contents, as recorded on its chunks at ingest,
     and optionally one section's assembled text.
 
@@ -1494,7 +1496,7 @@ class _OutlineEntry(BaseModel):
     mark: MarkOut | None = None
 
 
-class KnowledgeOutlineOutput(BaseModel):
+class KnowledgeOutlineOutput(AudienceEcho):
     # False when no live document has this `source_uri`; the rest is then empty.
     found: bool
     # Echo of the input `source_uri`.
@@ -1542,7 +1544,7 @@ class KnowledgeOutlineOutput(BaseModel):
     hidden_omitted: int = 0
 
 
-class KnowledgeSynthesizeInput(PerItemInput):
+class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     """Complete a task over WHOLE documents, not a search slice:
     every active chunk of the named documents is read in order, in windows
     that respect section boundaries, each window is noted once, and the notes
@@ -1618,7 +1620,7 @@ class _CitedChunk(BaseModel):
     _cited: CitedSpan | None = PrivateAttr(default=None)
 
 
-class KnowledgeSynthesizeOutput(BaseModel):
+class KnowledgeSynthesizeOutput(AudienceEcho):
     # The task's answer, citing chunks as `[source#idx]` and the calculation as
     # `[knowledge.query#1]`; empty when it abstained.
     answer: str
@@ -1887,8 +1889,9 @@ class DocumentAnswer(FetchEvidence):
 
 # What a deferred item of a read of several documents serves: its address alone.
 _DEFERRED_ITEM_FIELDS = frozenset({"found", "source_uri", "namespace", "deferred"})
-# What the answer of a read of several documents serves beside its items.
-_ITEMS_ANSWER_FIELDS = frozenset({"found", "source_uri", "items", "truncated", "cut"})
+# What the answer of a read of several documents serves beside its items, the audience
+# echo included.
+_ITEMS_ANSWER_FIELDS = frozenset({"found", "source_uri", "items", "truncated", "cut", "audience"})
 
 
 class FetchItemOut(DocumentAnswer):
@@ -1905,10 +1908,11 @@ class FetchItemOut(DocumentAnswer):
         return project(data, _DEFERRED_ITEM_FIELDS) if self.deferred else data
 
 
-class KnowledgeGetOutput(DocumentAnswer):
+class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # With `items`: each document in the order the call named it, its `namespace` the one
     # it was read in; the answer then holds `found` (true when any item was found),
-    # `source_uri` '', `truncated` and `cut` alone. Absent on a read of one document.
+    # `source_uri` '', `truncated`, `cut` and `audience` alone. Absent on a read of one
+    # document.
     items: list[FetchItemOut] | None = None
 
     def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -1918,7 +1922,7 @@ class KnowledgeGetOutput(DocumentAnswer):
         return project(data, _ITEMS_ANSWER_FIELDS)
 
 
-class KnowledgeListInput(ReplyChars, PerItemInput):
+class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
     """Paginated listing of the documents of one namespace or several, for curation tools."""
 
     org: str
@@ -2174,7 +2178,7 @@ class DirectoryPrefix(BaseModel):
     documents: int
 
 
-class KnowledgeListOutput(BaseModel):
+class KnowledgeListOutput(AudienceEcho):
     # Documents in the request's `order`: newest first by `ingested_at`, or with
     # `order: "recent"` by the date `since` compares; with `order: "stale_since"`, the
     # oldest open mark first, and documents whose marks all sort last after the others.
@@ -2205,7 +2209,7 @@ class KnowledgeListOutput(BaseModel):
     _row_cursor: Callable[[int], str] | None = PrivateAttr(default=None)
 
 
-class KnowledgeDeleteInput(PerItemInput):
+class KnowledgeDeleteInput(PerItemInput, AudienceInput):
     """Soft-delete a document by source_uri: writes its tombstone.
 
     The tombstone retires the chunk versions older than it (a write committing beside
@@ -2228,7 +2232,7 @@ class KnowledgeDeleteInput(PerItemInput):
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
 
-class KnowledgeDeleteOutput(_DocumentChangeAnswer):
+class KnowledgeDeleteOutput(_DocumentChangeAnswer, AudienceEcho):
     # True when a live document was tombstoned, or leftover chunks of a deleted or never
     # committed source were retired.
     deleted: bool
@@ -2367,7 +2371,7 @@ class KnowledgeRestoreOutput(BaseModel):
     decisions_not_restored: DecisionsNotRestored = Field(default_factory=DecisionsNotRestored)
 
 
-class KnowledgeUpdateMetadataInput(PerItemInput):
+class KnowledgeUpdateMetadataInput(PerItemInput, AudienceInput):
     """Edit doc-level metadata (title, description, tags, automatic anchors, content checks,
     the documents it replaces), or confirm that a stale section still holds after its code
     changed (`confirm`). Leaves chunk embeddings and stored context alone unless
@@ -2438,7 +2442,7 @@ class KnowledgeUpdateMetadataInput(PerItemInput):
     protected: bool | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
 
-class KnowledgeUpdateMetadataOutput(_DocumentChangeAnswer):
+class KnowledgeUpdateMetadataOutput(_DocumentChangeAnswer, AudienceEcho):
     # True when the title, description, tags, automatic-anchor switch, content-check
     # switch, the documents it replaces, the hidden passages served or protection changed;
     # a reindex's rewrite shows in chunks_reindexed.
@@ -2528,7 +2532,7 @@ class KnowledgeReadsOutput(BaseModel):
     reads: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class KnowledgeDedupListInput(PerItemInput):
+class KnowledgeDedupListInput(PerItemInput, AudienceInput):
     """List cross-URI doc duplicates and (optionally) chunk-overlap
     clusters. ADMIN-only."""
 
@@ -2553,7 +2557,7 @@ class _KnowledgeChunkCluster(BaseModel):
     samples: Annotated[list[dict[str, object]], CONTENT] = Field(default_factory=list)
 
 
-class KnowledgeDedupListOutput(BaseModel):
+class KnowledgeDedupListOutput(AudienceEcho):
     # Groups of documents under different URIs whose content hash is identical.
     doc_clusters: list[_KnowledgeDocCluster] = Field(default_factory=list)
     # Groups of identical chunks across URIs; empty unless `include_chunk_clusters`.
@@ -2704,7 +2708,7 @@ class KnowledgeIngestOutput(BaseModel):
     ignored_args: list[str] = Field(default_factory=list)
 
 
-class KnowledgeIngestStatusInput(ReplyResume, PerItemInput):
+class KnowledgeIngestStatusInput(ReplyResume, PerItemInput, AudienceInput):
     """A knowledge.ingest job's state, stage, coverage, failure and published
     revision."""
 
@@ -2721,7 +2725,7 @@ class KnowledgeIngestMediaStatus(BaseModel):
     transcribed_by: TranscribedByOut | None = None
 
 
-class KnowledgeIngestStatusOutput(BaseModel):
+class KnowledgeIngestStatusOutput(AudienceEcho):
     # False when no job of this id is in the namespace; every other field is then empty.
     found: bool
     # The job asked about.
@@ -2932,7 +2936,7 @@ class DatasetOut(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class KnowledgeDatasetGetInput(ReplyResume, PerItemInput):
+class KnowledgeDatasetGetInput(ReplyResume, PerItemInput, AudienceInput):
     """The typed datasets an ingested file's tables became: their schemas,
     what needs a person's answer, the rows rejected and, on request, the first
     rows."""
@@ -2947,7 +2951,7 @@ class KnowledgeDatasetGetInput(ReplyResume, PerItemInput):
     sample_rows: int = Field(default=0, ge=0, le=50)
 
 
-class KnowledgeDatasetGetOutput(BaseModel):
+class KnowledgeDatasetGetOutput(AudienceEcho):
     # False when the source has no live document; `datasets` is then empty.
     found: bool
     # The live document's revision.
@@ -2956,7 +2960,7 @@ class KnowledgeDatasetGetOutput(BaseModel):
     datasets: list[DatasetOut] = Field(default_factory=list)
 
 
-class KnowledgeDatasetApproveInput(PerItemInput):
+class KnowledgeDatasetApproveInput(PerItemInput, AudienceInput):
     """Approve a dataset's schema, retyping the columns named: its rows are
     typed again from the stored extraction under a new snapshot. A later
     revision of the source with the same columns keeps the approval."""
@@ -2973,7 +2977,7 @@ class KnowledgeDatasetApproveInput(PerItemInput):
     columns: dict[str, DatasetType] = Field(default_factory=dict, max_length=1024, fail_fast=True)
 
 
-class KnowledgeDatasetApproveOutput(BaseModel):
+class KnowledgeDatasetApproveOutput(AudienceEcho):
     # False when the source or the dataset is not live; a later revision, or
     # another approval that retyped the dataset, since the read is 409
     # PRECONDITION_FAILED (read it again).

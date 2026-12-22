@@ -7,10 +7,11 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from server.auth import reach
 from server.auth.context import current_auth
 from server.core import scan_slots, tenant_slots
 from server.core.ch import sequential_reads
-from server.core.read_envelope import Coverage, fanout_leg, present_coverage
+from server.core.read_envelope import Coverage, audience_marked, fanout_leg, present_coverage
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
@@ -225,7 +226,12 @@ def _coverage(input: MemorySearchInput, out: MemorySearchOutput) -> Coverage:
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
     leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
     empty = not out.results and not out.taken_up_results
-    return present_coverage([leg], empty=empty, view=input.coverage)
+    return present_coverage(
+        [audience_marked(leg, reach.audience_cut())],
+        empty=empty,
+        view=input.coverage,
+        narrowed=reach.narrowed(),
+    )
 
 
 async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:

@@ -899,6 +899,21 @@ async def test_a_connected_source_reads_for_its_owner_only(
     assert "locators" not in rows[-1]["subject"]
 
 
+async def test_a_connected_source_under_an_audience_reads_not_permitted(
+    upstream: _Upstream, connected: KnowledgeSource
+) -> None:
+    """Fails when a read cut to an audience reads a person's own account, or answers it
+    `unavailable`, which reads as a failure to retry: the account reads as its owner
+    alone, so even the owner's read for an audience answers `not_permitted`, unread and
+    before the request is marked as the owner's private work."""
+    narrowed = replace(reach(reader="alice@example.com"), audience="group:g", narrowed=True)
+    with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
+        got = await fresh.verify(_mirrored_item(), narrowed, deadline=time.monotonic() + 5)
+        assert not request_work.mirror_marked()
+    assert await background.drain_task_sets(timeout_s=5)
+    assert got == FreshUnavailable(reason="not_permitted") and upstream.calls == 0
+
+
 @pytest.mark.parametrize(
     "access",
     [

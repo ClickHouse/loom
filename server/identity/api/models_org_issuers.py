@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from server.core import claim_conditions
 
@@ -73,6 +73,9 @@ class OrgIssuersSetInput(BaseModel):
             "the stored conditions (none on a create), `{}` clears them."
         ),
     )
+    # Not on the wire: the issuer as the set's own statement wrote it, for its audit row.
+    # Unset until the handler wrote one: a subject read before that raises.
+    _written: OrgIssuer = PrivateAttr()
 
     @field_validator("required_claims")
     @classmethod

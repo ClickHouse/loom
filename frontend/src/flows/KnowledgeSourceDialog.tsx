@@ -56,8 +56,8 @@ import {
   CHANNEL_SHORT,
   channelLabel,
   channelName,
+  CLEARED_CREDENTIAL,
   copiesWords,
-  credentialLabel,
   emptyAssignmentDraft,
   emptySourceForm,
   formFollowStore,
@@ -74,6 +74,7 @@ import {
   removedForGoodMessage,
   retiredMessage,
   retireRetentionLines,
+  rotateCredentialLabel,
   sharedOnlyKind,
   slackFollowOnly,
   slackFormChange,
@@ -399,7 +400,7 @@ function SourceRegistration({
       slackFormChange(f, {
         ...f,
         [key]: value,
-        ...(switched ? { credential: "" } : {}),
+        ...(switched ? CLEARED_CREDENTIAL : {}),
         ...(key === "kind" && sharedOnlyKind(String(value)) ? { credentialMode: "shared" } : {}),
       }),
     );
@@ -420,7 +421,7 @@ function SourceRegistration({
       ...f,
       kind: sharedOnlyKind(f.kind) ? emptySourceForm().kind : f.kind,
       credentialMode: "connected",
-      credential: "",
+      ...CLEARED_CREDENTIAL,
       membersNotified: false,
     }));
     setError(saveSaid);
@@ -766,7 +767,7 @@ function SourceRegistration({
           subject={
             slack
               ? KIND_FORM.slack.reads
-              : `${linearTeams(form) ? "The key reads the teams" : KIND_FORM[form.kind].reads}: ${normalisedName(form.name)}`
+              : `${linearTeams(form) ? "The credential reads the teams" : KIND_FORM[form.kind].reads}: ${normalisedName(form.name)}`
           }
           before={
             destination && (
@@ -1084,7 +1085,7 @@ export function RotateSourceDialog({
       }
     >
       <PasswordField
-        label={credentialLabel(kind)}
+        label={rotateCredentialLabel(kind)}
         value={credential}
         autoComplete="new-password"
         onChange={setCredential}

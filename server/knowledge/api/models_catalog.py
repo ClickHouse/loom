@@ -22,7 +22,7 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Envelope, NextCall
+from server.core.read_envelope import AudienceEcho, AudienceInput, Envelope, NextCall
 from server.knowledge.domain.catalog_card import (
     COST_WINDOW_DAYS,
     DESCRIPTION_MAX,
@@ -729,7 +729,7 @@ class CatalogCard(BaseModel):
         return out
 
 
-class KnowledgeCatalogInput(ReplyChars, PerItemInput):
+class KnowledgeCatalogInput(ReplyChars, PerItemInput, AudienceInput):
     """Each source's card in the namespaces you read: what it holds, its items, how it is
     read and how current it is, then the repository and pushed document sets. A mirrored
     item shows only to readers its copies admit. A cut answer's `next` reads on."""
@@ -767,7 +767,7 @@ class PushedSet(BaseModel):
     newest_at: datetime
 
 
-class KnowledgeCatalogOutput(Envelope):
+class KnowledgeCatalogOutput(Envelope, AudienceEcho):
     # One card a source, then a registration, in namespace and name order.
     sources: list[CatalogCard] = Field(default_factory=list)
     # One card a repository's document set, in namespace and name order; [] when
