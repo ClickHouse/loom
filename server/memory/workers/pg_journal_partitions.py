@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
-from server.core import idempotency, settings_overrides
+from server.core import governance_journal, idempotency, settings_overrides
 from server.memory.store import pg_journal
 from server.memory.store.payload_horizon import effective_horizon_minutes
 from server.observability import pg_pipeline
@@ -70,8 +70,10 @@ async def run_pass() -> dict[str, int]:
             refused = await pg_journal.add_due(due, added)
             outcome["added"] = len(added)
             if past and not refused:
-                outcome["dropped"], refused = await pg_journal.drop_past(past, kept)
-                await pg_journal.trim_redactions(kept)
+                # Journal rows and redaction rows past the horizon: copies ClickHouse holds.
+                with governance_journal.not_journalled("pg.retention_sweep"):
+                    outcome["dropped"], refused = await pg_journal.drop_past(past, kept)
+                    await pg_journal.trim_redactions(kept)
             if refused:
                 log.warning(
                     "journal partition %s: a lock was not taken within %s; retried next pass",
