@@ -101,7 +101,8 @@ export interface QualificationView {
   ran_at: string;
 }
 
-/** A source's contract: its words, bounds, terms and each data set's mode. */
+/** A source's contract: its words, bounds, terms, each data set's mode and what reads do
+ *  once its deletion clock is past its bound. */
 export interface ContractView {
   version: number;
   engine: string;
@@ -111,6 +112,8 @@ export interface ContractView {
   terms: TermsView;
   credential_mode: string;
   data_sets: DataSetView[];
+  /** `flag` shows the clock behind; `withhold` leaves the source's documents out. */
+  deletion_lag_action: string;
   qualification: QualificationView | null;
 }
 

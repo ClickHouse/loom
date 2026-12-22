@@ -13,7 +13,7 @@ from server.knowledge.domain.access_explain import ACCESS_CODES
 WORDS = Path(__file__).resolve().parents[2] / "frontend/src/lib/accessExplainWords.ts"
 # An entry's key at exactly two spaces, bare or quoted; Biome may wrap its value onto the
 # lines below, which sit deeper.
-_KEY = re.compile(r'^  "?([a-z_]+)"?: ', re.MULTILINE)
+_KEY = re.compile(r'^  "?([a-z_]+)"?:(?: |$)', re.MULTILINE)
 
 
 def _keys() -> list[str]:

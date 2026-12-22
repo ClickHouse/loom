@@ -372,13 +372,18 @@ def reset_for_tests() -> None:
 
 
 async def active_count(org: str, ch: Any | None = None) -> int:
+    """The org's active repositories. A decision statement: the repository cap admits or
+    refuses an add on it."""
     from server.code.store.index import CodeRepo
+    from server.core.ch import decision_reads
 
-    return await CodeRepo(ch).active_code_repo_count(org)
+    with decision_reads():
+        return await CodeRepo(ch).active_code_repo_count(org)
 
 
 async def active_counts(orgs: Sequence[str], ch: Any | None = None) -> dict[str, int]:
-    """`active_count` of each of `orgs`, in one statement; no read for no org."""
+    """`active_count` of each of `orgs`, in one statement; no read for no org. A report's
+    read, which refuses nothing: no decision statement."""
     from server.code.store.index import CodeRepo
 
     return await CodeRepo(ch).active_code_repo_counts(orgs)
@@ -508,12 +513,14 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     """`cfg`'s registry row read now, when active; None for an operator entry with no
     active row. NOT_A_REPO for a branch added from the page whose row is gone or
     inactive, and for an operator entry whose namespace holds a page row: a member's
-    branch, or the entry's own retirement."""
+    branch, or the entry's own retirement. A decision statement: the answer refuses the
+    access change or is the row its write replaces."""
     from server.code.store.index import CodeRepo
-    from server.core.ch import sequential_reads
+    from server.core.ch import decision_reads, sequential_reads
     from server.core.errors import ValidationError
 
-    with sequential_reads():  # a lagging read must not replace a row with a new one
+    # Sequential: a lagging read must not replace a row with a new one.
+    with sequential_reads(), decision_reads():
         current = await CodeRepo(ch).code_repo_row(cfg.org, cfg.namespace)
     if cfg.source == "config" and (current or {}).get("row_kind") == "page":
         raise ValidationError(

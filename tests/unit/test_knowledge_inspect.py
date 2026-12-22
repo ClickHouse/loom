@@ -802,7 +802,7 @@ async def test_a_report_of_one_document_reads_the_withheld_copies_once(
     monkeypatch.setattr(ki.copy_freshness, "withheld", counted)
     await ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md"))
     ((*_, kw),) = stubs.calls["run_checks"]
-    assert not await kw["hides"]("docs/b.md")
+    assert await kw["named"](["docs/b.md"]) == ["docs/b.md"]
     assert reads == [["ns"]]
 
 
@@ -2316,7 +2316,7 @@ async def test_the_document_checks_follow_the_chunk_checks_in_order(
     assert ran[ran.index(CODES[0]) :][: len(CODES)] == list(CODES) and out.coverage.complete
     assert max(ran.index(c) for c in ki._CHECKS) < ran.index(CODES[0])
     ((*_, kw),) = stubs.calls["run_checks"]
-    assert kw.pop("hides").__func__ is ki._Inspect.hides
+    assert kw.pop("named").__func__ is ki._Inspect.named
     shared = kw.pop("mark_namespaces")
     assert isinstance(shared, ki.marks_read.MarkNamespaces) and totals_read == [shared]
     assert kw == {
@@ -2389,7 +2389,7 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
     )
     assert set(stubs.calls) == {"run_checks"}
     ((*_, kw),) = stubs.calls["run_checks"]
-    assert kw.pop("hides").__func__ is ki._Inspect.hides
+    assert kw.pop("named").__func__ is ki._Inspect.named
     assert isinstance(kw.pop("mark_namespaces"), ki.marks_read.MarkNamespaces)
     assert kw == {
         "codes": ["document_link_broken"],

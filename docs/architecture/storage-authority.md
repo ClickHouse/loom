@@ -1974,7 +1974,7 @@ namespace name holds, and a name with neither character is written as it is. The
 takes a `seq/` or `rescan/` key only when it is the key it writes for the scope the key
 names (`code_link_keys.scope_of`): a key of another spelling is not read, and is deleted
 only with a deleted org's keys, when the part before its first `/` names no live org
-([rolling upgrades](rolling-upgrades.md), rule 608).
+([rolling upgrades](rolling-upgrades.md), rule 611).
 
 A pass reads its generations once, inside `pg.durable_transaction()`, leaving out policy
 scopes and deleted orgs, and writes no cursor above them, so no failover takes back a seq a

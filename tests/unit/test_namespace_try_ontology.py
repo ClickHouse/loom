@@ -436,3 +436,27 @@ async def test_a_preview_is_checked_as_a_register_and_sent_alone(stored: Ontolog
         await _preview(aliases=["clients"])
     assert folded.value.extra["reason"] == "alias_taken"
     assert stored.ch.inserted("namespace_ontology") == stored.final()
+
+
+async def test_a_preview_of_a_relation_is_checked_with_the_aliases_it_would_serve(
+    stored: Ontology,
+) -> None:
+    # `references` follows the seed, so a write of it serves `related_to`, sent or not; a
+    # relation whose stored fields this build cannot read is refused, as a register that
+    # does not send all seven relation fields is.
+    await stored.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _stored("RelatedTo", kind="entity_type"),
+            _stored("rates", attributes='[{"name":"sev","type":"colour"}]'),
+        ],
+    )
+    for name, reason in (("references", "alias_taken"), ("rates", "relation_unreadable")):
+        with pytest.raises(ValidationError) as refused:
+            await _preview(kind="relation_verb", name=name, description="Ours.")
+        assert refused.value.extra["reason"] == reason
+    assert refused.value.message == (
+        "Not registered: the stored relation fields of rates are in a form this server "
+        "cannot read; send all seven relation fields to replace them."
+    )
+    assert stored.ch.inserted("namespace_ontology") == stored.final()

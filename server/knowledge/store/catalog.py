@@ -56,6 +56,8 @@ CARD_DEFAULTS: dict[str, Any] = {
     "mode_choices": "{}",
     "lag_bounds": "{}",
     "terms_override": "",
+    # flag or withhold: what a native source's reads do past its deletion bound.
+    "deletion_lag_action": "flag",
 }
 ROW_COLUMNS = (
     "org",
@@ -115,6 +117,7 @@ class CardRow(TypedDict):
     mode_choices: str
     lag_bounds: str
     terms_override: str
+    deletion_lag_action: str
 
 
 def card_row(
@@ -242,26 +245,69 @@ async def read_shown_cards(
     return {(str(r["card_key"]), str(r["source_id"])): dict(r) for r in rows}
 
 
-async def card_lifecycles(
-    org: str, namespaces: Sequence[str], *, limit: int, ch: _CHClient | None = None
+async def _source_cards(
+    org: str,
+    namespaces: Sequence[str],
+    columns: Sequence[str],
+    *,
+    where: Sequence[str] = (),
+    params: Mapping[str, Any] | None = None,
+    limit: int,
+    ch: _CHClient | None,
 ) -> list[dict[str, Any]]:
-    """namespace, card_key, source_id, archived_on, preferred_sources and authority of at
-    most `limit` source cards of `namespaces`, a repository set's (keyed with no source
-    id) aside: what a read labels its hits with and grades them by. Every card, archived
-    or not, since each holds a grade."""
+    """`columns` of at most `limit` source cards of `namespaces` that `where` picks, bound
+    in `params`, a repository set's (keyed with no source id) aside: one statement for
+    each list of names a parameter carries, until `limit` rows are read."""
     client = ch or _default_client()
+    picked = " AND ".join(
+        ("org = {org:String}", "namespace IN {ns:Array(String)}", "source_id != ''", *where)
+    )
     rows: list[dict[str, Any]] = []
     for part in ch_params.chunks(sorted(set(namespaces))):
         rows += await client.query_all(
-            "SELECT namespace, card_key, source_id, archived_on, preferred_sources, authority "
-            f"FROM {TABLE_CARDS} FINAL "
-            "WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND source_id != '' "
-            "LIMIT {limit:UInt32}",
-            params={"org": org, "ns": part, "limit": limit - len(rows)},
+            f"SELECT {', '.join(columns)} FROM {TABLE_CARDS} FINAL "
+            f"WHERE {picked} LIMIT {{limit:UInt32}}",
+            params={**(params or {}), "org": org, "ns": part, "limit": limit - len(rows)},
         )
         if len(rows) >= limit:
             break
     return rows
+
+
+async def card_lifecycles(
+    org: str, namespaces: Sequence[str], *, limit: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """namespace, card_key, source_id, archived_on, preferred_sources and authority of at
+    most `limit` source cards of `namespaces`, a repository set's aside: what a read
+    labels its hits with and grades them by. Every card, archived or not, since each
+    holds a grade."""
+    return await _source_cards(
+        org,
+        namespaces,
+        ("namespace", "card_key", "source_id", "archived_on", "preferred_sources", "authority"),
+        limit=limit,
+        ch=ch,
+    )
+
+
+async def withholding_cards(
+    org: str, namespaces: Sequence[str], *, limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """(namespace, source name, source id) of at most `limit` source cards of
+    `namespaces` whose deletion action is not `flag`, a repository set's aside: the
+    sources whose documents a read leaves out past their deletion bound, before their
+    registrations are checked (`copy_freshness`). A read on the key's prefix that answers
+    no row in most namespaces."""
+    rows = await _source_cards(
+        org,
+        namespaces,
+        ("namespace", "card_key", "source_id"),
+        where=("deletion_lag_action != {flag:String}",),
+        params={"flag": "flag"},
+        limit=limit,
+        ch=ch,
+    )
+    return [(str(r["namespace"]), str(r["card_key"]), str(r["source_id"])) for r in rows]
 
 
 async def card_next_version(

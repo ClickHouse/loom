@@ -398,7 +398,7 @@ of its checked head, so two subjects never share a cursor:
 A cursor's key holds each name with `%` written `%25` and `/` written `%2F`
 (`server/core/state_keys.py`), so it names one repository whichever characters an org or
 a code namespace name holds, and a name with neither character is written as it is
-([rolling upgrades](rolling-upgrades.md), rule 608).
+([rolling upgrades](rolling-upgrades.md), rule 611).
 
 Memories' links keep their cursors under the namespace `memory_code_links` and their
 checked head under `memory_links_checked`; documents' anchors under `code_doc_anchors`

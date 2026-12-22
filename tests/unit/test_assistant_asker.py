@@ -1,5 +1,5 @@
-"""Caller context in the native run's system message: the kind of credential, the role
-the gate gives it in the namespace and the kind of namespace, in fixed words."""
+"""Caller context in the native run's final user message: the kind of credential, the
+role the gate gives it in the namespace and the kind of namespace, in fixed words."""
 
 from __future__ import annotations
 

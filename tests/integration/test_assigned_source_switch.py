@@ -239,7 +239,7 @@ async def test_a_narrowed_source_removed_before_its_copies_retire_keeps_them_wit
         await ch.connect()
         # A process that kept no stamp reads the switch's entry, not the removed row.
         copy_freshness.reset()
-        assert (await copy_freshness.withheld(org, [HOME])).hides(HOME, uri)
+        assert await copy_freshness.hidden(org, HOME, uri)
         entry = queue.Retirement(org, HOME, "notes", source_id, "mcp", HOME, queue.ACCESS_CHANGED)
         await queue.write(_aged(entry), pending=True)
         with _scan_from(entry):
