@@ -123,7 +123,9 @@ write of a rolling source embeds again, since a stored vector is a copy derived 
 The turn that writes a new version purges the versions below it with their chunks and
 vectors (the vector index's purge window closes within 22 hours); what a cut or a
 failure the turn records leaves waits in the source's `rolling_purge_below` for the next
-turn, at most 200 addresses a turn. A turn that raises still purges but records none of
+turn, at most 200 addresses a turn. Under the Postgres authority a new version still owed
+to ClickHouse leaves its address queued, so the version ClickHouse serves stays until a
+later turn finds the new one published. A turn that raises still purges but records none of
 its state, and a cancelled turn (the pass's deadline, a shutdown) stops without purging:
 an address either one wrote and did not purge keeps its older versions until it is next
 written. A legal hold on an address keeps its older versions, and the address leaves

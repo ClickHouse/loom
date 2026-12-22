@@ -701,6 +701,34 @@ def test_a_connected_or_crawl_drive_source_is_rolling_with_the_defaults(mode: st
     assert rolling.rolling_of(src) == rolling.Rolling(28, True)
 
 
+@pytest.mark.parametrize("mode", ["connected", "crawl"])
+@pytest.mark.parametrize("options", [{"rolling_days": 10}, {"rolling_rederive": False}])
+def test_a_connected_or_crawl_drive_source_takes_no_rolling_option(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, mode: str, options: dict[str, Any]
+) -> None:
+    """Fails when a connected or crawl Drive source takes a window or a strict mode of its
+    own: it keeps the type's defaults, so `rolling_days` and `rolling_rederive` are
+    refused at its add and at its update, before the mode's own handler, and nothing is
+    written."""
+    from server.knowledge.app import connected_sources, crawl_sources
+
+    async def _must_not_run(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the call reached the mode's own handler")
+
+    for handler in ("add", "update"):
+        monkeypatch.setattr(crawl_sources, handler, _must_not_run)
+        monkeypatch.setattr(connected_sources, handler, _must_not_run)
+    body = _add(name="drive", credential_mode=mode, kind_options=options)
+    assert _refused(app.handle_knowledge_source_add(body))[:2] == ("BAD_CONFIG", "kind_options")
+    assert (ORG, NS, "drive") not in fake.rows
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], credential_mode=mode)
+    before = dict(fake.rows)
+    code, reason, _ = _refused(app.handle_knowledge_source_update(_update(kind_options=options)))
+    assert (code, reason) == ("BAD_CONFIG", "kind_options") and fake.rows == before
+
+
 def test_inspect_counts_the_decisions_mined_from_the_source_s_documents(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

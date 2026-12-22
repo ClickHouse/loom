@@ -5816,6 +5816,8 @@ class _Rolling:
         # the tag that marks the source's own (`home`).
         self.foreign: set[str] = set()
         self.own_tag = "source:decks"
+        # The addresses whose head is still owed to ClickHouse (the Postgres authority).
+        self.owed: set[str] = set()
         self.purges: list[dict[str, Any]] = []
         self.purge_error: Exception | None = None
         self.heads_error: Exception | None = None
@@ -5853,6 +5855,9 @@ class _Rolling:
             assert tag == self.own_tag
             return self.foreign & set(uris)
 
+        async def _owed(org: str, ns: str, uris: Any) -> set[str]:
+            return self.owed & set(uris)
+
         def _count(*, rederived: int = 0, gone: int = 0) -> None:
             self.counted.update(rederived=rederived, gone=gone)
 
@@ -5861,6 +5866,7 @@ class _Rolling:
         monkeypatch.setattr(source_sync.document_state, "head_facts", _heads)
         monkeypatch.setattr(source_sync.document_purge, "purge_documents", _purge)
         monkeypatch.setattr(source_sync.store, "written_by_others", _others)
+        monkeypatch.setattr(source_sync.documents, "heads_owed_at", _owed)
         monkeypatch.setattr(legal_holds, "held_set", _held_set)
         monkeypatch.setattr(source_sync.metrics, "record_rolling", _count)
 
@@ -6167,6 +6173,28 @@ def test_a_head_left_unread_is_read_again_by_the_next_turn(
     assert r.revisions == {DOC1: 2} and r.purges == []
     assert _detail(world)["rolling_purge_below"] == {DOC1: [0, r.now.isoformat()]}
     r.heads_error = None
+    r.at(26.1)
+    asyncio.run(source_sync.run_sync())
+    assert r.purges == [{"uris": [DOC1], "below": {DOC1: 2}, "vectors": "window"}]
+    assert _detail(world)["rolling_purge_below"] == {}
+
+
+def test_a_head_not_yet_published_keeps_the_version_still_served(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the versions below a re-derived head that ClickHouse does not hold yet
+    (its publication owed under the Postgres authority) are purged, the one still served
+    among them: the address stays queued, unread, and the turn after the head is
+    published purges below it."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    r.owed = {DOC1}
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 2} and r.purges == []
+    assert _detail(world)["rolling_purge_below"] == {DOC1: [0, r.now.isoformat()]}
+    r.owed = set()
     r.at(26.1)
     asyncio.run(source_sync.run_sync())
     assert r.purges == [{"uris": [DOC1], "below": {DOC1: 2}, "vectors": "window"}]

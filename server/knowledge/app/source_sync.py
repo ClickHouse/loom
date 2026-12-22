@@ -1585,10 +1585,8 @@ async def _folder_turn(
 
 ROLLING_LOOKUPS_PER_TURN = 200  # not a setting: file reads one turn spends on unlisted due copies
 ROLLING_PURGE_PER_TURN = 200  # not a setting: addresses whose replaced versions one turn purges
-# What a lookup of an unlisted due copy reads: the listing's fields, and what says
-# whether one of the source's items still reaches the file (`Listing.reaches`).
-_ROLLING_LOOKUP = f"{gdrive.LISTED},parents,driveId"
-# A queued address whose head was not read: the next turn reads it again.
+# A queued address whose head was not read, or is not yet published to ClickHouse: the
+# next turn reads it again.
 _HEAD_UNREAD = 0
 
 
@@ -1693,7 +1691,7 @@ async def rederive_unlisted(
             if bound := run.cut_by():
                 turn.mark(TurnMark.PASS_BOUND, bound=bound)
                 return
-            found = await look_up(token, file_id, listing, turn, fields=_ROLLING_LOOKUP)
+            found = await look_up(_due_file, token, file_id, listing, turn)
             if found is None:
                 return
             if found is Lookup.GONE:
@@ -1707,6 +1705,13 @@ async def rederive_unlisted(
         turn.kind_state[rolling.SWEPT_KEY] = clock.now.isoformat()
     finally:
         metrics.record_rolling(gone=gone)
+
+
+async def _due_file(token: Credential, file_id: str) -> dict[str, Any]:
+    """An unlisted due copy's file, as `rederive_unlisted` looks it up: the listing's
+    fields, and what says whether one of the source's items still reaches it
+    (`Listing.reaches`)."""
+    return await gdrive.file_meta(token, file_id, fields=f"{gdrive.LISTED},parents,driveId")
 
 
 @contextlib.asynccontextmanager
@@ -1731,12 +1736,13 @@ async def purging(src: KnowledgeSource, turn: TurnResult) -> AsyncIterator[None]
 async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
     """For a rolling turn, the versions below each head it wrote, purged with their vectors
     in the same turn (the vector index's purge window closes within `PURGE_DUE_BY`), so
-    no copy derived earlier outlives the window. The heads go to the purge queue
-    (`rolling.QUEUE_KEY`, `_queue_heads`), which keeps what a cut or a failure the turn
-    records left for the next turn; a turn that raises records none of its state, so an
-    address it wrote and did not purge waits for its next write. A held address leaves
-    the queue, since a hold keeps it, and holds that cannot be read purge nothing. The
-    oldest `ROLLING_PURGE_PER_TURN` are purged a turn."""
+    no copy derived earlier outlives the window, and none still served is purged. The
+    heads go to the purge queue (`rolling.QUEUE_KEY`, `_queue_heads`), which keeps what a
+    head not yet published, a cut or a failure the turn records left for the next turn;
+    a turn that raises records none of its state, so an address it wrote and did not
+    purge waits for its next write. A held address leaves the queue, since a hold keeps
+    it, and holds that cannot be read purge nothing. The oldest `ROLLING_PURGE_PER_TURN`
+    are purged a turn."""
     clock = turn.rolling
     if clock is None:
         return
@@ -1784,7 +1790,9 @@ async def _queue_heads(
     was not read (`_HEAD_UNREAD`), when versions below it are this source's alone: an
     address with none, or holding text without the source's own `tag` (`home`), another
     writer's (`store.written_by_others`), leaves the queue, since the purge takes every
-    version below the head. A failed read queues each written address to be read again
+    version below the head. A head still owed to ClickHouse under the Postgres authority
+    (`documents.heads_owed_at`) stays queued unread: ClickHouse serves the version below
+    it until it is published. A failed read queues each written address to be read again
     by the next turn."""
     asked = [*written, *(u for u, (revision, _) in queue.items() if revision == _HEAD_UNREAD)]
     if not asked:
@@ -1793,14 +1801,18 @@ async def _queue_heads(
     try:
         heads = await document_state.head_facts(src.org, namespace, asked)
         below = {u: h.revision for u, h in heads.items() if not h.deleted and h.revision > 1}
-        others = await store.written_by_others(src.org, namespace, tag, below)
+        # Postgres first: a head it no longer names owed is in ClickHouse by then.
+        owed = await documents.heads_owed_at(src.org, namespace, below)
+        others = await store.written_by_others(src.org, namespace, tag, below.keys() - owed)
     except Exception as e:  # noqa: BLE001 — an unread head is read again next turn; the turn's state stays
         log.warning("source %s: written heads unread: %s", src.source_id, type(e).__name__)
         for uri in written:
             queue[uri] = [_HEAD_UNREAD, queued_at]
         return
     for uri in asked:
-        if uri in below and uri not in others:
+        if uri in owed:
+            queue[uri] = [_HEAD_UNREAD, queued_at]
+        elif uri in below and uri not in others:
             queue[uri] = [below[uri], queued_at]
         else:
             queue.pop(uri, None)
@@ -2244,22 +2256,18 @@ class Lookup(Enum):
 
 
 async def look_up(
+    read: Callable[[Credential, str], Awaitable[dict[str, Any]]],
     token: Credential,
     file_id: str,
     listing: gdrive_items.Listing,
     turn: TurnResult,
-    *,
-    fields: str = "",
 ) -> dict[str, Any] | Lookup | None:
-    """One file read on its own, out of a listing (`gdrive.file_meta` with `fields`, else
-    `gdrive.file_state`): its state while it is still the source's, else `Lookup.GONE`
-    (`Listing.reaches`; after a cut walk, only a kind `include` no longer names is gone)
-    or `Lookup.FAILED`. A rate limit or a 401 is the turn's, and None."""
+    """One file read on its own, out of a listing, by `read` (`gdrive.file_state`, or a
+    read of its fields and more): its state while it is still the source's, else
+    `Lookup.GONE` (`Listing.reaches`; after a cut walk, only a kind `include` no longer
+    names is gone) or `Lookup.FAILED`. A rate limit or a 401 is the turn's, and None."""
     try:
-        if fields:
-            state = await gdrive.file_meta(token, file_id, fields=fields)
-        else:
-            state = await gdrive.file_state(token, file_id)
+        state = await read(token, file_id)
     except gdrive.NotFound:
         return Lookup.GONE
     except gdrive.RateLimited:
@@ -2282,7 +2290,7 @@ async def file_gone(
 ) -> bool | None:
     """Whether the store says the file is gone (`look_up`). A lookup that fails retires
     nothing; a rate limit or a 401 is the turn's, and None stops the retiring."""
-    found = await look_up(token, file_id, listing, turn)
+    found = await look_up(gdrive.file_state, token, file_id, listing, turn)
     return None if found is None else found is Lookup.GONE
 
 

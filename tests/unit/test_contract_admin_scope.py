@@ -160,6 +160,21 @@ async def test_a_rolling_drive_source_takes_no_rung_and_shows_its_window(
     assert (data_set.mode.admin_choice.name, data_set.mode.admin_choice.days) == ("rolling", 14)
 
 
+@pytest.mark.parametrize("mode", ["connected", "crawl"])
+async def test_a_connected_or_crawl_drive_source_is_not_told_to_set_its_window(
+    stateless: CardWorld, mode: str
+) -> None:
+    """Fails when a rung refused on a connected or crawl Drive source's card tells the
+    admin to set `kind_options.rolling_days`, which such a source refuses."""
+    drive = src(name="design-docs", kind="gdrive", credential_mode=mode)
+    stateless.sources[drive.name] = drive
+    with pytest.raises(BadConfigError) as refused:
+        await catalog_admin.update_card(drive, update(modes=INDEX))
+    assert refused.value.extra["reason"] == "rolling_days"
+    assert "rolling_days" in str(refused.value) and "kind_options" not in str(refused.value)
+    assert stateless.written() == []
+
+
 def test_a_contract_field_beside_another_change_is_refused() -> None:
     with pytest.raises(BadConfigError) as e:
         catalog_admin.require_card_alone(
