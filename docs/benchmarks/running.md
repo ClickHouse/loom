@@ -550,9 +550,9 @@ you name, search it once per arm and pass, and compare the reports:
 ```
 
 An arm on `knowledge.search` that leaves `rerank` out sends `rerank: "none"`, whatever the
-deployment default, and an arm whose answers contradict what it sent fails. A reranked search calls the server's
-`llm_model` once. The named namespace is kept: the ingest prints the `loom namespaces-gc`
-command that erases it.
+deployment default, and an arm whose answers contradict what it sent fails. A reranked
+search calls the server's `llm_model` once. The named namespace is kept: the ingest prints
+the `loom namespaces-gc` command that erases it.
 
 `--compare` reads reports and asks no server. The first report is the baseline and each
 other one a pass of the treatment. It prints every report's metrics, overall and by query
