@@ -361,23 +361,21 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
 
 
 @pytest.mark.parametrize(
-    ("reranked_by", "why"),
+    ("reranker", "why"),
     [("builtin:openai", None), ("", "which was applied to no answer: it did not run$")],
-    ids=["default-applied", "default-applied-to-no-answer"],
+    ids=["default-applied", "default-not-in-force"],
 )
 def test_a_search_query_run_records_the_default_reranker_and_is_held_to_it(
-    monkeypatch, tmp_path: Path, reranked_by: str, why: str | None
+    monkeypatch, tmp_path: Path, reranker: str, why: str | None
 ) -> None:
     """Fails when `main` writes a `search.query` report without the default reranker it
-    read, or does not hand that default to the search, so a run whose answers no
-    reranker was applied to under a recorded `builtin:openai` writes a report."""
+    read, or does not hand that default to the search, so a run whose answers ran under
+    no reranker, though it recorded `builtin:openai`, writes a report."""
     import httpx
 
     data = _dataset(tmp_path / "set")
     docs, queries, _ = bk.load(data)
-    served = answer_under(
-        [{"source_uri": "beir:d1", "lexical_score": 1.0}], reranked_by, query=True
-    )
+    served = answer_under([{"source_uri": "beir:d1", "lexical_score": 1.0}], reranker, query=True)
 
     def answer(request: httpx.Request) -> httpx.Response:
         path = request.url.path

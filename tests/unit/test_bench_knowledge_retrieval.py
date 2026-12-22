@@ -310,16 +310,16 @@ def test_one_phase_alone_needs_a_named_namespace(monkeypatch, phase: str) -> Non
 
 
 @pytest.mark.parametrize(
-    ("reranked_by", "why"),
+    ("reranker", "why"),
     [("builtin:openai", None), ("", "which was applied to no answer: it did not run$")],
-    ids=["default-applied", "default-applied-to-no-answer"],
+    ids=["default-applied", "default-not-in-force"],
 )
 def test_a_search_query_run_records_the_default_reranker_and_is_held_to_it(
-    monkeypatch, tmp_path, reranked_by: str, why: str | None
+    monkeypatch, tmp_path, reranker: str, why: str | None
 ) -> None:
     """Fails when `main` writes a `search.query` report without the default reranker it
-    read, or does not hand that default to the search, so a run whose answers no
-    reranker was applied to under a recorded `builtin:openai` writes a report."""
+    read, or does not hand that default to the search, so a run whose answers ran under
+    no reranker, though it recorded `builtin:openai`, writes a report."""
     import httpx
 
     docs, queries = load_fixture(FIXTURE)
@@ -329,7 +329,7 @@ def test_a_search_query_run_records_the_default_reranker_and_is_held_to_it(
         "similarity": 0.5,
         "lexical_score": 1.0,
     }
-    served = answer_under([hit], reranked_by, query=True)
+    served = answer_under([hit], reranker, query=True)
 
     def answer(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -585,7 +585,7 @@ def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> 
 
 
 @pytest.mark.parametrize(
-    ("named", "reranked_by", "why"),
+    ("named", "reranker", "why"),
     [
         ("builtin:openai", "builtin:openai", None),
         ("none", "", None),
@@ -599,7 +599,7 @@ def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> 
     ids=["rerank-ran", "baseline", "rerank-not-in-force", "baseline-reranked"],
 )
 def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
-    named: str, reranked_by: str, why: str | None
+    named: str, reranker: str, why: str | None
 ) -> None:
     """Fails when a `search.query` arm that names a reranker, or names none to turn the
     default off, does not send it, or writes a report though its answers' knowledge
@@ -608,7 +608,7 @@ def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
-    answer = answer_under([hit], reranked_by, query=True)
+    answer = answer_under([hit], reranker, query=True)
     sent: list[dict] = []
 
     def run() -> dict:
@@ -627,11 +627,11 @@ def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
         return
     report = run()
     assert sent[0]["rerank"] == named and report["params"] == {"rerank": named}
-    assert report["reranked"] == int(bool(reranked_by))
+    assert report["reranked"] == int(bool(reranker))
 
 
 @pytest.mark.parametrize(
-    ("default", "reranked_by", "why"),
+    ("default", "reranker", "why"),
     [
         ("builtin:openai", "builtin:openai", None),
         ("builtin:openai ", "builtin:openai", None),
@@ -666,7 +666,7 @@ def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
     ],
 )
 def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_default(
-    default: str, reranked_by: str, why: str | None
+    default: str, reranker: str, why: str | None
 ) -> None:
     """Fails when a `search.query` arm that leaves `rerank` out writes a report though its
     answers disagree with the default reranker the run recorded: a default the server
@@ -677,7 +677,7 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
-    answer = answer_under([hit], reranked_by, query=True)
+    answer = answer_under([hit], reranker, query=True)
 
     def run() -> dict:
         return search(
@@ -688,7 +688,7 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
         with pytest.raises(SystemExit, match=why):
             run()
         return
-    assert run()["reranked"] == int(bool(reranked_by))
+    assert run()["reranked"] == int(bool(reranker))
 
 
 @pytest.mark.parametrize(
@@ -772,9 +772,9 @@ def test_an_answer_that_served_a_sent_field_otherwise_fails_the_run(op: Op) -> N
     assert report["params"]["search_mode"] == "semantic"
 
 
-@pytest.mark.parametrize(("reranked_by", "fails"), [("", False), ("builtin:openai", True)])
+@pytest.mark.parametrize(("reranker", "fails"), [("", False), ("builtin:openai", True)])
 def test_a_knowledge_search_arm_is_held_to_the_rerank_it_sent_whatever_the_default(
-    reranked_by: str, fails: bool
+    reranker: str, fails: bool
 ) -> None:
     """Fails when a `knowledge.search` run that records the default reranker
     (`--setting knowledge_search_rerank_default`) is held to that default: it sends
@@ -783,7 +783,7 @@ def test_a_knowledge_search_arm_is_held_to_the_rerank_it_sent_whatever_the_defau
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
-    answer = answer_under([hit], reranked_by)
+    answer = answer_under([hit], reranker)
 
     def run() -> dict:
         return search(

@@ -576,19 +576,18 @@ or the op searched are refused. The committed reports and their comparison are i
 [results](./results.md#document-search-with-and-without-a-model-reranker).
 
 A change to a ranking default, such as a fusion weight in `search_fusion_weights`, ships
-only with a `pass` from `bench/retrieval_gate.py`. It pairs two reports of one
-measurement, from `knowledge_retrieval.py` or `beir_knowledge.py`, that differ in one arm:
-a request knob both carry in `params` (`--arm-field rerank`), or a runtime setting changed
-between the two runs under equal `params` (`--arm-setting search_fusion_weights`). A
-setting arm needs each run to record the setting's value in force (`--setting`, with an
-admin token), and the gate refuses two runs that record one value or none, so a change
-that never reached the server cannot pass. Start each run once
-`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and a second more have passed since
-`loom settings set`: a replica re-reads the settings one interval after its previous
-re-read ends, and serves the previous value until then. A run of the default reranker
-fails on such an answer; a run of any other setting cannot tell. The gate also
-refuses, before it asks for a missing record, a setting arm it knows the two runs cannot
-measure:
+only with a `pass` from `bench/retrieval_gate.py`. It pairs two reports of one measurement,
+from `knowledge_retrieval.py` or `beir_knowledge.py`, that differ in one arm: a request knob
+both carry in `params` (`--arm-field rerank`), or a runtime setting changed between the two
+runs under equal `params` (`--arm-setting search_fusion_weights`). A setting arm needs each
+run to record the setting's value in force (`--setting`, with an admin token), and the gate
+refuses two runs that record one value or none, so a change that never reached the server
+cannot pass. Start each run once `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (at least a
+second) and a second more have passed since `loom settings set`: a replica re-reads the
+settings one interval after its previous re-read ends, and serves the previous value until
+then. A run of the default reranker fails on such an answer; a run of any other setting
+cannot tell. The gate also refuses, before it asks for a missing record, a setting arm it
+knows the two runs cannot measure:
 
 - the default reranker in runs that send `rerank`, as every `knowledge.search` run does:
   run each arm on `--op search.query` without `--param rerank`;
@@ -748,15 +747,16 @@ are `today` on the baseline, then one arm per `--sizes` value (256, 320, 400 and
 by default) on the candidate with the class's setting at that size. For code, tables, chat
 and transcript the cjk setting takes the same size: the server windows CJK text of those
 classes at the smaller of the two windows, the class's own on a tie. A setting is in force
-once the candidate reports it and one `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` more has
-passed, by when every process has re-read it. Each arm ingests the class's documents into a
-fresh namespace, searches each query with `knowledge.search` (hybrid, `rerank: "none"`),
-asks `loom_search` the same queries over MCP under a token whose home is the namespace, and
-erases the namespace. A `loom_search` call that fails transiently (a rate limit, an HTTP 429
-or 5xx, a dropped connection) is tried up to four times. A size the candidate refuses as
-past its embedder's limit less 10% is dropped, and the record names it. Each setting is put
-back as it was when its class ends, however the run ends; when that fails, the run prints
-the `loom settings` command that puts it back.
+once the candidate reports it and one `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (at least a
+second) and a second more have passed, by when every process has re-read it. Each arm
+ingests the class's documents into a fresh namespace, searches each query with
+`knowledge.search` (hybrid, `rerank: "none"`), asks `loom_search` the same queries over MCP
+under a token whose home is the namespace, and erases the namespace. A `loom_search` call
+that fails transiently (a rate limit, an HTTP 429 or 5xx, a dropped connection) is tried up
+to four times. A size the candidate refuses as past its embedder's limit less 10% is
+dropped, and the record names it. Each setting is put back as it was when its class ends,
+however the run ends; when that fails, the run prints the `loom settings` command that puts
+it back.
 
 | Rule              | Value                                                                                                 |
 | ----------------- | ----------------------------------------------------------------------------------------------------- |
