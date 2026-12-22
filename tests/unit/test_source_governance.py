@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -18,6 +18,7 @@ from server.core.errors import OverloadedError
 from server.knowledge.app import source_gate, source_rules
 from server.knowledge.app import source_governance as gov
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import kinds
 from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.removals import Decided, Removal
@@ -30,6 +31,7 @@ from server.knowledge.domain.source_controls import (
 )
 from server.knowledge.domain.sources import KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_governance as gov_store
+from server.memory.domain import lineage
 from server.workers import pass_context
 from tests.unit.source_governance_fake import NOW, ORG, GovWorld, rewritten, sid
 
@@ -494,6 +496,9 @@ class _Budget:
 
     def exhausted(self) -> bool:
         return len(self.w.turn_leases) - self.base >= self.n
+
+    def phase(self, share_left: float) -> _Budget:
+        return self  # the removed sources' links step, which reads no link row here
 
 
 def test_a_pass_out_of_budget_is_behind_and_the_next_starts_where_it_stopped(
@@ -1150,3 +1155,44 @@ def test_an_applied_store_check_change_waits_for_its_leg_until_it_is_old(
     _store_check_applied(w, src, changed_ago=timedelta(days=8, hours=12))
     _pass(w)
     assert w.cancelled == ["sc_1"] and w.detail(src)["unsettled"] == []
+
+
+# ---- the item time ----
+
+_CREATED, _MODIFIED = "2026-11-04T10:00:00+00:00", "2026-11-04T11:15:00+00:00"
+
+
+def test_the_kinds_dated_by_creation_are_the_ones_the_kinds_declare() -> None:
+    """Fails when a kind's default date moves in one list and not the other: search would
+    date its copies by creation while retention dates them by modification."""
+    assert lineage.CREATED_DATE_KINDS == kinds.created_date_kinds()
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({"source_kind": "recording", "source_created_at": _CREATED}, _CREATED),
+        ({"source_kind": "recording"}, _MODIFIED),
+        ({"source_kind": "recording", "source_created_at": "not a date"}, _MODIFIED),
+        ({"source_kind": "recording", "source_created_at": "2100-01-01T00:00:00+00:00"}, _MODIFIED),
+        ({"source_kind": "gdrive", "source_created_at": _CREATED}, _MODIFIED),
+        ({"source_created_at": _CREATED}, _MODIFIED),
+        ({"source_kind": ["recording"], "source_created_at": _CREATED}, _MODIFIED),
+        ({"source_kind": {"recording": 1}, "source_created_at": _CREATED}, _MODIFIED),
+    ],
+    ids=[
+        "recording",
+        "recording-no-creation",
+        "unreadable",
+        "out-of-range",
+        "gdrive",
+        "no-kind",
+        "kind-a-list",
+        "kind-an-object",
+    ],
+)
+def test_a_recording_copy_dates_by_its_creation_and_every_other_by_its_modification(
+    metadata: dict[str, Any], expected: str
+) -> None:
+    item = lineage.item_time_of(metadata | {"source_modified_at": _MODIFIED})
+    assert item == datetime.fromisoformat(expected)

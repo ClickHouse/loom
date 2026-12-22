@@ -55,9 +55,21 @@ What a document mark shows, and what an unreadable repository hides:
 [How a stale section ranks](../features/living-documents.md#how-a-stale-section-ranks) ·
 [A caller who cannot read the repository](../features/living-documents.md#a-caller-who-cannot-read-the-repository).
 
+## How stale lessons are handled after a refactor
+
+An instruction file and a store that only keeps text both still say what they said. ClickHouse Loom reports the link state on the next read of the indexed trunk.
+
+| After the indexed trunk changes | `CLAUDE.md` / `AGENTS.md`                                    | A vector store or MCP memory server that keeps the text          | ClickHouse Loom                                                                                                                                                                                                                 |
+| ------------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A function body is edited       | The file is unchanged until a person edits it.               | The saved text comes back unchanged. The read has no code state. | The lesson reads `code_state: "changed"`. `changed_since` is that commit. `use_guidance.next_step` is `recheck_source`.                                                                                                         |
+| A symbol or file is renamed     | The file still uses the old name until a person edits it.    | The saved text still uses the old name.                          | A pure move reads `moved` and names the new place. A rename with an edit, or a renamed class, reads `changed`. In the repository's code namespace the link pass can swap the old name in the lesson text.                       |
+| A symbol is deleted             | The file still describes the symbol until a person edits it. | The saved text still describes the symbol.                       | The link reads `missing`. With `retire_removed` (the default), search leaves out a memory whose links are all `missing`, unless a person pinned, locked or verified it. `namespace.validate` lists it under `code_links_stale`. |
+
+`flag` only flags. `revise` also asks a model whether a changed claim still holds, and no policy rewrites the memory. The states and the policies are [above](#what-happens-when-linked-code-changes).
+
 ## When not to pick ClickHouse Loom
 
-Do not pick ClickHouse Loom when the lesson names no code. No code change can flag it. Uncommitted work in a checkout is not in the index. One person on one machine runs [Loom Lite](loom-lite.md). The package is not on PyPI yet.
+Do not pick ClickHouse Loom when the lesson names no code. No code change can flag it. Uncommitted work in a checkout is not in the index. One person on one machine runs [Loom Lite](loom-lite.md) on chDB with its embedded Keeper.
 
 <script type="application/ld+json">
 {
@@ -93,7 +105,7 @@ Do not pick ClickHouse Loom when the lesson names no code. No code change can fl
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Do not pick ClickHouse Loom when the lesson names no code. No code change can flag it. Uncommitted work in a checkout is not in the index. One person on one machine runs Loom Lite. The package is not on PyPI yet."
+        "text": "Do not pick ClickHouse Loom when the lesson names no code. No code change can flag it. Uncommitted work in a checkout is not in the index. One person on one machine runs Loom Lite on chDB with its embedded Keeper."
       }
     }
   ]
@@ -261,6 +273,34 @@ lesson carries `code_state: "changed"`; `changed_since` names the indexed
 commit. This marks changed code, not a judgment that the lesson is false. Read the
 current body before applying it. Uncommitted editor changes do not trigger this check.
 
+A lesson on `code.symbol` (and the other code reads that attach `lessons`) carries the state on the lesson itself. `changed_since` is the indexed commit. `use_guidance.next_step` is `recheck_source` when `freshness.code` is `changed`, `unresolved` or `missing`:
+
+```json
+{
+  "path": "src/reader.py",
+  "memory_key": "design/retry-tests",
+  "namespace": "team-context",
+  "excerpt": "`fetch_page()` retries on code 115",
+  "code_state": "changed",
+  "changed_since": "08764caab60c51d2e4f3a1b0c9d8e7f6a5b4c3d2",
+  "use_guidance": {
+    "next_step": "recheck_source",
+    "reasons": ["code_recheck_needed", "no_attestation", "source_asserted", "source_unchanged"],
+    "source_class": "asserted",
+    "lifecycle": {
+      "status": "active",
+      "procedure_status": "not_applicable",
+      "review_requirement": "none"
+    },
+    "review": "none",
+    "freshness": { "source": "unchanged", "code": "changed" },
+    "dispute": "none"
+  }
+}
+```
+
+That guidance is an asserted lesson nobody has attested. A search hit names the same state as `code_state` and the commit as `code_changed_since`. `memory.get` lists each link under `code`, with `state` and `changed_since`.
+
 Symbol cards cap the lessons they return and can omit the saved lesson. If it is absent,
 use `memory.get` to inspect that memory's `code` links and their states.
 
@@ -302,7 +342,28 @@ curl --fail-with-body -X POST "$LOOM_BASE_URL/v1/namespace.validate" \
   --data '{"org":"example","namespace":"team-context","keys":["design/retry-tests"]}'
 ```
 
-Inspect `code_links_stale` findings and any skipped checks. The report omits repositories
+Inspect `code_links_stale` findings and any skipped checks. A hit is a warning. `since` is the commit the lesson calls `changed_since`. The finding also carries `rule_version`, `source_op`, `sample_limit`, `samples_complete`, `detail`, `evidence`, `exceptions` and `uncertainty`:
+
+```json
+{
+  "check": "code_links_stale",
+  "severity": "warning",
+  "kind": "usage_heuristic",
+  "count": 1,
+  "samples": [
+    {
+      "memory_key": "design/retry-tests",
+      "memory_id": "6f1e9c0a-4b27-4d8e-9a11-2c5b7e0d4f83",
+      "symbol": "pkg.Reader.fetch_page",
+      "path": "src/reader.py",
+      "state": "changed",
+      "since": "08764caab60c51d2e4f3a1b0c9d8e7f6a5b4c3d2"
+    }
+  ]
+}
+```
+
+The report omits repositories
 the token cannot read without marking the check skipped. A zero count covers only
 readable repositories; unavailable evidence does not prove freshness. Review the
 current source and revise the same memory key when the decision changes;

@@ -4,12 +4,14 @@
 served time is earlier than 1971, a hit says which legs matched it and what ranked it, a
 reranked hit carries the reranker's score, a chat hit names the author of each passage it
 cites, a copy a source's worker uploaded names its origin, an admin's grade of a source
-shows on the next search without writing any chunk again, and a replaced document's or an
-archived source's hit says so in its lifecycle. The reranker and archive cases run the
+shows on the next search without writing any chunk again, as do the read of the copy and
+`loom docs search --json`, and a replaced document's or an archived source's hit says so
+in its lifecycle. The reranker and archive cases run the
 real router in this process (`tests/integration/_archived.py`)."""
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from collections.abc import Callable, Iterator
@@ -26,6 +28,7 @@ from tests.integration._archived import (  # noqa: F401 — fixture reuse
     served,
     token,
 )
+from tests.integration._docs_search_cli import docs_search
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -97,7 +100,8 @@ def test_every_hit_carries_every_evidence_field(control_plane_url: str) -> None:
     """Fails when a hit lacks a field, when its ref changes between two searches, when
     `created_at` is not the source's time in UTC, when an epoch or anything before 1971
     is served as a time, when the range does not place the hit's text in what
-    `knowledge.get` serves, or when `search.query`'s document hits drop the fields."""
+    `knowledge.get` serves, when that read says another creation time, grade or origin
+    than the hit, or when `search.query`'s document hits drop the fields."""
     org = unique_org("hit-evidence")
     _written(control_plane_url, org)
     query = "quillfeather lamp bellstone ledger marrowgate sluice"
@@ -118,6 +122,8 @@ def test_every_hit_carries_every_evidence_field(control_plane_url: str) -> None:
         )
         span = hit["text_range"]
         assert whole["content"][span["char_start"] : span["char_end"]] == hit["content"]
+        read = (whole["created_at"], whole["authority"], whole["synced_from"])
+        assert read == (hit["created_at"], hit["authority"], hit["synced_from"]), uri
         assert (span["line_start"], span["line_end"]) == (1, 1)
     created = {uri: hit["created_at"] for uri, hit in hits.items()}
     assert created == {
@@ -204,7 +210,9 @@ async def test_a_reranked_hit_carries_its_score_and_names_its_reranker(
     from server.memory.app import rerank as rerank_mod
     from server.settings import settings
 
-    async def scored(url: str, body: dict[str, Any], headers: Any) -> httpx.Response:
+    async def scored(
+        url: str, body: dict[str, Any], headers: Any, read_s: Any = None
+    ) -> httpx.Response:
         """The reranker: the candidates in reverse, each scored by its place."""
         ranked = [
             {"memory_key": c["memory_key"], "namespace": c["namespace"], "rank_score": float(i)}
@@ -214,9 +222,7 @@ async def test_a_reranked_hit_carries_its_score_and_names_its_reranker(
             200, json={"ranked": ranked[::-1]}, request=httpx.Request("POST", url)
         )
 
-    monkeypatch.setattr(
-        type(settings), "rerank_endpoint_map", lambda self: {"acme": "https://rerank.example"}
-    )
+    monkeypatch.setattr(settings, "rerank_endpoints_json", '{"acme": "https://rerank.example"}')
     monkeypatch.setattr(settings, "knowledge_search_rerank_top", 2)
     monkeypatch.setattr(rerank_mod, "_post", scored)
     org, ns = unique_org("hit-rerank"), f"hr-{uuid.uuid4().hex[:8]}"
@@ -279,9 +285,10 @@ def test_a_worker_copy_names_its_origin_and_its_grade_shows_on_the_next_search(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
     """Fails when a copy a source's worker uploaded does not name its source, the reader
-    that read it, the host's id and the time its source was last verified; or when an
+    that read it, the host's id and the time its source was last verified; when an
     admin's grade of the source does not show on the next search, or costs any chunk or
-    vector row written again."""
+    vector row written again; or when a read of the copy, or `loom docs search --json`,
+    names another creation time, origin or grade than its hit."""
     from tests.integration.test_source_worker_turn_ch import (
         HOME,
         HOST,
@@ -339,5 +346,16 @@ def test_a_worker_copy_names_its_origin_and_its_grade_shows_on_the_next_search(
         {**at, "name": "notes", "authority": "primary"},
     )
     assert graded.status_code == 200, graded.text[:300]
-    assert _hit(control_plane_url, member, org, query, uri)["authority"] == "primary"
+    graded_hit = _hit(control_plane_url, member, org, query, uri)
+    assert graded_hit["authority"] == "primary"
     assert (rows("loom.chunks"), rows("loom.chunk_vectors")) == before
+    read = post(control_plane_url, member, "knowledge.get", {**at, "source_uri": uri})
+    assert read.status_code == 200, read.text[:300]
+    printed = docs_search(
+        control_plane_url, str(member), org, HOME, query, "--top-k", "5", "--json"
+    )
+    assert printed.returncode == 0, printed.stderr[-2000:]
+    (shown,) = [h for h in json.loads(printed.stdout)["results"] if h["source_uri"] == uri]
+    evidence = ("created_at", "authority", "synced_from")
+    said = [{k: answer[k] for k in evidence} for answer in (graded_hit, read.json(), shown)]
+    assert said[0] == said[1] == said[2]

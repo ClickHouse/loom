@@ -179,6 +179,27 @@
           "type": "string",
           "description": "Price-table model used for assistant route aliases (for example a Bedrock inference profile). Empty uses assistant_model, or for the `local` provider on a server off the inference gateway the $0 `local` price. The operator verifies its rate."
         },
+        "assistant_prompt_cache": {
+          "default": true,
+          "type": "boolean",
+          "description": "Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes; false sends no marker, and no answer waits on another."
+        },
+        "assistant_prompt_cache_ttl": {
+          "default": "5m",
+          "enum": [
+            "1h",
+            "5m"
+          ],
+          "type": "string",
+          "description": "How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or `1h`; a model that refused the ttl is sent none."
+        },
+        "assistant_prompt_cache_wait_s": {
+          "default": 10.0,
+          "maximum": 60,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds an answer's first model call waits, at most, for the answer writing the same prompt prefix to the provider's cache to begin its response; 0 sends at once."
+        },
         "assistant_provider": {
           "default": "",
           "enum": [
@@ -253,6 +274,32 @@
           "minimum": 1,
           "type": "integer",
           "description": "Under the Postgres authority, the attempts of one kind (a sign-in, sign-up, OIDC start or workload exchange) that keys with no attempt in the kind's window may make, deployment-wide, per window. Past it every such attempt answers 429, even from a person who has signed in before, and /v1/health reports `auth_attempts_full`; only a key that made an attempt within the window is let in. It bounds the rows unseen keys write; ClickHouse-only has no such bound."
+        },
+        "auth_delegation_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Lets bots registered with delegation consented ask people for consent to read as them, records each approval and issues the tokens it allows. Off: no consent link is issued, no approval is recorded, no delegation token is issued and every one already issued is refused. Turn it on once every replica runs a build that serves the authorization page."
+        },
+        "auth_delegation_link_ttl_s": {
+          "default": 600,
+          "maximum": 3600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds a consent link can be opened; a stale link records nothing."
+        },
+        "auth_delegation_max_days": {
+          "default": 90,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a consent lasts from its approval."
+        },
+        "auth_delegation_token_ttl_s": {
+          "default": 300,
+          "maximum": 900,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds a delegation access token lives; the bot exchanges again for the next one."
         },
         "auth_machine_discovery_ttl_s": {
           "default": 3600,
@@ -2652,7 +2699,7 @@
         "code_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no fastembed the server refuses to start."
+          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no fastembed the server refuses to start. A name no endpoint of the URL map holds reranks nothing, and the health finding rerank_endpoint_unmatched says so."
         },
         "code_search_rerank_excerpt_chars": {
           "default": 300,
@@ -3797,6 +3844,27 @@
           "type": "number",
           "description": "Seconds one agents.connected answer per (org, namespace, window, caller) is reused: the sidebar badge asks every 30 s per tab and the answer is a 24 h scan of agent_events."
         },
+        "insights_doc_set_max_documents": {
+          "default": 10000,
+          "maximum": 50000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Most documents one set holds; a set with more is cut here and flagged (`truncated`, `cut.reason: \"cap\"`), and the statement still runs."
+        },
+        "insights_doc_set_resolve_timeout_s": {
+          "default": 5.0,
+          "maximum": 30.0,
+          "minimum": 0.5,
+          "type": "number",
+          "description": "Seconds the sets of one statement take to resolve; a set still resolving then joins the statement with what it holds, flagged (`truncated`, `cut.reason: \"deadline\"`)."
+        },
+        "insights_doc_sets_max": {
+          "default": 8,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most named document sets one insights.query statement reads; a request with more is refused (422 limit_exceeded naming this setting)."
+        },
         "instance_bundle_retention_hours": {
           "default": 72,
           "maximum": 8760,
@@ -4383,7 +4451,7 @@
         "knowledge_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; a live change naming one is refused, and a stored override a replica cannot run is ignored there. With no fastembed the server refuses to start, and a live change to builtin:local is logged once as not used."
+          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; a live change naming one is refused, and a stored override a replica cannot run is ignored there. With no fastembed the server refuses to start, and a live change to builtin:local is logged once as not used. A live change naming no endpoint of the URL map is refused; such a name from the environment reranks nothing, and the health finding rerank_endpoint_unmatched says so."
         },
         "knowledge_search_rerank_excerpt_chars": {
           "default": 800,
@@ -4392,11 +4460,18 @@
           "type": "integer",
           "description": "Characters of each hit a reranker reads: its context (title, description, breadcrumb; at most half), then the chunk text. builtin:cohere reads at most 1024."
         },
+        "knowledge_search_rerank_skip_incident_share": {
+          "default": 0.2,
+          "maximum": 1.0,
+          "minimum": 0.01,
+          "type": "number",
+          "description": "Share of a rerank endpoint's calls over 15 minutes that end in a timeout or an error, above which the LoomRerankSkipping alert fires for the endpoint. Exported as the gauge loom.rerank.skip_incident_share, so the alert reads the value in force."
+        },
         "knowledge_search_rerank_timeout_s": {
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a knowledge.search waits on its reranker before it keeps the fused order."
+          "description": "Seconds a document search waits on its reranker before it keeps the fused order, for an endpoint with no timeout_s of its own (rerank_endpoint_options_json)."
         },
         "knowledge_search_rerank_top": {
           "default": 30,
@@ -4558,6 +4633,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing."
+        },
+        "knowledge_source_rolling_margin_hours": {
+          "default": 48,
+          "maximum": 168,
+          "minimum": 25,
+          "type": "integer",
+          "description": "Hours before a rolling Drive source's window ends that a copy is derived again; at least 25, before its expire age (docs/architecture/source-governance.md#rolling-sources)."
         },
         "knowledge_source_self_service_enabled": {
           "default": true,
@@ -5187,6 +5269,18 @@
           "default": false,
           "type": "boolean",
           "description": "Serve the upload ops (code.scip_ingest, code.scip_status, code.paths_ingest, code.paths_status) over MCP, which hides them when off. On, a compiler-tier upload is accepted, on every transport, only for a namespace that has a repository entry."
+        },
+        "mcp_loom_search_catalog_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Whether search.query's first page carries the `catalog` section, the catalogue cards the query names or means."
+        },
+        "mcp_loom_search_catalog_min_similarity": {
+          "default": 0.3,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Cosine similarity a catalogue card's line needs to be a loom_search hit; a card whose name the query names exactly is served whatever its similarity."
         },
         "mcp_loom_search_floor_mode": {
           "default": "drop",
@@ -6775,7 +6869,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere, builtin:openai or builtin:local) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`. It also bounds builtin:local for code.search."
+          "description": "Seconds memory.search's reranker (builtin:cohere, builtin:openai, builtin:local, or a named endpoint of rerank_endpoints_json with no timeout_s of its own in rerank_endpoint_options_json) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`. It also bounds builtin:local for code.search."
         },
         "memory_search_scan_max_threads": {
           "default": 0,
@@ -7850,7 +7944,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user page those of the namespaces it removes rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a migration's ALTER waits. A memory with more revisions is a page of its own, and a user page also scans the consolidated heads of those namespaces."
+          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user page those of the namespaces it removes rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a migration's ALTER waits. A memory with more revisions is a page of its own, and a user page also scans the consolidated heads of those namespaces. It also bounds a page of a user erasure's verifier rewrite (`pg_verified_by.scrub`): the heads of any writer, and as many commits, that one transaction rewrites while holding those heads' locks, so a commit of one of them waits for that page, and each page is followed by a wait for the publishers that may still send a row it rewrote."
         },
         "pg_lease_margin_seconds": {
           "default": 1.0,
@@ -8212,6 +8306,16 @@
           "type": "boolean",
           "description": "A fake or key-less provider is a `warn` in /v1/health `problems`; true (production) makes it an `error` and `status: degraded`, which preflight and monitors catch. Never changes the HTTP code (503 is ClickHouse-only)."
         },
+        "rerank_endpoint_options_json": {
+          "default": "{}",
+          "type": "string",
+          "description": "JSON {name: {\"shape\": \"loom\" or \"common\", \"timeout_s\": 0.05-60}}: each rerank endpoint's options. `loom` (the default) posts Loom's candidate contract; `common` posts {query, documents, top_n} and reads results[{index, relevance_score}]. An endpoint with no timeout_s waits as long as the calling search's rerank timeout. A live write may not name an endpoint the URL map lacks; such a name from the environment is not used, and the health finding rerank_endpoint_unmatched says so."
+        },
+        "rerank_endpoints_json": {
+          "default": "{}",
+          "type": "string",
+          "description": "JSON {name: url}: the rerank endpoints a request's `rerank`, a namespace's `rerank_endpoint`, LOOM_CODE_SEARCH_RERANK_DEFAULT and LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT may name. Names are short identifiers, URLs http(s) with a host and no userinfo, query string or fragment: a credential goes in LOOM_RERANK_ENDPOINT_TOKENS_JSON. Loom posts candidate text only to these."
+        },
         "restricted_audit_inline": {
           "default": true,
           "type": "boolean",
@@ -8436,12 +8540,50 @@
           "type": "number",
           "description": "The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived source's or namespace's hit score by; a namespace's archived_down_rank_factor overrides it for its hits."
         },
+        "search_exclude_max": {
+          "default": 200,
+          "maximum": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most refs one search may name in `exclude`; a request past it is refused naming this setting."
+        },
+        "search_fusion_rrf_k": {
+          "default": 60,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The k of reciprocal-rank fusion: a leg's rank r adds weight / (k + r)."
+        },
+        "search_fusion_weights": {
+          "default": "",
+          "type": "string",
+          "description": "JSON {leg: weight} for the reciprocal-rank fusion of a document search's legs (semantic, lexical, keys, literal, recency, rewrite), each 0 to 4; a leg not named weighs 1. A weight for live is accepted, and document search does not use it. \"\" = every leg 1. Change it only with a paired benchmark result."
+        },
         "search_page_ttl_s": {
           "default": 1800,
           "maximum": 86400,
           "minimum": 60,
           "type": "integer",
           "description": "Seconds a parked page stays readable: a `paging=true` memory search's ranked tail, or the hits a reply budget cut from a search. A page past it answers `page_expired`."
+        },
+        "search_prior_max_boost": {
+          "default": 0.1,
+          "maximum": 0.5,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "The most the `current` and `authoritative` preferences together add to a hit, as a share of the top score of the hits ranked."
+        },
+        "search_prior_recent_half_life_days": {
+          "default": 30.0,
+          "maximum": 3650.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "The age, in days, at which the recency leg of `prefer: [\"recent\"]` gives a passage half its weight."
+        },
+        "search_rewrite_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Whether `rewrite: \"on\"` may ask the model for a hypothetical answer and search with it as one more leg; off serves the request with no rewrite, named in `applied`."
         },
         "search_scope_ceiling_rows": {
           "default": 1000000,
@@ -9741,7 +9883,7 @@
           "default": 50000,
           "minimum": 1,
           "type": "integer",
-          "description": "Workload-token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide; past it /oauth/token answers 429 until older ones age out."
+          "description": "Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a workload's, and a delegating bot's for every person it reads as; past it /oauth/token answers 429 until older ones age out."
         }
       }
     }

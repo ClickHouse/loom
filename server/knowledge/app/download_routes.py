@@ -62,7 +62,9 @@ async def knowledge_download(
     """
     # The HTTP transport's rule: a present bearer is verified whether or not
     # the deployment requires one; a missing one is a 401 only when auth is on.
-    auth = await verify_bearer_header(request.headers.get("Authorization"), acts_for_end_users=True)
+    auth = await verify_bearer_header(
+        request.headers.get("Authorization"), acts_for_end_users=True, serves_delegation=True
+    )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer()
     # knowledge.get's org and credential buckets, once per download, before anything is
@@ -128,8 +130,8 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
 
     plan = await source_access.prepare(org, [namespace])
     person = review_policy.is_person(document_rules.review_actor())
-    # A withheld copy is not read: the download answers as for an address that holds
-    # nothing.
+    # A withheld document is not read: the download answers as for an address that
+    # holds nothing.
     doc = (
         None
         if await copy_freshness.hidden(org, namespace, source_uri)

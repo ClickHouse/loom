@@ -144,6 +144,65 @@ def test_a_source_filter_is_stored_as_its_count_and_the_order_verbatim():
     assert "sources" not in project_args({"sources": "team-wiki"})
 
 
+def test_the_namespaces_a_search_names_are_stored_as_their_count():
+    """Fails when a namespace a search named reaches the ledger: the caller may not read
+    it, and a row that named it would tell that it was asked for."""
+    out = project_args({"query": "deploy", "namespaces": ["team", "acme-private"]})
+    assert out["namespaces"] == "2"
+    assert "acme-private" not in json.dumps(out)
+
+
+def test_refs_to_exclude_are_stored_as_their_count_and_the_fold_switches_verbatim():
+    """Fails when a memory key a search leaves out reaches the ledger, or whether copies
+    fold is not recorded."""
+    sent = {"exclude": ["prefs/editor", "doc:x"], "dedupe": False, "collapse_documents": True}
+    out = project_args({"query": "deploy", **sent})
+    assert (out["exclude"], out["dedupe"], out["collapse_documents"]) == ("2", "false", "true")
+    assert "prefs/editor" not in json.dumps(out)
+
+
+def test_the_ranking_preferences_and_the_rewrite_switch_are_stored_as_sent():
+    """Fails when a search's preferences or its rewrite switch, closed enums, are not
+    recorded verbatim."""
+    out = project_args({"query": "deploy", "prefer": ["recent", "current"], "rewrite": "on"})
+    assert (out["prefer"], out["rewrite"]) == ("recent,current", "on")
+
+
+def test_the_copies_a_search_folded_are_counted_once():
+    """Fails when the folds are not summed, or a search that folded none records a zero."""
+    folded = {"same_text": 2, "replaced": 1}
+    knowledge = project_result(
+        {"results": [], "dedupe_collapsed": folded}, op_name="knowledge.search"
+    )
+    search = project_result(
+        {"knowledge": {"results": [], "dedupe_collapsed": folded}}, op_name="search.query"
+    )
+    assert knowledge["out_dedupe_collapsed"] == search["out_dedupe_collapsed"] == "3"
+    none = project_result({"knowledge": {"results": []}}, op_name="search.query")
+    assert "out_dedupe_collapsed" not in none
+
+
+def test_the_knowledge_leg_s_reranker_reaches_the_ledger():
+    """Fails when a search does not record which reranker ordered its knowledge head or
+    why it was skipped, or records a reranker for a leg that names none."""
+
+    def answer(rerank: dict[str, Any] | None) -> dict[str, Any]:
+        legs = [{"leg": "memory"}, {"leg": "knowledge", "rerank": rerank}]
+        return {"knowledge": {"results": []}, "coverage": {"complete": True, "legs": legs}}
+
+    skipped = {"endpoint": "fixture", "state": "skipped", "reason": "timeout", "words": "x"}
+    for op in ("search.query", "knowledge.search"):
+        out = project_result(answer(skipped), op_name=op)
+        assert (out["out_rerank_endpoint"], out["out_rerank_state"]) == ("fixture", "skipped")
+        assert out["out_rerank_reason"] == "timeout"
+    applied = project_result(
+        answer({"endpoint": "builtin:local", "state": "applied"}), op_name="search.query"
+    )
+    assert applied["out_rerank_state"] == "applied" and "out_rerank_reason" not in applied
+    for result, op in ((answer(None), "search.query"), (answer(skipped), "memory.search")):
+        assert not [k for k in project_result(result, op_name=op) if k.startswith("out_rerank")]
+
+
 def test_bounded_entry_count():
     raw = {k: "x" for k in sorted(IDENTIFIER_KEYS)}
     raw.update({k: "y" for k in sorted(TEXT_KEYS)})

@@ -86,6 +86,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 "optout_reaction": "",
                 "secret_policy": "",
                 "secret_allow_patterns": [],
+                "exclude_authors": ["answer_app"],
                 "version": 1,
             }
             for ns, n in keys

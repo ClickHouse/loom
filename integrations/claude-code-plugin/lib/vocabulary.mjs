@@ -484,19 +484,29 @@ export function reconcileShadowed(decided, held) {
 }
 
 /** The vocabulary of one prompt or one subagent's task. `res`: the pack the recall got
- *  (undefined when it did not run), `held`: the citations of the records the agent
- *  context was given whole, `local`: localVocabulary's answer, `ask`: the try request,
- *  for a caller that may make one, `isStub()`: whether the session's match file is a
- *  stub, asked on a `gone` answer alone. The server's decision first; else, where
- *  `local` says so (or there is no `local`), `ask()`; else the local block. {block:
- *  {text, served} | null, seenIds, asked, forget}: `seenIds` are the terms the agent
- *  context now holds (the served ones and the shadowed ones it holds the definition of),
- *  `forget`: the namespace delivers nothing here (`none`, `entries: 0`, `gone` to a stub)
- *  or the token was refused (`refused`). `gone` beside a manifest is no answer: a 404
- *  came from an older replica, and a newer one answered the start. */
-export async function promptVocabulary({ local = null, res, held = new Set(), ask = null, isStub = () => false } = {}) {
+ *  (undefined when it did not run), `refused`: the server refused that pack's token for
+ *  good (refusedToken), `held`: the citations of the records the agent context was given
+ *  whole, `local`: localVocabulary's answer, `ask`: the try request, for a caller that
+ *  may make one, `isStub()`: whether the session's match file is a stub, asked on a
+ *  `gone` answer alone. The server's decision first; else, where `local` says so (or
+ *  there is no `local`), `ask()`; else the local block. {block: {text, served} | null,
+ *  seenIds, asked, forget}: `seenIds` are the terms the agent context now holds (the
+ *  served ones and the shadowed ones it holds the definition of), `forget`: the namespace
+ *  delivers nothing here (`none`, `entries: 0`, `gone` to a stub) or the token was
+ *  refused (`refused`, the pack's or the try's). `gone` beside a manifest is no answer:
+ *  a 404 came from an older replica, and a newer one answered the start. */
+export async function promptVocabulary({
+  local = null,
+  res,
+  refused = false,
+  held = new Set(),
+  ask = null,
+  isStub = () => false,
+} = {}) {
   const decided = serverVocabulary(res);
-  if (decided?.none) return { block: null, seenIds: [], asked: false, forget: true };
+  // A refused pack ends delivery as a refused try does: the start's terms on this
+  // machine are not told past a refusal the hook holds.
+  if (refused || decided?.none) return { block: null, seenIds: [], asked: false, forget: true };
   if (decided) {
     const { text, served, withheld } = reconcileShadowed(decided, held);
     return { block: text ? { text, served } : null, seenIds: [...served, ...withheld], asked: false, forget: false };

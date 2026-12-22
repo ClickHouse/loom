@@ -891,6 +891,26 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
   deleted_documents_purged?: number | null;
+  /** Listed documents whose current text no longer held the person while an older version
+   *  or a deleted head did (every version purged), those no copy held any more, and those
+   *  the request left out; absent from a server a release behind. */
+  copies_purged?: number | null;
+  already_removed?: number | null;
+  left_out?: number | null;
+  /** Change-history rows by the person's code-host logins written again without their text. */
+  code_rows_stripped?: number | null;
+  /** The upstream ids the preview matched, each as its hash. */
+  matched_ids?: { kind: string; id_sha256: string; step: string }[] | null;
+  /** One line per mirror the request named; `count` for a platform admin only. */
+  mirror_lines?: { code: string; choice: "include" | "leave"; count?: number | null }[] | null;
+  /** The source kinds whose upstream system keeps its own original. */
+  upstream_holders?: string[] | null;
+  /** The copies of the person's words Loom keeps no record of, which no erasure reaches. */
+  held_outside?: string[] | null;
+  /** The fixed words for what the erasure leaves inside a unit credited to another author. */
+  unattributed?: string | null;
+  /** The fixed words for what the erasure covered, for the kind of view its requester had. */
+  scope_sentence?: string | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::CopyReachedOut`: one store an erasure reached. */
@@ -1341,6 +1361,10 @@ export interface CostRow {
   // Estimated tokens the row's ops handed back (`response_tokens_basis`), not provider usage.
   response_tokens?: number | null;
   response_tokens_basis?: string;
+  // Prompt tokens the row's model calls read from, and wrote to, a provider's prompt cache;
+  // by model, that model's own. 0 on roll-up rows; absent from a server that sums none.
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
   // Grouped by turn, run or session: the id ('' = the undeclared group) and the turn's own
   // figures. Absent on every other grouping.
   prompt_id?: string | null;
@@ -1388,6 +1412,8 @@ export async function listCostRollup(
     days?: number;
     groupBy?: CostGroupDim[];
     orgWide?: boolean;
+    // Only this op's rows; omitted, every op's.
+    operation?: string;
     includeCache?: boolean;
     measures?: CostMeasure[];
   } & RequestOpts = {},
@@ -1406,6 +1432,7 @@ export async function listCostRollup(
   // Omit namespace for the org-wide operator view — the backend then scopes by
   // role (platform/org admin → every namespace; everyone else → their own).
   if (!opts.orgWide) body.namespace = id.namespace;
+  if (opts.operation) body.operation = opts.operation;
   // The measures read every org-keyed table and the query log: sent only when asked for.
   if (opts.measures?.length) body.measures = opts.measures;
   return post("/v1/cost.summary", body, opts.signal);

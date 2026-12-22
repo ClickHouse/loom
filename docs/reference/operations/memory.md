@@ -1276,6 +1276,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `pinned` | `bool` | True when the row was saved pinned (`pinned=true` or `memory.pin`): a write that does not pin never replaces it (409 PINNED_CONFLICT). |
 | `actor` | `str` | Who wrote the live version (`human:<subject>` / `process:<subject>`) and how the content entered memory (asserted \| extracted \| observed \| derived \| imported \| external). |
 | `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; '' when not found. |
+| `evidence_class` | `str` | How the writer knows the fact: firsthand \| reported \| inferred; left out when the writer stated none. |
 | `source_trace` | `str` | The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none. |
 | `source_resource_id` | `str` | The resource the fact was lifted from (memory.provenance cites it); '' when none. |
 | `agent` | `str` | Writer agent of the resolved row. |
@@ -2008,6 +2009,7 @@ WHAT: Save a standing fact and protect it.
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
 | `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are refused. |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
+| `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
 | `ttl_seconds` | `int \| None` | `None` | Expire the row this many seconds from now. |
 | `clear_expiry` | `bool` | `False` | Force expires_at=NULL, ignoring per-type/namespace retention defaults. |
@@ -2744,6 +2746,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
 | `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are refused. |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
+| `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
 | `ttl_seconds` | `int \| None` | `None` | Expire the row this many seconds from now. |
 | `clear_expiry` | `bool` | `False` | Force expires_at=NULL, ignoring per-type/namespace retention defaults. |
@@ -3175,6 +3178,7 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `revive` | `bool` | `False` | An expired row answers 409 EXPIRED unless the caller says revive=True, which also clears the expiry. |
 | `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
+| `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the row's. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

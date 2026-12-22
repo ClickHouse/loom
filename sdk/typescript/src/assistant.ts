@@ -73,6 +73,42 @@ export interface AssistantCitation {
   snippet: string;
   /** For sql: the digest of the statement the read ran. */
   sqlDigest: string;
+  /** For sql: the document sets the statement read, in name order. */
+  docSets: AssistantCitationDocSet[];
+}
+
+/** One document set a sql citation's statement read: every filter of the set as the op
+ *  applied it (empty or false when not sent), and what the answer reported the set held. */
+export interface AssistantCitationDocSet {
+  /** The statement read it as `docs_<name>`. */
+  name: string;
+  /** The literal text its documents hold (`contains`); '' for none. */
+  predicate: string;
+  /** True when `predicate` matched whole identifiers only. */
+  containsWhole: boolean;
+  /** The words its documents hold (`query`); '' for none. */
+  query: string;
+  /** With `query`: any word kept a document, or all of them. */
+  match: "any" | "all";
+  /** The tags its documents carry: one of them, or each with `tagsEvery`. */
+  tags: string[];
+  /** True when its documents carry every tag of `tags`. */
+  tagsEvery: boolean;
+  /** The address prefixes its documents start with (`uri_prefix`). */
+  prefix: string[];
+  /** The sources its documents came from; empty for all. */
+  sources: string[];
+  /** The kinds of source its documents came from; empty for all. */
+  kinds: string[];
+  /** The dates its documents fall between, ISO UTC ('' for no bound), by the `modified` or
+   *  `created` date; null for no date filter. */
+  window: { since: string; until: string; date: "modified" | "created" } | null;
+  /** How many documents it held. */
+  documents: number;
+  /** True when more documents matched than it held. */
+  truncated: boolean;
+  /** Why it held fewer: `cap` or `deadline`; '' when it held every match. */
+  cut: string;
 }
 
 /** How far an answer rests on what Loom holds: `supported`, `unsupported`, `unchecked` or
@@ -80,13 +116,53 @@ export interface AssistantCitation {
  *  not know, or none from an older server, reads as `unchecked`. */
 export type AssistantSupport = "supported" | "unsupported" | "unchecked" | "none";
 
-/** One tool call the answer made, as its ledger row shows it: the op, a line saying what it
- *  did (such as "Couldn't search memories" when the call failed or was refused), and whether
- *  it succeeded. */
+/** One step of the answer. */
 export interface AssistantStep {
+  /** The op it called; "" for a step the server took itself, such as starting the text. */
   op: string;
-  text: string;
   ok: boolean;
+  /** Who started it: `host_context`, `model_tool` or `host`. */
+  origin: string;
+  durationMs: number;
+  /** Such as `searching`, `reading` or `answering`. */
+  phase: string;
+  /** One line of at most 80 characters, such as "Searching Issues, Wiki" or "A read failed". */
+  label: string;
+  /** A SQL query's statement, one comment line per document set leading it; '' on any other
+   *  step and from an older server. */
+  statement: string;
+}
+
+/** The tokens of an answer's model turns, summed: input read uncached, output, input read
+ *  from and written to the provider's cache, and reasoning (null unless every turn reported
+ *  a count). */
+export interface AssistantUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  reasoning: number | null;
+}
+
+/** How an answer ran. `costUsd` is null when the cost is unknown, never 0 for unknown;
+ *  `costStatus` says how sure it is (a value this SDK does not know reads as `unknown`).
+ *  `outcome` is what a client does with the answer: `ok`, `ok_partial`, `ok_unsupported`,
+ *  `no_answer` or `needs_choice`. */
+export interface AssistantCompletion {
+  costUsd: number | null;
+  costStatus: "reported" | "estimated" | "unknown";
+  /** From the answer's start to its end. */
+  durationMs: number;
+  /** From the request's arrival to the answer's start. */
+  queueMs: number;
+  usage: AssistantUsage;
+  /** The answer's model turns. */
+  steps: number;
+  toolCalls: number;
+  runId: string;
+  model: string;
+  requestId: string;
+  outcome: string;
 }
 
 /** The whole answer; `runId` is the `run_id` of its ledger rows. */
@@ -100,11 +176,25 @@ export interface AssistantAnswer {
   completionTokens: number;
   /** Op and LOOM_* names the answer wrote that the server neither serves nor documents. */
   unknownNames: string[];
-  /** What it read, oldest first: sent on a streamed answer by a server that has them; [] too
-   *  when the server could not read the run (a run that made no call has none either). */
+  /** What it did, oldest first, each with its label: every step, the server's own (`origin`
+   *  `host`) included, so a streamed answer that made no call still has its answering step.
+   *  [] only from an older server, whose steps carry no label. Keep those with
+   *  `origin !== "host"` for the calls alone. */
   steps: AssistantStep[];
-  /** The run held more ledger rows than one read takes (200), so `steps` is a part of it. */
+  /** `steps` lists only the run's first steps. */
   stepsCut: boolean;
+  /** What its searches covered, one entry per distinct set of filters, such as "all sources"
+   *  or "team-wiki (kind wiki; created since 2026-01-01)"; [] from an older server. */
+  searched: string[];
+  /** The union of its searches' coverage blocks (`complete`, `legs`, `sources`, `summary` and
+   *  the rest); null when it made no search that reports one, and from an older server. */
+  coverage: Record<string, unknown> | null;
+  /** How it ran; null from an older server. */
+  completion: AssistantCompletion | null;
+  /** The options sent that the server did not read, such as `loom.colour`; the answer stands
+   *  without them. A server that predates options sends no completion, so with `completion`
+   *  null the options sent may not have been read. */
+  ignoredArgs: string[];
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
@@ -120,6 +210,8 @@ export interface AskInput {
   question: string;
   /** The earlier turns, oldest first. */
   history?: AssistantTurn[];
+  /** About how many characters the answer should be: a hint the model is told, never a cut. */
+  answerChars?: number;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -135,7 +227,11 @@ export interface AssistantChat {
 
 export function assistantChat(transport: Transport): AssistantChat {
   async function* stream(input: AskInput): AsyncGenerator<AssistantEvent, void, undefined> {
-    const body = { stream: true, messages: [...(input.history ?? []), { role: "user", content: input.question }] };
+    const body = {
+      stream: true,
+      messages: [...(input.history ?? []), { role: "user", content: input.question }],
+      ...(input.answerChars === undefined ? {} : { loom: { answer_chars: input.answerChars } }),
+    };
     const headers: Record<string, string> = input.namespace ? { "X-Loom-Namespace": input.namespace } : {};
     // One signal for the request: the caller's abort, or no data for `ms`.
     const ms = input.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
@@ -188,6 +284,10 @@ export function assistantChat(transport: Transport): AssistantChat {
         unknownNames: [],
         steps: [],
         stepsCut: false,
+        searched: [],
+        coverage: null,
+        completion: null,
+        ignoredArgs: [],
       };
       let complete = false;
       try {
@@ -305,6 +405,16 @@ function parse(data: string): Record<string, unknown> | undefined {
   }
 }
 
+/** A text the server sent; '' for none. */
+function text(v: unknown): string {
+  return String(v ?? "");
+}
+
+/** The items of a list the server sent, as text; [] for anything else. */
+function texts(v: unknown): string[] {
+  return Array.isArray(v) ? v.map(String) : [];
+}
+
 /** A count the server sent, or 0 when it is not one. */
 function count(v: unknown): number {
   const n = Math.trunc(Number(v ?? 0));
@@ -324,7 +434,6 @@ function supportOf(v: unknown): AssistantSupport {
 
 /** One citation as the server sent it; a field an older server leaves out reads as empty. */
 function citationOf(c: Record<string, unknown>): AssistantCitation {
-  const text = (v: unknown) => String(v ?? "");
   return {
     kind: text(c.kind),
     text: text(c.text),
@@ -346,28 +455,110 @@ function citationOf(c: Record<string, unknown>): AssistantCitation {
     namespace: text(c.namespace),
     source: text(c.source),
     sourceKind: text(c.source_kind),
-    tags: Array.isArray(c.tags) ? c.tags.map(String) : [],
+    tags: texts(c.tags),
     snippet: text(c.snippet),
     sqlDigest: text(c.sql_digest),
+    docSets: (Array.isArray(c.doc_sets) ? c.doc_sets : []).filter(isObject).map(docSetOf),
   };
 }
 
-/** Fold one chunk into `answer`; the text it adds. */
+/** One document set of a sql citation as the server sent it. */
+function docSetOf(d: Record<string, unknown>): AssistantCitationDocSet {
+  const window: AssistantCitationDocSet["window"] = isObject(d.window)
+    ? {
+        since: text(d.window.since),
+        until: text(d.window.until),
+        date: d.window.date === "created" ? "created" : "modified",
+      }
+    : null;
+  return {
+    name: text(d.name),
+    predicate: text(d.predicate),
+    containsWhole: d.contains_whole === true,
+    query: text(d.query),
+    match: d.match === "all" ? "all" : "any",
+    tags: texts(d.tags),
+    tagsEvery: d.tags_every === true,
+    prefix: texts(d.prefix),
+    sources: texts(d.sources),
+    kinds: texts(d.kinds),
+    window,
+    documents: count(d.documents),
+    truncated: d.truncated === true,
+    cut: text(d.cut),
+  };
+}
+
+/** A number the server sent, or null when it is none. */
+function numberOrNull(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+/** The completion `loom.done` carried; null when it holds none. */
+function completionOf(raw: unknown): AssistantCompletion | null {
+  if (!isObject(raw)) return null;
+  const usage = isObject(raw.usage) ? raw.usage : {};
+  const cost = numberOrNull(raw.cost_usd);
+  const known = cost !== null && (raw.cost_status === "reported" || raw.cost_status === "estimated");
+  return {
+    costUsd: known ? cost : null,
+    costStatus: known ? (raw.cost_status as "reported" | "estimated") : "unknown",
+    durationMs: count(raw.duration_ms),
+    queueMs: count(raw.queue_ms),
+    usage: {
+      input: count(usage.input),
+      output: count(usage.output),
+      cacheRead: count(usage.cache_read),
+      cacheWrite: count(usage.cache_write),
+      reasoning: numberOrNull(usage.reasoning),
+    },
+    steps: count(raw.steps),
+    toolCalls: count(raw.tool_calls),
+    runId: String(raw.run_id ?? ""),
+    model: String(raw.model ?? ""),
+    requestId: String(raw.request_id ?? ""),
+    outcome: String(raw.outcome ?? ""),
+  };
+}
+
+/** Fold one chunk into `answer`; the text it adds. Any other `loom.*` event, such as one a
+ *  newer server sends, adds nothing and changes nothing. */
 function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
   if (event.object === "loom.citations") {
     answer.citations = (Array.isArray(event.citations) ? event.citations : []).filter(isObject).map(citationOf);
     answer.support = supportOf(event.support);
     answer.unknownNames = (Array.isArray(event.unknown_names) ? event.unknown_names : []).map(String);
-    answer.steps = (Array.isArray(event.steps) ? event.steps : []).filter(isObject).map((s) => ({
-      op: String(s.op ?? ""),
-      text: String(s.text ?? ""),
-      ok: s.ok === true,
-    }));
+    answer.steps = (Array.isArray(event.steps) ? event.steps : []).filter(isObject).flatMap((s) =>
+      typeof s.label === "string"
+        ? [
+            {
+              op: String(s.op ?? ""),
+              ok: s.ok === true,
+              origin: String(s.origin ?? ""),
+              durationMs: count(s.duration_ms),
+              phase: String(s.phase ?? ""),
+              label: s.label,
+              statement: typeof s.statement === "string" ? s.statement : "",
+            },
+          ]
+        : [],
+    );
     answer.stepsCut = event.steps_cut === true;
+    answer.searched = (Array.isArray(event.searched) ? event.searched : []).filter(
+      (s): s is string => typeof s === "string",
+    );
+    answer.coverage = isObject(event.coverage) ? event.coverage : null;
     return "";
   }
-  // The steps so far, while the answer streams: the answer carries them once it ends.
-  if (event.object === "loom.step") return "";
+  // How the answer ran, which the answer carries: no event of its own.
+  if (event.object === "loom.done") {
+    answer.completion = completionOf(event.completion);
+    answer.ignoredArgs = (Array.isArray(event.ignored_args) ? event.ignored_args : []).map(String);
+    return "";
+  }
+  // The steps so far while the answer streams, which the answer carries; the end of its
+  // text; or an event this SDK does not know.
+  if (typeof event.object === "string" && event.object.startsWith("loom.")) return "";
   answer.runId ||= String(event.id ?? "");
   answer.model ||= String(event.model ?? "");
   if (isObject(event.usage)) {

@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 The org's users, each with their namespace grants, last activity and whether they are an org or platform admin; for the org's admins.
 
-`POST /v1/admin.users` · MCP `loom_admin_users` · role `org_admin` · idempotent, no replay · not listed under the MCP `all` toolset · experimental
+`POST /v1/admin.users` · not served over MCP · role `org_admin` · idempotent, no replay · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

@@ -14,6 +14,8 @@ Deploy Loom for a team, choose storage and identity settings, and maintain a run
   Choose a deployment shape and configure storage, providers, and the public URL.
 - [Run on Kubernetes](kubernetes.md)
   Install the Helm chart and select your ClickHouse and Postgres setup.
+- [Run with no network](run-with-no-network.md)
+  Put the local model on the disk and refuse the server's outbound calls to hosts you did not list.
 - [Set up single sign-on](sso.md)
   Configure OIDC for the dashboard, CLI, and MCP clients.
 - [Choose the storage authority](../architecture/storage-authority.md)

@@ -745,9 +745,10 @@ async def _repo_directory_state(
     reaches (a few orgs at a time), since the directory ties a person's spellings per org
     and the gate reads them in the entry's org; then the caller's grants under those
     spellings: a delegated token's creator's and its own, in one statement, told apart by
-    spelling. For an `sa:` subject of a token with no creator claim, up to two more in
-    each org the token reaches, read the same way: its account row (cached once found),
-    and where that account inherits, its creator's cached grant map. A failed policies or
+    spelling, and a delegation token's only on the entries its role map names. For an
+    `sa:` subject of a token with no creator claim, up to two more in each org the token
+    reaches, read the same way: its account row (cached once found), and where that
+    account inherits, its creator's cached grant map. A failed policies or
     maintainers read lists only what the caller reads; a failed grants or grant-map read
     leaves the gate its own read, and a failed grants read leaves the caller's standing
     unread too, so an entry listed to its members and requesters only (a closed one, a
@@ -821,6 +822,15 @@ async def _repo_directory_state(
                 restricted_rows.add(key)
         if subs or own_subs:
             grants = await _keyed_grants(ch, list(dict.fromkeys(subs + own_subs)), keys)
+            if getattr(auth, "act", ""):
+                # A delegation token learns of the person's grants and requests only on the
+                # entries its role map names, as `namespace.list_mine` lists them; its gate
+                # refuses every other entry whatever the person holds there.
+                grants = [
+                    g
+                    for g in grants
+                    if auth.effective_role(str(g["org"]), str(g["namespace"])) is not None
+                ]
             # A delegated token's gate reads its creator's rows; a row under both spellings
             # counts for both (a token minted for its creator's own subject).
             theirs, mine = set(subs), set(own_subs)

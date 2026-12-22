@@ -177,7 +177,11 @@ the draws name (`server/knowledge/app/source_draw.py`): the org, the source's cr
 (its account connection's id, else the source's own id), the source's kind as the
 upstream, the principal and a deadline. Sources that hold one connection share its
 budgets; two sources that each hold a copy of one credential, such as two chat sources on
-one token, have a budget each.
+one token, have a budget each. A recording source that holds its own credential draws on
+its store account and app instead (`account:` and a digest of the two ids, never the
+secret), so a rate limit one source meets pauses every source on that app. A scope reads
+that key from the sealed credential at its first draw, so an op that refuses its caller
+unseals nothing.
 
 | Entry point                                                         | Scope                                                                                                                                                        |
 | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |

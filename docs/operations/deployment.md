@@ -961,9 +961,10 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   `embedding_dim_mismatch` problem.
 - **Local embedder.** The image includes it and the default model's files (`bge-small`),
   pinned to one revision and checked by sha256 at build and at load, so a server with no
-  network embeds. The image keeps them in `/app/models`, outside `/app/var`, which the
-  Helm chart mounts its cache volume over. The stack's `env.example` embeds with it. A
-  file that does not match its pin is refused.
+  network embeds ([run with no network](run-with-no-network.md) gives the settings and
+  the copy of a model directory). The image keeps them in `/app/models`, outside
+  `/app/var`, which the Helm chart mounts its cache volume over. The stack's
+  `env.example` embeds with it. A file that does not match its pin is refused.
 - **Another local alias.** `local:bge-base` and `local:minilm` are fetched at their pinned
   revision into `LOOM_LOCAL_EMBEDDING_MODEL_DIR` on the first embed, which needs network.
   In the image that directory is in the container's own layer, so a recreated container

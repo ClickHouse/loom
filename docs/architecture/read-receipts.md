@@ -53,13 +53,13 @@ Two things meet when a receipted op returns (`records_receipts` in
 | `memory.search`                                     | the hits returned                                                                                 | the fact leg, the term leg, a whole-body read                                            |
 | `memory.ask`                                        | the hits returned, and the document passages of the block the model was given                     | the same search; the document search                                                     |
 | `memory.brief`                                      | the hits its evidence is made from, and the passages of its ask                                   | the same searches                                                                        |
-| `search.query`                                      | the memory hits and document hits it keeps                                                        | the memory search; the document search                                                   |
+| `search.query`                                      | the memory hits and document hits it keeps, and the copies those list                             | the memory search; the document search                                                   |
 | `memory.get`, `memory.get_by_id`, `memory.bulk_get` | the rows served                                                                                   | the handler                                                                              |
 | `context.pack`                                      | the stored rows its text prints, and the document passages its knowledge and stack sections print | its searches, its pinned and recent row reads; the document search, the stack's render   |
 | `memory.stack`                                      | its pinned, recent and procedure entries, and the passage of each knowledge entry                 | its row reads; its render, for a knowledge entry                                         |
 | `memory.for_file`                                   | the rows its block prints                                                                         | the handler, over the rows its reads return                                              |
 | `procedure.match`                                   | the procedures matched                                                                            | its row read                                                                             |
-| `knowledge.search`                                  | the chunks returned                                                                               | where the search builds its hits                                                         |
+| `knowledge.search`                                  | the chunks returned, and the copies they list                                                     | where the search builds its hits                                                         |
 | `knowledge.get`                                     | the document, or the source's copy it serves                                                      | the handler, for an ordinary document; the answer names a copy                           |
 | `knowledge.list`                                    | each document listed, a source's copy where its mirror stores it                                  | none: each entry carries its revision                                                    |
 | `memory.list`                                       | each entry listed                                                                                 | none: each entry carries its version                                                     |
@@ -72,6 +72,13 @@ the search reads the dispute. `memory.brief` serves an evidence entry for each h
 other definition, so its items are the hits alone. `context.pack` lists the guidance of
 each hit it printed beside its text, so its items include the other definitions that
 guidance carries, in the namespace of the row they were listed with.
+
+A document hit that copies of its passage folded into lists them in its `alternates`
+([copies](../features/knowledge.md#copies-seen-hits-and-one-hit-per-document)). Each one
+is an item of the answer too, a `document` receipt at the chunk and revision the
+alternate names, noted where the search read it: the answer names the copy and serves
+its passage, as the same text or as its replacement, and `exclude` takes the copy as
+read. A copy listed by a hit a reply budget's cut left out has none.
 
 The op the caller invoked writes the receipts. A handler another op runs (the search
 inside `memory.ask`, the stack inside `context.pack`) notes into the outer op's notes and
@@ -87,9 +94,10 @@ The transport can cut a reply to its budget after the op has answered
 ([reply budget](../reference/read-envelope.md#reply-budget)), so the receipts of an
 answer are held until the transport has fitted the reply, and written then for the items
 the fitted reply keeps (`deferring` and `flush_deferred`). A receipt held from an answer
-made under private work is written under private work again, so its reader names no one
-from the transport's identity, as a receipt written with the answer does. A refused
-reply, or one that ends in an error, writes none.
+made under private work is written under private work again, so it goes to the private
+store. A held receipt names the same reader as one written with the answer, since the
+flush reads the identity of the same request. A refused reply, or one that ends in an
+error, writes none.
 
 ### Kinds
 
@@ -395,7 +403,12 @@ indexed; they are read whole until retention drops them.
 
 The reader comes from the request: `actor` and `token_id` from the token, `agent` as the
 served-reads log names it (`reader` in `server/memory/app/served_reads.py`). A read that
-names no agent has `agent` `-`.
+names no agent has `agent` `-`. A read made under
+[private work](live-broker.md#private-work), such as a tool call of the assistant's answer
+on a namespace that holds a mirrored source, names its reader by the same rules as any
+other receipt, the identity the transport recorded for its request included: private
+work keeps what a read held out of logs, spans and metrics, and its receipt goes to
+[the private store](#the-private-store).
 
 Seven ops have no user or session field in their input, and all but `search.query` no
 agent field: `knowledge.search`, `knowledge.get`, `knowledge.list`, `search.query`,
@@ -1731,6 +1744,12 @@ of any receipt, and both builds erase them by namespace and by reader. An older 
 that listed a namespace also lists each entry, under its kind. No gate holds the
 rollout, and a rollback has nothing to undo.
 
+An older build files the receipt of an op run whole under private work under `-` for
+each of the agent, user and session that the request named to the transport alone
+(rule 615). While both builds serve, such a receipt names its reader or not by the
+replica that answered it. Both builds erase the rows by namespace and by reader, and a
+rollback has nothing to undo.
+
 An older build's `run.reliance` reads the run's own id alone (rule 89). While both
 builds serve, the answer for a run that names a session's run holds the session's reads
 when this build serves the call and lacks them when an older replica does, and a
@@ -1761,7 +1780,8 @@ and the rows an older build wrote stay as they are.
 - A receipt holds no content, no prompt and no query text.
 - A request that runs a mirror leg, an answer made under private work and an answer
   that carries an item under a reserved name write their receipts to
-  `loom.read_receipts_private` alone, with no content hash.
+  `loom.read_receipts_private` alone, with no content hash, under the reader any other
+  receipt of the request would name.
 - Over MCP the session's run labels every receipted op, not every call of one: an op
   whose input takes no `run_id` is in `_LABELLED_READS`, and
   [reading the table](#reading-the-table) lists the calls that are filed otherwise. A

@@ -61,7 +61,7 @@ from server.observability.consumer import (
     bind_current_consumer,
     startup_recall,
 )
-from server.observability.ledger import required_call_exit, run_id_of
+from server.observability.ledger import acting_party, required_call_exit, run_id_of
 from server.observability.run_context import claimed_run
 from server.operations.base import Operation
 from server.operations.toolsets import (
@@ -581,6 +581,7 @@ async def _call_tool(
             run_id=run_id_of(
                 ledger_arguments(op.name, arguments, failed=True), op.input_model.model_fields
             ),
+            impersonated_by=acting_party(auth),
             **sli_columns(op.name, "mcp"),
         ):
             return await _handled_within_budget(call, name, input_obj, (idem_scope, idem_body_hash))

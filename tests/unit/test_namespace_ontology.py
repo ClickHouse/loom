@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,12 +40,22 @@ from tests.unit.ch_fake import RecordingCH
 from tests.unit.ontology_refs_fake import RefsTable
 from tests.unit.ontology_refs_fake import row as ref_row
 from tests.unit.test_cli_curator import _wired
-from tests.unit.test_cli_ontology import REGISTER
+from tests.unit.test_cli_ontology import REGISTER, _sent
 from tests.unit.test_cli_ontology import Server as CliServer
 from tests.unit.test_cli_ontology import _run as _cli
 
 _KEY = ("org", "namespace", "kind", "name")
 T0 = datetime(2026, 5, 1, 12, 0, 0)
+# Every relation field at its default, as Follow the seed sends them.
+SEED_DEFAULTS: dict[str, Any] = {
+    "inverse": "",
+    "direction": "",
+    "authority_class": "",
+    "from_types": [],
+    "to_types": [],
+    "attributes": [],
+    "aliases": [],
+}
 
 
 class Ontology:
@@ -969,6 +980,7 @@ async def test_an_alias_that_folds_as_another_terms_name_or_alias_is_refused(
     assert refused.value.extra == {
         "reason": "alias_taken",
         "field": "aliases[1]",
+        "alias": "Orders",
         "other_kind": "entity_type",
         "other": "order",
     }
@@ -988,6 +1000,198 @@ async def test_an_alias_that_folds_as_another_terms_name_or_alias_is_refused(
     assert (refused.value.extra["reason"], refused.value.extra["field"]) == ("alias_taken", "name")
     # The term's own aliases sent again are not another's.
     assert (await _entity(name="order", aliases=["purchase order", "PO"])).registered
+
+
+async def test_a_relation_that_follows_the_seed_is_checked_with_the_seeds_aliases(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # Stored with its description alone, `references` follows the seed and serves the seed's
+    # alias `related_to`: the names filter finds it by that alias, and a register refuses a
+    # name or an alias that folds as it, as the dashboard's name check does before the save.
+    await _register(name="references", description="Ours.")
+    found = await _list(names=["RelatedTo"], origin="namespace", status=None)
+    assert [(e.name, e.aliases) for e in found] == [("references", ["related_to"])]
+    with pytest.raises(ValidationError) as refused:
+        await _entity(name="RelatedTo")
+    assert refused.value.message == (
+        "Not registered: RelatedTo is already an alias of relation references; edit "
+        "references instead, or remove that alias from it first: in Structure, or with `loom "
+        "ontology set references --kind relation_verb --namespace eng` (add `--remove-alias "
+        "related_to` to remove it)."
+    )
+    assert (refused.value.extra["reason"], refused.value.extra["other"]) == (
+        "alias_taken",
+        "references",
+    )
+    with pytest.raises(ValidationError) as refused:
+        await _entity(name="invoice", aliases=["related to"])
+    assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
+        "alias_taken",
+        "aliases[0]",
+    )
+    # A seed relation the namespace never stored is compared by neither.
+    assert await _list(names=["Backport"], origin="namespace", status=None) == []
+    assert (await _entity(name="Backport")).registered
+
+
+async def test_a_write_is_checked_with_the_aliases_the_term_serves_after_it(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # The other order of the test above: with `RelatedTo` accepted first, a write that
+    # stores `references` following the seed, so serving the seed's `related_to`, is
+    # refused though it sends no alias, whether it sends a description or a relation field.
+    # The refusal names that alias, which the request does not hold, where it comes from and
+    # the command that removes it.
+    await _entity(name="RelatedTo")
+    taken = {
+        "reason": "alias_taken",
+        "field": "aliases[0]",
+        "alias": "related_to",
+        "other_kind": "entity_type",
+        "other": "RelatedTo",
+    }
+    for fields in ({"description": "Ours."}, {"inverse": "cited_by"}):
+        with pytest.raises(ValidationError) as refused:
+            await _register(name="references", **fields)
+        assert refused.value.message == (
+            "Not registered: references would serve the seed relation's alias related_to, "
+            "which is already the name of entity type RelatedTo; remove the alias from "
+            "references: in Structure, or with `loom ontology set references --kind "
+            "relation_verb --namespace eng --remove-alias related_to`."
+        )
+        assert refused.value.extra == taken
+    assert [r["name"] for r in table.final()] == ["RelatedTo"]
+    # Its own aliases in place of the seed's register it, and so does none at all; a write
+    # that then makes it follow the seed again is refused, whether it clears the last
+    # relation fields or sends all seven at their defaults, an empty alias list included.
+    # The term does not serve the alias before that write, so the fix is to keep it off the
+    # seed or to retire the other term, not to remove an alias it does not have.
+    assert (await _register(name="references", aliases=["cites"])).registered
+    assert (await _register(name="references", aliases=[])).registered
+    for fields in ({"inverse": "", "from_types": []}, SEED_DEFAULTS):
+        with pytest.raises(ValidationError) as refused:
+            await _register(name="references", **fields)
+        assert refused.value.message == (
+            "Not registered: with no other relation field set, references follows the seed "
+            "relation and serves its alias related_to, which is already the name of entity "
+            "type RelatedTo; keep another relation field or alias of references set, or "
+            "retire RelatedTo: in Structure, or with `loom ontology retire RelatedTo --kind "
+            "entity_type --namespace eng`."
+        )
+        assert refused.value.extra == taken
+    assert (await _register(name="references", from_types=[])).registered
+    # An entity type accepted from pending is checked with the aliases it stores.
+    await _entity(name="invoice", aliases=["unpaid bill"], status="pending")
+    await _entity(name="Unpaid Bills")
+    with pytest.raises(ValidationError) as refused:
+        await _entity(name="invoice")
+    assert refused.value.message == (
+        "Not registered: invoice would serve its stored alias unpaid bill, which is already "
+        "the name of entity type Unpaid Bills; remove the alias from invoice: in Structure, "
+        "or with `loom ontology set invoice --kind entity_type --namespace eng "
+        "--remove-alias 'unpaid bill'`."
+    )
+
+
+def _cli_register(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    """Runs a `loom ontology` command against the terms the list serves, and sends the
+    register it makes to the handler, in the namespace the command names."""
+    listed = asyncio.run(_list(status=None))
+    wire = _wired(monkeypatch, tmp_path, CliServer(*(e.model_dump(mode="json") for e in listed)))
+    argv = shlex.split(command)[2:]
+    code, _, err = _cli(capsys, *argv, "--apply")
+    assert (code, err) == (0, "")
+    namespace = argv[argv.index("--namespace") + 1]
+    body = {**_sent(wire.bodies(REGISTER)[-1]), "org": "acme", "namespace": namespace}
+    asyncio.run(onto.handle_namespace_register_ontology(NamespaceRegisterOntologyInput(**body)))
+
+
+# `references` stored with its own relation fields and no alias, so serving none; and
+# stored with the seed's alias as its only relation field, so that removing the alias
+# leaves it following the seed.
+OWN_FIELDS: dict[str, Any] = {"aliases": []}
+ONLY_ALIAS: dict[str, Any] = {"inverse": "", "from_types": [], "aliases": ["related_to"]}
+
+
+@pytest.mark.parametrize(
+    ("stored", "other", "fields"),
+    [
+        # Removing the seed's alias from the term leaves its other relation fields set, and
+        # so works.
+        (None, {"name": "RelatedTo"}, {"description": "Ours."}),
+        (None, {"name": "RelatedTo"}, {"inverse": "cited_by"}),
+        # Without the alias no relation field would be set, so the term would follow the
+        # seed and serve it again: retiring the other term works, or removing the alias
+        # from it, whether the term follows the seed or holds its own fields before.
+        (None, {"name": "RelatedTo"}, {"inverse": "", "from_types": []}),
+        (None, {"name": "RelatedTo"}, SEED_DEFAULTS),
+        (OWN_FIELDS, {"name": "RelatedTo"}, SEED_DEFAULTS),
+        (
+            OWN_FIELDS,
+            {"name": "Citation", "aliases": ["related to"]},
+            {"inverse": "", "from_types": []},
+        ),
+        # A term held or retired with the alias as its only relation field, accepted with
+        # another one: the removal itself leaves it following the seed.
+        ({**ONLY_ALIAS, "status": "pending"}, {"name": "RelatedTo"}, {"inverse": "cited_by"}),
+        ({**ONLY_ALIAS, "status": "tombstoned"}, {"name": "RelatedTo"}, {"inverse": "cited_by"}),
+    ],
+)
+def test_the_command_a_refusal_of_an_unsent_alias_names_lets_the_write_register(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    stored: dict[str, Any] | None,
+    other: dict[str, Any],
+    fields: dict[str, Any],
+) -> None:
+    if stored is not None:
+        asyncio.run(_register(name="references", **stored))
+    asyncio.run(_entity(**other))
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(_register(name="references", **fields))
+    assert refused.value.extra["reason"] == "alias_taken"
+    command = refused.value.message.rsplit("`", 2)[1]
+    _cli_register(monkeypatch, tmp_path, capsys, command)
+    assert asyncio.run(_register(name="references", **fields)).registered
+
+
+async def test_the_list_the_names_filter_and_a_register_read_the_same_aliases(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # Rows of every kind, two as a later build may store them: an attribute with aliases,
+    # and a relation whose fields this build cannot parse, which serves its stored aliases.
+    later = [
+        _stored("closes", authority_class="absolute", aliases=["shuts"]),
+        _stored("severity", kind="attribute", aliases=["sev"]),
+    ]
+    await table.ch.insert("loom.namespace_ontology", later)
+    await _entity(name="order", aliases=["purchase order"])
+    await _register(name="references", description="Ours.")
+    listed = {e.name: e.aliases for e in await _list(origin="namespace", status=None)}
+    for name, alias, spelling in (
+        ("order", "purchase order", "Purchase-Orders"),
+        ("references", "related_to", "RelatedTo"),
+        ("closes", "shuts", "Shut"),
+        ("severity", "sev", "SEV"),
+    ):
+        assert listed[name] == [alias]
+        found = await _list(names=[spelling], origin="namespace", status=None)
+        assert [e.name for e in found] == [name]
+        with pytest.raises(ValidationError) as refused:
+            await _entity(name=spelling)
+        assert (refused.value.extra["reason"], refused.value.extra["other"]) == (
+            "alias_taken",
+            name,
+        )
 
 
 async def test_a_new_or_changed_description_over_the_cap_is_refused(

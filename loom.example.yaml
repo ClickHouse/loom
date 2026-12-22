@@ -251,6 +251,21 @@ settings:
   # either compute's number of replicas. [restart]
   # ch_analyst_host: ""
 
+  # --- document sets of insights.query (`doc_sets`) ---
+
+  # Most named document sets one insights.query statement reads; a request with more is
+  # refused (422 limit_exceeded naming this setting). [live]
+  # insights_doc_sets_max: 8
+
+  # Most documents one set holds; a set with more is cut here and flagged (`truncated`,
+  # `cut.reason: "cap"`), and the statement still runs. [live]
+  # insights_doc_set_max_documents: 10000
+
+  # Seconds the sets of one statement take to resolve; a set still resolving then joins
+  # the statement with what it holds, flagged (`truncated`, `cut.reason: "deadline"`).
+  # [live]
+  # insights_doc_set_resolve_timeout_s: 5.0
+
   # --- traffic classes ---
 
   # JSON map {traffic class: ClickHouse settings} applied by
@@ -729,6 +744,22 @@ settings:
   # bars the cascade from that tier. Unlisted = every tier eligible. [restart]
   # llm_policy_by_traffic_class: '{"bench": {"llm_cache": true}}'
 
+  # JSON {name: url}: the rerank endpoints a request's `rerank`, a namespace's
+  # `rerank_endpoint`, LOOM_CODE_SEARCH_RERANK_DEFAULT and
+  # LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT may name. Names are short identifiers, URLs
+  # http(s) with a host and no userinfo, query string or fragment: a credential goes in
+  # LOOM_RERANK_ENDPOINT_TOKENS_JSON. Loom posts candidate text only to these. [live]
+  # rerank_endpoints_json: "{}"
+
+  # JSON {name: {"shape": "loom" or "common", "timeout_s": 0.05-60}}: each rerank
+  # endpoint's options. `loom` (the default) posts Loom's candidate contract; `common`
+  # posts {query, documents, top_n} and reads results[{index, relevance_score}]. An
+  # endpoint with no timeout_s waits as long as the calling search's rerank timeout. A
+  # live write may not name an endpoint the URL map lacks; such a name from the
+  # environment is not used, and the health finding rerank_endpoint_unmatched says so.
+  # [live]
+  # rerank_endpoint_options_json: "{}"
+
   # JSON {host: reason}: the plain-HTTP or keyless model endpoints that may receive
   # restricted content; '{}' allows none beyond loopback. [live]
   # model_endpoint_insecure_allowed: "{}"
@@ -1086,9 +1117,9 @@ settings:
   # [live]
   # oauth_unused_client_seconds: 86400
 
-  # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
-  # deployment-wide; past it /oauth/token answers 429 until older ones age out.
-  # [restart]
+  # Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a
+  # workload's, and a delegating bot's for every person it reads as; past it
+  # /oauth/token answers 429 until older ones age out. [restart]
   # workload_exchanges_per_trust: 50000
 
   # Workload-token exchanges one agent of a trust (a token with an agent claim) may make
@@ -1277,6 +1308,23 @@ settings:
   # [live]
   # policy_namespace_rows_ttl_seconds: 300
 
+  # Lets bots registered with delegation consented ask people for consent to read as
+  # them, records each approval and issues the tokens it allows. Off: no consent link is
+  # issued, no approval is recorded, no delegation token is issued and every one already
+  # issued is refused. Turn it on once every replica runs a build that serves the
+  # authorization page. [live]
+  # auth_delegation_enabled: false
+
+  # Days a consent lasts from its approval. [live]
+  # auth_delegation_max_days: 90
+
+  # Seconds a consent link can be opened; a stale link records nothing. [live]
+  # auth_delegation_link_ttl_s: 600
+
+  # Seconds a delegation access token lives; the bot exchanges again for the next one.
+  # [live]
+  # auth_delegation_token_ttl_s: 300
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]
@@ -1331,6 +1379,18 @@ settings:
   # estimate; real unpriced models are refused before a send. Zero refuses calls.
   # [restart]
   # assistant_answer_ceiling_usd: 0.1
+
+  # Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock
+  # routes; false sends no marker, and no answer waits on another. [live]
+  # assistant_prompt_cache: true
+
+  # How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or
+  # `1h`; a model that refused the ttl is sent none. [live]
+  # assistant_prompt_cache_ttl: "5m"
+
+  # Seconds an answer's first model call waits, at most, for the answer writing the same
+  # prompt prefix to the provider's cache to begin its response; 0 sends at once. [live]
+  # assistant_prompt_cache_wait_s: 10.0
 
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
@@ -2724,7 +2784,8 @@ settings:
   # the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
   # rerank="none" turns it off). Empty = no default rerank. A builtin:local alias that
   # is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no
-  # fastembed the server refuses to start. [restart]
+  # fastembed the server refuses to start. A name no endpoint of the URL map holds
+  # reranks nothing, and the health finding rerank_endpoint_unmatched says so. [restart]
   # code_search_rerank_default: ""
 
   # Prose question kinds the default rerank applies to (`any` = all); symbol-shaped or
@@ -3551,7 +3612,9 @@ settings:
   # alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load;
   # a live change naming one is refused, and a stored override a replica cannot run is
   # ignored there. With no fastembed the server refuses to start, and a live change to
-  # builtin:local is logged once as not used. [live]
+  # builtin:local is logged once as not used. A live change naming no endpoint of the
+  # URL map is refused; such a name from the environment reranks nothing, and the health
+  # finding rerank_endpoint_unmatched says so. [live]
   # knowledge_search_rerank_default: ""
 
   # How many fused hits a rerank reads (the legs fetch at least this many);
@@ -3564,9 +3627,15 @@ settings:
   # [live]
   # knowledge_search_rerank_excerpt_chars: 800
 
-  # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
-  # [live]
+  # Seconds a document search waits on its reranker before it keeps the fused order, for
+  # an endpoint with no timeout_s of its own (rerank_endpoint_options_json). [live]
   # knowledge_search_rerank_timeout_s: 8.0
+
+  # Share of a rerank endpoint's calls over 15 minutes that end in a timeout or an
+  # error, above which the LoomRerankSkipping alert fires for the endpoint. Exported as
+  # the gauge loom.rerank.skip_incident_share, so the alert reads the value in force.
+  # [live]
+  # knowledge_search_rerank_skip_incident_share: 0.2
 
   # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
   # `locator.authors_total` counts them all. [live]
@@ -4271,6 +4340,11 @@ settings:
   # since the last one: what finds a file trashed or moved out of a folder. [live]
   # knowledge_source_sync_full_interval_seconds: 86400
 
+  # Hours before a rolling Drive source's window ends that a copy is derived again; at
+  # least 25, before its expire age
+  # (docs/architecture/source-governance.md#rolling-sources). [live]
+  # knowledge_source_rolling_margin_hours: 48
+
   # Bytes of one file a sync downloads or exports; a larger file is not ingested. [live]
   # knowledge_source_sync_max_file_bytes: 67108864
 
@@ -4422,6 +4496,14 @@ settings:
   # out when the request sets no `min_similarity`. A literal match (under `literal:
   # "auto"`, a words or key match too) is kept at any similarity. [restart]
   # mcp_loom_search_knowledge_min_similarity: 0.3
+
+  # Whether search.query's first page carries the `catalog` section, the catalogue cards
+  # the query names or means. [live]
+  # mcp_loom_search_catalog_enabled: true
+
+  # Cosine similarity a catalogue card's line needs to be a loom_search hit; a card
+  # whose name the query names exactly is served whatever its similarity. [live]
+  # mcp_loom_search_catalog_min_similarity: 0.3
 
   # loom_search's profile leg: sections the words missed pass by cosine against
   # `label\nvalue` at this hard floor. 0 = lexical only. [restart]
@@ -5906,10 +5988,37 @@ settings:
   # `kinds`); a request past it is refused naming this setting. [live]
   # search_sources_max: 32
 
-  # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
-  # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
-  # included; past it the search keeps its input order and says so in `degraded`. It
-  # also bounds builtin:local for code.search. [live]
+  # Most refs one search may name in `exclude`; a request past it is refused naming this
+  # setting. [live]
+  # search_exclude_max: 200
+
+  # JSON {leg: weight} for the reciprocal-rank fusion of a document search's legs
+  # (semantic, lexical, keys, literal, recency, rewrite), each 0 to 4; a leg not named
+  # weighs 1. A weight for live is accepted, and document search does not use it. "" =
+  # every leg 1. Change it only with a paired benchmark result. [live]
+  # search_fusion_weights: ""
+
+  # The k of reciprocal-rank fusion: a leg's rank r adds weight / (k + r). [live]
+  # search_fusion_rrf_k: 60
+
+  # The age, in days, at which the recency leg of `prefer: ["recent"]` gives a passage
+  # half its weight. [live]
+  # search_prior_recent_half_life_days: 30.0
+
+  # The most the `current` and `authoritative` preferences together add to a hit, as a
+  # share of the top score of the hits ranked. [live]
+  # search_prior_max_boost: 0.1
+
+  # Whether `rewrite: "on"` may ask the model for a hypothetical answer and search with
+  # it as one more leg; off serves the request with no rewrite, named in `applied`.
+  # [live]
+  # search_rewrite_enabled: false
+
+  # Seconds memory.search's reranker (builtin:cohere, builtin:openai, builtin:local, or
+  # a named endpoint of rerank_endpoints_json with no timeout_s of its own in
+  # rerank_endpoint_options_json) may take to answer, connect included; past it the
+  # search keeps its input order and says so in `degraded`. It also bounds builtin:local
+  # for code.search. [live]
   # memory_search_rerank_timeout_s: 8.0
 
   # Places a memory or knowledge search hit moves down within the served results when
@@ -7545,7 +7654,11 @@ settings:
   # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
   # commit queued behind a migration's ALTER waits. A memory with more revisions is a
   # page of its own, and a user page also scans the consolidated heads of those
-  # namespaces. [live]
+  # namespaces. It also bounds a page of a user erasure's verifier rewrite
+  # (`pg_verified_by.scrub`): the heads of any writer, and as many commits, that one
+  # transaction rewrites while holding those heads' locks, so a commit of one of them
+  # waits for that page, and each page is followed by a wait for the publishers that may
+  # still send a row it rewrote. [live]
   # pg_erasure_page_rows: 2000
 
   # --- timeouts, budgets and caches ---

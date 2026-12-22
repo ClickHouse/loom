@@ -68,6 +68,8 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("include_contrib", "UInt8"),
     ("include_contrib_paths", "Array(String)"),
     ("ignore_file", "Nullable(String)"),
+    ("indexer", "LowCardinality(String)"),
+    ("name_stem", "LowCardinality(String)"),
     ("content_store", "LowCardinality(String)"),
     ("pinned", "UInt8"),
 )
@@ -145,8 +147,8 @@ async def _copied() -> None:
 
 # -- reads --------------------------------------------------------------------------------
 
-# A removed row's repository, remote, branch, paths, token, git proxy identity and base
-# namespace read empty, as the ClickHouse statement reads them.
+# A removed row's repository, remote, branch, paths, token, git proxy identity, base
+# namespace and name stem read empty, as the ClickHouse statement reads them.
 _REGISTRY = """
 SELECT org, namespace,
        CASE WHEN active THEN repo ELSE '' END AS repo,
@@ -161,6 +163,7 @@ SELECT org, namespace,
        CASE WHEN active THEN base_namespace ELSE '' END AS base_namespace,
        CASE WHEN active THEN content_store ELSE '' END AS content_store,
        pinned,
+       CASE WHEN active THEN name_stem ELSE '' END AS name_stem,
        exclude_generated, scip_producer,
        CASE WHEN active THEN forge ELSE '' END AS forge,
        CASE WHEN active THEN depends_on ELSE '{}' END AS depends_on,
@@ -168,7 +171,7 @@ SELECT org, namespace,
        CASE WHEN active THEN scip_ts_projects ELSE '{}' END AS scip_ts_projects,
        include_contrib,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
-       ignore_file, row_kind, active, updated_at
+       ignore_file, indexer, row_kind, active, updated_at
 FROM loom.code_repos
 WHERE (active OR row_kind = 'page')"""
 

@@ -64,7 +64,8 @@ async def open_reports(
 
     A document's address is named only for a document of the namespace itself that the
     namespace still holds, deleted ones included, and that a read of the namespace
-    serves: not for an assigned source's copy nobody verified within the bound. A
+    serves: not for an assigned source's copy nobody verified within the bound, nor for
+    a document of a native source withheld past its deletion bound. A
     mirrored copy's address belongs to the readers its source admits and is served with
     a proof of that access; this answer carries none, so it names no mirrored copy, and
     the read prepares no mirror plan."""
@@ -91,7 +92,7 @@ async def open_reports(
         for r in rows
         if r["target_kind"] == "document" and not r["target_copy"]
     ]
-    # A withheld copy is not looked up: its report lists with no address.
+    # A withheld document is not looked up: its report lists with no address.
     own = await copy_freshness.served(org, namespace, own)
     known = await documents_repo.known_uris(org, namespace, own) if own else set()
     entries = []
@@ -270,8 +271,8 @@ async def stale_sections(
     at most `limit` of them, the oldest alarm first. Every reader of the namespace is
     answered the same. An entry holds the document's address, the mark's id and worst
     state, and the section's address; no commit, author, path or name of the code. A
-    withheld copy's sections are neither counted nor listed: both statements leave them
-    out, so they take no place of the count or the page."""
+    withheld document's sections are neither counted nor listed: both statements leave
+    them out, so they take no place of the count or the page."""
     held = await copy_freshness.withheld(org, [namespace])
     counted = await document_marks.open_count(org, namespace, STALE_COUNT_CAP + 1, exclude=held.sql)
     total, capped = min(counted, STALE_COUNT_CAP), counted > STALE_COUNT_CAP
@@ -310,8 +311,8 @@ async def document_drafts_waiting(
     """The namespace's agent drafts waiting for a person (effective-open): the whole
     count, and at most `limit` of them, the oldest first. Every writer is answered the
     same. An entry holds the document's address, the draft's id and the revision it
-    builds on; no author, note or text. A draft at a withheld copy is neither counted nor
-    listed, as no read serves it: both statements leave it out."""
+    builds on; no author, note or text. A draft at a withheld document is neither
+    counted nor listed, as no read serves it: both statements leave it out."""
     held = await copy_freshness.withheld(org, [namespace])
     rows: list[OpenRow] = []
     if limit == 0:

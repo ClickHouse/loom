@@ -108,15 +108,16 @@ class FilesMixin(CodeRepoBase):
     async def live_chunk_index_for_path(
         self, org: str, ns: str, path: str, embedding_model: str
     ) -> list[dict[str, Any]]:
-        """(chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, version) of one path's live
-        chunks — what the content-addressed reconcile in ingest compares
-        on. The full rows for the chunks it then rewrites (moved spans,
-        tombstones) come from `chunks_full_by_ids`."""
+        """(chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, indexed_commit, version)
+        of one path's live chunks — what the content-addressed reconcile in ingest compares
+        on (`indexed_commit` only the apply of a shipped index). The full rows for the
+        chunks it then rewrites (moved spans, tombstones) come from `chunks_full_by_ids`."""
         return await self.chunk_query_all(
             org,
             ns,
             """
-            SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, version
+            SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, indexed_commit,
+                   version
             FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND path = {path:String}
@@ -138,7 +139,8 @@ class FilesMixin(CodeRepoBase):
                 org,
                 ns,
                 """
-                SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, version, path
+                SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids,
+                       indexed_commit, version, path
                 FROM loom.code_chunks FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)}

@@ -134,6 +134,8 @@ CASES: list[tuple[str, Any, list[Removal], RemovalEvent | None, str, int, str, b
             "channel_change",
             "optout",
             "credential_revoked",
+            "rolling_expired",
+            "excluded_author",
         )
     ],
     (

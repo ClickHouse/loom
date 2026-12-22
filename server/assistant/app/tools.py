@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Set as AbstractSet
 from dataclasses import KW_ONLY, dataclass
 from typing import Any
 
 import httpx
 
 from server.assistant.domain import context
+from server.assistant.domain.searched import page_handle, search_filters
 from server.clients._http import new_client
 from server.core import request_work, shielded
 from server.core.errors import AssistantUpstreamError
@@ -19,6 +21,7 @@ from server.observability.cost_accumulator import CostWatch, watch_costs
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
+    ASSISTANT_OP_INPUTS,
     assistant_ops,
     cap_assistant_lists,
     capped_list_properties,
@@ -27,8 +30,9 @@ from server.settings import settings
 
 _app: Any = None
 
-# What a call may name, from the model or the host's plan. A name in it that the MCP
-# listing hides (`MCP_HIDDEN`) is accepted and not offered to the model (`Tools.descriptors`).
+# What a call of an op without an `ASSISTANT_OP_INPUTS` row may name, from the model or
+# the host's plan. A name in it that the MCP listing hides (`MCP_HIDDEN`) is accepted and
+# not offered to the model (`Tools.descriptors`).
 _INPUTS = frozenset(
     {
         "query",
@@ -58,8 +62,6 @@ _INPUTS = frozenset(
 # the host's bound (`Tools.call`); `page` reads the hits a cut search reply left out, and
 # `cursor` the rows after those a cut `knowledge.list` reply kept.
 _CONTINUED = frozenset({"reply_chars", "reply_offset", "reply_set", "page", "cursor"})
-# The inputs of a search that read a later page of its hits.
-_PAGES = ("page", "cursor")
 
 
 def set_app(app: Any) -> None:
@@ -82,6 +84,12 @@ class Receipt:
     quoted: frozenset[tuple[str, str]] = frozenset()
     quoted_records: frozenset[endpoint_posture.RecordKind] = frozenset()
 
+    @property
+    def refused(self) -> bool:
+        """Whether the result is a refusal the model acts on (`_answered_refusal`): the
+        call read nothing."""
+        return "tool_error" in self.result
+
 
 class Tools:
     def __init__(self, org: str, namespace: str, token: str, run_id: str) -> None:
@@ -96,13 +104,20 @@ class Tools:
         # Each completed request's signature, mapped to the signature of the search it
         # reads a page of (its own for any other request).
         self.seen: dict[str, str] = {}
+        # Each page handle a reply's `cut.next` named, mapped to the signature of the
+        # search it continues: a page call carries no filters to sign that search by.
+        self.pages: dict[str, str] = {}
 
-    def descriptors(self, names: set[str]) -> list[dict[str, Any]]:
+    def descriptors(self, names: AbstractSet[str]) -> list[dict[str, Any]]:
+        """The offered tools among `names`, in registry order, so the same names give the
+        same descriptors, byte for byte."""
         tools: list[dict[str, Any]] = []
         for name, op in self.operations.items():
             if op.name not in names:
                 continue
             schema = op.input_model.model_json_schema()
+            listed = ASSISTANT_OP_INPUTS.get(op.name)
+            inputs = _INPUTS if listed is None else listed
             hidden = {
                 "org",
                 "namespace",
@@ -111,14 +126,17 @@ class Tools:
                 *ASSISTANT_FORCED_ARGS.get(op.name, {}),
             }
             # Present the task's useful inputs, without provider overrides, secondary
-            # synthesis knobs or an input the MCP listing hides (`MCP_HIDDEN`), which a
-            # call may still name. Validation still uses the registry model.
+            # synthesis knobs or a shared input the MCP listing hides (`MCP_HIDDEN`), which
+            # a call may still name; an op's own row is offered whole. Validation still
+            # uses the registry model.
             schema["properties"] = capped_list_properties(
                 op.name,
                 {
                     k: v
                     for k, v in schema.get("properties", {}).items()
-                    if k not in hidden and k in _INPUTS and not v.get("x-mcp-hidden")
+                    if k not in hidden
+                    and k in inputs
+                    and (listed is not None or not v.get("x-mcp-hidden"))
                 },
             )
             schema["required"] = [
@@ -152,7 +170,9 @@ class Tools:
     async def call(self, name: str, raw: dict[str, Any], *, origin: str) -> Receipt:
         op = self.operations.get(name)
         if op is None:
-            raise AssistantUpstreamError("this answer cannot call that tool", reason="model_failed")
+            raise AssistantUpstreamError(
+                "this answer cannot call that tool", reason="tool_outside_plan"
+            )
         hidden = {
             "org",
             "namespace",
@@ -160,9 +180,12 @@ class Tools:
             *ASSISTANT_DROPPED_ARGS,
             *ASSISTANT_FORCED_ARGS.get(op.name, {}),
         }
-        if set(raw) - _INPUTS - (_CONTINUED & op.input_model.model_fields.keys()) - hidden:
+        # An input the schema does not offer is outside the plan: copied text can name one
+        # as readily as a tool.
+        inputs = ASSISTANT_OP_INPUTS.get(op.name, _INPUTS)
+        if set(raw) - inputs - (_CONTINUED & op.input_model.model_fields.keys()) - hidden:
             raise AssistantUpstreamError(
-                "a tool requested an input outside its bounded schema", reason="model_failed"
+                "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
         if len(self.receipts) >= settings.assistant_max_tool_calls:
             raise AssistantUpstreamError(
@@ -172,7 +195,7 @@ class Tools:
             k in raw and raw[k] != v for k, v in (("org", self.org), ("namespace", self.namespace))
         ):
             raise AssistantUpstreamError(
-                "a tool cannot change this answer's scope", reason="model_failed"
+                "a tool cannot change this answer's scope", reason="tool_outside_plan"
             )
         args = {k: v for k, v in raw.items() if k not in ASSISTANT_DROPPED_ARGS}
         # Code reads use MCP's configured plane target and existing caller grants.
@@ -184,7 +207,7 @@ class Tools:
         # A list the call left out is sent as an empty one, so the receipt records it.
         if cap_assistant_lists(op.name, args) is not None:
             raise AssistantUpstreamError(
-                "a tool requested an input outside its bounded schema", reason="model_failed"
+                "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
         # A long answer comes back cut to the result bound, with the call that reads on.
         # The bound replaces any `reply_chars` the call names, a `cut.next`'s included,
@@ -201,14 +224,7 @@ class Tools:
                 and (k != "namespace" or not op.name.startswith("code."))
             }
         )
-        # A search repeats one by its query whatever its other arguments, and a page of
-        # its hits is another request.
-        dedup, page = args, {}
-        if op.name.endswith(".search") and isinstance(args.get("query"), str):
-            dedup = {"query": " ".join(args["query"].casefold().split())}
-            page = {k: args[k] for k in _PAGES if args.get(k)}
-        search = _signature(op.name, dedup)
-        signature = _signature(op.name, {**dedup, **page})
+        search, signature = self._keys(op.name, args)
         if signature in self.seen:
             raise AssistantUpstreamError(
                 "the answer repeated a completed tool request", reason="model_failed"
@@ -254,12 +270,38 @@ class Tools:
             quoted_records=frozenset(quoted.records),
         )
         self.receipts.append(receipt)
-        # An expired page names the search to run again, whose pages may carry the same
-        # handles while its hits have not changed (`search_pages.store_page`): neither the
-        # search nor any of its pages is a completed request any more.
+        self._settle(search, result)
+        return receipt
+
+    def _keys(self, op: str, args: dict[str, Any]) -> tuple[str, str]:
+        """The signature of the search a call runs or continues, which an expired page
+        frees, and the call's own, which a repeat matches. A search is signed by its
+        normalized query and the filters it sets (`search_filters`), whatever its other
+        arguments, and a cursor of its hits adds the cursor. A page of its hits runs no
+        search and serves the one whose reply named it, whatever else the call carries, so
+        it is signed by its handle alone, under that search. Any other call is signed by
+        all its arguments."""
+        if handle := page_handle(args):
+            own = _signature(op, {"page": handle})
+            return self.pages.get(handle, own), own
+        if not op.endswith(".search") or not isinstance(args.get("query"), str):
+            own = _signature(op, args)
+            return own, own
+        key = {"query": " ".join(args["query"].casefold().split()), **search_filters(op, args)}
+        search = _signature(op, key)
+        if cursor := args.get("cursor"):
+            return search, _signature(op, {**key, "cursor": cursor})
+        return search, search
+
+    def _settle(self, search: str, result: dict[str, Any]) -> None:
+        """Keep the page handle `result`'s `cut.next` names under `search`, the search it
+        continues. An expired page names that search to run again, whose pages may carry
+        the same handles while its hits have not changed (`search_pages.store_page`):
+        neither the search nor any of its pages is a completed request any more."""
+        if parked := _next_page(result):
+            self.pages[parked] = search
         if result.get("reason") == "page_expired":
             self.seen = {s: of for s, of in self.seen.items() if of != search}
-        return receipt
 
     async def _request(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         async with new_client(
@@ -317,6 +359,15 @@ class Tools:
 def _signature(op: str, arguments: dict[str, Any]) -> str:
     """The key a request is compared by to the answer's completed ones."""
     return json.dumps([op, arguments], sort_keys=True, separators=(",", ":"))
+
+
+def _next_page(result: dict[str, Any]) -> str:
+    """The page handle `result`'s `cut.next` names, '' for none."""
+    cut = result.get("cut")
+    then = cut.get("next") if isinstance(cut, dict) else None
+    arguments = then.get("arguments") if isinstance(then, dict) else None
+    handle = arguments.get("page") if isinstance(arguments, dict) else None
+    return handle if isinstance(handle, str) else ""
 
 
 def _answered_refusal(result: dict[str, Any]) -> dict[str, Any] | None:

@@ -60,7 +60,8 @@ class ValidationError(LoomServerError):
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
     `proposed`. `erasure.request` answers it with `reason` `preview_mismatch` for a
     speaker scope whose `preview_sha256` is not the hash of its preview's record with its
-    selection, or whose selection names a document the preview did not list: build the
+    selection, whose selection names a document the preview did not list, or whose
+    `mirrors` names a mirror that is no live mirror of a namespace of the scope: build the
     request from the preview answer and send it unchanged. `erasure.speaker_preview`
     answers it with `reason` `preview_org_too_large` for `["*"]` over more namespaces with
     meetings or chats than `erasure_preview_org_max_namespaces` in the caller's view,
@@ -92,7 +93,11 @@ class ValidationError(LoomServerError):
     `closure_needs_one_relation`, or `relation_not_transitive` with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
-    for a question over 20,000 characters.
+    for a question over 20,000 characters. `delegation.grant` answers it with `reason`
+    `nothing_to_approve` when the bot holds no namespace the person can read, or none of
+    those shown any more, and nothing was written; `delegation.consent_link` with `field`
+    `return_url` and `reason` `link_too_long` for a `platform_user_hint`, return URL and
+    client state that make a link longer than a sign-in carries.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description that instructs agents,
     names an operation or a `loom_` word, links to another origin or holds a hidden or
@@ -166,7 +171,15 @@ class ValidationError(LoomServerError):
     read: the same answer whether the source does not exist or sits where the caller
     cannot read. `search.query` answers it with `reason` `sources_without_section` and
     `field` for `sources` or `kinds` sent with `sections` that hold no section they
-    filter (`knowledge`, or the live sources)."""
+    filter (`knowledge`, or the live sources).
+    `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
+    more document sets than `insights_doc_sets_max`, and with a search's refusals of a
+    set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
+    among them) with the set's `name`; with `DocSetRefusedError` and `name`, `reason`
+    `doc_set_unsupplied` for a statement that reads `docs_<name>` after FROM or JOIN while
+    `doc_sets` names no such set, `doc_set_unreferenced` for a set the statement never
+    reads that way, and `doc_set_no_word` for a set whose `query` holds no letter or
+    digit."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -312,6 +325,15 @@ class LimitExceededError(ValidationError):
             limit=limit,
             sent=sent,
         )
+
+
+class DocSetRefusedError(ValidationError):
+    """422 `VALIDATION_FAILED` — an `insights.query` whose `doc_sets` and statement do not
+    match, or whose set cannot be read as sent: `reason` says which, `name` names the
+    set. Fix the set or the statement as the message says."""
+
+    def __init__(self, message: str, *, reason: str, name: str) -> None:
+        super().__init__(message, reason=reason, name=name)
 
 
 # The refusal of a source name a search cannot read. It never holds the name sent, so an
@@ -502,6 +524,12 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     `narrowed` for a token whose reads are narrower than its namespace,
     `token_expires_soon` (with `left_s`) for a token that expires sooner than an answer
     may run, and `no_read` for a caller that cannot read the namespace.
+    `delegation.consent_link` and `delegation.grant` answer it with `reason:
+    delegation_disabled` where bots may not read as people (`auth_delegation_enabled`),
+    and with `reason: delegation_not_registered` for a bot that is gone, disabled, not
+    registered with `delegation: consented`, or that no longer registers the link's return
+    URL. `delegation.grant` answers it with `reason: revoked` when the person is revoked
+    outright, or a cutoff of theirs is later than their sign-in.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -807,6 +835,13 @@ class PreconditionFailedError(LoomServerError):
     or replace it first), and a stale ref that changed at a commit not among
     `seen_commits` (`reason: "ontology_changed_since_seen"`, with `unseen`, each `{ref,
     commit}`: read those changes and confirm again).
+    `delegation.grant` answers it with `reason: "link_expired"` for a consent link past its
+    expiry and `reason: "link_spent"` for one used already, by an approval, a denial or an
+    approval that may not have been recorded: nothing was recorded now; ask the bot for a
+    new link. `delegation.consent_link` answers it with `reason:
+    "no_public_address"` on a server that names no address of its own
+    (`public_base_url`, `oauth_issuer`), where a link would be a path no person can open:
+    an operator sets one.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1482,7 +1517,8 @@ class OverloadedError(LoomServerError):
     query shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
     the org's share of them stayed busy, and the write is refused rather than stored
     unchecked; a conversation compaction: writes to the thread's embeddings kept landing;
-    insights.query while its replica's probe has no answer from ClickHouse; a
+    insights.query while its replica's probe has no answer from ClickHouse, or, with
+    `doc_sets`, before the probe found the form a document set takes (`retry_after_s` 5); a
     document source a build without items cannot read, while such a build may still serve; a
     source another write changed during an update's or a rotate's probe;
     `knowledge.corrections.open` while a live replica lacks the corrections table
@@ -1496,9 +1532,11 @@ class OverloadedError(LoomServerError):
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
     session erasure or `conversation.delete` while a live replica lacks the session scope
     (`retry_after_s` 30); a speaker erasure while a live replica lacks the speaker scope or
-    the read receipts' person columns and private store (`reason: "rollout_incomplete"`,
-    `retry_after_s` 30); an erasure request with a `reference` while
-    a live replica lacks the speaker scope (`retry_after_s` 30); a `conversation.delete`
+    the read receipts' person columns and private store, or, for one that names an upstream
+    id or a mirror line or accepts a passage removed since the preview, a build that strips
+    code rows, rewrites mirror copies and purges such a passage's copies (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30); an erasure request with a `reference`
+    while a live replica lacks the speaker scope (`retry_after_s` 30); a `conversation.delete`
     while the caller has three session deletes unfinished (`retry_after_s` 60); a write of a
     knowledge document whose source's claim another write held past its 10 s wait (`reason:
     "source_busy"`, `retry_after_s` 2; nothing was written); a `knowledge.grep` call while
@@ -1527,7 +1565,8 @@ class OverloadedError(LoomServerError):
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
     `knowledge.source.update` with `secret_policy` or `secret_allow_patterns`, or a
     `knowledge.source.held` list, while a live replica runs a build that does not screen
-    documents (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
+    documents, or with `exclude_authors` while a live replica runs a build that stores no
+    author kinds (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
     `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `knowledge.source.held` release
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
@@ -1728,6 +1767,12 @@ class BackendUnavailableError(LoomServerError):
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's
     settings, and nothing was written.
+    `delegation.grant` answers it with `retryable: false` and no retry hint once it has
+    spent the consent link: `reason: "not_recorded"` when the consent may not have been
+    recorded, with `outcome_unknown: true` once its write was sent (a write cut off may
+    still land), and `reason: "bot_not_told"` when it was recorded but no code could be
+    signed for the bot. A resend finds the link spent: ask the bot for a new link, whose
+    approval records or renews the consent.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of
@@ -1774,17 +1819,18 @@ class BackendUnavailableError(LoomServerError):
         *,
         operation: str = "",
         outcome_unknown: bool = False,
-        retry_after_s: int = 1,
+        retry_after_s: int | None = 1,
         reason: str = "",
         retryable: bool | None = None,
     ) -> None:
         # `retryable`: True for a refusal raised before the op ran, which a resend of an op
         # that is not idempotent may follow too; None leaves it to the code's class.
+        # `retry_after_s` None: no resend can pass, so no retry hint is sent.
         super().__init__(
             message,
             operation=operation,
             outcome_unknown=outcome_unknown,
-            retry_after_s=retry_after_s,
+            **({"retry_after_s": retry_after_s} if retry_after_s is not None else {}),
             **({"reason": reason} if reason else {}),
             **({"retryable": retryable} if retryable is not None else {}),
         )
@@ -2021,7 +2067,9 @@ class AnalysisUnavailableError(LoomServerError):
     replica's key or password. Only an operator's fix ends
     it, so it is not retried: `loom doctor` names the cause and the fix. A
     replica whose probe has no answer from ClickHouse, or a ClickHouse short
-    of memory, answers OVERLOADED instead."""
+    of memory, answers OVERLOADED instead. A call with `doc_sets` answers it
+    too where the analyst user reads neither form a document set takes
+    (health finding `analysis_doc_sets_unavailable`)."""
 
     code = "ANALYSIS_UNAVAILABLE"
     status_code = 503
@@ -2069,6 +2117,8 @@ UpstreamReason = Literal[
     # A tool call or the model failed.
     "tool_failed",
     "model_failed",
+    # The model asked for a call outside the answer's plan, and nothing was sent for it.
+    "tool_outside_plan",
     # The model provider refused the request itself: only a configuration change ends it.
     "provider_refused",
 ]
@@ -2091,9 +2141,11 @@ class AssistantUpstreamError(LoomServerError):
     `context_bound`, `output_bound`, `output_token_cap`, `result_bound`), the answer ran
     past its deadline (`deadline`), its sources or names could not be checked
     (`unverified_citation`, `unknown_name`), a tool call or the model failed
-    (`tool_failed`, `model_failed`), or the model provider refused the request itself
-    (`provider_refused`). `retryable` follows the reason: false for a bound and for a
-    provider's refusal (category `configuration`), true otherwise, with `retry_after_s` 5.
+    (`tool_failed`, `model_failed`), the model asked for a call outside the answer's plan,
+    which nothing was sent for (`tool_outside_plan`), or the model provider refused the
+    request itself (`provider_refused`). `retryable` follows the reason: false for a bound
+    and for a provider's refusal (category `configuration`), true otherwise, with
+    `retry_after_s` 5.
     Each answer spends model budget, so clients ask again explicitly rather than retrying
     it."""
 

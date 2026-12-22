@@ -53,8 +53,11 @@ _CROSS_CHECKED = {
     "jwt_end_user_issuers_json",
     "llm_model",
     "llm_provider",
-    # Names and URLs checked by a model validator (test_rerank_names.py).
+    # Names and URLs checked by a model validator (test_rerank_names.py), and the token
+    # and options entries checked by it (test_rerank_outcome.py).
     "rerank_endpoints_json",
+    "rerank_endpoint_tokens_json",
+    "rerank_endpoint_options_json",
     # Refuses the team and second-process settings the sweep sets (test_chdb.py).
     "storage",
     # URLs checked by a model validator (test_knowledge_extractors.py).

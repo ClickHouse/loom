@@ -57,9 +57,13 @@ _PLATFORM_ADMIN_MIGRATION = 76  # schemas/migrations/076_machine_platform_admin.
 ACCESS_TOKEN_MIGRATION = 77  # schemas/migrations/077_machine_access_token_ttl.sql
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
-SUBJECT_TOKEN_TYPES = frozenset(
-    {"urn:ietf:params:oauth:token-type:jwt", "urn:ietf:params:oauth:token-type:id_token"}
-)
+# RFC 8693 token types: a JWT (a workload's token, a delegating bot's key proof), an OIDC
+# ID token, a delegating bot's refresh grant, and the access token an exchange answers.
+JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
+REFRESH_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:refresh_token"
+ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
+# What a workload's exchange takes as its subject token.
+SUBJECT_TOKEN_TYPES = frozenset({JWT_TOKEN_TYPE, "urn:ietf:params:oauth:token-type:id_token"})
 KEY_ALGORITHMS = frozenset({"ES256", "RS256", "EdDSA"})
 _WORKLOAD_ALGORITHMS = ["RS256", "ES256"]
 _ASSERTION_MAX_S = 300  # an assertion is made for one request, not kept
@@ -177,8 +181,18 @@ class Refused(Exception):
         self.error, self.description = error, description
 
 
+# The token subject of a machine identity: `sa:<name>`, its agents' `sa:<name>:<agent>`.
+SUBJECT_PREFIX = "sa:"
+
+
 def subject(name: str) -> str:
-    return f"sa:{name}"
+    return f"{SUBJECT_PREFIX}{name}"
+
+
+def is_machine_subject(subject_: str) -> bool:
+    """Whether a token subject is a machine identity's: a bot's `sa:<name>`, or one of its
+    agents' `sa:<name>:<agent>`, in any case."""
+    return subject_.lower().startswith(SUBJECT_PREFIX)
 
 
 def moved(name: str) -> GrantBusyError:

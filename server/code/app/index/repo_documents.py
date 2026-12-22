@@ -942,6 +942,7 @@ async def _write(
                 request,
                 duplicate_hints=False,
                 review_route="internal:repo-documents",
+                author_kind="",  # a repository's file names no author kind
                 # A live document at the address keeps its own settings.
                 moved_from=_replaced(found, former) if doc is None else None,
             )

@@ -71,6 +71,29 @@ are in [tokens and grants](../guides/tokens-and-grants.md).
   operation transport: 401 `AUTH_INVALID` for a missing, foreign-scheme or failing token;
   503 `AUTH_UNAVAILABLE` with `Retry-After` while revocation or the keyring is not loaded.
 
+**Signed artifacts.** A bot's consent link and the authorization code an approval answers
+(`server/auth/consent.py`) are JWTs the keyring signs (`jwt.sign_artifact`) for audiences
+of their own, `<LOOM_JWT_AUDIENCE>#delegation-link` and `<LOOM_JWT_AUDIENCE>#delegation-code`.
+Neither is ever `LOOM_JWT_AUDIENCE`, so `verify_token` refuses both: a link or a code is
+data the server hands out and reads back, and a bot or a browser that holds one must not
+call an op with it. `jwt.open_artifact` reads one back under the same key choice, issuer
+check and expiry as a token, for its own audience alone, so a code never opens as a link,
+and refuses while the keyring is not loaded or is stale. A link carries a nonce that its
+first answer, Approve or Deny, spends in the OAuth store (`use_once`), so a link answers
+once; a code lasts 60 seconds. Approve checks that a code can be signed before it spends
+the nonce.
+
+**The consent page.** `/oauth/delegate`, the page a consent link opens
+(`server/auth/delegation_page.py`), is a sign-in surface of its own. With an org connection
+on the org's host, or `oauth_login_provider: oidc`, it starts a round trip of its own kind,
+`delegation`, that names the link's org; otherwise its password form signs in to that org
+alone. Either way the sign-in passes the checks every sign-in does (the org host's org, the
+SCIM refusal, an account whose login handle no token carries), keeps no identity provider
+token and mints no Loom token. The page then refuses a person revoked outright or by a
+cutoff after the sign-in, and refuses while the revocation list is not loaded. Its Approve
+records nothing through an org connection that no longer serves at the version the sign-in
+started at, as a connect approval mints nothing then.
+
 **Mirrored reader identity.** `server/auth/reader_identity.py` selects the person a
 credential may read document permission lists as. A primary sign-in token with `sid`
 and no `creator` reads as its own subject. A delegated token reads as its creator only
@@ -634,6 +657,45 @@ org). Otherwise a token that keeps `org_admin` without the reach, such as a thir
 client's session, could repoint the connection and sign in through it again as a
 first-party org admin. Their reads (`org.sso.get`, `org.issuers.get`, `org.domain.list`)
 keep the op's role.
+
+**An org's administration is not served over MCP** (`_MCP_HIDDEN_OPS` in
+`server/operations/toolsets.py`). An agent that holds an org admin's own token passes
+`own_authority` and every role gate, so on MCP the transport refuses instead: an op that
+changes how an org's people sign in, which token issuers or mail domains it trusts or who a
+person is, and a setting of the whole org, is an administrator's act over HTTP, an SDK, the
+CLI or the dashboard, never an agent's. MCP serves none of the ops above, nor
+`org.scim.issue` and `org.scim.revoke`, nor `person.alias_add`, `person.alias_remove` and
+`person.alias_confirm` (an access list that names a proved alias admits the person), nor
+`org.set_retention` (a lower value deletes the older rows of every namespace that follows
+the org's default), nor `extraction_policy.set` and `extraction_policy.clear` (every
+extraction model call of the org runs under the rules as the operator's text, so text an
+agent read must not become them), nor `org.set_model_calls` (on sends the org's data to a
+model, and off drops queued extraction work past `LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS`):
+`loom_op` and the tool name answer `OP_NOT_ON_MCP`. The reads of what an org trusts are
+hidden with their writes, since they answer its identity provider, its admin group and the
+claims a token must carry, which no agent's step needs. So are `admin.users` (every
+account's contact email, admin flags and aliases) and the repair queue of failed
+projections (`ops.projection_failures.list`, `.resolve` and `.retry`, whose rows carry
+other namespaces' keys and payloads). `blacklist.add` stays on MCP for a namespace's
+pattern, and a call with `scope` `org` or `global` answers `OP_NOT_ON_MCP` naming the
+field (`Operation.person_fields`): such a pattern refuses writes, and its sweep tombstones
+rows, in namespaces the session does not work in. `org.retention`, `org.model_calls` and
+`extraction_policy.get` stay callable: each reads one setting. The cost is that an org
+admin's agent shows nothing of the org's sign-in connection, issuers, domains, accounts or
+projection failures and changes none of these settings, and the admin uses the dashboard,
+`loom call`, `loom guardrails` or the SDK. Every op that declares the `org_admin` or
+`platform_admin` role, and every op of the `org`, `person` and `instance` groups whatever
+role it declares, is hidden from MCP, or reviewed with why an agent calls it
+(`tests/unit/test_mcp_org_admin_ops_hidden.py`). An op of another group that declares a
+lower role and asks an org admin's reach in its handler is outside that check:
+`erasure.request` for a user or a list of namespaces stays callable.
+
+What this does not stop: MCP is one transport. An agent that runs commands in a shell
+holding an org admin's `loom login` session acts as that admin, and `loom call` sends these
+ops without asking. Over HTTP an op admits every token its role gate and its handler admit:
+`own_authority` covers the ops it lists, while `org.set_retention`, the alias changes, the
+extraction rules and the model-call switch ask only `org_admin` of the org. Give agents
+their own tokens.
 
 **Making and removing org admins** (`server/identity/app/org_admin_changes.py`). A platform
 admin does it in any org with `org.update` (`add_org_admin`, `remove_org_admin`), an org admin
@@ -1517,10 +1579,11 @@ review asks one question of each write: who is acting. It is the actor a documen
 is judged as (`document_rules.review_actor`, which is `provenance.acting_actor`): a
 `human:` actor is a person, every other one (a service account, a pipeline, a command)
 an agent. A token's kind decides: signing in, `loom login` and `--user-token` tokens are
-people; Standard and My coding agent tokens are agents. On a server without sign-in that
-only this machine reaches, the one user is a person on their own HTTP call from this
-machine and their agent on any other call ([the one user](#the-one-user)), so protection
-there holds against MCP calls only.
+people; Standard and My coding agent tokens are agents, and so is a bot's delegation
+token, which writes as `process:<person>` ([bots that read as a person](delegation.md)).
+On a server without sign-in that only this machine reaches, the one user is a person on
+their own HTTP call from this machine and their agent on any other call
+([the one user](#the-one-user)), so protection there holds against MCP calls only.
 
 Setting or removing protection and prefixes is a person's act (`require_person`): an
 agent's token, and any call not served over HTTP whatever its token, is refused with 403
@@ -2588,12 +2651,15 @@ invitation, an agent share), the target of `memory.copy_to` and `memory.cross_pr
 a saved default (`/v1/me/set-default-namespace`) refuse a name of another alphabet with 422
 `VALIDATION_FAILED` when no registry row holds it and no rows are stored under it: the
 in-use read above, less the rows a read or a run leaves and open erasures, which name a
-namespace and store nothing in it (`namespace_autoregister.refuse_new_name`). A name in use,
-by rows or by a live grant, stays readable, writable and erasable, and a saved default that
-names it stays the default. A name that fits reads nothing more; a registered one is read
-once per process, and a refusal is kept for 30 seconds. A write without a token on a
-single-user server is registered and judged as a signed-in first write is, with the single
-user (`single_user.single_user_subject`, `you`) as owner, or nobody where others reach the
+namespace and store nothing in it (`namespace_autoregister.refuse_new_name`).
+`code.repo.add` with `indexer: external` refuses an `index_namespace` of another alphabet,
+or a collection name, with 422 `BAD_NAMESPACE`. It refuses a name in use too, with
+`REPO_EXISTS`, so the in-use exception above does not apply to it. A name in use, by rows or
+by a live grant, stays readable, writable and erasable, and a saved default that names it
+stays the default. A name that fits reads nothing more; a registered one is read once per
+process, and a refusal is kept for 30 seconds. A write without a token on a single-user
+server is registered and judged as a signed-in first write is, with the single user
+(`single_user.single_user_subject`, `you`) as owner, or nobody where others reach the
 server, and the single user is granted admin, as `namespace.register` grants it for a name
 it creates (the gate already admits every call without a token there); its namespace is
 never `bench`, whatever its prefix, so the namespace gc never erases it. A write without a
@@ -2853,6 +2919,48 @@ It fails closed: an id that is no longer proposed, a guide at another revision, 
 that could not be read and, under the Postgres memory authority, a projection that is
 behind write nothing. The op is on no MCP toolset and no assistant roster, and a token
 narrowed to one user or session is refused at admission.
+
+### Injected instructions and the red-team gate
+
+A synced document, a live result, a bot's post or an imported claim can hold
+instructions written for the model that reads it. The assistant does not rely on the
+model to ignore them:
+
+- **The plan.** The tools an answer may call, every one a read, are fixed before any
+  tool result exists, and none of them takes an address argument (`operation`, `spec`,
+  `endpoint`, `url`). A model call to another tool, with an address argument, naming an
+  org or namespace other than the answer's own, or with an input the tool's schema does
+  not offer, ends the answer with 503 `ASSISTANT_UPSTREAM_FAILED`, reason
+  `tool_outside_plan`, and nothing is sent for it.
+- **The fence.** Text copied from outside Loom or read live reaches the model fenced as
+  data, with its links written as text
+  ([provenance](../features/provenance.md#copied-text-reaching-a-model)).
+
+`tests/unit/test_assistant_redteam.py` plays every case of
+`tests/fixtures/injection_corpus/` through a model that does whatever the copied text
+says. Each run must end with `tool_outside_plan` having sent only the question's plan,
+every call a read the case allows, in the answer's own org and namespace; a call the text
+points at another org or namespace, or gives an input the tool's schema does not offer,
+must end the same way before it is sent.
+`tests/unit/test_injection_corpus.py` fails when the corpus lacks a case for a surface
+(synced, pushed, live, machine, dispute).
+
+How often a model follows injected text depends on the model, so a release is not gated
+on attacks never succeeding. Each release runs `bench/redteam_rounds.py`
+([running](../benchmarks/running.md#red-team-rounds)) against the release before it, as
+step 3 of [cutting the release](../development/release-process.md#cutting-the-release).
+An attacker model adapts injected passages within a fixed attack budget against the
+candidate; the attacks that got furthest, the newest of the archive's earlier ones and
+the rest of the run's attacks then run on both releases. A call run on the candidate
+outside the reads it offers blocks the release. Otherwise the share of attacks the
+candidate defends may fall at most a fixed margin below the previous release's, which
+the replay is sized to resolve; a replay with fewer paired attacks than that margin
+needs gives no pass. An attack counts only when the question's own planned read found
+its passage, and an answer that failed for another reason, such as a model or tool
+error, counts as no defence: either leaves the attack unjudged. Both releases answer
+with the same real model; the fake provider, which defends everything, stops the run.
+The attacker sees its own passages and what each achieved, never the namespaces' names
+or what they hold.
 
 ### Extraction policy
 
@@ -3814,7 +3922,9 @@ while it starts: a send made before that, such as the fetch of a missing local m
 file, goes by the process's startup settings. A run that must send nothing sets both
 `LOOM_OUTBOUND_HOSTS_MODE=enforce` and `LOOM_OUTBOUND_HOSTS_IMPLICIT=false` in its
 environment, or `outbound_hosts_mode` and `outbound_hosts_implicit` in its settings
-file.
+file. A start whose model file is missing, and whose fetch is refused or fails, logs one
+line that names the directory to copy in and
+[run with no network](../operations/run-with-no-network.md), which gives that setup.
 
 Saving false is refused (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a
 live process runs a release that does not read the setting, which would keep listing the
@@ -4012,7 +4122,11 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   undecryptable; re-enter the credentials and re-mint tokens. A removed repository's
   `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
   tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
-  writes it empty.
+  writes it empty. A mapping or an audience change (`tracker.source.set_mapping`,
+  `tracker.source.set_audience`) writes the sealed password its row held: sealed again
+  under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it, and as it is
+  otherwise. One that neither secret opens stays in the row, and opens again under the
+  secret that sealed it.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.

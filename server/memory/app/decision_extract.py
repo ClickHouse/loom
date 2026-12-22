@@ -598,9 +598,12 @@ async def extract_document(
     with nothing written, so its writes and their audit rows are never cut short.
     `may_write` is asked before each candidate's or row's writes (the sync worker: its
     pass is not stopped and it holds the source's lease); each such unit runs whole, held
-    in `writes` (a fresh set when none is given) for `finish_writes`."""
+    in `writes` (a fresh set when none is given) for `finish_writes`. A copy of a rolling
+    source (`document_reads.rolling_window`) is refused before any chunk read or model
+    call, a dry run too: a decision would outlive the copy's window, and the model's
+    answer cache would keep text derived from it."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
-    from server.knowledge.app.document_reads import document_chunks, ordinary_get
+    from server.knowledge.app.document_reads import document_chunks, ordinary_get, rolling_window
 
     report = ExtractReport(source_uri, dry_run)
     if error := no_model_error():
@@ -617,6 +620,15 @@ async def extract_document(
         )
         if not doc.found:
             report.error = f"no live document {source_uri!r} in {org}/{namespace}"
+            return report
+        meta = doc.metadata or {}
+        if (window := await rolling_window(org, namespace, meta)) is not None:
+            report.error = (
+                f"{source_uri!r} is a copy of the rolling source "
+                f"{str(meta.get('source_name') or '')!r}: its terms (source_terms: rolling) "
+                f"bound each derived copy to a {window.days}-day window, so it is not mined "
+                "for decisions"
+            )
             return report
         chunks = await document_chunks(org, namespace, source_uri)
         if not chunks:

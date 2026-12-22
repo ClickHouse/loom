@@ -314,8 +314,10 @@ class Member(NamedTuple):
     container's members print reads it: `_member_body`), `doc_blind` what it hashes
     with a docstring's text left empty, `own` its tokens with each member declaration it
     nests as one placeholder ('' when it nests none), `members` each nested member's
-    name and fingerprint in source order, and `member_heads` each listed member's
-    spelling, head and the line its name is on, stripped, in source order."""
+    name and fingerprint in source order, `member_heads` each listed member's spelling,
+    head and the line its name is on, stripped, in source order, and `head` its head as a
+    vocabulary ref compares it: `signature`, but for a Go type the tokens before the
+    fields or methods it lists, which its `signature` covers (a Go type has no body)."""
 
     hashed: str
     shape: Shape
@@ -325,13 +327,14 @@ class Member(NamedTuple):
     own: str = ""
     members: tuple[tuple[str, str], ...] = ()
     member_heads: tuple[tuple[str, str, str], ...] = ()
+    head: str = ""
 
     @classmethod
     def unparsed(cls, hashed: str, shown: str) -> Member:
         """A declaration the parser cannot single out: its whole text stands for its head
         and its docstring-blind print, so any edit of it moves both, also beside parsed
         declarations of its name."""
-        return cls(hashed, NO_SHAPE, shown, signature=hashed, doc_blind=hashed)
+        return cls(hashed, NO_SHAPE, shown, signature=hashed, doc_blind=hashed, head=hashed)
 
 
 class Prints(NamedTuple):
@@ -339,7 +342,8 @@ class Prints(NamedTuple):
     `doc_blind` and `own` print its declarations' heads, its text but docstrings, and its
     own statements with each member as a placeholder ('' for a leaf); `members` holds a
     container's (member name, member fingerprint), source order, overloads joined;
-    `member_heads` its declarations' `Member.member_heads`, one after another."""
+    `member_heads` its declarations' `Member.member_heads`, one after another; `head`
+    its declarations' `Member.head`."""
 
     body: str
     shape: Shape
@@ -349,6 +353,7 @@ class Prints(NamedTuple):
     own: str = ""
     members: tuple[tuple[str, str], ...] = ()
     member_heads: tuple[tuple[str, str, str], ...] = ()
+    head: str = ""
 
     @classmethod
     def over(cls, members: Sequence[Member]) -> Prints:
@@ -363,6 +368,7 @@ class Prints(NamedTuple):
             fingerprint(own) if any(own) else "",
             _joined_members([m.members for m in members]),
             tuple(head for m in members for head in m.member_heads),
+            fingerprint([m.head for m in members]),
         )
 
 
@@ -650,15 +656,22 @@ class Declarations:
             return Member(hashed, shape, shown, _guarded(guard, head))
         spans = self._nested(found[2]) if _is_container(found[0]) else []
         members, heads = self._member_prints(spans, self._head_only(found[0], found[2]))
+        signature = _guarded(guard, _signature(found[1], found[2], tokens))
+        # a Go type has no body: its head print stops where its fields or methods start
+        opening = _go_list_open(found[0])
+        head = (
+            signature if opening is None else _guarded(guard, _signature(found[1], opening, tokens))
+        )
         return Member(
             hashed,
             shape,
             shown,
-            _guarded(guard, _signature(found[1], found[2], tokens)),
+            signature,
             _guarded(guard, _hashed(tokens._replace(texts=_doc_blind(tokens)))),
             _guarded(guard, _own(tokens, [span for span, _, _ in spans])) if spans else "",
             members,
             heads,
+            head,
         )
 
     def _nested(self, body: Any) -> list[tuple[tuple[int, int], str, tuple[Any, Any]]]:
@@ -678,12 +691,23 @@ class Declarations:
     ) -> list[tuple[tuple[int, int], str, tuple[Any, Any]]]:
         """The members of `decl` that give its members print a head while its own and
         member prints leave them out, as stored memory links and document anchors hold
-        those: a Go struct's fields or an interface's methods (in its type, not a body),
-        a Rust tuple struct's fields, a TS interface's properties and signatures, an
-        enum's members and the declarations after a Java enum's constants. In source
-        order, as `_nested` gives them."""
+        those: a Go struct's fields or an interface's methods and type sets (in its type,
+        not a body), a Rust tuple struct's fields, a TS interface's properties and
+        signatures, an enum's members and the declarations after a Java enum's constants.
+        In source order, as `_nested` gives them."""
         if not _is_container(decl):
-            return self._nested(_go_members(decl))
+            listed = _go_members(decl)
+            found = self._nested(listed)
+            for c in listed.named_children if listed is not None else ():
+                # an embedded field or interface, or a type set (`~int | ~float64`), names
+                # nothing: spelled by its type, its head is every token
+                if c.type == "type_elem" or (
+                    c.type == "field_declaration" and c.child_by_field_name("name") is None
+                ):
+                    at = _prefixed(c, self.grammar)
+                    spelling = self._text(c.child_by_field_name("type") or c)
+                    found.append(((at[0].start_byte, c.end_byte), spelling, at))
+            return sorted(found, key=lambda f: f[0])
         if body is not None and body.type == "ordered_field_declaration_list":
             return _positional(body)
         found = []
@@ -972,6 +996,13 @@ def _go_members(decl: Any) -> Any:
     if typ.type != "struct_type":
         return None
     return next((c for c in typ.named_children if c.type == "field_declaration_list"), None)
+
+
+def _go_list_open(decl: Any) -> Any:
+    """The `{` a Go struct's fields or an interface's methods are listed after; None for
+    any other declaration."""
+    listed = _go_members(decl)
+    return None if listed is None else next((c for c in listed.children if c.type == "{"), None)
 
 
 def _positional(fields: Any) -> list[tuple[tuple[int, int], str, tuple[Any, Any]]]:

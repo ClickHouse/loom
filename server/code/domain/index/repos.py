@@ -44,7 +44,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Final
 
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -94,6 +94,10 @@ class RepoConfig:
     # Rows of its own by choice (`pinned` on add, or `code.repo.pin`): the repository does not
     # hold the index in its store. An operator entry is never pinned.
     pinned: bool = False
+    # The stem the entry's namespace was named with at the add (`code.repo.add` `name`):
+    # `code-<name_stem>[-<branch>]`. '' = the last segment of `repo`: an operator's entry
+    # and every row added without a name. A branch added to the entry follows it.
+    name_stem: str = ""
     # Ingest denylist overrides (code/app/index/denylist.py): globs
     # never indexed for this entry; whether `contrib/` is indexed when the
     # built-in rules are on; the repo-local ignore file honoured at the
@@ -166,13 +170,19 @@ class RepoConfig:
 
     @property
     def provider(self) -> str:
-        from server.code.domain.index.remote import parse_remote
+        """Whose repository the entry is: `github`, `gitlab`, `bitbucket` or `git`, as
+        `parse_remote` reads its remote, or its name beside a remote the parser refuses.
+        A remote it refuses as an `AmbiguousHost` keeps the provider that refusal
+        carries, so the entry is not read by its name."""
+        from server.code.domain.index.remote import AmbiguousHost, parse_remote
 
         for value in (self.git_remote, self.repo):
             if not value:
                 continue
             try:
                 return parse_remote(value).provider
+            except AmbiguousHost as refused:
+                return refused.provider
             except ValueError:
                 pass
         return "git"
@@ -424,6 +434,12 @@ def reset_for_tests() -> None:
     _content_stores = {}
     _registry_loaded = False
     _skipped_logged.clear()
+
+
+# The ClickHouse migration (`333_code_repo_name_stem.sql`) whose build takes the branch claim of
+# an add: a custom name, or a stem a branch inherits, waits until every live process runs it,
+# as an older one takes only the namespace claim (`repo_admin._require_branch_claim_fleet`).
+CODE_REPO_NAME_STEM_MIGRATION: Final = 333
 
 
 class RegistryUnread(BackendUnavailableError):
