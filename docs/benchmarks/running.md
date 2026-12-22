@@ -560,8 +560,8 @@ deployment default. A run ends when its answers contradict what the arm sent:
 - an answer that names a field the arm sent in `ignored_args`, or in `applied` as served
   otherwise (such as `rewrite` on a deployment that turned the leg off).
 
-On either op, a reranked answer whose knowledge leg names no reranker in force also ends the
-run: that server does not report what the harness checks.
+On `knowledge.search` and `search.query` alike, a reranked answer whose knowledge leg names
+no reranker in force also ends the run: that server does not report what the harness checks.
 
 A search reranked with `builtin:openai` calls the server's `llm_model` once. The named
 namespace is kept: the ingest prints the `loom namespaces-gc` command that erases it.

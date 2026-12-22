@@ -412,7 +412,7 @@ def test_the_corpus_check_returns_the_chunk_count_the_run_measured() -> None:
             "none",
             {"": 2, "builtin:openai": 1},
             0,
-            r"^answers ran under \{'builtin:openai': 1\}, though the arm names 'none'$",
+            r"^answers ran under \{'builtin:openai': 1\}, though the arm names none$",
         ),
         (
             "builtin:openai",

@@ -417,18 +417,21 @@ def check_reranked(
     recorded default the server refused) or one skipped on every query; an answer under
     another reranker or under none, such as one from a replica that has not yet read a
     change of the default. A reranker skipped on a query (too few hits, a timeout) leaves
-    `reranked_by` empty, so a rerank arm needs one reranked answer, not every one."""
+    `reranked_by` empty, so a rerank arm needs one reranked answer, not every one. The
+    refusals quote a reranker's name and write `none` bare, which a recorded empty default
+    also names."""
+    named = "none" if rerank == "none" else repr(rerank)
     if rerank == "none" and reranked:
         raise SystemExit(
             f"a reranker was applied to {reranked} of the answers, though {named_by} names none"
         )
     if rerank != "none" and not reranked:
         raise SystemExit(
-            f"{named_by} names {rerank!r}, which was applied to no answer: it did not run"
+            f"{named_by} names {named}, which was applied to no answer: it did not run"
         )
     want = "" if rerank == "none" else rerank
     if others := {name or "none": n for name, n in sorted(in_force.items()) if name != want}:
-        raise SystemExit(f"answers ran under {others}, though {named_by} names {rerank!r}")
+        raise SystemExit(f"answers ran under {others}, though {named_by} names {named}")
 
 
 def check_arm_reranked(
