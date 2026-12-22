@@ -237,10 +237,9 @@ _unknown_indexer_logged: set[tuple[str, str, str]] = set()
 
 
 def _indexer_of(r: dict[str, Any]) -> str:
-    """The row's `indexer`. Only a direct write to the table stores one `code.repo.add` does
-    not take (`local` or `external`), and such a row reads as `external`, never as `local`:
-    nothing clones a remote no add checked, and the row's access settings still count, an
-    access row's over the operator entry it restricts included. A warning names it once."""
+    """`local` or `external` as stored. Any other value, which only a direct write can store,
+    reads as `external`: nothing clones a remote no add checked, and an access row keeps
+    restricting its operator entry. Logged once per row."""
     indexer = str(r.get("indexer", "local"))
     if indexer in INDEXER_VALUES:
         return indexer

@@ -312,6 +312,8 @@ def test_a_row_of_another_indexer_reads_as_external_and_is_named_once(
     monkeypatch.setattr(repos, "page_namespaces", frozenset)
     (served,) = [c for c in repos._with_registry([operator]) if c.namespace == "code-op"]
     assert (served.classification, served.source) == ("restricted", "config")
+    # The access row's indexer does not reach the entry: it is still indexed here.
+    assert served.indexer == "local" and not repos.externally_indexed(served)
     reg.reset_for_tests()
 
 
