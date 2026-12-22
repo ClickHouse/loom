@@ -2201,9 +2201,9 @@ describe("the largest burst a declared rate takes", () => {
   });
 });
 
-describe("a private channel's listing state", () => {
+describe("a private channel's listing state and members read", () => {
   it("has words for every code the server answers", () => {
-    for (const code of ["fresh", "stale", "unknown"]) {
+    for (const code of ["fresh", "stale", "unknown", "ok", "unread", "members_over_limit"]) {
       expect(CONTAINER_STATE_WORDS[code]).toBeTruthy();
       expect(containerStateWords(code)).toBe(CONTAINER_STATE_WORDS[code]);
     }
@@ -2212,6 +2212,12 @@ describe("a private channel's listing state", () => {
   it("words a state the server could not read, and a source not listed yet, as the source's evidence does", () => {
     expect(containerStateWords("unknown")).toMatch(/could not be read/);
     expect(containerStateWords("stale")).toMatch(/not listed yet/);
+  });
+
+  it("says when a channel's members read leaves its copies admitting nobody", () => {
+    expect(containerStateWords("ok")).toBe("Members read");
+    expect(containerStateWords("unread")).toMatch(/could not be read: nobody is admitted/);
+    expect(containerStateWords("members_over_limit")).toMatch(/limit: nobody is admitted/);
   });
 
   it("shows a code this build does not know as it is", () => {

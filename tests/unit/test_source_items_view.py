@@ -34,8 +34,10 @@ def _source(access: str, name: str = "chat", sid: str = SID) -> KnowledgeSource:
 
 MEMBERS, ATTESTED, PUBLIC = _source("members"), _source("namespace"), _source("")
 CHANNELS = [
-    KnowledgeSourceChannel(id=SECRET, name="seeded-private", oldest_seen="2026-11-02"),
-    KnowledgeSourceChannel(id=QUIET, name="seeded-quiet"),
+    KnowledgeSourceChannel(
+        id=SECRET, name="seeded-private", oldest_seen="2026-11-02", acl_state="ok"
+    ),
+    KnowledgeSourceChannel(id=QUIET, name="seeded-quiet", acl_state="unread"),
 ]
 
 
@@ -141,7 +143,7 @@ async def test_a_member_sees_its_channel_counted_over_the_copies_that_admit_it(w
     view = await _view(MEMBERS)
     assert view.visibility == {SECRET: "full", QUIET: "hidden"}
     assert view.documents == {SECRET: 2}
-    assert (view.listing_state, view.names) == ("fresh", False)
+    assert (view.listing_state, view.shows_follow_names) == ("fresh", False)
     assert world["read"] == [MIRROR]
 
 
@@ -155,7 +157,7 @@ async def test_a_namespace_admin_who_is_not_a_member_sees_names_and_no_count(wor
     world["plan"] = _Plan(lists=[])
     view = await _view(MEMBERS, admin=True)
     assert view.visibility == {SECRET: "name_only", QUIET: "name_only"}
-    assert view.documents == {} and view.names is True
+    assert view.documents == {} and view.shows_follow_names is True
 
 
 async def test_a_platform_admin_sees_every_channel_counted_over_every_copy(world) -> None:
@@ -254,7 +256,7 @@ async def test_an_attested_source_shows_every_reader_the_channels_it_reads_alone
     reader = await _view(ATTESTED, channels=channels)
     assert reader.visibility == {SECRET: "full", QUIET: "full", WAITING: "hidden", CAPPED: "full"}
     assert reader.documents == {SECRET: 4, QUIET: 1, CAPPED: 0}
-    assert (reader.listing_state, reader.names) == ("", False)
+    assert (reader.listing_state, reader.shows_follow_names) == ("", False)
     admin = await _view(ATTESTED, admin=True, channels=channels)
     assert admin.visibility[WAITING] == "name_only" and WAITING not in admin.documents
     world["platform"] = True
@@ -280,9 +282,9 @@ async def test_each_source_of_private_channels_is_asked_for_its_own_admin(world)
     assert asked == ["chat", "chat-two"]
     attested = seen.view(ATTESTED, [*CHANNELS, waiting])
     assert attested.visibility == {SECRET: "full", QUIET: "full", WAITING: "name_only"}
-    assert attested.names is True
+    assert attested.shows_follow_names is True
     mirrored = seen.view(members, CHANNELS)
-    assert set(mirrored.visibility.values()) == {"hidden"} and mirrored.names is False
+    assert set(mirrored.visibility.values()) == {"hidden"} and mirrored.shows_follow_names is False
 
 
 async def test_a_mirrored_count_read_keeps_the_answer_s_query_tag(world) -> None:
@@ -318,7 +320,7 @@ async def test_a_public_source_asks_no_admin_and_prepares_no_plan(world) -> None
     seen = await source_items_view.read(ORG, NS, [PUBLIC], admin=_unasked, op="op")
     view = seen.view(PUBLIC, CHANNELS)
     assert view.visibility == {SECRET: "full", QUIET: "full"}
-    assert view.documents == {SECRET: 4, QUIET: 1} and view.names is True
+    assert view.documents == {SECRET: 4, QUIET: 1} and view.shows_follow_names is True
     assert world["prepared"] == 0
 
 
@@ -336,15 +338,25 @@ async def test_a_count_read_for_the_list_is_one_per_namespace(world) -> None:
 
 def test_channels_and_items_are_projected_as_their_view_says() -> None:
     view = ItemsView(
-        {SECRET: "full", QUIET: "name_only"}, {SECRET: 2}, listing_state="fresh", names=False
+        {SECRET: "full", QUIET: "name_only"},
+        {SECRET: 2},
+        listing_state="fresh",
+        shows_follow_names=False,
     )
     secret, quiet = source_items_view.apply_channels(CHANNELS, view)
-    assert (secret.documents, secret.oldest_seen, secret.listing_state) == (
+    assert (secret.documents, secret.oldest_seen, secret.listing_state, secret.acl_state) == (
         2,
         "2026-11-02",
         "fresh",
+        "ok",
     )
-    assert (quiet.name, quiet.documents, quiet.listing_state) == ("seeded-quiet", None, "fresh")
+    # The name-only entry tells nothing of how the channel's members were read.
+    assert (quiet.name, quiet.documents, quiet.listing_state, quiet.acl_state) == (
+        "seeded-quiet",
+        None,
+        "fresh",
+        "",
+    )
     items = [
         {"type": "channel", "id": SECRET, "read_from": "2026-12-01T00:00:00+00:00"},
         {"type": "channel", "id": QUIET, "read_from": "2026-12-01T00:00:00+00:00"},
@@ -355,5 +367,5 @@ def test_channels_and_items_are_projected_as_their_view_says() -> None:
         items[0],
         {"type": "channel", "id": QUIET},
     ]
-    named = ItemsView(view.visibility, {}, listing_state="", names=True)
+    named = ItemsView(view.visibility, {}, listing_state="", shows_follow_names=True)
     assert source_items_view.apply_items(items, named)[-1] == items[-1]

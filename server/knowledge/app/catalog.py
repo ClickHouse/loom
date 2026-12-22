@@ -465,7 +465,7 @@ async def _mirrored(
         org,
         namespace,
         [s.source_id for s in srcs],
-        viewer,
+        viewer.platform_admin,
         want.kinds,
         pin=pin,
         shows=admin_of.__contains__,
@@ -478,7 +478,7 @@ async def read_mirrored(
     org: str,
     namespace: str,
     source_ids: Sequence[str],
-    viewer: Viewer,
+    platform_admin: bool,
     kinds: Sequence[StatKind],
     *,
     pin: datetime | None = None,
@@ -491,10 +491,11 @@ async def read_mirrored(
     `source_ids` the reader may see some of: those the request's mirror plan binds
     (`plan`, prepared here when none is given) and those `shows` names; and the access
     sets of the bound sources' count rows that admit the reader (`ReadPlan.admits`), none
-    judged for a platform admin, who sees every row. The request is marked before the
-    mirror is read, and nothing read leaves the private scope but the admitted sets. A
-    failed read leaves the mirror's rows out. A failed read and a plan that fails are
-    noted as `code` of `op`, with no error text, which may name the mirror."""
+    judged for a platform admin (`platform_admin`), who sees every row. The request is
+    marked before the mirror is read, and nothing read leaves the private scope but the
+    admitted sets. A failed read leaves the mirror's rows out. A failed read and a plan
+    that fails are noted as `code` of `op`, with no error text, which may name the
+    mirror."""
     try:
         mirror = await mirrors.live_mirror(org, namespace)
     except Exception:  # noqa: BLE001 — one namespace's mirror lookup must not fail the answer
@@ -523,7 +524,7 @@ async def read_mirrored(
         for r in (stats[sid].counts if sid in stats else ())
     ]
     admitted: frozenset[AccessSet] = frozenset()
-    if sets and not viewer.platform_admin:
+    if sets and not platform_admin:
         # `admits` tags its statements as the mirror check's: the caller's later
         # statements keep the caller's tag.
         with query_tag(current_query_tag()):

@@ -53,10 +53,10 @@ export interface ChannelControls {
 /** A slack source's access lists' state in words, once (the source's, which each channel
  *  repeats), then its channels, each with when reading started, the day it reads back to,
  *  the oldest day Slack returned, the copies kept that Slack no longer returns, the copies
- *  the reader may read and what its status means, then how far Loom follows Slack's
- *  deletions and edits, and the notice with the channels it reads, followed ones included.
- *  The place's administrator reads a stopped channel again, and removes a deleted one from
- *  the source. */
+ *  the reader may read, how its members were read and what its status means, then how far
+ *  Loom follows Slack's deletions and edits, and the notice with the channels it reads,
+ *  followed ones included. The place's administrator reads a stopped channel again, and
+ *  removes a deleted one from the source. */
 function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDetail; controls: ChannelControls }) {
   const { busy, expired, headingId, rowRef, onReadAgain, onRemove } = controls;
   const channels = slackChannelsOf(detail);
@@ -83,6 +83,7 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
                   <div className="text-xs text-text-muted">{keptBeyondLine(c.beyond_api_window)}</div>
                 )}
                 {c.documents != null && <div className="text-xs text-text-muted">{copiesLine(c.documents)}</div>}
+                {c.acl_state && <div className="text-xs text-text-muted">{containerStateWords(c.acl_state)}</div>}
                 {words && <div className="text-xs text-text-muted break-words">{words}</div>}
               </div>
               {!expired && canReadAgain(c.status) && (

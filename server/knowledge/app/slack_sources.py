@@ -742,8 +742,8 @@ def _channel(
     followed: bool = False,
 ) -> KnowledgeSourceChannel:
     """One channel as an answer shows it, from its entry; `current`: the entry is the
-    item's, so its status and walk show; `followed`: the follow item's, so its follow
-    state shows."""
+    item's, so its status, walk and members read show; `followed`: the follow item's, so
+    its follow state shows."""
     floor = slack_domain.channel_floor(read_from, backfill_days, cutoff) if read_from else None
     seen = slack_domain.parse_ts(entry["oldest_seen"]) if current else None
     beyond = entry["beyond_api_window"] if current else ""
@@ -760,6 +760,7 @@ def _channel(
         followed_since=shown["followed_since"],
         pending_since=shown["pending_since"],
         confirmed_at=shown["confirmed_at"],
+        acl_state=entry["acl_state"] if current else "",
     )
 
 
@@ -867,7 +868,9 @@ async def listed(
         "backfill_days": backfill,
         "read_floor_days": slack_domain.read_floor_days(backfill, retention),
         "notice": notice,
-        "follow": follow_answer(src, detail, notice=notice, skipped_names=whole, names=shown.names),
+        "follow": follow_answer(
+            src, detail, notice=notice, skipped_names=whole, names=shown.shows_follow_names
+        ),
     }
 
 

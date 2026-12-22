@@ -2342,9 +2342,10 @@ copy (`catalog_card.private_item`, which the catalogue's item rows take too). A 
 channel with no copies yet admits no member, so only the two kinds of administrator see
 it. The administrator's fields are an allow-list (`listing_visibility.NAME_ONLY_FIELDS`):
 a field added to a channel's entry later reaches that administrator only once the list
-names it. The follow item, and the follow block's patterns and channel names, of a source
-of private channels go to the two kinds of administrator alone; a member of one of its
-channels gets the counts.
+names it, so the read of the channel's members (`acl_state`: `ok`, `unread` or
+`members_over_limit`) reaches only a caller shown the channel in full. The follow item,
+and the follow block's patterns and channel names, of a source of private channels go to
+the two kinds of administrator alone; a member of one of its channels gets the counts.
 
 The counts are the catalogue's count rows: a namespace-wide source's from the namespace, a
 mirrored source's from its mirror, read once per answer after the request's mirror plan is

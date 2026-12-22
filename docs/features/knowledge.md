@@ -456,8 +456,9 @@ operation.
 - A Slack source's channels as `knowledge.source.list`, `inspect` and `update` show them to
   each caller ([channels per viewer](#channels-per-viewer)): in the dashboard, a source's
   details → Coverage, the source's access list state in words, then each channel with the
-  copies its viewer may read; `loom knowledge source inspect`, whose channel rows end with
-  the count and the listing state; over MCP through `loom_op`, which answers what the op
+  copies its viewer may read and how its members were read;
+  `loom knowledge source inspect`, whose channel rows end with the count, the listing
+  state and the members read; over MCP through `loom_op`, which answers what the op
   answers the same caller over HTTP.
 - `knowledge.source.remove` ([reference](../reference/operations/knowledge.md#knowledgesourceremove)):
   in the dashboard, a source's Retire… with **Remove its documents for good**;
@@ -4450,10 +4451,14 @@ admin, by name. With sign-in off every caller is that admin, as for confirming a
 channel. A channel with no copy yet admits no member. `listing_state` says whether a
 member-access source's access lists are current: `fresh`, `stale` (past
 `knowledge_source_acl_stale_seconds`, so the copies admit nobody until the next listing)
-or `unknown`. The counts are the catalogue's, as its last refresh counted them; a count
-that cannot be read admits nobody. The follow item's patterns and the follow block's
-channel names go to the admins alone. A public source shows every channel to every
-reader, with `documents` counted over every copy.
+or `unknown`. `acl_state`, to a caller shown the channel in full, says how a sync last
+read the channel's members: `ok`, `unread` (the read failed) or `members_over_limit`
+(more than `knowledge_source_acl_max_entries`), the last two leaving its copies admitting
+nobody; an admin shown the channel by name does not get it. The counts are the
+catalogue's, as its last refresh counted them; a count that cannot be read admits nobody.
+The follow item's patterns and the follow block's channel names go to the admins alone. A
+public source shows every channel to every reader, with `documents` counted over every
+copy.
 
 ### Syncing a project's documents
 

@@ -135,11 +135,11 @@ def _with_unread_followed(world: _World) -> None:
     world.store.states["eng-slack"] = {**state, "detail": json.dumps(detail)}
 
 
-def _with_oldest_seen(world: _World) -> None:
-    """The channel's entry, under the mirror, records the oldest message its walk saw."""
+def _with_entry(world: _World, **fields: str) -> None:
+    """The channel's entry, under the mirror, holds `fields` as a sync turn writes them."""
     src = _stored(world)
     detail = json.loads(world.store.states[src.source_id]["detail"])
-    detail["slack_channels"][SECRET]["oldest_seen"] = OLDEST_TS
+    detail["slack_channels"][SECRET].update(fields)
     world.store.states[src.source_id] = {"state_value": "", "detail": json.dumps(detail)}
 
 
@@ -160,7 +160,7 @@ def test_a_member_sees_its_channel_counted_over_the_copies_that_admit_it(
     world: _World, seen: dict[str, Any]
 ) -> None:
     _added(world, MEMBERS)
-    _with_oldest_seen(world)
+    _with_entry(world, oldest_seen=OLDEST_TS)
     seen["lists"] = (MEMBER,)
     for answer in _answers():
         [channel] = answer.channels
@@ -183,7 +183,7 @@ def test_a_namespace_admin_who_is_not_a_member_sees_names_and_states_alone(
     world: _World, seen: dict[str, Any]
 ) -> None:
     _added(world, MEMBERS)
-    _with_oldest_seen(world)
+    _with_entry(world, oldest_seen=OLDEST_TS)
     seen["admin"] = True
     for answer in _answers():
         [channel] = answer.channels
@@ -204,6 +204,26 @@ def test_a_platform_admin_sees_every_channel_counted_over_every_copy(
     for answer in _answers():
         [channel] = answer.channels
         assert (channel.id, channel.documents, bool(channel.read_from)) == (SECRET, 5, True)
+
+
+def test_a_channel_s_members_read_shows_only_to_a_caller_shown_the_channel_in_full(
+    world: _World, seen: dict[str, Any]
+) -> None:
+    """Fails when a namespace admin the copies do not admit is told how the channel's
+    members were read, which the name-only entry leaves out, or when a member or a
+    platform admin is not told it."""
+    _added(world, MEMBERS)
+    _with_entry(world, acl_state="members_over_limit")
+    seen["platform"] = True
+    for answer in _answers():
+        assert [c.acl_state for c in answer.channels] == ["members_over_limit"]
+    seen.update(platform=False, admin=True)
+    for answer in _answers():
+        assert [c.acl_state for c in answer.channels] == [""]
+    seen.update(admin=False, lists=(MEMBER,))
+    _with_entry(world, acl_state="ok")
+    for answer in _answers():
+        assert [c.acl_state for c in answer.channels] == ["ok"]
 
 
 def test_a_stale_listing_shows_the_channel_to_no_member_and_says_so_to_the_admin(

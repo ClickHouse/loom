@@ -368,6 +368,10 @@ export interface KnowledgeSourceChannel {
   /** A source of private channels kept for their members: fresh, stale or unknown
    *  (`containerStateWords`); "" or absent for any other source. */
   listing_state?: string;
+  /** The same source's read of the channel's members, to a caller shown the channel in
+   *  full: ok, unread or members_over_limit (`containerStateWords`); "" or absent before
+   *  the first read, for any other source and for anyone else. */
+  acl_state?: string;
 }
 
 /** A Slack source's follow item and how its last resolution went, as list and inspect
@@ -3547,17 +3551,22 @@ export function channelLabel(c: Pick<KnowledgeSourceChannel, "id" | "name">): st
   return c.name ? `#${c.name} (${c.id})` : c.id;
 }
 
-/** What a private channel's listing state says, in words: `stale` also stands for a source
- *  whose first listing has not completed, and `unknown` for a state the server could not
- *  read, as `evidenceWords` words them. */
+/** What a private channel's listing state (`listing_state`) and the read of its members
+ *  (`acl_state`) say, in words: `stale` also stands for a source whose first listing has
+ *  not completed, and `unknown` for a state the server could not read, as `evidenceWords`
+ *  words them. */
 export const CONTAINER_STATE_WORDS: Readonly<Record<string, string>> = {
   fresh: "Access list current",
   stale:
     "Access list not current or not listed yet: nobody is admitted to these copies until a sync completes their listing",
   unknown: "Access list state could not be read. Open the source again in a moment.",
+  ok: "Members read",
+  unread: "Members could not be read: nobody is admitted to these copies",
+  members_over_limit: "More members than the access-list limit: nobody is admitted to these copies",
 };
 
-/** A listing state in words; a code this build does not know shows as it is. */
+/** A listing or members read state in words; a code this build does not know shows as it
+ *  is. */
 export function containerStateWords(code: string): string {
   return CONTAINER_STATE_WORDS[code] ?? code;
 }

@@ -61,12 +61,12 @@ class ItemsView:
     each (`visibility`; a channel it does not hold is hidden), the copies of each it may
     count (`documents`), the listing state of a mirrored source's access lists ('' for
     another source), and whether its follow item and follow block may name channels and
-    patterns (`names`)."""
+    patterns (`shows_follow_names`)."""
 
     visibility: Mapping[str, Visibility]
     documents: Mapping[str, int]
     listing_state: str
-    names: bool
+    shows_follow_names: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +104,9 @@ class Seen:
             visibility,
             documents,
             source_access.listing_state(self.plan, src) if mirrored else "",
-            names=not private_source or viewer.namespace_admin or viewer.platform_admin,
+            shows_follow_names=(
+                not private_source or viewer.namespace_admin or viewer.platform_admin
+            ),
         )
 
 
@@ -178,11 +180,12 @@ def apply_channels(
 
 def apply_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> list[dict[str, Any]]:
     """A chat source's `items` as `view`'s caller is shown them: each channel item as its
-    channel is, and the follow item, whose patterns name channels, only where `names`."""
+    channel is, and the follow item, whose patterns name channels, only where
+    `shows_follow_names`."""
     out = []
     for item in items:
         if item.get("type") != "channel":
-            if view.names:
+            if view.shows_follow_names:
                 out.append(dict(item))
             continue
         visibility = view.visibility.get(str(item.get("id") or ""), "hidden")
@@ -239,8 +242,7 @@ async def _counts(
             org,
             namespace,
             sorted(mirrored),
-            # The mirror read asks the platform role alone.
-            Viewer(namespace_admin=False, platform_admin=platform_admin),
+            platform_admin,
             ("count",),
             plan=plan,
             shows=lambda sid: platform_admin,

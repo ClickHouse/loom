@@ -12387,6 +12387,7 @@ type KnowledgeSourceChannel struct {
 	ConfirmedAt     *string         `json:"confirmed_at,omitempty"`
 	Documents       Optional[int64] `json:"documents,omitempty"`
 	ListingState    *string         `json:"listing_state,omitempty"`
+	ACLState        *string         `json:"acl_state,omitempty"`
 }
 
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.

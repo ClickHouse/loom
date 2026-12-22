@@ -77,6 +77,7 @@ INSPECT_SECTIONS = (
             "follow",
             "documents",
             "listing_state",
+            "acl_state",
         ),
     ),
     ("resources", "worker", ()),

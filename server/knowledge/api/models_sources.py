@@ -674,6 +674,12 @@ class KnowledgeSourceChannel(BaseModel):
     # (its copies admit nobody) or unknown; '' for another source, and in the channels of
     # a probe, an add and a check.
     listing_state: str = ""
+    # On list, inspect and update, to a caller shown the channel in full: a member-access
+    # source's read of the channel's members, ok, unread (its copies admit nobody) or
+    # members_over_limit (more than knowledge_source_acl_max_entries; its copies admit
+    # nobody); '' before the first read, for another source, and in the channels of a
+    # probe, an add and a check.
+    acl_state: str = ""
 
 
 _PARTICIPANTS = Literal["", "available", "unavailable"]

@@ -11942,6 +11942,7 @@ export interface KnowledgeSourceChannel {
   confirmed_at?: string;
   documents?: number | null;
   listing_state?: string;
+  acl_state?: string;
 }
 
 export interface KnowledgeSourceRepository {

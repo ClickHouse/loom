@@ -25173,6 +25173,7 @@ class KnowledgeSourceChannel(TypedDict, total=False):
     confirmed_at: NotRequired[str]
     documents: NotRequired[Optional[int]]
     listing_state: NotRequired[str]
+    acl_state: NotRequired[str]
 
 
 class KnowledgeSourceRepository(TypedDict, total=False):

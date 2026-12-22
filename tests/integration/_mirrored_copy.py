@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -189,8 +189,6 @@ async def install_container(
     `content` under `access`, as the source's sync writes it; then count the source into
     the catalogue, as the end of its sync turn does. The thread's address names the
     channel, so its copy is counted under the channel's item."""
-    import dataclasses
-
     from server.knowledge.app import catalog_stats
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
     from server.knowledge.store import sources
@@ -220,7 +218,7 @@ async def install_container(
     )
     registered = await sources.get_source(org, namespace, name)
     assert isinstance(registered, KnowledgeSource), registered
-    assert await catalog_stats.refresh(dataclasses.replace(registered, mirror=copy.mirror)) > 0
+    assert await catalog_stats.refresh(replace(registered, mirror=copy.mirror)) > 0
     return copy
 
 
