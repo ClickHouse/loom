@@ -221,7 +221,6 @@ class _World:
                 "searchable": "1" if d.get("chunks", True) else "",
                 "derived_at": d["metadata"].get("derived_at", ""),
                 "source_container": d["metadata"].get("source_container", ""),
-                "comment_count": str(d["metadata"].get("source_comment_count", 0)),
             }
             for uri, d in sorted(self.docs.items())
             if d["actor"] == SYNC_WORKER_ACTOR
@@ -245,6 +244,14 @@ class _World:
 
     async def count_documents(self, org: str, ns: str, tag: str) -> int:
         return len(await self.source_documents(org, ns, tag))
+
+    async def container_counts(self, org: str, ns: str, tag: str) -> dict[str, int]:
+        copies = await self.source_documents(org, ns, tag)
+        return dict(Counter(d["source_container"] for d in copies))
+
+    async def addresses_in(self, org: str, ns: str, tag: str, containers: Any) -> list[str]:
+        copies = await self.source_documents(org, ns, tag)
+        return sorted(d["source_uri"] for d in copies if d["source_container"] in containers)
 
     # the folder store
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -308,6 +315,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "revisions_at",
         "source_documents",
         "count_documents",
+        "container_counts",
+        "addresses_in",
     ):
         monkeypatch.setattr(source_sync.store, name, getattr(w, name))
     monkeypatch.setattr(source_ops, "store", source_sync.store)

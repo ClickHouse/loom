@@ -4306,7 +4306,7 @@ projects only. The turn is `source_sync_linear_teams`.
   or update resolves to the one team the credential sees under it, refusing
   `SOURCE_UNREACHABLE` for none. Each item's `include` names its data sets: `issues`,
   `projects`, `project_updates`, `documents` and `customer_requests`; without one it
-  reads every set but customer requests (`kinds.linear.DEFAULT_INCLUDE`). A source's
+  reads every set but customer requests (`LINEAR_DEFAULT_INCLUDE`). A source's
   data sets are its items' own, so a top-level `include` is refused `BAD_CONFIG` with
   reason `include`, and a team sent again with other data sets replaces the held item.
   `include` on an entry answers the union of the items' sets.
@@ -4327,33 +4327,43 @@ projects only. The turn is `source_sync_linear_teams`.
   `customer-request/<id>`; a project document lives at its own link, as a project item's
   do. An address names the organization and the node, never the team, so an issue moved
   between the source's teams keeps its copy. Each copy records its team (or data set) in
-  `source_container` and an issue's live comment count in `source_comment_count`, which
-  list and inspect read from the stored copies. Every write goes through
+  `source_container`, by which a turn counts and finds a team's copies, and an issue's
+  live comment count in `source_comment_count`; `list` and `inspect` answer the team
+  entries of the sync state, not these keys. Every write goes through
   `native_write.write_native`, so speaker suppression and keep-out apply.
 - **Streams.** Issues are read newest change first. A team whose issues were never read
   whole has its own stream from the start; once that stream ends with nothing waiting,
   the team joins the source's shared stream, which reads every such team's changes since
   the oldest stamp among them. Before its issues, a stream reads the comments changed
-  since its comment stamp, since a comment's change need not move its issue's time: an
-  issue a comment names is read again, by id when the issue listing did not reach it,
-  and its revision is the later of the two times. A stream cut by the pass's bound keeps
-  its page's cursor, and its stamps move only once its last page was handled with
-  nothing waiting, to the newest change its first page showed, never past the read's
-  start less `source_sync.STAMP_SKEW_S`. An unchanged issue costs no request beyond its
-  page. Each other data set has a stream of its own, over the visible teams whose items
-  name it, started again from the beginning when that set of teams changes.
+  since its comment stamp, since a comment's change need not move its issue's time: each
+  page of comments has the issues it names read again by id, and an issue's revision is
+  the later of the two times. A comment or issue stream stopped by the pass's bound, a
+  rate limit or a refused credential keeps the cursor of the page it was reading, and
+  its stamp moves only once its last page was handled with nothing waiting, to the
+  newest change its first page showed, never past the read's start less
+  `source_sync.STAMP_SKEW_S`. An unchanged issue costs no request beyond its page. Each
+  other data set has a stream of its own, over the visible teams whose items name it,
+  started again from the beginning when that set of teams changes. A full turn reads
+  every copy of the source; an incremental one reads the copies of each page it reaches
+  and counts the rest by team and data set.
 - **The full listing.** A full turn (`source_sync.full_due`, or a full sync request)
-  lists every id of each team read whole and of each data set, the oldest listing first
-  while the pass lasts. `source_sync.retire_absent` retires a copy only when a whole
-  listing lacks it and a lookup finds it gone: not found, trashed, or in no team the
-  source reads; an archived issue stays, marked archived. A listed id with no copy, or
-  changed after its copy, is fetched again.
+  lists every id of each team read whole and of each data set the turn read, the team
+  listed longest ago first while the pass lasts. Each team or data set listed whole is
+  settled before the next is listed, and its listing time moves only then, so a listing
+  the pass cuts settles what it reached and starts the next turn at the teams it did not.
+  `source_sync.retire_absent` retires a copy only when its team's or data set's whole
+  listing lacks it and a lookup finds it gone: an issue not found, trashed, or in no team
+  the source reads, a project, project update, document or customer request that the
+  teams reading its data set no longer reach, or trashed; an archived item stays, marked
+  archived, and a trashed one is never written. A listed id with no copy, or changed
+  after its copy, is fetched again.
 - **Private teams.** A team whose visibility is anything but public is withheld: its
   issues are never read, and the copies it held while it was public go to the privacy
   removal (cause `channel_change`), 500 a turn, a held one deferred until the release leg
   removes it (`tracker_release`). A team the credential no longer lists is
-  `not_visible` and keeps its copies; a team or data set the source no longer reads has
-  its copies retired with a restorable removal record, unless a hold covers them.
+  `not_visible`: at a full listing each of its copies is looked up, and one found gone
+  is retired as above. A team or data set the source no longer reads has its copies
+  retired with a restorable removal record, unless a hold covers them.
 - **Per-team state.** The sync state's `linear_teams` holds each team's key, name,
   status (`ok`, `archived`, `private_withheld` or `not_visible`), whether it is private,
   its withheld issue count and its copies; `linear_streams` and `linear_sets` hold the

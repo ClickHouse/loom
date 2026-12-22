@@ -47,8 +47,11 @@ class FakeTracker:
         self.comments: dict[str, list[dict[str, Any]]] = {}  # issue id -> its comments
         self.sets: dict[str, dict[str, dict[str, Any]]] = {d: {} for d in _ROOTS.values()}
         self.requests: list[dict[str, Any]] = []
-        # Answers that override the fake's, by operation name: a response or a callable.
+        # Answers that override the fake's, by operation name: a response or a callable,
+        # which may hand the request on to `default`.
         self.answers: dict[str, Any] = {}
+        # Nodes to a page, whatever a request asks; None: as many as it asks.
+        self.page_size: int | None = None
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> FakeTracker:
         client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
@@ -108,6 +111,8 @@ class FakeTracker:
         )
 
     def node(self, data_set: str, n: int, *, updated: int, **kw: Any) -> str:
+        """A node of `data_set`; `teams`, when given, names the teams that reach it (a
+        data set's scope filter), every team when not."""
         node_id = uid(8000 + n)
         self.sets[data_set][node_id] = {
             "id": node_id,
@@ -130,11 +135,18 @@ class FakeTracker:
         body = json.loads(request.content)
         found = _OP.search(body["query"])
         op = found[1] if found else "Organization"
-        variables = body.get("variables") or {}
-        self.requests.append({"op": op, "variables": variables})
+        self.requests.append({"op": op, "variables": body.get("variables") or {}})
         if op in self.answers:
             answer = self.answers[op]
             return answer(request) if callable(answer) else answer
+        return self.default(request)
+
+    def default(self, request: httpx.Request) -> httpx.Response:
+        """The fake's own answer, whatever `answers` says."""
+        body = json.loads(request.content)
+        found = _OP.search(body["query"])
+        op = found[1] if found else "Organization"
+        variables = body.get("variables") or {}
         if op == "Organization":
             return self._data({"organization": {"id": ORG_ID}})
         if op == "Teams":
@@ -166,14 +178,8 @@ class FakeTracker:
         if op in ("SetStream", "SetIds"):
             root = re.match(r"\s*(\w+)\(", body["query"].split("{", 1)[1])
             data_set = _ROOTS[root[1]] if root else ""
-            nodes = [n for n in self.sets[data_set].values() if _since_matches(n, variables)]
+            nodes = [n for n in self.sets[data_set].values() if _set_matches(n, variables)]
             return self._page(root[1] if root else "", self._newest(nodes), variables)
-        if op == "SetState":
-            for data_set in self.sets.values():
-                if variables["id"] in data_set:
-                    one = body["query"].split("{", 2)[1].split("(", 1)[0].strip()
-                    return self._data({one: data_set[variables["id"]]})
-            return _not_found()
         if op == "Document":
             node = self.sets["documents"].get(variables["id"])
             if node is None:
@@ -208,7 +214,7 @@ class FakeTracker:
 
     def _page(self, root: str, nodes: list[dict[str, Any]], variables: dict[str, Any]) -> Any:
         start = int(variables.get("after") or 0)
-        size = int(variables.get("first") or linear.PAGE_SIZE)
+        size = self.page_size or int(variables.get("first") or linear.PAGE_SIZE)
         more = start + size < len(nodes)
         info = {"hasNextPage": more, "endCursor": str(start + size) if more else None}
         return self._data({root: {"nodes": nodes[start : start + size], "pageInfo": info}})
@@ -224,3 +230,27 @@ def _since_matches(node: dict[str, Any], variables: dict[str, Any]) -> bool:
         return node["id"] in ids
     since = ((filter.get("updatedAt") or {}).get("gt")) or ""
     return node["updatedAt"] > since
+
+
+def _scope_teams(clause: Any, *, top: bool = True) -> set[str]:
+    """The team ids a data set filter's scope names, at any depth below its top level."""
+    found: set[str] = set()
+    if isinstance(clause, list):
+        for part in clause:
+            found |= _scope_teams(part, top=False)
+    elif isinstance(clause, dict):
+        for key, value in clause.items():
+            if key == "id" and not top and isinstance(value, dict):
+                found.update(value.get("in") or ())
+            elif key not in ("id", "updatedAt") or not top:
+                found |= _scope_teams(value, top=False)
+    return found
+
+
+def _set_matches(node: dict[str, Any], variables: dict[str, Any]) -> bool:
+    """Whether a data set's node is in a request's filter: its ids or changes since, and
+    the teams its scope names, when it names any."""
+    teams = _scope_teams(variables.get("filter") or {})
+    reached = node.get("teams")
+    in_scope = not teams or reached is None or bool(teams & set(reached))
+    return in_scope and _since_matches(node, variables)

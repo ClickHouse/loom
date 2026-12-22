@@ -8,17 +8,26 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from typing import Any
 
 import httpx
 import pytest
 
 from server.auth.directory import ClassificationUnavailable
+from server.clients import linear
+from server.code.app.index.pass_budget import PassBudget
 from server.core.secrets_at_rest import seal
-from server.knowledge.app import document_state, source_sync, source_sync_linear_teams
+from server.knowledge.app import (
+    document_state,
+    legal_holds,
+    source_sync,
+    source_sync_linear_teams,
+)
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.kinds import linear as kind
+from server.knowledge.domain.legal_holds import HeldSet, held_set_of
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from tests.unit.linear_fake import ORG_ID, FakeTracker, at, uid
 from tests.unit.test_knowledge_source_sync import _detail, _source, _World
@@ -45,8 +54,11 @@ def _team(team_id: str, **kw: Any) -> dict[str, Any]:
 
 @pytest.fixture
 def tracker(world: _World, monkeypatch: pytest.MonkeyPatch) -> FakeTracker:
-    fake = FakeTracker().install(monkeypatch)
-    return fake
+    async def _no_pause(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(linear, "pause", _no_pause)
+    return FakeTracker().install(monkeypatch)
 
 
 @pytest.fixture
@@ -345,3 +357,372 @@ def test_a_team_source_s_turn_reads_no_project(world: _World, tracker: FakeTrack
     _sync()
     assert tracker.ops("ProjectDocuments") == []
     assert _detail(world)[kind.ORG_STATE] == ORG_ID
+
+
+def _full(world: _World) -> None:
+    asyncio.run(source_sync.source_ops.request_full_sync(world.sources[0]))
+
+
+def _limited() -> httpx.Response:
+    return httpx.Response(429, json={"errors": [{"extensions": {"code": "RATELIMITED"}}]})
+
+
+def _once(tracker: FakeTracker, op: str, when: Any, answer: httpx.Response) -> None:
+    """Answer the first request of `op` whose variables `when` holds with `answer`, and
+    every other as the fake does."""
+    left = [answer]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        variables = json.loads(request.content).get("variables") or {}
+        if left and when(variables):
+            return left.pop()
+        return tracker.default(request)
+
+    tracker.answers[op] = respond
+
+
+def _restricted_as(monkeypatch: pytest.MonkeyPatch, answer: list[bool | None]) -> None:
+    """The namespace's classification as `answer[0]` says: None is unreadable."""
+
+    async def _restricted(org: str, ns: str) -> bool:
+        if answer[0] is None:
+            raise ClassificationUnavailable("unread")
+        return answer[0]
+
+    monkeypatch.setattr(
+        source_sync_linear_teams.namespace_classification, "is_restricted", _restricted
+    )
+
+
+def test_a_workspace_writes_issues_projects_updates_and_documents_and_no_customer_request(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    tracker.issue(1, eng, updated=10)
+    tracker.comment(1, 1, updated=11, body="Seen on the main branch too.")
+    tracker.issue(2, ops, updated=12)
+    planner = {"id": uid(8001), "name": "Planner"}
+    tracker.node("projects", 1, updated=13, name="Planner", description="Plans the joins.")
+    tracker.node(
+        "project_updates",
+        2,
+        updated=14,
+        project=planner,
+        health="atRisk",
+        body="Behind by a week.",
+        user={"displayName": "Ana", "app": False},
+    )
+    tracker.node("documents", 3, updated=15, title="Join notes", project=planner)
+    tracker.node("customer_requests", 4, updated=16, customer={"name": "Acme"})
+    world.sources = [_teams_source({"type": "workspace"})]
+    result = _sync()
+    project = kind.address(ORG_ID, "project", uid(8001))
+    update = kind.address(ORG_ID, "project-update", uid(8002))
+    document = "https://tracker.example.com/acme/documents/3"
+    assert set(world.docs) == {_uri(1), _uri(2), project, update, document}
+    assert (result.changed, result.failed) == (5, 0)
+    assert "Seen on the main branch too." in world.docs[_uri(1)]["content"]
+    assert "Plans the joins." in world.docs[project]["content"]
+    assert "Behind by a week." in world.docs[update]["content"]
+    assert "Health: at risk" in world.docs[update]["content"]
+    assert world.docs[document]["metadata"]["source_container"] == "documents"
+
+
+def test_an_archived_document_is_written_archived_and_a_trashed_one_is_left_out(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.node("documents", 1, updated=10, archivedAt=at(9))
+    tracker.node("documents", 2, updated=11, trashed=True)
+    world.sources = [_teams_source(_team(eng, include=["documents"]))]
+    _sync()
+    archived = "https://tracker.example.com/acme/documents/1"
+    assert set(world.docs) == {archived}
+    assert world.docs[archived]["metadata"]["source_status"] == "archived"
+
+
+@pytest.mark.parametrize(
+    "change, retired",
+    [("moved_out", True), ("trashed", True), ("deleted", True), ("archived", False)],
+)
+def test_a_project_a_whole_listing_lacks_is_retired_once_a_scoped_lookup_lacks_it(
+    world: _World, tracker: FakeTracker, change: str, retired: bool
+) -> None:
+    eng, elsewhere = tracker.team(1, "ENG"), tracker.team(2, "ELSE")
+    kept = tracker.node("projects", 1, updated=10, teams=[eng])
+    gone = tracker.node("projects", 2, updated=11, teams=[eng])
+    world.sources = [_teams_source(_team(eng, include=["projects"]))]
+    _sync()
+    node = tracker.sets["projects"][gone]
+    if change == "moved_out":
+        node["teams"] = [elsewhere]  # no team of the source reaches it now
+    elif change == "trashed":
+        node["trashed"] = True
+    elif change == "deleted":
+        del tracker.sets["projects"][gone]
+    else:
+        node["archivedAt"] = at(20)
+    _full(world)
+    result = _sync()
+    assert (kind.address(ORG_ID, "project", gone) not in world.docs) is retired
+    assert kind.address(ORG_ID, "project", kept) in world.docs
+    assert result.removed == (1 if retired else 0)
+
+
+@pytest.mark.parametrize("later", [False, None])
+def test_customer_requests_are_not_written_once_the_namespace_is_not_known_restricted(
+    world: _World,
+    tracker: FakeTracker,
+    removals: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    later: bool | None,
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.node("customer_requests", 1, updated=10, customer={"name": "Acme"})
+    world.sources = [_teams_source(_team(eng, include=["customer_requests"]))]
+    answer: list[bool | None] = [True]
+    _restricted_as(monkeypatch, answer)
+    _sync()
+    first = kind.address(ORG_ID, "customer-request", uid(8001))
+    assert first in world.docs
+    # Declassified, or its classification unreadable; a new request appears upstream.
+    answer[0] = later
+    tracker.node("customer_requests", 2, updated=20, customer={"name": "Globex"})
+    world.upserts.clear()
+    _full(world)
+    _sync()
+    assert world.upserts == []
+    assert kind.address(ORG_ID, "customer-request", uid(8002)) not in world.docs
+    # A namespace no longer restricted has the copy removed; an unread one keeps it.
+    assert (first in world.docs) is (later is None)
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_a_team_the_listing_lacks_keeps_its_copies_until_their_lookups_say_gone(
+    world: _World, tracker: FakeTracker, hidden: bool
+) -> None:
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, ops, updated=11)
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    _sync()
+    # The team is deleted, or made private to a key whose account is no member: the
+    # tracker hides it and its issues. Or the listing alone left it out.
+    del tracker.teams[ops]
+    if hidden:
+        del tracker.issues[uid(2)]
+    assert _sync().removed == 0  # an incremental turn looks nothing up
+    assert _uri(2) in world.docs and _teams(world)[ops]["status"] == "not_visible"
+    _full(world)
+    result = _sync()
+    assert (_uri(2) in world.docs) is not hidden
+    assert result.removed == (1 if hidden else 0) and _uri(1) in world.docs
+
+
+def test_a_rate_limited_page_keeps_the_run_s_cursor(world: _World, tracker: FakeTracker) -> None:
+    eng = tracker.team(1, "ENG")
+    for n in range(1, 5):
+        tracker.issue(n, eng, updated=10 + n)
+    world.sources = [_teams_source(_team(eng))]
+    tracker.page_size = 2
+    _once(tracker, "IssueStream", lambda v: v.get("after") == "2", _limited())
+    result = _sync()
+    assert result.changed == 2 and _detail(world)["status"] == "rate_limited"
+    assert _streams(world)[f"team:{eng}"]["cursor_issues"] == "2"
+    tracker.requests.clear()
+    result = _sync()
+    # The next turn reads on from the page it could not read.
+    assert tracker.ops("IssueStream")[0]["after"] == "2"
+    assert result.changed == 2 and len(world.docs) == 4
+    assert set(_streams(world)) == {"teams"}
+
+
+def test_a_rate_limited_comment_page_keeps_the_comment_run_s_cursor(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    for n in range(1, 4):
+        tracker.issue(n, eng, updated=10 + n)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    for n in range(1, 4):
+        tracker.comment(n, n, updated=0, body=f"Late answer {n}.")
+        tracker.comments[uid(n)][0]["updatedAt"] = f"2099-01-01T00:0{n}:00.000Z"
+    tracker.page_size = 2
+    _once(tracker, "CommentStream", lambda v: v.get("after") == "2", _limited())
+    result = _sync()
+    # The first page's issues are written before the second page is asked for.
+    assert result.changed == 2 and _detail(world)["status"] == "rate_limited"
+    assert _streams(world)["teams"]["cursor_comments"] == "2"
+    tracker.requests.clear()
+    assert _sync().changed == 1
+    assert tracker.ops("CommentStream")[0]["after"] == "2"
+    assert all(f"Late answer {n}." in world.docs[_uri(n)]["content"] for n in range(1, 4))
+
+
+def test_a_listing_cut_by_the_pass_retires_for_the_teams_it_listed_whole(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    for n, team in ((1, eng), (2, eng), (3, ops), (4, ops)):
+        tracker.issue(n, team, updated=10 + n)
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    _sync()
+    del tracker.issues[uid(2)], tracker.issues[uid(4)]
+    cut = [False]
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: cut[0])
+
+    def ids(request: httpx.Request) -> httpx.Response:
+        # The pass runs out while the second team is listed.
+        cut[0] = cut[0] or ops in request.content.decode()
+        return tracker.default(request)
+
+    tracker.answers["IssueIds"] = ids
+    _full(world)
+    _sync()
+    assert _uri(2) not in world.docs and _uri(4) in world.docs
+    # The next full turn lists the team it could not settle first.
+    cut[0] = False
+    del tracker.answers["IssueIds"]
+    tracker.requests.clear()
+    _sync()
+    assert tracker.ops("IssueIds")[0]["team"] == ops
+    assert set(world.docs) == {_uri(1), _uri(3)}
+
+
+def test_a_team_whose_issues_are_read_again_starts_its_own_stream(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, ops, updated=11)
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    _sync()
+    world.sources = [_teams_source(_team(eng, include=["projects"]), _team(ops))]
+    _sync()
+    assert _uri(1) not in world.docs and "settled" not in _teams(world)[eng]
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    _sync()
+    # Its own stream from the start, not the shared one past the issue's change.
+    assert _uri(1) in world.docs
+
+
+def test_a_document_copy_nobody_can_search_is_written_again_not_retired(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.node("documents", 1, updated=10)
+    world.sources = [_teams_source(_team(eng, include=["documents"]))]
+    _sync()
+    uri = "https://tracker.example.com/acme/documents/1"
+    world.docs[uri]["chunks"] = False  # a write cut before its chunks
+    world.upserts.clear()
+    _full(world)
+    result = _sync()
+    assert [inp.source_uri for inp, _ in world.upserts] == [uri]
+    assert result.removed == 0
+    assert not [a for a in world.audits if a["event"] == "knowledge.delete"]
+
+
+def test_an_incremental_turn_reads_only_the_copies_its_pages_name(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    every: list[Any] = []
+    read_at: list[set[str]] = []
+    original_every, original_at = world.every_copy, world.revisions_at
+
+    async def _every(*a: Any, **kw: Any) -> Any:
+        every.append(a)
+        return await original_every(*a, **kw)
+
+    async def _at(org: str, ns: str, tag: str, uris: Any) -> Any:
+        read_at.append(set(uris))
+        return await original_at(org, ns, tag, uris)
+
+    monkeypatch.setattr(source_sync.store, "every_copy", _every)
+    monkeypatch.setattr(source_sync.store, "revisions_at", _at)
+    tracker.issues[uid(2)]["updatedAt"] = at(30)
+    assert _sync().changed == 1
+    assert every == [] and read_at == [{_uri(2)}]
+
+
+def test_a_team_whose_id_listing_fails_retires_nothing_and_another_team_retires(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    for n, team in ((1, eng), (2, eng), (3, ops), (4, ops)):
+        tracker.issue(n, team, updated=10 + n)
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    _sync()
+    del tracker.issues[uid(2)], tracker.issues[uid(4)]
+    _once(tracker, "IssueIds", lambda v: v["team"] == eng, httpx.Response(500))
+    _full(world)
+    result = _sync()
+    assert _uri(2) in world.docs and _uri(4) not in world.docs
+    assert result.removed == 1
+
+
+def test_a_waiting_issue_holds_the_stream_s_stamp(world: _World, tracker: FakeTracker) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    stamp = _streams(world)["teams"]["stamp_issues"]
+    tracker.issue(2, eng, updated=20)
+    tracker.issue(3, eng, updated=21)
+    _once(tracker, "IssueComments", lambda v: v["id"] == uid(2), httpx.Response(500))
+    _sync()
+    assert _uri(3) in world.docs and _uri(2) not in world.docs
+    assert _streams(world)["teams"]["stamp_issues"] == stamp
+    tracker.requests.clear()
+    _sync()
+    # Read again from the stamp the waiting issue held.
+    assert tracker.ops("IssueStream")[0]["filter"]["updatedAt"]["gt"] == stamp
+
+
+def test_an_issue_moved_between_the_source_s_teams_keeps_its_address(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    tracker.issue(1, eng, updated=10)
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    _sync()
+    team = tracker.teams[ops]
+    tracker.issues[uid(1)].update(
+        team={k: team[k] for k in ("id", "key", "name", "visibility")},
+        identifier="OPS-7",
+        updatedAt=at(30),
+    )
+    result = _sync()
+    assert (result.changed, result.removed) == (1, 0)
+    assert set(world.docs) == {_uri(1)}
+    assert world.docs[_uri(1)]["metadata"]["source_container"] == ops
+    assert world.upserts[-1][0].title == "OPS-7 Issue 1"
+
+
+def test_a_held_copy_of_a_removed_team_stays_until_its_hold_is_released(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, ops, updated=11)
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    _sync()
+    held: list[HeldSet] = [HeldSet({}, {_uri(2): (1,)}, {})]
+
+    async def _held_set(org: str, ns: str) -> HeldSet:
+        return held[0]
+
+    monkeypatch.setattr(legal_holds, "held_set", _held_set)
+    world.sources = [_teams_source(_team(eng))]
+    assert _sync().removed == 0
+    assert _uri(2) in world.docs
+    assert not [a for a in world.audits if a["event"] == "knowledge.delete"]
+    held[0] = held_set_of([])
+    assert _sync().removed == 1
+    assert set(world.docs) == {_uri(1)}

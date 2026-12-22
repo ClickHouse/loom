@@ -88,7 +88,7 @@ from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import normalize_name
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, hold_label
-from server.knowledge.domain.sources import KnowledgeSource, json_object
+from server.knowledge.domain.sources import KnowledgeSource, json_object, reads_issues
 from server.memory.app import speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
 from server.memory.domain.lineage import MemoryKey, item_type_of
@@ -1188,14 +1188,20 @@ def _no_author_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[Speaker
             source_name=s.name,
             documents=None,
             reason="no_author_ids",
-            hint=f"{_source_label(ctx, ns, s.name)}: its items name their authors by an "
-            "account Loom does not resolve, so the emails and ids given do not find the "
-            "person's items there. Add the name as it appears there, or pick one Loom "
-            "suggests, to search them.",
+            hint=f"{_source_label(ctx, ns, s.name)}: its {_unkeyed_items(s)} name their "
+            "authors by an account Loom does not resolve, so the emails and ids given do "
+            "not find the person's items there. Add the name as it appears there, or pick "
+            "one Loom suggests, to search them.",
         )
         for s in ctx.sources_in(ns).served
         if source_kinds.authors_unkeyed(s)
     ]
+
+
+def _unkeyed_items(src: KnowledgeSource) -> str:
+    """What of `src` names its authors unkeyed: a tracker source of teams keys its issues'
+    authors, and names those of its projects, updates and documents by name alone."""
+    return "items other than issues" if reads_issues(src) else "items"
 
 
 # ============================================================

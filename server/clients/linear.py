@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import httpx
@@ -196,60 +196,58 @@ query IssueIds($team: ID!, $first: Int!, $after: String) {
 """
 
 _ISSUE_STATE = """
-query IssueState($id: String!) { issue(id: $id) { id trashed archivedAt team { id } } }
+query IssueState($id: String!) {
+  issue(id: $id) { id trashed archivedAt team { id visibility } }
+}
 """
 
-# Each data set besides issues: its connection, the fields its stream reads, and the
-# lookup of one node by id.
+# Each data set besides issues: its connection, the fields its stream reads, and those
+# that say whether a node is archived or in the trash, which its id listing reads too (a
+# project update and a customer request have no trash).
 _SET_FIELDS = {
     "projects": (
         "projects",
         "ProjectFilter",
-        "id name description content url createdAt updatedAt archivedAt trashed "
+        "id name description content url createdAt updatedAt "
         "status { name } lead { displayName } targetDate "
         "projectMilestones(first: 20) { nodes { name } }",
-        "project",
+        "archivedAt trashed",
     ),
     "project_updates": (
         "projectUpdates",
         "ProjectUpdateFilter",
-        "id body health url createdAt updatedAt archivedAt project { id name } "
-        "user { displayName app }",
-        "projectUpdate",
+        "id body health url createdAt updatedAt project { id name } user { displayName app }",
+        "archivedAt",
     ),
     "documents": (
         "documents",
         "DocumentFilter",
         "id title updatedAt createdAt url creator { displayName } project { id name }",
-        "document",
+        "archivedAt trashed",
     ),
     "customer_requests": (
         "customerNeeds",
         "CustomerNeedFilter",
-        "id body url createdAt updatedAt archivedAt customer { name } "
+        "id body url createdAt updatedAt customer { name } "
         "issue { identifier team { id } } project { name }",
-        "customerNeed",
+        "archivedAt",
     ),
 }
 
 
-def _set_queries(data_set: str) -> tuple[str, str, str]:
-    """A data set's stream, id listing and lookup queries, the scope in `filter`."""
-    root, filter_type, fields, one = _SET_FIELDS[data_set]
-    stream = (
-        f"query SetStream($filter: {filter_type}!, $first: Int!, $after: String) {{\n"
-        f"  {root}(first: $first, after: $after, includeArchived: true, orderBy: updatedAt, "
-        f"filter: $filter) {{\n    nodes {{ {fields} }}\n"
-        "    pageInfo { hasNextPage endCursor }\n  }\n}\n"
-    )
-    ids = (
-        f"query SetIds($filter: {filter_type}!, $first: Int!, $after: String) {{\n"
-        f"  {root}(first: $first, after: $after, includeArchived: true, filter: $filter) {{\n"
-        "    nodes { id updatedAt archivedAt }\n"
-        "    pageInfo { hasNextPage endCursor }\n  }\n}\n"
-    )
-    state = f"query SetState($id: String!) {{ {one}(id: $id) {{ id archivedAt }} }}\n"
-    return stream, ids, state
+def _set_queries(data_set: str) -> tuple[str, str]:
+    """A data set's stream and id listing queries, the scope in `filter`."""
+    root, filter_type, fields, states = _SET_FIELDS[data_set]
+
+    def query(name: str, order: str, read: str) -> str:
+        return (
+            f"query {name}($filter: {filter_type}!, $first: Int!, $after: String) {{\n"
+            f"  {root}(first: $first, after: $after, includeArchived: true{order}, "
+            f"filter: $filter) {{\n    nodes {{ {read} {states} }}\n"
+            "    pageInfo { hasNextPage endCursor }\n  }\n}\n"
+        )
+
+    return query("SetStream", ", orderBy: updatedAt", fields), query("SetIds", "", "id updatedAt")
 
 
 _SET_QUERIES = {data_set: _set_queries(data_set) for data_set in _SET_FIELDS}
@@ -471,21 +469,7 @@ async def documents_page(
     if not isinstance(project, dict):
         # Not the tracker's not-found error: no evidence the project is gone.
         raise LinearError(what, "no_project")
-    connection = project.get("documents")
-    if not isinstance(connection, dict):
-        raise LinearError(what, "no_documents")
-    nodes = [n for n in connection.get("nodes") or [] if isinstance(n, dict)]
-    info = connection.get("pageInfo")
-    if not isinstance(info, dict):
-        # Without it there is no telling whether more pages follow.
-        raise LinearError(what, "no_page_info")
-    if not info.get("hasNextPage"):
-        return nodes, ""
-    cursor = info.get("endCursor")
-    if not isinstance(cursor, str) or not cursor or cursor == after:
-        # A next page with no cursor to reach it: the listing cannot be completed.
-        raise LinearError(what, "no_cursor")
-    return nodes, cursor
+    return _connection(project, "documents", what, after)
 
 
 async def _acl_nodes(
@@ -568,14 +552,9 @@ async def organization_id(api_key: Credential) -> str:
 async def project_documents(api_key: Credential, project_id: str) -> list[dict[str, Any]]:
     """Every document of a project, every page read and paced; a failure on any page
     raises."""
-    found: list[dict[str, Any]] = []
-    cursor = ""
-    while True:
-        nodes, cursor = await documents_page(api_key, project_id, after=cursor)
-        found.extend(nodes)
-        if not cursor:
-            return found
-        await pause(PAGE_PACE_S)
+    return await _every_page(
+        lambda after: documents_page(api_key, project_id, after=after), f"project {project_id}"
+    )
 
 
 async def project_ids(api_key: Credential, slug_ids: list[str]) -> dict[str, str]:
@@ -686,9 +665,15 @@ async def _page(
     return _connection(data, root, what, after)
 
 
-async def _every_page(read: Any, what: str, *, limit: int | None = None) -> list[dict[str, Any]]:
-    """Every node of a paged listing, `read(after)` answering one page; a cursor seen
-    before raises, and so does a listing past `limit` nodes (TooLarge)."""
+async def _every_page(
+    read: Callable[[str], Awaitable[tuple[list[dict[str, Any]], str]]],
+    what: str,
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Every node of a paged listing, `read(after)` answering one page, the pages
+    `PAGE_PACE_S` apart; a cursor seen before raises, and so does a listing past `limit`
+    nodes (TooLarge)."""
     found: list[dict[str, Any]] = []
     seen: set[str] = set()
     cursor = ""
@@ -702,6 +687,7 @@ async def _every_page(read: Any, what: str, *, limit: int | None = None) -> list
         if cursor in seen:
             raise LinearError(what, "repeated_cursor")
         seen.add(cursor)
+        await pause(PAGE_PACE_S)
 
 
 async def teams(api_key: Credential, ids: Sequence[str] | None) -> list[dict[str, Any]]:
@@ -791,7 +777,8 @@ async def issue_id_page(
 
 
 async def issue_state(api_key: Credential, issue_id: str) -> dict[str, Any]:
-    """An issue's `trashed`, `archivedAt` and team; NotFound when the key cannot see it."""
+    """An issue's `trashed`, `archivedAt` and team (its id and visibility); NotFound when
+    the key cannot see it."""
     what = f"issue {issue_id}"
     data = await graphql(
         api_key, _ISSUE_STATE, {"id": _checked(issue_id)}, what, max_bytes=_PAGE_MAX_BYTES
@@ -816,8 +803,9 @@ async def set_page(
 async def set_id_page(
     api_key: Credential, data_set: str, filter: dict[str, Any], after: str = ""
 ) -> tuple[list[dict[str, Any]], str]:
-    """One page of a data set's ids that `filter` names, each with its `updatedAt` and
-    `archivedAt`, archived ones too, and the next cursor."""
+    """One page of a data set's ids that `filter` names, each with its `updatedAt`,
+    `archivedAt` and, for a set with a trash, `trashed`, archived ones too, and the next
+    cursor."""
     root = _SET_FIELDS[data_set][0]
     return await _page(
         api_key,
@@ -828,26 +816,6 @@ async def set_id_page(
         after,
         first=ID_PAGE_SIZE,
     )
-
-
-async def set_state(api_key: Credential, data_set: str, node_id: str) -> dict[str, Any]:
-    """One node's `archivedAt` (a document's `document_state`); NotFound when the key
-    cannot see it."""
-    if data_set == "documents":
-        return await document_state(api_key, node_id)
-    what = f"{data_set} {node_id}"
-    one = _SET_FIELDS[data_set][3]
-    data = await graphql(
-        api_key,
-        _SET_QUERIES[data_set][2],
-        {"id": _checked(node_id)},
-        what,
-        max_bytes=_PAGE_MAX_BYTES,
-    )
-    node = data.get(one)
-    if not isinstance(node, dict):
-        raise LinearError(what, "no_node")
-    return node
 
 
 async def search_documents(
@@ -894,7 +862,6 @@ __all__ = [
     "search_documents",
     "set_id_page",
     "set_page",
-    "set_state",
     "teams",
     "teams_by_key",
     "valid_id",

@@ -67,7 +67,6 @@ def test_include_is_stored_in_the_data_sets_order_and_left_out_when_it_is_the_de
 
 def test_customer_requests_are_read_only_when_named() -> None:
     assert "customer_requests" not in domain.LINEAR_DEFAULT_INCLUDE
-    assert kind.DEFAULT_INCLUDE == domain.LINEAR_DEFAULT_INCLUDE
     item = {"type": "team", "id": TEAM_ID, "include": ["issues", "customer_requests"]}
     assert domain.item_data_sets(item) == ("issues", "customer_requests")
     assert domain.item_data_sets({"type": "team", "id": TEAM_ID}) == domain.LINEAR_DEFAULT_INCLUDE

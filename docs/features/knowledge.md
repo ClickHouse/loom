@@ -400,10 +400,11 @@ operation.
   the source; each repository's state is in the `repositories` sync block of
   `knowledge.source.list` and `knowledge.source.inspect`
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
-- A tracker source of teams: `loom knowledge source add --kind linear --item team:<key>
---include issues,projects --credential-file <file>`, or `--item workspace` for every
-  team the key sees; `loom knowledge source update --item team:<key> --include <sets>`
-  and `--remove-item team:<key>`; `loom call knowledge.source.add`. In the dashboard,
+- A tracker source of teams:
+  `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
+  with `--credential-file <file>`, or `--item workspace` for every team the key sees;
+  `loom knowledge source update --item team:<key> --include <sets>` and
+  `--remove-item team:<key>`; `loom call knowledge.source.add`. In the dashboard,
   Library → Sources → Add a source → Linear → Teams or Whole workspace, where customer
   requests are offered only on a restricted namespace; Edit items changes each team's
   data sets, and the source's details list its teams

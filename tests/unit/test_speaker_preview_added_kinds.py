@@ -162,13 +162,24 @@ async def test_a_source_whose_items_name_unresolved_accounts_is_one_line(
     assert out.namespaces[0].unchecked == []
 
 
-async def test_a_tracker_source_of_teams_keys_its_authors_and_is_no_line(world: World) -> None:
-    teams = dataclasses.replace(_source("Work", "linear"), items=[{"type": "workspace"}])
+async def test_a_tracker_source_of_teams_keys_its_issues_authors_alone(world: World) -> None:
+    """Its issues' authors are keyed by user id; its projects, updates and documents name
+    theirs by name alone, so a source that reads them is still a line, worded for them."""
+    item = {"type": "workspace", "include": ["issues"]}
+    issues = dataclasses.replace(_source("Work", "linear"), items=[item])
+    world.sources = docs.SpeakerSources(
+        ORG, (), {("eng", "Work"): "linear"}, frozenset(), served=(issues,)
+    )
+    out = await _preview(world)
+    assert [u.reason for u in out.namespaces[0].unchecked] == []
+    teams = dataclasses.replace(issues, items=[{"type": "workspace"}])
     world.sources = docs.SpeakerSources(
         ORG, (), {("eng", "Work"): "linear"}, frozenset(), served=(teams,)
     )
     out = await _preview(world)
-    assert [u.reason for u in out.namespaces[0].unchecked] == []
+    [line] = out.namespaces[0].unchecked
+    assert line.reason == "no_author_ids"
+    assert "its items other than issues name their authors" in line.hint
 
 
 async def test_a_source_whose_items_name_unresolved_accounts_suggests_its_labels(

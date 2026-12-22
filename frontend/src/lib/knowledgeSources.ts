@@ -273,7 +273,6 @@ export interface AccessRule {
   capped?: boolean;
 }
 
-/** One channel of a slack source, as list, inspect, a check and a probe answer it. */
 /** One team of a tracker source of team or workspace items, as its sync turns left it. */
 export interface KnowledgeSourceTeam {
   id: string;
@@ -303,6 +302,7 @@ export function teamLine(t: KnowledgeSourceTeam): string {
   return parts.join("; ");
 }
 
+/** One channel of a slack source, as list, inspect, a check and a probe answer it. */
 export interface KnowledgeSourceChannel {
   /** The channel's id (C…). */
   id: string;

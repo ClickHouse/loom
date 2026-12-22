@@ -8,33 +8,36 @@ requests its items name (`include`), read over the tracker's GraphQL API
 Each turn reads the source's teams. A team whose visibility is not public is withheld:
 its issues are never read, and the copies it held while it was public are handed to the
 privacy removal, `TEAM_REMOVALS_PER_TURN` a turn, a held one deferred. A team the
-listing lacks is not visible this turn and keeps its copies.
+listing lacks is not visible this turn; its copies stay until their own lookups say
+otherwise.
 
 Issues are read by streams, newest change first. A team whose issues were never read
 whole has its own stream from the start; once that stream ends with nothing waiting the
 team joins the source's shared stream, which reads every such team's changes since its
 stamp. Before its issues a stream reads the comments changed since its comment stamp:
-a comment's change need not move its issue's own time, so an issue a comment names is
-read again (by id when the issue stream did not list it), its revision the later of
-the two. A stream that stops keeps the cursor of the page it was reading, and its stamp
-moves only once its last page was handled with nothing waiting, to the newest change
-its first page showed, never past that read's start less the skew margin.
+a comment's change need not move its issue's own time, so each page of comments has
+the issues it names read again by id, their revision the later of the two. A stream
+that stops keeps the cursor of the page it was reading, and its stamp moves only once
+its last page was handled with nothing waiting, to the newest change its first page
+showed, never past that read's start less the skew margin.
 
 An issue whose stored copy has the listed revision is skipped without a fetch; a
 changed one has every comment read and is written through `native_write`, so the
 namespace's speaker suppression and keep-out apply to every write. Each other data set
 has a stream of its own over the visible teams whose items name it; customer requests
 are read only while the namespace is restricted, and their copies are removed for
-privacy once it is not.
+privacy once it is not. A full turn reads every copy of the source; an incremental one
+counts them by team and data set and reads a page's copies as it reaches them.
 
 A full turn (`source_sync.full_due`, or a full sync request) lists every id of each
-team whose issues were read whole and of each data set, oldest listing first while the
-pass lasts, and counts a withheld team's issues. A copy outside what was listed whole
-stands at its own address, so `source_sync.retire_absent` retires only what a whole
-listing lacks and a lookup reports gone: not found, trashed, or in no team the turn
-reads; an archived one stays. A listed id with no copy, or changed after its copy, is
-fetched again. A copy whose team or data set the source no longer reads is retired with
-its removal record, unless a hold covers it.
+team whose issues were read whole and of each data set the turn read, oldest listing
+first while the pass lasts, and counts a withheld team's issues. Each team or data set
+listed whole is settled before the next is listed: `source_sync.retire_absent` retires
+its copies the listing lacks once a lookup reports them gone (not found, trashed, or out
+of every team that reads them; an archived one stays), and its listed ids with no copy,
+or changed after their copy, are fetched again. A team the team listing lacks has each
+copy looked up the same way. A copy whose team or data set the source no longer reads is
+retired with its removal record, unless a hold covers it.
 """
 
 from __future__ import annotations
@@ -43,7 +46,8 @@ import functools
 import hashlib
 import itertools
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections import Counter
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -62,12 +66,15 @@ from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
 from server.knowledge.domain.kinds import linear as kind
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.sources import (
+    LINEAR_DATA_SETS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
+    data_sets,
     home,
     item_data_sets,
     json_object,
 )
+from server.knowledge.store import sources as store
 from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
@@ -84,7 +91,9 @@ _READ = (OK, ARCHIVED)
 _CUSTOMER_REQUESTS = "customer_requests"
 CLASSIFICATION_UNREAD = "classification_unread"
 
-Page = Callable[[str, str], Awaitable[tuple[list[dict[str, Any]], str]]]
+Nodes = list[dict[str, Any]]
+Page = Callable[[str, str], Awaitable[tuple[Nodes, str]]]
+Gone = Callable[[str], Awaitable[bool | None]]
 
 
 @dataclass
@@ -99,16 +108,21 @@ class _Turn:
     teams: dict[str, dict[str, str]] = field(default_factory=dict)
     streams: dict[str, dict[str, str]] = field(default_factory=dict)
     sets: dict[str, dict[str, str]] = field(default_factory=dict)
-    copies: list[dict[str, str]] = field(default_factory=list)
-    stored: dict[str, dict[str, str]] = field(default_factory=dict)
+    copies: list[dict[str, str]] = field(default_factory=list)  # every copy, on a full turn
+    stored: dict[str, dict[str, str]] = field(default_factory=dict)  # searchable, by file id
+    read_at: set[str] = field(default_factory=set)  # the addresses `_priors` read
+    counts: dict[str, int] = field(default_factory=dict)  # copies per team or data set
     # The teams whose issues the turn reads: visible, public and named for issues.
     readable: list[str] = field(default_factory=list)
     reading: frozenset[str] = frozenset()  # the same, for a lookup
+    unseen: frozenset[str] = frozenset()  # the teams named for issues the listing lacks
+    read_sets: list[str] = field(default_factory=list)  # the other data sets read
     handled: set[str] = field(default_factory=set)  # the ids `sync_item` saw this turn
     wrote: dict[str, set[str]] = field(default_factory=dict)  # container -> ids written
-    gone: set[str] = field(default_factory=set)  # the addresses removed for privacy
+    removed: Counter[str] = field(default_factory=Counter)  # container -> removed for privacy
     written: int = 0
     deferred: set[str] | None = None  # the source's addresses a hold deferred, read once
+    stopped: bool = False  # a rate limit or a refused credential ended the turn
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
@@ -137,11 +151,13 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     except linear.LinearError as e:
         _failed(t, e)
         return result
-    t.stored = await sync.stored_copies_with_room(src, result)
-    t.copies = list(result.copies or ())
-    t.teams = _teams(src, listed, _entries(detail.get(TEAMS)), t.copies)
-    t.readable = [i for i in _issue_teams(src, t.teams) if t.teams[i]["status"] in _READ]
+    await _read_copies(t)
+    held = {c for c, n in t.counts.items() if n}
+    t.teams = _teams(src, listed, _entries(detail.get(TEAMS)), held)
+    named = _issue_teams(src, t.teams)
+    t.readable = [i for i in named if t.teams[i]["status"] in _READ]
     t.reading = frozenset(t.readable)
+    t.unseen = frozenset(i for i in named if t.teams[i]["status"] == NOT_VISIBLE)
     try:
         for team_id, entry in t.teams.items():
             if entry["status"] == PRIVATE:
@@ -152,6 +168,28 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     finally:
         _record(t)
     return result
+
+
+async def _read_copies(t: _Turn) -> None:
+    """A full turn reads every copy; an incremental one counts them by team and data set,
+    and reads a page's copies as it reaches them (`_priors`)."""
+    if t.result.full:
+        t.stored = await sync.stored_copies_with_room(t.src, t.result)
+        t.copies = list(t.result.copies or ())
+        t.counts = Counter(c["source_container"] for c in t.copies)
+    else:
+        t.counts = await store.container_counts(t.src.org, *home(t.src))
+
+
+async def _priors(t: _Turn, uris: Iterable[str]) -> None:
+    """Read into `t.stored` the searchable copies at `uris` an incremental turn has not
+    read yet; a full turn read every one."""
+    if t.result.full:
+        return
+    wanted = [u for u in dict.fromkeys(uris) if u not in t.read_at]
+    if wanted:
+        t.read_at.update(wanted)
+        t.stored.update(await sync.stored_copies_with_room(t.src, t.result, listed=wanted))
 
 
 def _entries(raw: Any) -> dict[str, dict[str, str]]:
@@ -167,18 +205,19 @@ def _entries(raw: Any) -> dict[str, dict[str, str]]:
 
 def _teams(
     src: KnowledgeSource,
-    listed: list[dict[str, Any]],
+    listed: Nodes,
     stored: Mapping[str, dict[str, str]],
-    copies: list[dict[str, str]],
+    held: Collection[str],
 ) -> dict[str, dict[str, str]]:
     """Each team's entry from this turn's listing: a team item the listing lacks is not
     visible and keeps what its entry held, as does a workspace's team while copies hold
-    it. A team whose issues the turn does not read loses its settled stream."""
+    it (`held`). A team whose issues the turn does not read loses its settled stream, so
+    reading them again starts with the team's own."""
     found = {str(n["id"]): n for n in listed}
     wanted = kind.team_ids(src)
     if wanted is None:
-        held = {c.get("source_container", "") for c in copies}
         wanted = list(found) + [i for i in stored if i not in found and i in held]
+    named = kind.issue_teams(src)
     teams: dict[str, dict[str, str]] = {}
     for team_id in wanted:
         entry = dict(stored.get(team_id) or {})
@@ -198,7 +237,7 @@ def _teams(
         entry.setdefault("private", "")
         entry.setdefault("withheld", "")
         entry.setdefault("listed_at", "")
-        if entry["status"] not in _READ:
+        if entry["status"] not in _READ or (named is not None and team_id not in named):
             entry.pop("settled", None)
         teams[team_id] = entry
     return teams
@@ -236,12 +275,13 @@ def _failed(t: _Turn, e: linear.LinearError) -> str:
     turn, else `failed` (the turn fails and reads on)."""
     if isinstance(e, linear.RateLimited):
         t.result.fail("rate_limited", "rate_limited")
-        return "stop"
-    if isinstance(e, linear.CredentialRefused):
+    elif isinstance(e, linear.CredentialRefused):
         t.result.fail("credential_invalid", "the tracker refused the credential; rotate it")
-        return "stop"
-    t.result.fail("failed", sync.client_error(e))
-    return "failed"
+    else:
+        t.result.fail("failed", sync.client_error(e))
+        return "failed"
+    t.stopped = True
+    return "stop"
 
 
 def _cut(t: _Turn) -> bool:
@@ -262,6 +302,18 @@ def _skewed_now() -> str:
     return sync.stamp_of(utc_now() - timedelta(seconds=sync.STAMP_SKEW_S))
 
 
+async def _each(nodes: Nodes, handle: Callable[[dict[str, Any]], Awaitable[str]]) -> str:
+    """`handle` each node in order: `stop` at the first that stops the turn, else
+    `waited` when one waited, else `ok`."""
+    waited = False
+    for node in nodes:
+        out = await handle(node)
+        if out == "stop":
+            return out
+        waited = waited or out == "waited"
+    return "waited" if waited else "ok"
+
+
 # Streams.
 
 
@@ -276,22 +328,19 @@ async def _read_streams(t: _Turn) -> bool:
     for name, team_ids in scopes:
         if _cut(t):
             return False
-        if not t.streams[name]:
-            # A new stream reads its issues whole, comments and all: only later comment
-            # changes need its comment stream.
-            t.streams[name]["stamp_comments"] = _skewed_now()
         out = await _scope(t, t.streams[name], team_ids)
         if out == "stop":
             return False
         if out == "done" and name.startswith("team:") and t.streams[name].get("stamp_issues"):
             _settle(t, team_ids[0], base)
-    wanted = [d for d in kind.data_sets(t.src) if d != "issues"]
+    wanted = [d for d in data_sets(t.src) if d != "issues"]
     t.sets = {d: t.sets.get(d) or {} for d in wanted}
     for data_set in wanted:
         if _cut(t):
             return False
         if data_set == _CUSTOMER_REQUESTS and not await _restricted(t):
             continue
+        t.read_sets.append(data_set)
         if await _data_set(t, data_set) == "stop":
             return False
     return True
@@ -307,29 +356,36 @@ def _settle(t: _Turn, team_id: str, base: str) -> None:
     else:
         for k in ("stamp_issues", "stamp_comments"):
             shared[k] = min(shared.get(k, ""), own.get(k, ""))
-        _forget_run(shared)  # its filter changes: a cursor of the old one is no good
+        # Its filter changes: a cursor of the old one is no good.
+        _forget_run(shared, "_issues", "_comments")
     t.teams[team_id]["settled"] = "1"
 
 
-def _forget_run(state: dict[str, str]) -> None:
-    for k in ("cursor", "top", "waited"):
-        state.pop(k, None)
+def _forget_run(state: dict[str, str], *suffixes: str) -> None:
+    """End the runs of the streams `state` keeps under `suffixes`."""
+    for suffix in suffixes:
+        for k in ("cursor", "top", "waited"):
+            state.pop(f"{k}{suffix}", None)
 
 
 async def _stream(
     t: _Turn,
     state: dict[str, str],
-    stamp_key: str,
     page: Page,
-    handle: Callable[[dict[str, Any]], Awaitable[str]],
+    handle: Callable[[Nodes], Awaitable[str]],
+    suffix: str = "",
 ) -> str:
-    """Read one newest-first stream from where its run stopped: `done` once its last page
-    was handled, `failed` when a page could not be read (the run starts over next turn),
-    `stop` when the turn must stop, the cursor of the page being read kept. Its stamp moves
-    when a run ends with nothing waiting."""
+    """Read one newest-first stream from where its run stopped, `handle` answering each
+    page (`ok`, `waited` or `stop`), its keys in `state` ending in `suffix`: `done` once
+    its last page was handled, `failed` when a page could not be read (the run starts over
+    next turn), `stop` when the turn must stop, the cursor of the page being read kept.
+    Its stamp moves when a run ends with nothing waiting."""
+    stamp_key, cursor_key, top_key, waited_key = (
+        f"{k}{suffix}" for k in ("stamp", "cursor", "top", "waited")
+    )
     stamp = state.get(stamp_key, "")
     since = stamp if sync.valid_stamp(stamp) else ""
-    after = state.get("cursor", "")
+    after = state.get(cursor_key, "")
     while True:
         if _cut(t):
             return "stop"
@@ -337,110 +393,84 @@ async def _stream(
         try:
             nodes, cursor = await page(since, after)
         except linear.LinearError as e:
-            _forget_run(state)
-            return _failed(t, e)
+            out = _failed(t, e)
+            if out == "failed":
+                _forget_run(state, suffix)
+            return out
         if not after:
             # The run's first page holds its newest change; a run starting over waits anew.
             newest = _later(*(str(n.get("updatedAt") or "") for n in nodes))
-            state["top"] = sync.capped(newest, started) if nodes else _skewed_now()
-            state.pop("waited", None)
-        for node in nodes:
-            out = await handle(node)
-            if out == "stop":
-                state["cursor"] = after
-                return "stop"
-            if out == "waited":
-                state["waited"] = "1"
+            state[top_key] = sync.capped(newest, started) if nodes else _skewed_now()
+            state.pop(waited_key, None)
+        out = await handle(nodes)
+        if out == "stop":
+            return out
+        if out == "waited":
+            state[waited_key] = "1"
         if not cursor:
             break
-        after = state["cursor"] = cursor
-    if not state.get("waited") and state.get("top"):
-        state[stamp_key] = max(state["top"], since)
-    _forget_run(state)
+        after = state[cursor_key] = cursor
+    if not state.get(waited_key) and state.get(top_key):
+        state[stamp_key] = max(state[top_key], since)
+    _forget_run(state, suffix)
     return "done"
 
 
 async def _scope(t: _Turn, state: dict[str, str], team_ids: list[str]) -> str:
-    """One issue stream over `team_ids`, after its comment stream: `done`, `failed` or
-    `stop`, as `_stream` answers for its issues."""
-    out, hints, top = await _hints(t, state, team_ids)
-    if out == "stop":
-        return out
-    waited = False
+    """One scope's comment stream, each page's issues read again by id, then its issue
+    stream: `done`, `failed` or `stop`, as `_stream` answers for its issues."""
+    if not sync.valid_stamp(state.get("stamp_comments", "")):
+        # A new stream reads its issues whole, comments and all: only later comment
+        # changes need its comment stream.
+        state["stamp_comments"] = _skewed_now()
 
-    async def handle(node: dict[str, Any]) -> str:
-        nonlocal waited
-        hint = hints.pop(str(node["id"]), "")
-        done = await _issue(t, node, hint)
-        waited = waited or (done == "waited" and bool(hint))
-        return done
+    def comments(since: str, after: str) -> Awaitable[tuple[Nodes, str]]:
+        return linear.comment_page(t.key, kind.comment_filter(team_ids, since), after)
 
-    def page(since: str, after: str) -> Awaitable[tuple[list[dict[str, Any]], str]]:
+    def issues(since: str, after: str) -> Awaitable[tuple[Nodes, str]]:
         return linear.issue_page(t.key, kind.issue_filter(team_ids, since), after)
 
-    issues = await _stream(t, state, "stamp_issues", page, handle)
-    if issues == "stop":
-        return issues
-    for batch in itertools.batched(sorted(hints), linear.PAGE_SIZE):
-        # Issues a comment names that the issue stream did not list.
-        if _cut(t):
-            return "stop"
-        try:
-            nodes, _ = await linear.issue_page(t.key, kind.ids_filter(batch))
-        except linear.LinearError as e:
-            return _failed(t, e)
-        for node in nodes:
-            done = await _issue(t, node, hints.get(str(node["id"]), ""))
-            if done == "stop":
-                return done
-            waited = waited or done == "waited"
-    if out == "done" and not waited and top:
-        state["stamp_comments"] = max(top, state.get("stamp_comments", ""))
-    return issues
+    if await _stream(t, state, comments, functools.partial(_commented, t), "_comments") == "stop":
+        return "stop"
+    return await _stream(t, state, issues, functools.partial(_issues, t), "_issues")
 
 
-async def _hints(
-    t: _Turn, state: dict[str, str], team_ids: list[str]
-) -> tuple[str, dict[str, str], str]:
-    """The comment stream of `team_ids` since the stream's comment stamp, read whole:
-    `done`, `failed` or `stop`; {issue id: its comments' latest change}; and where the
-    comment stamp moves once every issue named is handled."""
-    since = state.get("stamp_comments", "")
-    if not sync.valid_stamp(since):
-        since = state["stamp_comments"] = _skewed_now()
+async def _commented(t: _Turn, comments: Nodes) -> str:
+    """Read again by id the issues a page of comments names that the turn has not
+    handled, each revised to its comments' latest change: `ok`, `waited` (one waits, or
+    they could not be read, so the comment stamp stays) or `stop`."""
     hints: dict[str, str] = {}
-    top, after = "", ""
-    while True:
-        if _cut(t):
-            return "stop", {}, ""
-        started = utc_now()
-        try:
-            nodes, cursor = await linear.comment_page(
-                t.key, kind.comment_filter(team_ids, since), after
-            )
-        except linear.LinearError as e:
-            return _failed(t, e), {}, ""
-        times = [str(n.get("updatedAt") or "") for n in nodes]
-        if not after:
-            top = sync.capped(_later(*times), started) if nodes else _skewed_now()
-        for node, at in zip(nodes, times, strict=True):
-            issue = node.get("issue")
-            issue_id = str(issue.get("id") or "") if isinstance(issue, dict) else ""
-            if linear.valid_id(issue_id):
-                hints[issue_id] = _later(hints.get(issue_id, ""), at)
-        if not cursor:
-            return "done", hints, top
-        after = cursor
+    for c in comments:
+        issue = c.get("issue")
+        issue_id = str(issue.get("id") or "") if isinstance(issue, dict) else ""
+        if linear.valid_id(issue_id) and issue_id not in t.handled:
+            hints[issue_id] = _later(hints.get(issue_id, ""), str(c.get("updatedAt") or ""))
+    if not hints:
+        return "ok"
+    try:
+        # A page's comments name at most a page of issues.
+        nodes, _ = await linear.issue_page(t.key, kind.ids_filter(sorted(hints)))
+    except linear.LinearError as e:
+        return "stop" if _failed(t, e) == "stop" else "waited"
+    await _priors(t, (kind.address(t.org_id, "issue", str(n["id"])) for n in nodes))
+    return await _each(nodes, lambda n: _issue(t, n, hints.get(str(n["id"]), "")))
+
+
+async def _issues(t: _Turn, nodes: Nodes) -> str:
+    """Handle a page of an issue stream: `ok`, `waited` or `stop`."""
+    await _priors(t, (kind.address(t.org_id, "issue", str(n["id"])) for n in nodes))
+    return await _each(nodes, lambda n: _issue(t, n, ""))
 
 
 async def _issue(t: _Turn, node: dict[str, Any], hint: str) -> str:
     """Handle one listed issue through `sync.sync_item`: `ok`, `waited` or `stop`. An issue
-    of a team the turn does not read, or one in the trash, is left out."""
+    of a team the turn does not read, one in the trash, or one the turn handled already
+    is left out."""
     team = node.get("team")
     team_id = str(team.get("id") or "") if isinstance(team, dict) else ""
-    if team_id not in t.reading or node.get("trashed"):
-        return "ok"
     node_id = str(node["id"])
+    if team_id not in t.reading or node.get("trashed") or node_id in t.handled:
+        return "ok"
     uri = kind.address(t.org_id, "issue", node_id)
     prior = t.stored.get(node_id)
     # A stored revision a comment moved past the issue's own time stays its revision.
@@ -547,14 +577,16 @@ async def _write(
 
 async def _restricted(t: _Turn) -> bool:
     """Whether customer requests are read this turn: the namespace is restricted. One that
-    is not has their copies removed for privacy; an unread classification reads none and
-    removes none."""
+    is not has their copies removed for privacy and their stream started over; an unread
+    classification reads none and removes none."""
     try:
         if await namespace_classification.is_restricted(t.src.org, t.src.namespace):
             return True
     except ClassificationUnavailable:
         t.result.note = t.result.note or CLASSIFICATION_UNREAD
         return False
+    # Their copies go: a namespace restricted again reads them from the start.
+    t.sets[_CUSTOMER_REQUESTS] = {}
     await _privacy_remove(t, _CUSTOMER_REQUESTS)
     return False
 
@@ -571,28 +603,40 @@ async def _data_set(t: _Turn, data_set: str) -> str:
     if not team_ids:
         return "done"
 
-    def page(since: str, after: str) -> Awaitable[tuple[list[dict[str, Any]], str]]:
+    def page(since: str, after: str) -> Awaitable[tuple[Nodes, str]]:
         return linear.set_page(t.key, data_set, kind.set_filter(data_set, team_ids, since), after)
 
-    async def handle(node: dict[str, Any]) -> str:
-        return await _set_node(t, data_set, node)
+    return await _stream(t, state, page, functools.partial(_set_nodes, t, data_set))
 
-    return await _stream(t, state, "stamp", page, handle)
+
+async def _set_nodes(t: _Turn, data_set: str, nodes: Nodes) -> str:
+    """Handle a page of a data set's stream: `ok`, `waited` or `stop`."""
+    await _priors(t, (_set_address(t, data_set, n) for n in nodes))
+    return await _each(nodes, functools.partial(_set_node, t, data_set))
+
+
+def _set_address(t: _Turn, data_set: str, node: Mapping[str, Any]) -> str:
+    """Where a data set's node is stored: a project document at its own link, any other
+    at its `linear://` address."""
+    if data_set == "documents":
+        return str(kind.project_document_file(node)["uri"])
+    return kind.address(t.org_id, kind.ADDRESS_KIND[data_set], str(node["id"]))
 
 
 async def _set_node(t: _Turn, data_set: str, node: dict[str, Any]) -> str:
-    """Handle one node of a data set other than issues: `ok`, `waited` or `stop`."""
+    """Handle one node of a data set other than issues: `ok`, `waited` or `stop`. One in
+    the trash is left out."""
     if node.get("trashed"):
         return "ok"
     node_id = str(node["id"])
     revision = str(node.get("updatedAt") or "")
+    uri = _set_address(t, data_set, node)
     doc: kinds.NativeDocument | None = None
     if data_set == "documents":
-        file = kind.project_document_file(node)
-        uri, name, prefix = file["uri"], file["name"], "https://"
+        name, prefix = str(node.get("title") or ""), "https://"
     else:
         doc = kind.SET_DOCUMENTS[data_set](t.org_id, node, revision=revision)
-        uri, name, prefix = doc.source_uri, doc.title, kind.ADDRESS_PREFIX
+        name, prefix = doc.title, kind.ADDRESS_PREFIX
     link = str(node.get("url") or "")
     f = {"id": node_id, "name": name, "modifiedTime": revision, "webViewLink": link}
     meta = ItemMeta(
@@ -622,82 +666,89 @@ async def _set_node(t: _Turn, data_set: str, node: dict[str, Any]) -> str:
 
 
 async def _full_listing(t: _Turn) -> None:
-    """List every id of each team whose issues were read whole and of each data set read
-    whole, oldest listing first while the pass lasts; retire the copies a whole listing
-    lacks and a lookup reports gone, and fetch the listed ids whose copy is missing or
-    older. A withheld team's ids are counted alone."""
-    listed: dict[str, str] = {}
-    whole: set[str] = set()
-    again: dict[str, list[str]] = {}  # container -> the ids to fetch again
-    teams = [
-        i
-        for i in _issue_teams(t.src, t.teams)
-        if t.teams[i]["status"] == PRIVATE or t.teams[i].get("settled")
-    ]
-    teams.sort(key=lambda i: t.teams[i]["listed_at"])
+    """List every id of each team whose issues were read whole, then of each data set the
+    turn read, while the pass lasts, and settle each one listed whole before the next
+    (`_reconcile`); then look up each copy of a team the team listing lacked. A withheld
+    team's ids are counted alone. Teams go oldest settled first (`listed_at`, which moves
+    once a team is settled), so a pass that ends first settles the others next time."""
+    copies: dict[str, list[dict[str, str]]] = {}
+    for c in t.copies:
+        copies.setdefault(c["source_container"], []).append(c)
+    teams = sorted(
+        (
+            i
+            for i in _issue_teams(t.src, t.teams)
+            if t.teams[i]["status"] == PRIVATE or t.teams[i].get("settled")
+        ),
+        key=lambda i: t.teams[i]["listed_at"],
+    )
+    issue_gone = functools.partial(_issue_gone, t)
     for team_id in teams:
         out, nodes = await _ids(t, functools.partial(linear.issue_id_page, t.key, team_id))
         if out == "stop":
             return
         if out == "failed":
-            continue  # this team's copies stand at their own addresses
+            continue  # nothing of this team is retired or fetched again
         entry = t.teams[team_id]
-        entry["listed_at"] = utc_now().isoformat()
         if entry["status"] == PRIVATE:
-            entry["withheld"] = str(len(nodes))
+            entry.update(withheld=str(len(nodes)), listed_at=utc_now().isoformat())
             continue
         entry["withheld"] = "0"
-        whole.add(team_id)
+        listed: dict[str, str] = {}
+        again: list[str] = []
         for node in nodes:
             if node.get("trashed"):
                 continue
             node_id = str(node["id"])
             listed[node_id] = kind.address(t.org_id, "issue", node_id)
             if _stale(t, node, listed[node_id]):
-                again.setdefault(team_id, []).append(node_id)
-    for data_set, state in t.sets.items():
+                again.append(node_id)
+        if not await _reconcile(t, team_id, copies.get(team_id, []), listed, issue_gone, again):
+            return
+        entry["listed_at"] = utc_now().isoformat()
+    for data_set in t.read_sets:
+        state = t.sets[data_set]
         team_ids = _set_teams(t, data_set)
         if not team_ids or not state.get("stamp"):
             continue
-        filter = kind.set_filter(data_set, team_ids)
-        out, nodes = await _ids(t, functools.partial(linear.set_id_page, t.key, data_set, filter))
+        scope = kind.set_filter(data_set, team_ids)
+        out, nodes = await _ids(t, functools.partial(linear.set_id_page, t.key, data_set, scope))
         if out == "stop":
             return
         if out == "failed":
             continue
-        state["listed_at"] = utc_now().isoformat()
-        whole.add(data_set)
+        # A document's address is its link, which the id listing lacks: one with a copy is
+        # listed at the copy's address.
+        own = {c["file_id"]: c["source_uri"] for c in copies.get(data_set, [])}
+        listed, again = {}, []
         for node in nodes:
+            if node.get("trashed"):
+                continue
             node_id = str(node["id"])
-            prior = t.stored.get(node_id)
             if data_set == "documents":
-                # A document's address is its link, which the id listing lacks: a copy
-                # stands at its own address, and only its absence counts.
-                listed[node_id] = prior["source_uri"] if prior else ""
+                uri = own.get(node_id, "")
             else:
-                listed[node_id] = kind.address(t.org_id, kind.ADDRESS_KIND[data_set], node_id)
-            if _stale(t, node, listed[node_id]):
-                again.setdefault(data_set, []).append(node_id)
-    if not whole:
-        return
-    for copy in t.copies:
-        if copy["source_container"] not in whole:
-            listed.setdefault(copy["file_id"], copy["source_uri"])
-    containers = {c["file_id"]: c["source_container"] for c in t.copies}
+                uri = kind.address(t.org_id, kind.ADDRESS_KIND[data_set], node_id)
+            if uri:
+                listed[node_id] = uri
+            if _stale(t, node, uri):
+                again.append(node_id)
+        gone = functools.partial(_set_gone, t, data_set, scope)
+        if not await _reconcile(t, data_set, copies.get(data_set, []), listed, gone, again):
+            return
+        state["listed_at"] = utc_now().isoformat()
+    for team_id in sorted(t.unseen):
+        # Listed by no one: each copy stays until its own lookup says it is gone.
+        if copies.get(team_id) and not await _reconcile(
+            t, team_id, copies[team_id], {}, issue_gone, []
+        ):
+            return
 
-    async def gone(file_id: str) -> bool | None:
-        return await _gone(t, file_id, containers.get(file_id, ""))
 
-    await sync.retire_absent(t.src, listed, gone, t.run, t.result)
-    await _fetch_again(t, again)
-
-
-async def _ids(
-    t: _Turn, page: Callable[[str], Awaitable[tuple[list[dict[str, Any]], str]]]
-) -> tuple[str, list[dict[str, Any]]]:
+async def _ids(t: _Turn, page: Callable[[str], Awaitable[tuple[Nodes, str]]]) -> tuple[str, Nodes]:
     """Every node of an id listing, a page at a time while the pass lasts, and `done`;
     `failed` (recorded) when it could not be read whole, `stop` when the turn must stop."""
-    nodes: list[dict[str, Any]] = []
+    nodes: Nodes = []
     seen: set[str] = set()
     after = ""
     while True:
@@ -718,68 +769,105 @@ async def _ids(
 
 def _stale(t: _Turn, node: Mapping[str, Any], uri: str) -> bool:
     """Whether a listed node is fetched again: the turn did not handle it, and it has no
-    copy at `uri`, or one older than its listed change."""
+    copy (at `uri`, when known), or one older than its listed change."""
     node_id = str(node["id"])
     if node_id in t.handled:
         return False
     prior = t.stored.get(node_id)
     if prior is None or (uri and prior["source_uri"] != uri):
         return True
-    return (
-        _later(str(node.get("updatedAt") or ""), prior["source_revision"])
-        != (prior["source_revision"])
-    )
+    stored = prior["source_revision"]
+    return _later(str(node.get("updatedAt") or ""), stored) != stored
 
 
-async def _gone(t: _Turn, file_id: str, container: str) -> bool | None:
-    """Whether the tracker says a copy's node is gone: not found, in the trash, or an issue
-    in no team the turn reads. An archived one stays. A lookup that fails retires nothing;
-    None after a rate limit or a refused credential, which stops the lookups."""
-    if not linear.valid_id(file_id):
+async def _reconcile(
+    t: _Turn,
+    container: str,
+    copies: list[dict[str, str]],
+    listed: dict[str, str],
+    gone: Gone,
+    again: list[str],
+) -> bool:
+    """Settle one team or data set listed whole (`listed`, {id: address}): retire its
+    `copies` the listing lacks once `gone` reports them gone, then fetch again `again`,
+    the listed ids whose copy is missing or older. False when the turn must stop."""
+    if copies:
+        await sync.retire_absent(t.src, listed, gone, t.run, t.result, copies=copies)
+    if t.stopped or t.run.cut_by():
+        return False
+    return await _fetch_again(t, container, again)
+
+
+async def _issue_gone(t: _Turn, issue_id: str) -> bool | None:
+    """Whether the tracker says an issue copy's issue is gone: not found, in the trash, or
+    in no team the turn reads, unless that is a team the team listing lacked that still
+    shows it publicly. An archived one stays. A lookup that fails retires nothing; None
+    after a rate limit or a refused credential, which stops the lookups."""
+    if not linear.valid_id(issue_id):
         return False  # not an id the tracker could be asked about: no evidence
     try:
-        if container in kind.OTHER_SETS:
-            node = await linear.set_state(t.key, container, file_id)
-        else:
-            node = await linear.issue_state(t.key, file_id)
+        node = await linear.issue_state(t.key, issue_id)
     except linear.NotFound:
         return True
     except linear.LinearError as e:
         return None if _failed(t, e) == "stop" else False
     if node.get("trashed"):
         return True
-    if container in kind.OTHER_SETS:
-        return False
     team = node.get("team")
-    return (str(team.get("id") or "") if isinstance(team, dict) else "") not in t.reading
+    team = team if isinstance(team, dict) else {}
+    team_id = str(team.get("id") or "")
+    if team_id in t.reading:
+        return False
+    return team_id not in t.unseen or kind.team_private(team.get("visibility"))
 
 
-async def _fetch_again(t: _Turn, again: Mapping[str, list[str]]) -> None:
-    """Fetch by id, a page at a time, the listed nodes whose copy is missing or older, and
-    write them as a stream's are."""
-    for container, ids in again.items():
-        for batch in itertools.batched(ids, linear.PAGE_SIZE):
-            if _cut(t):
-                return
-            try:
-                if container in kind.OTHER_SETS:
-                    nodes, _ = await linear.set_page(t.key, container, kind.ids_filter(batch))
-                else:
-                    nodes, _ = await linear.issue_page(t.key, kind.ids_filter(batch))
-            except linear.LinearError as e:
-                if _failed(t, e) == "stop":
-                    return
-                continue
-            for node in nodes:
-                if container in kind.OTHER_SETS:
-                    done = await _set_node(t, container, node)
-                else:
-                    done = await _issue(t, node, "")
-                if done == "stop":
-                    return
+async def _set_gone(t: _Turn, data_set: str, scope: dict[str, Any], node_id: str) -> bool | None:
+    """Whether the tracker says a data set copy's node is gone: asked for by id within the
+    data set's `scope`, it is not there (deleted, or reached by no team that reads the
+    set) or in the trash. An archived one stays. A lookup that fails retires nothing;
+    None after a rate limit or a refused credential, which stops the lookups."""
+    if not linear.valid_id(node_id):
+        return False
+    try:
+        nodes, _ = await linear.set_page(t.key, data_set, scope | kind.ids_filter([node_id]))
+    except linear.LinearError as e:
+        return None if _failed(t, e) == "stop" else False
+    return not nodes or bool(nodes[0].get("trashed"))
+
+
+async def _fetch_again(t: _Turn, container: str, ids: list[str]) -> bool:
+    """Fetch by id, a page at a time, the listed nodes of `container` whose copy is
+    missing or older, and write them as a stream's are; False when the turn must stop."""
+    other = container in kind.OTHER_SETS
+    handle: Callable[[dict[str, Any]], Awaitable[str]] = (
+        functools.partial(_set_node, t, container) if other else lambda n: _issue(t, n, "")
+    )
+    for batch in itertools.batched(ids, linear.PAGE_SIZE):
+        if _cut(t):
+            return False
+        try:
+            if other:
+                nodes, _ = await linear.set_page(t.key, container, kind.ids_filter(batch))
+            else:
+                nodes, _ = await linear.issue_page(t.key, kind.ids_filter(batch))
+        except linear.LinearError as e:
+            if _failed(t, e) == "stop":
+                return False
+            continue
+        if await _each(nodes, handle) == "stop":
+            return False
+    return True
 
 
 # Removals.
+
+
+async def _addresses_of(t: _Turn, containers: Collection[str]) -> list[str]:
+    """The addresses of the source's copies of `containers`: from a full turn's read of
+    every copy, else read for them alone."""
+    if t.result.full:
+        return [c["source_uri"] for c in t.copies if c["source_container"] in containers]
+    return await store.addresses_in(t.src.org, *home(t.src), containers)
 
 
 async def _privacy_remove(t: _Turn, container: str) -> None:
@@ -787,9 +875,9 @@ async def _privacy_remove(t: _Turn, container: str) -> None:
     requests in a namespace no longer restricted) to the privacy removal, unheld first,
     `TEAM_REMOVALS_PER_TURN` a turn; a held one is deferred once. Unread holds or heads
     remove nothing this turn."""
-    uris = [c["source_uri"] for c in t.copies if c["source_container"] == container]
-    if not uris:
+    if not t.counts.get(container):
         return
+    uris = await _addresses_of(t, (container,))
     held = await sync.turn_holds(t.src, t.result)
     if held is None:
         return
@@ -822,7 +910,7 @@ async def _privacy_remove(t: _Turn, container: str) -> None:
     t.result.removed += len(res.removed)
     t.result.deferred += len(res.deferred)
     t.result.addresses_touched.update(res.removed)
-    t.gone.update(res.removed)
+    t.removed[container] += len(res.removed)
 
 
 async def _retire_dropped(t: _Turn) -> None:
@@ -830,20 +918,20 @@ async def _retire_dropped(t: _Turn) -> None:
     longer reads: an item removed, or its data sets narrowed. A held copy stays until the
     first turn after its release; unread holds retire nothing. A private team's copies are
     the privacy removal's."""
-    sets, named = kind.data_sets(t.src), kind.issue_teams(t.src)
+    sets, named = data_sets(t.src), kind.issue_teams(t.src)
 
     def reads(container: str) -> bool:
-        if container in kind.DATA_SETS:
+        if container in LINEAR_DATA_SETS:
             return container in sets
         if t.teams.get(container, {}).get("status") == PRIVATE:
             return True  # the privacy removal's
         return bool(container) and (named is None or container in named)
 
-    uris = [
-        c["source_uri"]
-        for c in t.copies
-        if c["source_uri"] not in t.result.addresses_touched and not reads(c["source_container"])
-    ]
+    dropped = [c for c, n in t.counts.items() if n and not reads(c)]
+    if not dropped:
+        return
+    touched = t.result.addresses_touched
+    uris = [u for u in await _addresses_of(t, dropped) if u not in touched]
     if not uris:
         return
     held = await sync.turn_holds(t.src, t.result)
@@ -865,15 +953,15 @@ async def _retire_dropped(t: _Turn) -> None:
 
 
 def _record(t: _Turn) -> None:
-    """The turn's state into the sync state, and one log line of counts."""
+    """The turn's state into the sync state, and one log line of counts. A team's
+    documents are its copies at the turn's start, less those removed for privacy, plus
+    the new ones it wrote."""
     if t.org_id:
         t.result.kind_state[ORG] = t.org_id
-    held: dict[str, set[str]] = {}
-    for c in t.copies:
-        if c["source_uri"] not in t.gone:
-            held.setdefault(c["source_container"], set()).add(c["file_id"])
     for team_id, entry in t.teams.items():
-        entry["documents"] = str(len(held.get(team_id, set()) | t.wrote.get(team_id, set())))
+        new = sum(1 for i in t.wrote.get(team_id, ()) if i not in t.stored)
+        held = t.counts.get(team_id, 0) - t.removed[team_id]
+        entry["documents"] = str(max(0, held) + new)
     t.result.kind_state[TEAMS] = t.teams
     t.result.kind_state[STREAMS] = t.streams
     t.result.kind_state[SETS] = t.sets

@@ -42,17 +42,12 @@ from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
 from server.knowledge.domain.sources import (
     ITEM_FIELDS,
     LINEAR_DATA_SETS,
-    LINEAR_DEFAULT_INCLUDE,
     KnowledgeSource,
-    data_sets,
     item_data_sets,
-    parse_data_sets,
 )
 
-DATA_SETS: Final = LINEAR_DATA_SETS
-DEFAULT_INCLUDE: Final = LINEAR_DEFAULT_INCLUDE
 # The data sets a turn reads besides issues, each by its own stream.
-OTHER_SETS: Final = DATA_SETS[1:]
+OTHER_SETS: Final = LINEAR_DATA_SETS[1:]
 ADDRESS_PREFIX: Final = "linear://"
 ISSUE_TYPE: Final = "issue_thread"
 TEAM_TAG, PROJECT_TAG, STATE_TAG, LABEL_TAG, PRIORITY_TAG = (
@@ -90,9 +85,6 @@ _ADDRESS_RE = re.compile(
 )
 # How a project update reports its health, as its text says it.
 _HEALTH = {"onTrack": "on track", "atRisk": "at risk", "offTrack": "off track"}
-
-parse_include = parse_data_sets
-include_of = item_data_sets
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,7 +394,8 @@ def project_document_file(node: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def project_doc(node: Mapping[str, Any], content: str, *, revision: str) -> NativeDocument:
-    """A project document at its own link, its Markdown as the tracker serves it."""
+    """A project document at its own link, its Markdown as the tracker serves it, marked
+    archived once the tracker archived it."""
     f = project_document_file(node)
     return NativeDocument(
         source_uri=f["uri"],
@@ -417,7 +410,7 @@ def project_doc(node: Mapping[str, Any], content: str, *, revision: str) -> Nati
         created_at=parse_iso_aware(node.get("createdAt")),
         author=f["author"],
         author_kind="person",
-        status="current",
+        status=_status(node),
         item_type="",
         turn_map=None,
         access=None,
@@ -543,8 +536,6 @@ SPEC = KindSpec(
 __all__ = [
     "ADDRESS_KIND",
     "ADDRESS_PREFIX",
-    "DATA_SETS",
-    "DEFAULT_INCLUDE",
     "ISSUE_TYPE",
     "OTHER_SETS",
     "ORG_STATE",
@@ -561,10 +552,8 @@ __all__ = [
     "address",
     "comment_filter",
     "customer_request_document",
-    "data_sets",
     "document_id",
     "ids_filter",
-    "include_of",
     "issue_document",
     "issue_filter",
     "issue_record",
@@ -572,7 +561,6 @@ __all__ = [
     "issue_teams",
     "non_human",
     "parse_address",
-    "parse_include",
     "project_document",
     "project_doc",
     "project_document_file",

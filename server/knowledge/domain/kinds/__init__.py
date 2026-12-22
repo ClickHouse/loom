@@ -34,7 +34,7 @@ from server.knowledge.domain.kinds.base import (
     Support,
     answer_attested,
 )
-from server.knowledge.domain.sources import KnowledgeSource, is_worker_source, reads_issues
+from server.knowledge.domain.sources import KnowledgeSource, data_sets, is_worker_source
 
 AUTHOR_TAG_PREFIX = "author:"
 AUTHOR_TAG_MAX_CHARS = 128  # not a setting: wire contract, an author tag's length
@@ -151,10 +151,10 @@ def author_types(src: KnowledgeSource) -> frozenset[str]:
 
 def authors_unkeyed(src: KnowledgeSource) -> bool:
     """Whether a person preview answers `src` as `no_author_ids`: its kind names authors by
-    an account its turn maps do not key, and the source reads no item that does (a
-    tracker's team and workspace items key their issues' authors by user id)."""
+    an account its turn maps do not key, and the source reads more than a tracker's
+    issues, whose authors its team and workspace items key by user id."""
     found = SPECS.get(src.kind)
-    return found is not None and found.authors_unkeyed and not reads_issues(src)
+    return found is not None and found.authors_unkeyed and data_sets(src) != ("issues",)
 
 
 def author_tags(author: str, *, on: bool) -> tuple[str, ...]:

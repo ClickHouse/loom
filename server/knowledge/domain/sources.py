@@ -679,6 +679,15 @@ def max_items(kind: str) -> int:
     return limits.get(kind, MAX_ITEMS)
 
 
+def item_bounds(kind: str) -> str:
+    """How many items a source of `kind` takes, as a refusal of none names it."""
+    if kind == "linear":
+        return (
+            f"1 to {MAX_PROJECTS} project items, 1 to {MAX_TEAMS} team items or one workspace item"
+        )
+    return f"1 to {max_items(kind)} items"
+
+
 def named_count(items: Sequence[Mapping[str, Any]]) -> int:
     """How many things `items` (each once) name at least: a short id and an id may name
     the same project."""
@@ -2037,6 +2046,7 @@ __all__ = [
     "is_assigned",
     "is_worker_source",
     "item_ids",
+    "item_bounds",
     "item_data_sets",
     "item_key",
     "items_from_config",

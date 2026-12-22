@@ -1,7 +1,9 @@
 """What `knowledge.source.add` and `.update` refuse of a tracker source's team and
 workspace items before anything is asked of the tracker: data sets named outside an item,
 items no one source reads together, customer requests outside a restricted namespace, and
-the migration gate the new item shapes need."""
+the migration gate the new item shapes need, and the check's count of withheld teams. The
+handler cases run over the source registry of test_knowledge_source_slack and the API of
+`tests.unit.linear_fake`."""
 
 from __future__ import annotations
 
@@ -11,12 +13,23 @@ from typing import Any
 import pytest
 
 from server.auth.directory import ClassificationUnavailable
-from server.core.errors import BackendUnavailableError, BadConfigError
+from server.core.errors import BackendUnavailableError, BadConfigError, OverloadedError
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceAddInput,
+    KnowledgeSourceCheckInput,
+    KnowledgeSourceUpdateInput,
+)
 from server.knowledge.app import source_gates
 from server.knowledge.app import sources as app
-from server.knowledge.domain.sources import LINEAR_ISSUES_MIGRATION
+from server.knowledge.domain.sources import LINEAR_ISSUES_MIGRATION, MAX_PROJECTS, MAX_TEAMS
+from tests.unit.linear_fake import FakeTracker
+from tests.unit.test_knowledge_source_slack import _World
+from tests.unit.test_knowledge_source_slack import world as world  # the fixture
+from tests.unit.test_knowledge_sources import NS, ORG
+from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 PROJECT = "0b6f1a52-3c1e-4a57-9d1b-5f2a9e7c4d10"
+KEY = "lin_api_unit-test-key"
 
 
 def test_a_tracker_source_takes_its_data_sets_inside_its_items() -> None:
@@ -51,6 +64,18 @@ def test_items_no_source_reads_together_are_refused_on_add(
     )
     with pytest.raises(BadConfigError, match=match):
         app._registration(sent, "linear", ["items"])
+
+
+def test_a_tracker_source_with_no_item_is_told_each_form_s_bound() -> None:
+    sent = app.KnowledgeSourceAddInput(
+        org="acme", namespace="eng", name="tracker", kind="linear", items=[]
+    )
+    with pytest.raises(BadConfigError) as refused:
+        app._registration(sent, "linear", ["items"])
+    assert str(refused.value) == (
+        f"items: 1 to {MAX_PROJECTS} project items, 1 to {MAX_TEAMS} team items or one "
+        "workspace item"
+    )
 
 
 def _restricted(monkeypatch: pytest.MonkeyPatch, answer: bool | None) -> list[str]:
@@ -107,3 +132,67 @@ def test_team_and_workspace_items_wait_for_their_migration(
     items: list[dict[str, Any]], gate: int
 ) -> None:
     assert source_gates.gate_of("linear", items, {}, {}) == gate
+
+
+@pytest.fixture
+def tracker(world: _World, monkeypatch: pytest.MonkeyPatch) -> FakeTracker:
+    return FakeTracker().install(monkeypatch)
+
+
+def _add(*items: dict[str, Any]) -> KnowledgeSourceAddInput:
+    return KnowledgeSourceAddInput(
+        org=ORG, namespace=NS, name="tracker", kind="linear", items=list(items), credential=KEY
+    )
+
+
+def _update(**kw: Any) -> KnowledgeSourceUpdateInput:
+    return KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="tracker", **kw)
+
+
+def test_an_add_of_a_team_waits_for_every_process_to_run_the_migration(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    world.fleet.update(ready=False, runs=LINEAR_ISSUES_MIGRATION - 1)
+    with pytest.raises(OverloadedError) as e:
+        asyncio.run(app.handle_knowledge_source_add(_add({"type": "team", "id": eng})))
+    assert e.value.to_detail()["reason"] == "rollout_incomplete"
+    assert LINEAR_ISSUES_MIGRATION in world.fleet["asked"]
+    assert world.store.rows == {}
+    # Once every process runs it, the same add stores the source.
+    world.fleet["runs"] = LINEAR_ISSUES_MIGRATION
+    asyncio.run(app.handle_knowledge_source_add(_add({"type": "team", "id": eng})))
+    assert world.store.rows[(ORG, NS, "tracker")].items == [{"type": "team", "id": eng}]
+
+
+def test_an_update_of_a_team_s_data_sets_waits_for_every_process_to_run_the_migration(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    world.fleet["runs"] = LINEAR_ISSUES_MIGRATION
+    asyncio.run(app.handle_knowledge_source_add(_add({"type": "team", "id": eng})))
+    held = world.store.rows[(ORG, NS, "tracker")].items
+    world.fleet.update(ready=False, runs=LINEAR_ISSUES_MIGRATION - 1)
+    for change in (
+        {"add_items": [{"type": "team", "id": eng, "include": ["issues"]}]},
+        {"add_items": [{"type": "team", "id": ops}]},
+    ):
+        with pytest.raises(OverloadedError) as e:
+            asyncio.run(app.handle_knowledge_source_update(_update(**change)))
+        assert e.value.to_detail()["reason"] == "rollout_incomplete"
+        assert world.store.rows[(ORG, NS, "tracker")].items == held
+
+
+@pytest.mark.parametrize(("private", "words"), [(1, "1 private team"), (2, "2 private teams")])
+def test_a_check_counts_the_private_teams_it_withholds(
+    world: _World, tracker: FakeTracker, private: int, words: str
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(private):
+        tracker.team(10 + n, f"SEC{n}", visibility="private")
+    world.fleet["runs"] = LINEAR_ISSUES_MIGRATION
+    asyncio.run(app.handle_knowledge_source_add(_add({"type": "workspace"})))
+    body = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="tracker")
+    out = asyncio.run(app.handle_knowledge_source_check(body))
+    assert out.summary.endswith(f"; {words} withheld"), out.summary

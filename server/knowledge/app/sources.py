@@ -507,7 +507,7 @@ def _registration(
         _items_of(kind, input.items or [], input.links or [], private=private)
     )
     if not items:
-        raise BadConfigError(f"{' and '.join(sent)}: 1 to {domain.max_items(kind)} items")
+        raise BadConfigError(f"{' and '.join(sent)}: {domain.item_bounds(kind)}")
     _require_count(kind, items, sent)
     domain.check_tracker_items(items, credential_mode=input.credential_mode)
     return _stored_options(kind, items, include or list(domain.GDRIVE_DEFAULT_INCLUDE)), items
@@ -2728,7 +2728,8 @@ async def _check_by_mode(
     else:
         summary = f"{found.documents}{plus} documents listed"
         if found.withheld:
-            summary += f"; {found.withheld} private teams withheld"
+            teams = "team" if found.withheld == 1 else "teams"
+            summary += f"; {found.withheld} private {teams} withheld"
     return KnowledgeSourceCheckOutput(
         name=src.name,
         reachable=True,

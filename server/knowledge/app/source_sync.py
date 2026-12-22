@@ -2519,10 +2519,14 @@ async def retire_absent(
     gone: Callable[[str], Awaitable[bool | None]],
     run: Pass,
     turn: TurnResult,
+    *,
+    copies: Sequence[dict[str, str]] | None = None,
 ) -> None:
     """Retire the source's documents whose item a complete listing lacks, or that
     sit at an address that is no longer their item's. `listed` maps each listed
-    item's id to its address. An item missing from the listing is looked up first
+    item's id to its address; `copies` are the documents judged, those of the part of
+    the source the listing covered, every one the turn read (`turn.copies`) when not
+    given. An item missing from the listing is looked up first
     with `gone(id)`: a listing paged while items changed can miss one, so only an
     item the store reports gone counts. `gone` answers False when the lookup fails
     (nothing is retired) and None when the turn must stop (it records why), which ends
@@ -2539,7 +2543,7 @@ async def retire_absent(
     even when the lookups spent the pass's time: each already counted in the pass's
     document bound, which bounds them as it bounds the lookups. A stop asked for ends
     them (`PassStopped`)."""
-    docs = turn.copies
+    docs = turn.copies if copies is None else copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
         raise RuntimeError("retire_absent needs the turn's read of every copy")
