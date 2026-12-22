@@ -4230,10 +4230,14 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
   tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
   writes it empty. A mapping or an audience change (`tracker.source.set_mapping`,
-  `tracker.source.set_audience`) writes the sealed password its row held: sealed again
-  under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it, and as it is
-  otherwise. One that neither secret opens stays in the row, and opens again under the
-  secret that sealed it.
+  `tracker.source.set_audience`) writes the sealed password its row held, sealed again
+  under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it. One that neither
+  secret opens stays in the row as it is, through an audience change too, and opens again
+  under the secret that sealed it. While it does not open, Loom builds no client for the
+  source: a process that holds none answers its namespaces as unavailable, and
+  `tracker.source.inspect` by name, `tracker.source.check` and
+  `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
+  `tracker.source.rotate` enters the credential again.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
