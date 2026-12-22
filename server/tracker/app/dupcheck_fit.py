@@ -141,8 +141,9 @@ async def replay_query(
     creation (so it is left out and nothing newer is a candidate) — and
     WITHOUT `issue_number`: the recorded relations are the gold's own
     labels and must not reach the features. The fused candidates' features
-    with the target label on each, and `held`: the leg a setting refused (its model
-    endpoint's posture, or another setting to fix) with the leg's fixed message, or ''."""
+    with the target label on each, and `held`: the leg whose failure only an operator's
+    change ends (its model endpoint's posture, or the deployment's configuration) with the
+    leg's fixed message, or ''."""
     from server.tracker.app import dupcheck_candidates as hd
 
     number = int(gold.get("number") or 0)
@@ -223,8 +224,8 @@ async def refit_namespace(
     """Refresh one namespace's fit when it is due: gold through the source,
     every query replayed at its filing time, fit, store. Raises only a call the
     model-call switch holds (`customer.HOLDS`) — otherwise the outcome says what
-    happened; the pass counts them. A leg held for its model endpoint, or refused by
-    another setting to fix, ends the refit at that replay, `held`, with nothing stored."""
+    happened; the pass counts them. A leg held for its model endpoint, or refused by the
+    deployment's configuration, ends the refit at that replay, `held`, with nothing stored."""
     from server.tracker.domain.errors import TrackerUnavailable
 
     if not enabled():
@@ -258,7 +259,7 @@ async def refit_namespace(
             if row is None:
                 continue
             if row["held"]:
-                # the rest would be held too until the setting changes, and no fit takes
+                # the rest would be held too until an operator acts, and no fit takes
                 # this replay with that leg's features at 0: the stored fit keeps serving
                 return RefitOutcome(
                     ns,
