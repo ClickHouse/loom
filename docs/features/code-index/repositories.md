@@ -692,6 +692,15 @@ its attached documents, as **Markdown files as documents**:
   extension**, **Index names** and **Path facets**. The section names the collection the
   documents are in, says so without its name to a reader who cannot read it, warns while
   the collection takes no documents, and says while documents leave a namespace.
+- **Description and tags…** reads the document set's
+  [catalogue card](../knowledge.md#catalogue) where its documents go and opens its
+  **Description** and **Tags** (comma-separated, at most 8), saved with the rest; only a
+  changed one is sent. A set the catalogue does not list yet, before its documents are
+  counted, offers no field and says so: the catalogue serves no card of it then, so a save
+  could replace a card stored before then without showing it. A read that left the cards
+  unread offers no field either. A refusal of the card lint shows the server's sentence
+  and each finding, advice is listed after the save, and a server that ignores either
+  field says it was not saved.
 - A reader of the repository sees the same state with the switch disabled and the role
   it needs, and the excluded paths as a line. A server that does not serve the option
   shows no section.

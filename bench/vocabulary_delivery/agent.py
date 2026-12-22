@@ -2,30 +2,41 @@
 
 For each question with a term, a pinned reader answers from the text the agent read in
 the `off` arm and in the `on` arm, on the same repeat, and a pinned judge grades each
-answer CORRECT or WRONG against the term's description, notes and refs. The pair goes
-through the shared gate (`gate_from_args`, clustered by the question's first term), with
-its run-health receipts. The reader has no tools: the arm measures what the delivered
-text changes in an answer, and counting tool calls would need an agent loop over the
-code plane, which this harness does not run. Every request is priced before it is sent
-and refused past `--max-usd`; a run whose planned worst case the cap does not cover is
-refused before it starts, and one the cap or a provider error stops keeps the labels it
-has, which the gate withholds as unfinished. A question whose free-tier request failed
-in every repeat of an arm is a broken run of that arm, which `--gate-failure-limit`
-governs. `--dry-run` prints the calls and the worst-case spend and sends none. Run it
-only on the owner's request (`loom-bench`).
+answer CORRECT or WRONG against the term's description, notes and refs. A reply that
+`normalize_label` cannot read as either is an ERROR label: the report counts each one,
+the item's other repeats outvote it, and an item judged only ERROR is a broken run. The
+pair goes through the shared gate (`gate_from_args`, clustered by the question's first
+term), with its run-health receipts, and the report records the gate in every state. The
+fixture's 24 terms are fewer clusters than `FEW_CLUSTERS`, so a pass or fail stands only
+when the gate's sign-flip test confirms it. The reader has no tools: the arm measures
+what the delivered text changes in an answer, and counting tool calls would need an
+agent loop over the code plane, which this harness does not run. Every request is priced
+before it is sent and refused past `--max-usd`; a run whose planned worst case the cap
+does not cover is refused before it starts, and one the cap or a provider error stops
+keeps the labels it has, which the gate withholds as unfinished. A question whose
+free-tier request failed in every repeat of an arm is a broken run of that arm, which
+`--gate-failure-limit` governs. `--dry-run` prints the calls and the worst-case spend
+and sends none. Run it only on the owner's request (`loom-bench`).
 """
 
 from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from bench._gate import gate_from_args, printed_lines
+from bench._gate import (
+    FEW_CLUSTERS,
+    JUDGED,
+    GateResult,
+    gate_from_args,
+    normalize_label,
+    printed_lines,
+)
 from bench.design_rationale.llm import (
     CHARS_PER_TOKEN_WORST,
     CapReached,
@@ -86,6 +97,13 @@ def request_errors(events: Sequence[Event], arm: str) -> dict[str, str]:
     return {e.key: "request_error" for e in events if e.arm == arm and e.key not in answered}
 
 
+def correct_share(labels: Mapping[str, Sequence[str]], keys: Iterable[str]) -> float:
+    """CORRECT over the judged labels of `keys`; an ERROR label is a judge failure, not a
+    wrong answer, and is left out."""
+    judged = [lb for k in keys for lb in labels[k] if lb in JUDGED]
+    return round(sum(lb == "CORRECT" for lb in judged) / max(1, len(judged)), 3)
+
+
 def plan(questions: Sequence[Question], repeats: int) -> dict[str, Any]:
     """The calls a run would send and their worst-case price, each context taken at the
     recall's and the prompt block's budgets."""
@@ -131,8 +149,9 @@ def run(
     entries: Mapping[str, Mapping[str, Any]],
     out: Path,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Answer and judge every `off` and `on` event; the labels' summary and the gate's
-    lines. The spend cap or a provider error stops the loop with the labels so far."""
+    """Answer and judge every `off` and `on` event; the labels' summary with the gate's
+    record, and the gate's lines. The spend cap or a provider error stops the loop with
+    the labels so far."""
     ledger = Ledger(ledger_path(out), args.max_usd)
     reader = Model(READER, ProviderComplete(READER, ledger), ledger)
     judge = Model(JUDGE, ProviderComplete(JUDGE, ledger), ledger)
@@ -160,8 +179,8 @@ def run(
                 f"Answer: {answer.text}",
                 VERDICT_TOKENS,
             )
-            label = str((parse_json(verdict.text) or {}).get("label", "")).upper()
-            labels[e.arm][e.key].append(label if label in ("CORRECT", "WRONG") else "WRONG")
+            label = (parse_json(verdict.text) or {}).get("label")
+            labels[e.arm][e.key].append(normalize_label(label))
     except (CapReached, httpx.HTTPError) as e:
         stopped = str(e)
     # Every planned item, so one the loop never reached reads as unfinished.
@@ -175,6 +194,7 @@ def run(
         expected=keys,
         broken_a=request_errors(items, "off"),
         broken_b=request_errors(items, "on"),
+        confirm_few_clusters=FEW_CLUSTERS,
     )
     summary = {
         "reader": READER,
@@ -182,14 +202,15 @@ def run(
         "spent_usd": round(ledger.spent(), 4),
         "stopped": stopped,
         "reader_tokens": tokens,
-        "correct": {
-            arm: round(
-                sum(ls.count("CORRECT") for ls in labels[arm].values())
-                / max(1, sum(len(ls) for ls in labels[arm].values())),
-                3,
-            )
-            for arm in ARMS
+        "judge_errors": {
+            arm: sum(ls.count("ERROR") for ls in labels[arm].values()) for arm in ARMS
         },
+        # Over the items the gate paired, so the share and the verdict read the same rows;
+        # a withheld comparison has none.
+        "correct": {arm: correct_share(labels[arm], result.keys) for arm in ARMS}
+        if isinstance(result, GateResult)
+        else None,
+        "gate": result.as_dict(),
     }
     lines = [f"paid arm stopped: {stopped}"] if stopped else []
     lines.append(

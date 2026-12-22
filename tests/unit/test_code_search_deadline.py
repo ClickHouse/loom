@@ -329,7 +329,7 @@ def test_rerank_is_skipped_on_a_short_budget_and_cut_at_what_is_left(monkeypatch
     async def slow_rerank(endpoint, query, units, **kw):
         calls.append(1)
         await asyncio.sleep(5)
-        return list(reversed(units)), True
+        return list(reversed(units)), len(units)
 
     monkeypatch.setattr(cs_rerank, "_rerank_units", slow_rerank)
     units = [

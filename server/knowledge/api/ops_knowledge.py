@@ -115,7 +115,14 @@ knowledge_search = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
-    reply_shape=ReplyShape(kind="items", paths=("results",), narrow=("top_k",)),
+    reply_shape=ReplyShape(
+        kind="items",
+        paths=("results",),
+        narrow=("top_k",),
+        # The fold count counts the copies of every hit the answer held: a page of the cut
+        # counts those of the hits it serves.
+        derived=(("results", ("dedupe_collapsed",)),),
+    ),
 )
 
 knowledge_delete = Operation(

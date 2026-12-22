@@ -164,7 +164,9 @@ def mean_by_kind(rows: list[dict]) -> dict[str, dict[str, float]]:
 # adds the passages an original hid, which no agent's search reads. `include_turns` lists
 # a meeting hit's turns, which changes no ranking, and `coverage` how much the answer's
 # coverage block lists. `page` reads a later page and `reply_chars` cuts the reply, so a
-# run scores the first page whole.
+# run scores the first page whole. `sources` and `kinds` keep the documents of some
+# sources, and `date` picks the date `since` and `until` compare: more filters. `exclude`
+# leaves out hits a caller has seen, which no query of a run has.
 FIXED_FIELDS = (
     "top_k",
     "org",
@@ -182,6 +184,9 @@ FIXED_FIELDS = (
     "since_seconds",
     "since",
     "until",
+    "date",
+    "sources",
+    "kinds",
     "session_ids",
     "source_classes",
     "formats",
@@ -201,6 +206,7 @@ FIXED_FIELDS = (
     "coverage",
     "page",
     "reply_chars",
+    "exclude",
 )
 # The ranking knobs an arm may set. An allow-list: a field added to knowledge.search later
 # is refused until it is named here, and the unit test fails until it is in one list.
@@ -210,6 +216,8 @@ SEARCH_FIELDS = frozenset(
         "lexical_weight",
         "narrow_spans",
         "collapse_sections",
+        "collapse_documents",
+        "dedupe",
         "rerank",
         "brute_force",
         "literal",

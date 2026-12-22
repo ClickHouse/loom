@@ -155,6 +155,14 @@ _COVERAGE_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, "
     "worker_subject, if(credential_mode = 'worker', config_json, '') AS config_json"
 )
+# What a search's source filter selects a source by, and the live leg judges a name it
+# does not hold by (`source_filter.resolve`, `live_search._unlisted`): its address, kind,
+# access and owner. No config, secret, item or option is read.
+_SELECTION_COLUMNS = (
+    "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
+)
+# A row's kind as `_source` reads it: an older row holds it in the legacy column alone.
+_KIND_SQL = "if(source_kind = '', kind, source_kind)"
 
 
 async def crawl_approval_page(
@@ -536,6 +544,56 @@ async def coverage_sources_in(
         if len(rows) >= limit:
             break
     return [_source(r) for r in rows]
+
+
+async def selectable_sources_in(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    names: Sequence[str] = (),
+    kinds: Sequence[str] = (),
+    ch: _CHClient | None = None,
+) -> list[KnowledgeSource]:
+    """The active sources of `namespaces` named in `names` and of a kind in `kinds`, an
+    empty list not filtering, by namespace and name, with only what a search's source
+    filter selects them by (`_SELECTION_COLUMNS`): their config, secrets, items and
+    options are left empty. One statement, whose lists bind in parameters that each fit
+    one form field (`ch_params.one_of`), however many namespaces the caller reads."""
+    if not namespaces:
+        return []
+    if pg.enabled():
+        found = await pg_sources.selection_rows(org, namespaces, names=names, kinds=kinds)
+        return [_source(r) for r in found]
+    within, bound = ch_params.one_of("namespace", namespaces, "names")
+    for column, values, param in (("name", names, "named"), (_KIND_SQL, kinds, "kinds")):
+        if values:
+            term, more = ch_params.one_of(column, values, param)
+            within, bound = f"{within} AND {term}", {**bound, **more}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_SELECTION_COLUMNS} FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND {within} AND active ORDER BY namespace, name",
+        params={"org": org, **bound},
+    )
+    return [_source(r) for r in rows]
+
+
+async def active_names_in(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """The names of the active sources of `namespaces`, sorted, each once: what a source
+    filter ranks the names close to one it refuses among. The namespaces bind as
+    `selectable_sources_in` binds them."""
+    if not namespaces:
+        return []
+    if pg.enabled():
+        return await pg_sources.active_names_in(org, namespaces)
+    within, bound = ch_params.one_of("namespace", namespaces, "names")
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT name FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND {within} AND active ORDER BY name",
+        params={"org": org, **bound},
+    )
+    return [str(r["name"]) for r in rows]
 
 
 async def collection_sources(
@@ -1725,7 +1783,8 @@ def _served_states(*, mirrored_slack: bool = False) -> str:
     """The sync states of the org's sources shown to every reader of their namespace
     (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms. The
     state of a removed source stays, so the registry's active row is joined in; a
-    mirrored or worker source's and an inactive namespace's are left out. With
+    mirrored or worker source's is left out, and `_ACTIVE_NAMESPACE`, which each constant
+    built from this appends, leaves out an inactive namespace's. With
     `mirrored_slack` also a shared Slack source whose copies sit in the namespace's
     mirror, whose namespace row holds only codes and a waiting time, never a channel's id
     or name. `pg_sources._served` repeats these filters for the Postgres reads: a filter
@@ -1740,16 +1799,20 @@ def _served_states(*, mirrored_slack: bool = False) -> str:
       WHERE org = {{org:String}} AND active
         AND {access} AND credential_mode = 'shared'
         AND NOT {WORKER_HISTORY}
-  )
-  AND namespace NOT IN (
-      SELECT namespace FROM loom.namespaces FINAL
-      WHERE org = {{org:String}} AND active = false
   )"""
 
 
-_SERVED_STATES = _served_states()
+# Leaves out an inactive namespace's sources. A constant, so each statement that carries it
+# names the registry itself and is held to its mode branch
+# (tests/unit/test_moved_access_tables.py).
+_ACTIVE_NAMESPACE = """
+  AND namespace NOT IN (
+      SELECT namespace FROM loom.namespaces FINAL
+      WHERE org = {org:String} AND active = false
+  )"""
+_SERVED_STATES = _served_states() + _ACTIVE_NAMESPACE
 # The notice-waiting read's.
-_WAITING_STATES = _served_states(mirrored_slack=True)
+_WAITING_STATES = _served_states(mirrored_slack=True) + _ACTIVE_NAMESPACE
 
 
 # The served sources whose last turn failed, newest failure first, each row with how many
@@ -1877,11 +1940,7 @@ def _org_page_sql(scope: str) -> str:
 SELECT {_COLUMNS}
 FROM {TABLE} FINAL
 WHERE org = {{org:String}} AND active
-  AND {not_reserved_sql()}{scope}
-  AND namespace NOT IN (
-      SELECT namespace FROM loom.namespaces FINAL
-      WHERE org = {{org:String}} AND active = false
-  )
+  AND {not_reserved_sql()}{scope}{_ACTIVE_NAMESPACE}
   AND (namespace, name) > ({{after_ns:String}}, {{after_name:String}})
 ORDER BY namespace, name
 LIMIT {{limit:UInt32}}

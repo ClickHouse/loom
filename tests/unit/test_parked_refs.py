@@ -1380,9 +1380,9 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     from its chunk again at the parked offsets; one it did not narrow has none. Each keeps
     what ranked it, the chunks of its section folded into it and the glossary name that
     brought it in; a page of a search ordered by date marks its hits unscored. A passage
-    the glossary added is read under the glossary pass's `match: any`, not the request's
-    `match: all`, which its words need not meet."""
-    from server.knowledge.app import parked_reads
+    the glossary added, and each copy it lists, is read under the glossary pass's `match:
+    any`, not the request's `match: all`, which its words need not meet."""
+    from server.knowledge.app import hit_documents, parked_reads
     from server.knowledge.app.search import ChunkHit
     from server.knowledge.domain.search_order import UNSCORED_SOURCE
 
@@ -1411,10 +1411,15 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     async def dressed(input: Any, hits: list[Any], **kw: Any) -> list[Any]:
         return hits
 
+    async def fill(org: str, hits: list[Any]) -> dict[Any, Any]:
+        return {}
+
     monkeypatch.setattr(parked_reads, "readable_subset", readable)
     monkeypatch.setattr(parked_reads, "_own_chunks", own)
     monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
+    monkeypatch.setattr(hit_documents, "fill", fill)
     monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    named_copy = {"ns": NS, "uri": "doc://c-copy", "why": "same_text"}
     refs: list[Any] = [
         (
             1,
@@ -1427,7 +1432,16 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
             },
         ),
         (2, {"ns": NS, "uri": "doc://b", "ranked_by": "fusion"}),
-        (3, {"ns": NS, "uri": "doc://c", "ranked_by": "fusion", "glossary_name": "SLO"}),
+        (
+            3,
+            {
+                "ns": NS,
+                "uri": "doc://c",
+                "ranked_by": "fusion",
+                "glossary_name": "SLO",
+                "alternates": [named_copy],
+            },
+        ),
     ]
     input = KnowledgeSearchInput(
         org=ORG, namespace=NS, query="plan", narrow_spans=True, match="all"
@@ -1445,13 +1459,223 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
         ("fusion", 0, "SLO"),
     ]
     assert {h.source for h in (narrowed, whole, named)} == {"knowledge"}
-    assert reads == [("all", [1, 2]), ("any", [3])]
+    assert reads == [("all", [1, 2]), ("any", [3, -1])]
+    assert [a.source_uri for a in named.alternates] == ["doc://c-copy"]
     # A page of a search ordered by date serves its hits unscored, as the search did.
     recent = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", order="recent")
     dated, _, _ = await parked_reads.serve_parked_chunks(
         recent, [(4, {"ns": NS, "uri": "doc://d"})]
     )
     assert [(hit.source, hit.ranked_by) for _, hit in dated] == [(UNSCORED_SOURCE, None)]
+
+
+async def test_a_page_serves_the_alternates_the_caller_still_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A parked hit's alternates are read with it under the page's access: one in a
+    namespace the caller no longer reads, or whose chunk is gone, is left out without
+    failing the hit; the others keep why they folded."""
+    from server.knowledge.app import hit_documents, parked_reads
+    from server.knowledge.app.search import ChunkHit
+
+    def chunk(ns: str, uri: str) -> ChunkHit:
+        return ChunkHit(
+            namespace=ns,
+            source_uri=uri,
+            chunk_idx=0,
+            doc_version=1,
+            content="We ship on Friday.",
+            context="",
+            tags=[],
+            distance=0.0,
+        )
+
+    async def readable(org: str, namespace: str, namespaces: list[str]) -> set[str]:
+        return set(namespaces) - {"closed"}
+
+    async def own(input: Any, model: str, refs: Any) -> dict[int, ChunkHit]:
+        return {i: chunk(ref["ns"], ref["uri"]) for i, ref in refs if ref["uri"] != "doc://gone"}
+
+    async def dressed(input: Any, hits: list[Any], **kw: Any) -> list[Any]:
+        return hits
+
+    filled: list[list[str]] = []
+
+    async def fill(org: str, hits: list[Any]) -> dict[Any, Any]:
+        filled.append([h.source_uri for h in hits])
+        return {}
+
+    monkeypatch.setattr(parked_reads, "readable_subset", readable)
+    monkeypatch.setattr(parked_reads, "_own_chunks", own)
+    monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
+    monkeypatch.setattr(hit_documents, "fill", fill)
+    monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    alternates = [
+        {"ns": "shared", "uri": "doc://copy", "why": "same_text"},
+        {"ns": "closed", "uri": "doc://hidden", "why": "same_text"},
+        {"ns": NS, "uri": "doc://gone", "why": "replaced"},
+    ]
+    refs: list[Any] = [(1, {"ns": NS, "uri": "doc://a", "alternates": alternates})]
+    input = KnowledgeSearchInput(org=ORG, namespace=NS, query="ship")
+    served, failed, _ = await parked_reads.serve_parked_chunks(input, refs)
+    [(_, hit)] = served
+    assert failed == 0
+    assert [(a.namespace, a.source_uri, a.why) for a in hit.alternates] == [
+        ("shared", "doc://copy", "same_text")
+    ]
+    assert filled == [["doc://copy"]]
+    # The page's capture is narrowed to the alternates' namespaces too, as the search's was.
+    page: list[Any] = [{"ns": NS, "alternates": alternates}]
+    assert parked._namespaces(input, page) == {ORG: sorted({NS, "shared", "closed"})}
+
+
+async def test_a_page_leaves_out_a_mirrored_alternate_whose_access_was_revoked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A parked hit's mirrored alternates are read again through the mirror's access
+    check: one whose access list no longer admits the caller is left out of the hit's
+    alternates and counted nowhere, while one the list still admits is served, under the
+    address it was served at."""
+    from server.knowledge.app import hit_documents, parked_reads, source_access
+    from server.knowledge.app.search import ChunkHit
+
+    text = "We ship on Friday."
+
+    async def readable(org: str, namespace: str, namespaces: list[str]) -> set[str]:
+        return set(namespaces)
+
+    async def own(input: Any, model: str, refs: Any) -> dict[int, ChunkHit]:
+        return {
+            i: ChunkHit(
+                namespace=ref["ns"],
+                source_uri=ref["uri"],
+                chunk_idx=0,
+                doc_version=1,
+                content=text,
+                context="",
+                tags=[],
+                distance=0.0,
+            )
+            for i, ref in refs
+        }
+
+    checked: list[str] = []
+
+    class _Plan:
+        marked = False
+
+        async def check(self, candidates: list[Any], *, chunks: bool) -> list[Any]:
+            checked.extend(c["namespace"] for c in candidates)
+            return [
+                SimpleNamespace(namespace=NS, candidate=c)
+                for c in candidates
+                if c["namespace"] != "mirror-revoked"
+            ]
+
+        def discoverable(self, item: Any) -> bool:
+            return True
+
+    async def prepare(org: str, namespaces: Any) -> _Plan:
+        return _Plan()
+
+    async def hydrate(plan: Any, pools: Any, *, model: str, discovery: bool) -> Any:
+        rows = [
+            {**a.candidate, "content": text, "context": "", "tags": []} for a in pools["semantic"]
+        ]
+        return {
+            "semantic": [
+                SimpleNamespace(row=r, admitted=a)
+                for r, a in zip(rows, pools["semantic"], strict=True)
+            ]
+        }
+
+    async def dressed(input: Any, hits: list[Any], **kw: Any) -> list[Any]:
+        return hits
+
+    async def fill(org: str, hits: list[Any]) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(parked_reads, "readable_subset", readable)
+    monkeypatch.setattr(parked_reads, "_own_chunks", own)
+    monkeypatch.setattr(parked_reads, "hydrate", hydrate)
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
+    monkeypatch.setattr(hit_documents, "fill", fill)
+    monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+
+    def mirrored(mirror: str, uri: str) -> dict[str, Any]:
+        stored = [mirror, f"{uri}#source-1"]
+        return {"ns": NS, "uri": uri, "stored": stored, "chunk": 0, "doc_version": 1}
+
+    alternates = [
+        {**mirrored("mirror-kept", "drive:kept"), "why": "same_text"},
+        {**mirrored("mirror-revoked", "drive:revoked"), "why": "same_text"},
+    ]
+    refs: list[Any] = [(1, {"ns": NS, "uri": "doc://a", "alternates": alternates})]
+    input = KnowledgeSearchInput(org=ORG, namespace=NS, query="ship")
+    served, failed, _ = await parked_reads.serve_parked_chunks(input, refs)
+    [(_, hit)] = served
+    assert failed == 0
+    assert sorted(checked) == ["mirror-kept", "mirror-revoked"]
+    assert [(a.namespace, a.source_uri, a.why) for a in hit.alternates] == [
+        (NS, "drive:kept", "same_text")
+    ]
+
+
+async def test_a_page_counts_the_copies_folded_into_the_hits_it_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page of either op says how many copies folded into the alternates of the hits
+    it serves (`dedupe_collapsed`), as a first answer does, and records no metric: the
+    first answer counted them. A listing's page counts its refs' hits and those it
+    listed past the cursor."""
+    from server.core.evidence import Alternate
+    from server.observability import metrics
+
+    def hit(uri: str, *whys: Any) -> _SearchHit:
+        return _SearchHit(
+            ref=f"ref-{uri}",
+            source_uri=uri,
+            chunk_idx=0,
+            content="text",
+            tags=[],
+            distance=0.3,
+            similarity=0.7,
+            namespace=NS,
+            alternates=[
+                Alternate(
+                    ref=f"{uri}-{n}", namespace=NS, source_uri=f"{uri}-{n}", chunk_idx=0, why=why
+                )
+                for n, why in enumerate(whys)
+            ],
+        )
+
+    hits = [hit("doc://a", "same_text", "replaced"), hit("doc://b", "same_text"), hit("doc://c")]
+
+    async def serve(*, op: str, found: Any) -> parked.PageAnswer:
+        return parked.PageAnswer("page/k", {"knowledge": list(enumerate(hits))}, failed=0)
+
+    async def read(op: str, org: str, namespace: str, handle: str) -> Any:
+        return ("page/k", 0, {})
+
+    counted: list[Any] = []
+    monkeypatch.setattr(parked, "serve_page", serve)
+    monkeypatch.setattr(parked, "read_page", read)
+    monkeypatch.setattr(metrics, "record_search_collapsed", counted.append)
+    monkeypatch.setattr(knowledge_search, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    folded = {"same_text": 2, "replaced": 1}
+    unified = await parked.search_query_page(
+        SearchInput(org=ORG, namespace=NS, query="q", page="page/k@0"), ("page/k", 0, {})
+    )
+    assert unified is not None and unified.knowledge["dedupe_collapsed"] == folded
+    paged = await knowledge_search._parked_page(
+        KnowledgeSearchInput(org=ORG, namespace=NS, query="q", page="page/k@0")
+    )
+    assert paged.dedupe_collapsed == folded and counted == []
+    listed = {"results": [hit("doc://d", "same_link").model_dump()]}
+    joined = parked._joined(unified.knowledge, {**listed, "dedupe_collapsed": {"same_link": 1}})
+    assert joined["dedupe_collapsed"] == {**folded, "same_link": 1}
+    assert "dedupe_collapsed" not in parked._joined({"results": []}, {"results": []})
 
 
 @pytest.mark.parametrize(
