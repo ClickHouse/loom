@@ -13389,9 +13389,9 @@ in ClickHouse as before.
      the address of each copy folded into it and why, in the version 3 list and in the
      version 4 listing in `loom.context_blobs`, and N reads both alike. N-1 serves a
      version 3 page's hits without their alternates (a version 4 page it answers
-     `page_expired`, rule 594), and N serves the hits of a list N-1 parked without any. `tests/unit/test_parked_refs.py`
-     checks that N serves the alternates the caller still reads, and the mixed-version
-     gate does not check this rule.
+     `page_expired`, rule 604), and N serves the hits of a list N-1 parked without any.
+     `tests/unit/test_parked_refs.py` checks that N serves the alternates the caller
+     still reads, and the mixed-version gate does not check this rule.
 
 ## What checks them
 
