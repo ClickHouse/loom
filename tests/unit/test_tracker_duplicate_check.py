@@ -1699,7 +1699,7 @@ def _refusing_vector_leg(monkeypatch, refusal: BaseException) -> dict[str, int]:
     monkeypatch.setattr(settings, "tracker_dupcheck_leg_retry_delay_ms", 0, raising=False)
     tries = {"n": 0}
 
-    async def refused(repo, input, q, item):
+    async def refused(repo, input, q, item, item_vector=None):
         tries["n"] += 1
         raise refusal
 
@@ -2199,7 +2199,7 @@ async def test_a_refit_with_one_replay_held_for_its_endpoint_stores_no_fit(monke
     monkeypatch.setattr(df, "degenerate", lambda fit: "")  # three synthetic queries
     queried: list[Any] = []
 
-    async def query(repo, input, q, item):
+    async def query(repo, input, q, item, item_vector=None):
         queried.append(q)
         if len(queried) == 2:
             raise held
