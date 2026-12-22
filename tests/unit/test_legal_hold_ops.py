@@ -503,6 +503,8 @@ def test_a_shared_chat_source_is_held_in_its_mirror(corpus: HoldsWorld, placing:
     assert [(c.target, c.documents, c.mirrored) for c in out.hold.coverage] == [
         ("source:channel", 0, True)
     ]
+    held = asyncio.run(legal_holds.held_set(ORG, MIRROR))
+    assert held.sources == {"channel": (1,)} and not held.docs
     assert out.hold.documents == 0
 
 

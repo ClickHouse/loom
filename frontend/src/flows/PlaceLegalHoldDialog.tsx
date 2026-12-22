@@ -74,9 +74,7 @@ export function placeErrorCopy(err: unknown): { text: string; blocks: boolean } 
   return { text: errorLine(err), blocks: false };
 }
 
-/** Whether the sync writes `s` into the namespace's mirror, as the server's
- *  `mirror_synced` reads it: a mirrored folder-store source, or a person's connected
- *  page or project source. */
+/** Keep the mirror eligibility check in step with the server's mirror_synced. */
 function mirrorSynced(s: KnowledgeSource): boolean {
   if (isWorkerSource(s) || s.access !== "mirrored") return false;
   return (MIRROR_SYNCED_MODES[s.kind] ?? []).includes(s.credential_mode);
