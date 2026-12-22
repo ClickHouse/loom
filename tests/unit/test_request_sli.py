@@ -1380,6 +1380,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/questions.py", "_reads_decisions", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
         ("server/identity/app/registration.py", "namespace_claimable", cond),
+        # Who may revoke a consent, which answers as missing to a caller who may not: a
+        # check that could not be read, with none passing, marks.
+        ("server/identity/app/delegation.py", "_revoker", cond),
         # The admin check of an audit document check: an unverified verdict marks.
         ("server/insights/app/audit.py", "_require_admin", cond),
         # A namespace a sync records in or names as unwritable: an unverified verdict marks.

@@ -152,12 +152,14 @@ def test_datapack_forwards_every_option_and_rejects_an_unknown_one() -> None:
         retry={"max_attempts": 1},
         ratelimit_max_wait_s=0,
         consumer="product",
+        audience="group:g",
     )
     a = pack.agent("bot", consumer="other")
     try:
         assert (a.auto_run, a.mentor_brief, a.coalesce_sets) == (True, True, False)
         assert a.transport.retry.max_attempts == 1 and a.consumer == "other"
         assert a.transport._ratelimit_max_wait_s == 0
+        assert a.transport.audience == "group:g"
     finally:
         asyncio.run(a.close())
     with pytest.raises(TypeError):

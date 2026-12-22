@@ -14,9 +14,11 @@ from server.core.ch import sequential_reads
 from server.core.read_envelope import Coverage, audience_marked, fanout_leg, present_coverage
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
+from server.knowledge.app import coverage_tally
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import scan_ceiling, serve_line
 from server.memory.app.search import (
+    audience_count,
     date_window,
     overlay,
     past_time,
@@ -115,6 +117,9 @@ async def _run_retrieval_stages(
     # legs and is joined inside, just before the pool is scored.
     _clock.mark("legs_launch")
     await _run_vector_legs(ctx, _entity_boost_task)
+    # What the audience withheld is counted against the main pool before the stages after
+    # it add to it.
+    await audience_count.count(ctx)
     _clock.mark("vector_legs")
 
     # Query decomposition: run sub-queries and merge into the pool.
@@ -205,29 +210,39 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
             scan_ceiling.refuse_search(input.org, input.namespace)
-    out = await handle_memory_search(input)
+    # The memories the search withheld for the audience (`audience_count`).
+    with coverage_tally.collect() as tally:
+        out = await handle_memory_search(input)
     hits = [*out.results, *(out.taken_up_results or [])]
     if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
         render_reader_block_again(out)
     if out.coverage is None:  # an answer for another time carries its own
-        out.coverage = _coverage(input, out)
+        out.coverage = _coverage(input, out, tally)
         metrics.record_coverage("memory.search", out.coverage)
     return out
 
 
-def _coverage(input: MemorySearchInput, out: MemorySearchOutput) -> Coverage:
+def _coverage(
+    input: MemorySearchInput, out: MemorySearchOutput, tally: coverage_tally.Tally
+) -> Coverage:
     """The coverage (`input.coverage`) of a memory.search answer: its memory leg searched,
     or partly searched with the readable namespaces left unread, past the fan-out's limit
     or, under `taken_up`, past the third or the scope ceiling. The scope is the one the
     search settled (`_settle_scope`), so a `taken_up` request read as `all_mine` names the
     fan-out's limit; a parked page, which keeps no settled input, settles the request's.
-    Every path that answers the op (a search, a parked page) passes here."""
+    Every path that answers the op (a search, a parked page) passes here. The memories the
+    search withheld for the audience are `tally`'s. The first page of a search over the
+    fan-out counted what the audience cost it (`audience_count`), and its leg reads
+    partly searched for the audience when part of that went uncounted; any other leg
+    does when the request lost a namespace to its audience."""
     settled = out._settled_input or _settle_scope(input)
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
     leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
     empty = not out.results and not out.taken_up_results
+    counted = out._settled_input is not None and settled.namespace_scope == "all_mine"
     return present_coverage(
-        [audience_marked(leg, reach.audience_cut())],
+        [audience_marked(leg, tally.audience_uncounted if counted else reach.audience_cut())],
+        withheld=tally.counts(),
         empty=empty,
         view=input.coverage,
         narrowed=reach.narrowed(),
@@ -389,8 +404,13 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         #     stated_value_update. A resolved exact answer → tier-0 pinned.
         _summary_task = _launch_summary_leg(ctx)
         run.side_tasks = [_entity_boost_task, _summary_task]
-        # The taken-up namespaces are read beside the home legs; `taken_up.finish` joins them.
-        run.side_tasks.append(taken_up.launch(ctx, run.taken_up_namespaces_task))
+        # The taken-up namespaces, and those the audience cut, which are counted and never
+        # served, are read beside the home legs; `taken_up.finish` and `audience_count.count`
+        # join them.
+        run.side_tasks += [
+            taken_up.launch(ctx, run.taken_up_namespaces_task),
+            audience_count.launch(ctx, run.namespaces, run.audience_cut),
+        ]
         _entity_summary_task = await _launch_entity_summary_leg(ctx)
         _observation_task = _launch_observation_leg(ctx)
         # The key-match read, when the pool cannot change it: joined at its stage.

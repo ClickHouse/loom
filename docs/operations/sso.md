@@ -557,12 +557,16 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
 - **Flags.** `--read-only` holds every role of the bot at viewer;
   `--grants-only [viewer|writer]` lets it give and take persons' grants up to that
   role and do nothing else; `--acting-for strict` bounds what it reads for a person
-  by that person's grants (`read_only`, `grants_only`, `grants_only_max_role` and
-  `acting_for` on `/v1/admin/bots.create`). Each is set only once every replica
-  enforces it (`bot_flags: enforced` in `ops.capabilities`); before, the
-  registration is refused. A replace that would drop a flag the bot carries is
-  refused unless it names the flag again or passes `--clear-flags`. What each flag
-  allows is in [bot flags](../guides/tokens-and-grants.md#bot-flags). `--reads-as LABEL`
+  by that person's grants; `--require-audience` refuses its every call that answers
+  content and names no audience (`read_only`, `grants_only`, `grants_only_max_role`,
+  `acting_for` and `require_audience` on `/v1/admin/bots.create`). Each is set only
+  once every replica enforces it (`bot_flags: enforced` in `ops.capabilities`);
+  before, the registration is refused. `--require-audience` also waits for a later
+  migration of its own, which the 422 names: until every replica runs it, the
+  registration is refused even after `bot_flags` reads `enforced`. A replace that
+  would drop a flag the bot carries is refused unless it names the flag again or
+  passes `--clear-flags`. What each flag allows is in
+  [bot flags](../guides/tokens-and-grants.md#bot-flags). `--reads-as LABEL`
   (repeatable; `reads_as`) declares an identity label a namespace admin may map, on a
   mirrored source, to principals its lists name; the label alone grants nothing.
 

@@ -11,19 +11,20 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import Mapping
+import functools
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
 from server.core import ch_params
-from server.core.ch import set_query_tag
+from server.core.ch import set_query_tag, stops_when_cut
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
 from server.core.repo_base import _default_client
 from server.core.tag_sql import exact_tag_filter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, coverage_tally
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.assigned_source import counted_columns
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -34,6 +35,9 @@ from server.knowledge.domain.search_cursor import Position
 from server.knowledge.domain.search_order import newest_first
 from server.knowledge.store import lexical, source_candidates
 from server.observability import degradations
+
+if TYPE_CHECKING:
+    from server.knowledge.app.vector_index_read import Plan
 
 
 class _CHClient(Protocol):
@@ -139,6 +143,14 @@ class HybridSearchQuery:
     # Also chunks whose text the original hid; a person's read only. Default reads
     # leave them out in the scope every leg reads (`_common_where`).
     include_hidden: bool = False
+    # The namespaces the request's audience cut, each one the caller reads, whose chunks
+    # ahead of the last row served are counted under `audience` and none served: the
+    # ranked text, date and literal statements take them in beside `namespaces`
+    # (`_held_where`), a keyword ranking from postings counts them in a statement beside
+    # it (`lexical_leg._cut_rows`), and the vector leg ranks them in a read of their own,
+    # through their index or by a scan (`_cut_nearest`). Set in process, by a search
+    # whose answer counts; no operation carries it.
+    audience_withheld: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -337,8 +349,40 @@ async def hybrid_search(
     compute exactly from the same stored values. An index read that fails or cannot
     fill its page is answered by the scan of its namespaces. What ranked the leg is
     recorded for the request (`vector_index_read.record`), unless `record` is False.
+
+    The namespaces the request's audience cut (`q.audience_withheld`) are ranked beside,
+    in a read of their own that serves none of their rows (`_cut_nearest`), and those
+    at or nearer than the page's last hit are counted (`coverage_tally.rank_withheld`):
+    the namespaces of the page keep their index. That read starts only when the
+    ClickHouse pool has a free slot for each statement it sends at once (`_cut_slots`),
+    and the page waits for it `coverage_tally.COUNT_WAIT_S` at most once it is read. A
+    read not sent, or one that fails or runs past that wait, which stops it, leaves the
+    page served, is noted `knowledge: audience_uncounted` and marks the tally
+    (`coverage_tally.count_beside`).
     """
     ch = ch or _default_client()
+    if not q.audience_withheld:
+        return await _vector_page(q, ch, record)
+    page, cut = await coverage_tally.count_beside(
+        _vector_page(dataclasses.replace(q, audience_withheld=()), ch, record),
+        functools.partial(_cut_nearest, q, ch),
+        provider="knowledge",
+        slots=_cut_slots(q),
+    )
+    if cut is not None:
+        # The nearer ranks first: each key is the distance negated.
+        coverage_tally.rank_withheld(
+            "semantic",
+            q.namespaces,
+            [((h.namespace, h.source_uri), -h.distance) for h in cut],
+            [-h.distance for h in page],
+            int(q.top_k),
+        )
+    return page
+
+
+async def _vector_page(q: HybridSearchQuery, ch: _CHClient, record: bool) -> list[ChunkHit]:
+    """`hybrid_search`'s page over `q.namespaces`, its ranking recorded when `record`."""
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
 
@@ -347,23 +391,113 @@ async def hybrid_search(
         if record:
             vector_index_read.record(plan, q.namespaces)
         return await _scan(q, ch)
-    rest = tuple(ns for ns in q.namespaces if ns not in plan.indexed)
-    through, scanned = await asyncio.gather(
-        vector_index_read.page(q, plan.indexed, ch, rows=plan.rows),
-        _scan(dataclasses.replace(q, namespaces=rest), ch) if rest else _no_hits(),
-    )
-    if through is None:
-        through = await _scan(dataclasses.replace(q, namespaces=plan.indexed), ch)
-        plan = plan.failed()
+    hits, plan = await _merged(q, ch, plan, vector_index_read.page, _scan)
     if record:
         vector_index_read.record(plan, q.namespaces)
-    hits = [*through, *scanned]
+    return hits
+
+
+async def _merged(
+    q: HybridSearchQuery,
+    ch: _CHClient,
+    plan: Plan,
+    through: Callable[..., Awaitable[list[ChunkHit] | None]],
+    scan: Callable[[HybridSearchQuery, _CHClient], Awaitable[list[ChunkHit]]],
+) -> tuple[list[ChunkHit], Plan]:
+    """The `q.top_k` chunks of `q.namespaces` nearest the query: those of the namespaces
+    `plan` reads through their index ranked by `through` (`vector_index_read.page`), the
+    others by `scan`, the two at once, merged by distance. An index read that fails or
+    cannot fill its page is answered by `scan` of its namespaces, and the plan returned
+    says so (`Plan.failed`)."""
+    rest = tuple(ns for ns in q.namespaces if ns not in plan.indexed)
+    found, scanned = await asyncio.gather(
+        through(q, plan.indexed, ch, rows=plan.rows),
+        scan(dataclasses.replace(q, namespaces=rest), ch) if rest else _no_hits(),
+    )
+    if found is None:
+        found = await scan(dataclasses.replace(q, namespaces=plan.indexed), ch)
+        plan = plan.failed()
+    hits = [*found, *scanned]
     hits.sort(key=lambda h: (h.distance, h.namespace, h.source_uri, h.chunk_idx, h.doc_version))
-    return hits[: q.top_k]
+    return hits[: q.top_k], plan
 
 
 async def _no_hits() -> list[ChunkHit]:
     return []
+
+
+def _cut_slots(q: HybridSearchQuery) -> int:
+    """The statements `_cut_nearest` sends at once at most: the scan of the cut namespaces
+    read without an index beside the keyed reads of those read through one."""
+    # Imported here: the index read's module reads this one's query, hit and filters.
+    from server.knowledge.app import vector_index_read
+
+    return 1 + vector_index_read.keyed_reads(int(q.top_k))
+
+
+async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
+    """The `q.top_k` chunks of the namespaces the request's audience cut nearest the
+    query, under the request's scope and filters whatever the state of their copies
+    (`cut_where`), each its key and distance alone (`cut_hit`). They are ranked as the
+    namespaces of the page are: through the vector index of each the request may read
+    (`vector_index_read.plan`), by a scan of `loom.chunks` elsewhere (`_cut_scan`). The
+    read runs under a query tag of its own, is recorded nowhere and keeps its notes: no
+    row of the answer comes from it. Its statements stop when its task is cancelled
+    (`stops_when_cut`)."""
+    # Imported here: the index read's module reads this one's query, hit and filters.
+    from server.knowledge.app import vector_index_read
+
+    set_query_tag("knowledge.search.audience_count")
+    cut = dataclasses.replace(q, namespaces=q.audience_withheld, audience_withheld=())
+    with degradations.scoped(), stops_when_cut():
+        plan = await vector_index_read.plan(cut, ch)
+        if not plan.indexed:
+            return await _cut_scan(cut, ch)
+        through = functools.partial(vector_index_read.page, keys_only=True)
+        hits, _plan = await _merged(cut, ch, plan, through, _cut_scan)
+        return hits
+
+
+async def _cut_scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
+    """The scan of `_cut_nearest`: the `q.top_k` chunks of `q.namespaces` nearest the
+    query under `cut_where`."""
+    where, params = cut_where(q)
+    sql = f"""
+        SELECT
+            namespace,
+            source_uri,
+            chunk_idx,
+            doc_version,
+            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+        FROM loom.chunks
+        WHERE {" AND ".join(where)}
+        ORDER BY distance ASC
+        LIMIT {{top_k:UInt32}}
+        {vector_search_settings(limit=int(q.top_k), table="loom.chunks")}
+    """
+    rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
+    return [cut_hit(r, float(r["distance"])) for r in rows]
+
+
+def cut_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
+    """The scope of every statement of `_cut_nearest` over `q.namespaces`, those the
+    request's audience cut: the request's scope and filters, whatever the state of their
+    copies, since each row is counted and none served. No copy stamp is read for it."""
+    return _common_where(q)
+
+
+def cut_hit(row: dict[str, Any], distance: float) -> ChunkHit:
+    """A chunk of a namespace the request's audience cut, ranked to be counted and never
+    served: its key and its distance from the query, no text."""
+    return ChunkHit(
+        namespace=row["namespace"],
+        source_uri=row["source_uri"],
+        chunk_idx=int(row["chunk_idx"]),
+        doc_version=int(row["doc_version"]),
+        content="",
+        tags=[],
+        distance=distance,
+    )
 
 
 async def literal_scan(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> list[ChunkHit]:
@@ -401,8 +535,11 @@ REWRITE_DROPPED = "rewrite_dropped"
 
 def rewrite_query(q: HybridSearchQuery) -> HybridSearchQuery:
     """The rewrite leg's statement of `q`: ranked by `q.rewrite_vec`, each hit's distance
-    from the query measured beside (`measured_from`)."""
-    return dataclasses.replace(q, query_vec=q.rewrite_vec, measured_from=q.query_vec)
+    from the query measured beside (`measured_from`). It reads none of the namespaces the
+    request's audience cut: the vector leg beside it counts them."""
+    return dataclasses.replace(
+        q, query_vec=q.rewrite_vec, measured_from=q.query_vec, audience_withheld=()
+    )
 
 
 async def rewrite_search(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> list[ChunkHit]:
@@ -444,7 +581,7 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     measured, bound = source_candidates.query_distance_column(q.measured_from)
     params.update(bound)
 
-    async def nearest_rows(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+    async def nearest_rows(counted: tuple[str, str, str] | None) -> list[dict[str, Any]]:
         filters = where if counted is None else scope
         columns, rows = counted_columns(counted)
         # A statement that counts its withheld copies reads twice the rows.
@@ -515,8 +652,9 @@ async def _where(
     (`copy_freshness`). Every such statement takes its WHERE from here or from
     `_held_where` and `_leaving_out`, so none can read without the check. `other_models`
     turns the scope to the chunks no leg reads: those stored under any embedding model
-    but the request's."""
-    where, params, held = await _held_where(q, ch, other_models=other_models)
+    but the request's. It reads none of the namespaces the audience cut."""
+    unranked = dataclasses.replace(q, audience_withheld=())
+    where, params, held = await _held_where(unranked, ch, other_models=other_models)
     return _leaving_out(where, params, held), params
 
 
@@ -524,10 +662,29 @@ async def _held_where(
     q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
 ) -> tuple[list[str], dict[str, Any], copy_freshness.Withheld]:
     """`_where` before the term that leaves the withheld documents out, and what that
-    term leaves out: a ranked statement that counts the withheld copies
-    (`copy_freshness.counted_rows`) selects the term's positive form instead."""
+    term leaves out: a ranked statement that counts the withheld rows
+    (`copy_freshness.counted_rows`) selects the term's positive form instead. The scope
+    also takes in the namespaces the request's audience cut (`q.audience_withheld`),
+    whose every row the term leaves out, so a statement serves none of them and a counted
+    one counts them in its own head."""
     where, params = _common_where(q, other_models=other_models)
-    return where, params, await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
+    held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
+    if other_models:
+        return where, params, held
+    return where, *_taking_in_cut(q, params, held)
+
+
+def _taking_in_cut(
+    q: HybridSearchQuery, params: dict[str, Any], held: copy_freshness.Withheld
+) -> tuple[dict[str, Any], copy_freshness.Withheld]:
+    """The `params` of the scope of `q` taking in the namespaces its audience cut
+    (`q.audience_withheld`), and `held` leaving out every row of theirs; both as they are
+    when it cut none."""
+    if not q.audience_withheld:
+        return params, held
+    # Bound under the name the scope and its retirements read.
+    widened = params | {"nss": [*q.namespaces, *q.audience_withheld]}
+    return widened, dataclasses.replace(held, audience=frozenset(q.audience_withheld))
 
 
 def _leaving_out(
@@ -747,7 +904,7 @@ async def recent_order(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> 
     params["toks"] = q.tokens
     where = _leaving_out(scope, params, held)
 
-    async def read_order(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+    async def read_order(counted: tuple[str, str, str] | None) -> list[dict[str, Any]]:
         sql, bound = source_candidates.recent_statement(
             where if counted is None else scope,
             params,

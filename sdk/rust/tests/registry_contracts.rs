@@ -10769,6 +10769,11 @@ fn assistant_ask() {
         "assistant.ask:not_checked"
     );
     assert_eq!(
+        encoded["history_used"],
+        serde_json::from_str::<serde_json::Value>("{\"read\":0,\"left_out\":0,\"cut\":0}").unwrap(),
+        "assistant.ask:history_used"
+    );
+    assert_eq!(
         encoded["completion"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:completion"

@@ -1292,3 +1292,28 @@ async def namespace_vector_rows(org: str, namespace: str, *, ch: _CHClient | Non
         {"org": org, "ns": namespace},
     )
     return int(row["vector_rows"]) if row else 0
+
+
+async def holds_user_rows(
+    org: str,
+    namespaces: Sequence[str],
+    statuses: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether any of `namespaces` holds a live memory vector of one user (a `user_id`
+    other than `-`) in one of `statuses`, the ones the search serves. Read without
+    `FINAL`: a version a later one replaced or tombstoned answers until the two merge, so
+    the answer can overstate for that long, never understate. The sort key holds the
+    user after the agent, so a namespace whose every row is `-` is read whole, its user
+    column alone."""
+    if not namespaces:
+        return False
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 AS held FROM loom.memory_embeddings "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND user_id != '-' "
+        "AND tombstoned_at IS NULL AND status IN {statuses:Array(String)} "
+        "LIMIT 1",
+        {"org": org, "nss": sorted(set(namespaces)), "statuses": list(statuses)},
+    )
+    return row is not None

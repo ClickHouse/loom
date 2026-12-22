@@ -78,6 +78,8 @@ _CLIENT_ATTRS: tuple[str, ...] = (
     "tracker",
     # Tokens that read as a person: `sa.delegation.token_for(person)` blocks.
     "delegation",
+    # Named live operations: `sa.live.query(calls=[...])`.
+    "live",
 )
 
 _P = ParamSpec("_P")
@@ -261,6 +263,7 @@ class SyncAgent:
     decision: _SyncClientProxy
     tracker: _SyncClientProxy
     delegation: _SyncClientProxy
+    live: _SyncClientProxy
 
     def __init__(
         self,
@@ -283,6 +286,7 @@ class SyncAgent:
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
         auth: StoredLogin | MachineLogin | None = None,
+        audience: str | None = None,
     ) -> None:
         self._closed = False
         self._close_lock = threading.Lock()
@@ -315,6 +319,7 @@ class SyncAgent:
                     session_protection=session_protection,
                     declare_session_protection=declare_session_protection,
                     auth=auth,
+                    audience=audience,
                 )
 
             self._agent: Agent = self._submit(_build()).result(_CLOSE_TIMEOUT_S)

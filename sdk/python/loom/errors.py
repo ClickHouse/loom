@@ -261,18 +261,25 @@ class NotAppliedError(LoomError):
     as an older build does during a rolling upgrade. `.fields` names them (`.field` the
     first); `.stored` is True when the call was a write the server made without them. The
     SDK raises it on a 2xx answer (`loom._not_applied.check_applied`); retryable only when
-    nothing was stored."""
+    nothing was stored. `.answer` is that 2xx answer where the caller needs it because the
+    write stands, such as a minted token, which no later call shows again; else None."""
 
     code = "NOT_APPLIED"
     fields: tuple[str, ...] = ()
     stored: bool = False
+    answer: dict[str, Any] | None = None
 
     def __init__(
-        self, message: str = "", fields: tuple[str, ...] = (), stored: bool = False
+        self,
+        message: str = "",
+        fields: tuple[str, ...] = (),
+        stored: bool = False,
+        answer: Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.fields = fields
         self.stored = stored
+        self.answer = dict(answer) if answer is not None else None
         _set_sdk_class(self, "dependency", not stored)
 
     @property

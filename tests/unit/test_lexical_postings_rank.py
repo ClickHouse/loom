@@ -603,6 +603,8 @@ def test_a_filter_or_a_withheld_source_makes_the_ranking_take_a_key_set() -> Non
     assert lexical_leg._narrowed(_q(["deploy"], uri_prefixes=["guides/"]), none)
     held = copy_freshness.Withheld(pairs=frozenset({("n", COPY_SOURCE)}))
     assert lexical_leg._narrowed(_q(["deploy"]), held)
+    cut = copy_freshness.Withheld(audience=frozenset({"s"}))
+    assert not lexical_leg._narrowed(_q(["deploy"]), cut), "the ranking never reads them"
 
 
 async def test_a_postings_page_counts_the_withheld_copies_it_left_out(
@@ -644,3 +646,43 @@ async def test_a_postings_page_counts_the_withheld_copies_it_left_out(
     # Every row it reads is a withheld copy: the ranking's first window, no more.
     assert "FROM loom.chunks" in count and " AS held" not in count
     assert count.endswith("LIMIT {window:UInt32}") and "* 2" not in count
+
+
+async def test_a_postings_page_counts_the_cut_namespace_beside_a_ranking_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespace the audience cut holds a chunk that outscores the page and one that
+    scores below it. Fails when the page changes, when the chunk ahead is not counted
+    once under `audience` or the one below is, or when a postings ranking reads the cut
+    namespace or takes a key set of loom.chunks for it."""
+    from server.knowledge.app import coverage_tally
+
+    ch = _db(
+        tmp_path,
+        after=[
+            _chunk("doc0", "deploy deploy filler"),
+            _chunk("doc1", "deploy filler filler"),
+            _chunk("ahead", "deploy " * 6, ns="s"),
+            _chunk("below", "deploy " + "filler " * 12, ns="s"),
+        ],
+    )
+    for ns in ("n", "s"):
+        ch.create(_COMPLETE.format(ns=ns))
+    _serve(monkeypatch, ch)
+
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld()
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    plain = await lexical_leg.rank(_q(["deploy"], top_k=2), ch=ch)
+    ch.sent.clear()
+    with coverage_tally.collect() as tally:
+        cut = _q(["deploy"], top_k=2, audience_withheld=("s",))
+        counted = await lexical_leg.rank(cut, ch=ch)
+    assert counted == plain
+    assert tally.withheld == {"audience": {("s", "ahead")}}
+    rankings = [sql for sql, _params in ch.sent if POSTINGS_RANKING in sql]
+    assert rankings and not any("loom.chunks" in sql for sql in rankings)
+    assert [params["nss"] for params in ch.rankings()] == [["n"]]
+    [count] = [params for sql, params in ch.sent if " AS aud_held" in sql]
+    assert count["nss"] == ["s"] and count["aud_wh"] == ["s"], "the cut namespace alone"

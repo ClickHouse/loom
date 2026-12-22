@@ -1,0 +1,15 @@
+{
+  "description": "Toolset vectors: a toolset value as the MCP listing names it. Its parts are split on `+`, a space or a comma and lower-cased; empty parts and repeats are dropped, keeping the order given, and the rest are joined with `+`. The server's `canonical_toolset` and the Python and TypeScript SDKs' copies each give a vector's `canonical` for its `toolset`, whether or not the value names a listing.",
+  "vectors": [
+    { "name": "one-part", "toolset": "context", "canonical": "context" },
+    { "name": "upper-case-and-a-space", "toolset": "Coding Context", "canonical": "coding+context" },
+    { "name": "a-repeat-after-a-comma", "toolset": "core+context,core", "canonical": "core+context" },
+    { "name": "spaces-around-a-plus", "toolset": "coding  +context", "canonical": "coding+context" },
+    { "name": "a-repeat-in-another-case", "toolset": "Coding+Tracker+coding", "canonical": "coding+tracker" },
+    { "name": "separators-at-the-ends", "toolset": "+context, ", "canonical": "context" },
+    { "name": "every-separator", "toolset": "a,b c+d", "canonical": "a+b+c+d" },
+    { "name": "no-listing", "toolset": "nope", "canonical": "nope" },
+    { "name": "empty", "toolset": "", "canonical": "" },
+    { "name": "blank", "toolset": "  ", "canonical": "" }
+  ]
+}
