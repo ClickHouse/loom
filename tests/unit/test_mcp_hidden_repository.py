@@ -23,6 +23,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth.jwt import AuthInfo
+from server.code.app.repo_scope import namespace_repo_tag
+from server.memory.domain.request_repo import set_request_repo
 from server.operations.base import Role
 from server.transport import namespace_resolve as nr
 from server.transport.mcp_auth import _screen_tool_call
@@ -40,6 +42,7 @@ def _entry(namespace: str, repo: str, classification: str = "standard") -> Any:
         org=ORG,
         namespace=namespace,
         repo=repo,
+        git_remote=f"https://github.com/{repo}.git",
         git_branch="main",
         classification=classification,
         org_readable=False,
@@ -85,6 +88,7 @@ class _World:
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     import server.tracker.domain.namespaces as tracker_ns
     from server.auth import aliases, authz
+    from server.code.app import repo_scope
     from server.code.app.index import repo_registry
     from server.code.domain.index import repos
     from server.identity.app import namespace_classification, registration
@@ -106,7 +110,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         live = {*w.grants, *w.requests}
         return [s for s in spellings if (namespace, s) in live] if org == ORG else []
 
-    monkeypatch.setattr(repos, "configured_repos", lambda: list(w.entries.values()))
+    for module in (repos, repo_scope):
+        monkeypatch.setattr(module, "configured_repos", lambda: list(w.entries.values()))
     monkeypatch.setattr(repos, "config_entry", lambda org, ns: w.entries.get(ns))
     monkeypatch.setattr(tracker_ns, "configured_namespaces", lambda: list(w.trackers.values()))
     monkeypatch.setattr(
@@ -139,10 +144,11 @@ def _org_wide() -> AuthInfo:
 
 
 def _dispatch(
-    name: str, auth: AuthInfo, tool: str = READ_TOOL, *, code_scope: str = ""
+    name: str, auth: AuthInfo, tool: str = READ_TOOL, *, code_scope: str = "", repo_tag: str = ""
 ) -> tuple[dict[str, Any] | None, dict[str, Any], dict[str, str] | None]:
     """The screen's answer, the arguments it dispatches with and the resolution it noted
-    (`RESOLVED`), with the client's `X-Loom-Code-Scope` header when given."""
+    (`RESOLVED`), with the client's `X-Loom-Code-Scope` and `X-Loom-Repo` headers when
+    given."""
     from server.code.domain.scope import reset_code_scope, set_code_scope
 
     args = {"org": ORG, "namespace": name, "query": "q"}
@@ -154,6 +160,7 @@ def _dispatch(
     }
 
     async def screen() -> tuple[dict[str, Any] | None, dict[str, str] | None]:
+        set_request_repo(repo_tag)
         return await _screen_tool_call(req, auth), nr.RESOLVED.get()
 
     scope = set_code_scope(code_scope or None)
@@ -165,9 +172,9 @@ def _dispatch(
 
 
 def _screen(
-    name: str, auth: AuthInfo, tool: str = READ_TOOL, *, code_scope: str = ""
+    name: str, auth: AuthInfo, tool: str = READ_TOOL, **headers: str
 ) -> dict[str, Any] | None:
-    return _dispatch(name, auth, tool, code_scope=code_scope)[0]
+    return _dispatch(name, auth, tool, **headers)[0]
 
 
 def _over_http(name: str, auth: AuthInfo) -> tuple[dict[str, Any], dict[str, str] | None]:
@@ -731,6 +738,35 @@ def test_a_closed_repository_answers_a_stranger_as_a_missing_name(
     closed, near = said[SHOWN], said["ap"]
     assert _unknown(closed)
     assert SHOWN not in _unknown(near).get("did_you_mean", [])
+
+
+@pytest.mark.parametrize("header", ["code_scope", "repo_tag"])
+@pytest.mark.parametrize("namespace", [HIDDEN, SHOWN], ids=["restricted", "closed"])
+def test_a_misspelled_read_from_a_checkout_its_member_works_in_is_offered_that_repository(
+    world: _World, monkeypatch: pytest.MonkeyPatch, namespace: str, header: str
+) -> None:
+    """The suggestions leave a restricted or closed repository out for its members too, but
+    a read is not told that Loom has no index of the checkout it comes from."""
+    _closed_shown(world, monkeypatch)
+    world.entries.pop(HIDDEN_AT_COMMIT)
+    world.rows[HIDDEN] = _row("closed")
+    world.grants[(namespace, "bob")] = Role.VIEWER
+    sent = {"code_scope": f"{ORG}/{namespace}", "repo_tag": namespace_repo_tag(ORG, namespace)}
+    body = _unknown(_screen(namespace[:-1], _member(), **{header: sent[header]}))
+    assert body["abstain_code"] == "unknown_namespace" and body["did_you_mean"] == [namespace]
+
+
+def test_a_repository_a_failed_read_hid_is_not_offered_by_a_later_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name given was answered as a missing one, so it is not then the one to send."""
+    from server.identity.store import grants as grants_repo
+
+    world.rows[HIDDEN] = _row("closed")
+    once_down = AsyncMock(side_effect=[OSError("down"), ["bob"]])
+    monkeypatch.setattr(grants_repo, "stored_spellings", once_down)
+    body = _unknown(_screen(HIDDEN, _member(), code_scope=f"{ORG}/{HIDDEN}"))
+    assert once_down.await_count == 2 and body["abstain_code"] == "repo_not_indexed"
 
 
 @pytest.mark.parametrize("standing", ["grant", "request"])

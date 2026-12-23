@@ -1158,11 +1158,11 @@ An agent that reads an error tries again or drops the tool, so over MCP a code r
 answers these cases with `isError: false`, `abstain: true` and a `source_note` that says
 what to do. HTTP and the SDKs keep their status codes.
 
-| `abstain_code`      | When                                                                                                                                                                      | Also in the answer                                                             |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `repo_not_indexed`  | the call names no namespace, and the connection's checkout is no repository the caller may be told of; or it names a namespace that does not exist, with no name to offer |                                                                                |
-| `unknown_namespace` | the call names a namespace that does not exist, with others near it, or on a connection whose code scope or `X-Loom-Repo` names a repository the caller may be told of    | `did_you_mean`, at most three code namespaces                                  |
-| `symbol_not_found`  | no definition has the name or id sent to `loom_code_callers`, `loom_code_impact`, `code.callees`, `code.examples`, `code.symbol_history` or `code.diagram`                | `candidates`, up to five names near the one sent, and the op's own list, empty |
+| `abstain_code`      | When                                                                                                                                                                      | Also in the answer                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `repo_not_indexed`  | the call names no namespace, and the connection's checkout is no repository the caller may be told of; or it names a namespace that does not exist, with no name to offer |                                                                                                                       |
+| `unknown_namespace` | the call names a namespace that does not exist, with others near it, or on a connection whose code scope or `X-Loom-Repo` names a repository the caller may be told of    | `did_you_mean`, at most three code namespaces                                                                         |
+| `symbol_not_found`  | no definition has the name or id sent to `loom_code_callers`, `loom_code_impact`, `code.callees`, `code.examples`, `code.symbol_history` or `code.diagram`                | `candidates`, up to five names near the one sent; for callers, callees, impact and examples also the op's list, empty |
 
 An answer about another repository than the connection's checkout starts with a
 `source_note` that names the repository. Under a code scope it has the note only when

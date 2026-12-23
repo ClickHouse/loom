@@ -9,6 +9,7 @@ import asyncio
 import dataclasses
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import jsonschema
 import pytest
@@ -16,6 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import server.code.app.symbol as symbol_ops
+from server.auth import authz, tenancy
 from server.auth.bot_flags import BotFlags
 from server.auth.fail_closed import answered_unverified
 from server.auth.jwt import mint_token, verify_token
@@ -25,6 +27,7 @@ from server.code.app.symbol import examples, graph, impact
 from server.code.domain.index import repos
 from server.code.domain.scope import set_code_scope
 from server.code.store.index import CodeRepo
+from server.core.errors import OrgSuspendedError
 from server.identity.app import registration
 from server.memory.domain.request_repo import set_request_client, set_request_repo
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -221,6 +224,25 @@ def test_a_grants_only_bot_is_refused_alike_from_any_checkout(
     assert '"code": "AUTH_INSUFFICIENT"' in by_scope[0] and by_scope == by_scope[:1] * 3
 
 
+@pytest.mark.parametrize(
+    ("module", "check", "refusal"),
+    [
+        (authz, "check_acted_for", authz.ActedForRefused("the subject is revoked")),
+        (tenancy, "ensure_held", OrgSuspendedError(ORG, "suspended")),
+    ],
+    ids=["acted-for subject", "suspended org"],
+)
+def test_a_caller_the_gate_refuses_whatever_it_names_is_refused_alike_from_any_checkout(
+    monkeypatch: pytest.MonkeyPatch, module: Any, check: str, refusal: Exception
+) -> None:
+    monkeypatch.setattr(module, check, AsyncMock(side_effect=refusal))
+    tags = [{"tag": tag} for tag in (APP, SECRET, UNKNOWN_TAG)]
+    scopes = [{"scope": ns} for ns in (APP, SECRET, "code-gone")]
+    said = [_mcp("code.search", SEARCH, **_headers(sent)) for sent in (*tags, *scopes)]
+    assert said[0]["isError"] is True and str(refusal) in said[0]["content"][0]["text"]
+    assert said == said[:1] * 6
+
+
 def test_a_plugin_connection_that_sends_no_tag_is_not_told_its_checkout_is_unindexed() -> None:
     result = _mcp("code.search", SEARCH, client="claude-code")
     assert result["isError"] is True
@@ -361,13 +383,25 @@ def test_a_name_with_none_near_it_from_an_indexed_checkout_is_offered_that_one(
 
 
 @pytest.mark.parametrize("op", ["code.refresh", "tracker.duplicate_check"])
-def test_a_write_and_a_tracker_read_of_an_unknown_name_stay_errors(op: str) -> None:
-    result = _mcp(op, {"namespace": "nope", "query": "q"})
-    assert result["isError"] is True
-    assert result["structuredContent"]["code"] == "UNKNOWN_NAMESPACE"
-    assert "omit `namespace`" not in result["structuredContent"]["error"]
-    scoped = _mcp(op, {"namespace": "nope", "query": "q"}, scope=APP)
-    assert "omit `namespace`" in scoped["structuredContent"]["error"]
+def test_a_write_and_a_tracker_read_of_an_unknown_name_stay_errors(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The error says which repository a code tool reads without the name, where one is."""
+
+    def said(scope: str = "") -> str:
+        result = _mcp(op, {"namespace": "nope", "query": "q"}, scope=scope)
+        assert result["isError"] is True
+        assert result["structuredContent"]["code"] == "UNKNOWN_NAMESPACE"
+        error: str = result["structuredContent"]["error"]
+        return error
+
+    checkout = "omit `namespace` to use this checkout's repository."
+    default = "omit `namespace` to use this server's default repository."
+    assert "omit `namespace`" not in said()
+    assert checkout in said(scope=APP)
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    assert default in said() and checkout not in said()
+    assert checkout in said(scope=APP) and default not in said(scope=APP)
 
 
 def test_the_search_tools_output_schema_accepts_these_answers() -> None:

@@ -326,8 +326,11 @@ def unknown_result(name: str, suggestions: list[str]) -> dict[str, Any]:
     if suggestions:
         named = " / ".join(repr(s) for s in suggestions)
         said.append(f"Did you mean {named}? Pass one of those.")
-    if current_code_scope() or settings.code_namespace:  # else such a call reads nothing
+    # What a code tool reads without the name; with neither, nothing.
+    if current_code_scope():
         said.append("On a code tool, omit `namespace` to use this checkout's repository.")
+    elif settings.code_namespace:
+        said.append("On a code tool, omit `namespace` to use this server's default repository.")
     msg = " ".join(said)
     body = {"error": msg, "code": UNKNOWN_NAMESPACE, "namespace": name, "did_you_mean": suggestions}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}

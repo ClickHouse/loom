@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ValidationError
 
-from server.auth import bot_flags, reach
+from server.auth import bot_flags, reach, tenancy
 from server.auth.context import caller_org
 from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
@@ -323,7 +323,6 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     a refused subject answers the gate's refusal, a server fault answers as raised, any
     error that is not Loom's a 503, and the caller's own (an org another cell holds, one
     its registry refuses, a name past the limit) a tool error, as the gate's."""
-    from server.auth import tenancy
     from server.auth.fanout import resolve_fanout
 
     org = present(arguments.get("org")) or ""
@@ -1057,8 +1056,6 @@ async def _another_cells_org(
 
     if auth is None or not settings.cell:
         return None
-    from server.auth import tenancy
-
     org = acting_org(op, arguments, auth)
     if not org or org != caller_org(auth):
         return None
@@ -1087,10 +1084,18 @@ async def _bind_code_source(
 ) -> CodeSource | dict[str, Any] | None:
     """The repository a code read reads whose caller named `named` ("" for none), left in
     `arguments` for the gate (`code_answers.bind_source`), or the response where no index
-    holds the checkout's repository and no other stands in."""
+    holds the checkout's repository and no other stands in. A caller the gate refuses
+    whatever it names (its subject or its org) goes on to that refusal, the one it gets from
+    an indexed checkout."""
     source = await code_answers.bind_source(op, arguments, auth, named)
     if source is None or source.basis != "none" or not source.unindexed:
         return source
+    try:
+        await tenancy.acted_for_and_held(
+            gates.org_for_op(op.name, arguments.get("org"), auth), auth
+        )
+    except (PermissionError, LoomServerError):
+        return source  # the gate makes the same check, and words and counts the refusal
     _emit_refused(op.name, arguments, error_code=UNKNOWN_NAMESPACE, request_id=request_id)
     return _ok(req_id, code_answers.not_indexed())
 

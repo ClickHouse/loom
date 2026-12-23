@@ -281,11 +281,12 @@ async def _plane_namespace(
             if s not in unchecked and s not in kept
         ]
         # A code read of a repository no index holds must not be sent to another one: it
-        # is offered the names near its own, else the one the call reads without a name.
+        # is offered the names near its own, else the connection's own repository, which
+        # `names` leaves out where it is restricted or closed, for its members too.
         near = nr.suggest(ns, names, fill=not code_read)
         if code_read and not near:
             source = await resolve_code_source(org, "", auth)
-            if source.basis == "scope" and source.namespace in names:
+            if source.basis == "scope" and source.namespace not in unchecked | kept:
                 near = [source.namespace]
         answer = unknown_namespace if code_read else nr.unknown_result
         return answer(ns, near), unverified
