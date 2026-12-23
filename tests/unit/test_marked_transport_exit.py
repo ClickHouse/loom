@@ -27,6 +27,25 @@ def diagnostic_handlers():
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
 @pytest.mark.parametrize("private", [False, True])
+async def test_a_finished_marked_call_keeps_one_success_row(monkeypatch, transport, private):
+    world = prepare(monkeypatch, transport)
+    world.private = private
+    world.release.set()
+    tail = request_tail._Tail()
+    token = request_tail._tail.set(tail)
+    try:
+        await world.invoke()
+        assert tail.has_required
+        assert world.rows == []
+        await request_tail.settle(tail)
+        await request_tail.settle(tail)
+        assert_row(world, transport, success=True)
+    finally:
+        request_tail._tail.reset(token)
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize("private", [False, True])
 @pytest.mark.parametrize("stage", ["handler", "post_rows"])
 async def test_cancelled_marked_call_commits_once_without_losing_admitted_identity(
     monkeypatch, transport, private, stage
@@ -46,7 +65,8 @@ async def test_cancelled_marked_call_commits_once_without_losing_admitted_identi
         assert world.rows == []
         await request_tail.settle(tail)
         await request_tail.settle(tail)
-        assert_row(world, transport, success=stage == "post_rows")
+        # The reply can still fail its budget after the post-handler writes.
+        assert_row(world, transport)
     finally:
         world.release.set()
         world.insert_release.set()
