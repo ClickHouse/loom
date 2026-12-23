@@ -305,7 +305,6 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         to_observation=c["observed"],
         run_id="run-1" if c["user_id"] else "",
         tag_filter=_SUMMARY_TAGS if c["tag_filter"] else None,
-        rule=_PACK_RULE if c["tag_filter"] else None,
     )
 
 

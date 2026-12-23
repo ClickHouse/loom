@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -150,12 +151,16 @@ async def _fetch_relevant_existing_memories(
     *,
     limit: int = 50,
     line: ServeLine | None = None,
+    write_tags: Sequence[str] | None = None,
 ) -> list[dict[str, str]]:
     """Retrieve the `limit` existing memories under `identity` most
     semantically relevant to `msgs`, as extractor cross-session dedup
     context (recency alone loses early sessions in long haystacks). With
     `line`, only the rows that line is served: a session or branch row of
-    another line is no context for this capture.
+    another line is no context for this capture. With `write_tags`, the tags its facts are
+    written with, nor is a row one of their repositories is not served
+    (`fact_scope.covers_repositories`): a fact left out as already known would be served in
+    no session there.
 
     Returns `{memory_key, value, content_sha256, scope}` dicts, `scope` the
     row's `fact_scope.scope_id`. Fail-open: caller wraps in try/except; we
@@ -180,6 +185,7 @@ async def _fetch_relevant_existing_memories(
             "scope": fact_scope.scope_id(r.tags, r.session_id),
         }
         for r in in_line_rows(await nearest_existing_rows(identity, query_text, top_k), line)
+        if write_tags is None or fact_scope.covers_repositories(r.tags, write_tags)
     ]
 
 

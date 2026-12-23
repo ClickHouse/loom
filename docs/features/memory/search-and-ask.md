@@ -431,9 +431,9 @@ Such a memory leaves before the limit, so the next one takes its place; a pack w
 drops the undecided ones at the end of its search, which looks for a few more hits and does
 not count them for its confidence. A chunk of a session's raw turns is judged by its
 memory's repository alone, so the turns an undecided or scoped memory came from can still be
-printed. A count, a sum or a date difference a pack prints rests only on memories it would
-serve, so on none kept for another session, branch or person either. A session digest that
-repeats a memory the pack leaves out is not printed. A pack prints no current-state
+printed. A count or a sum a pack prints rests only on memories it would serve, so on none
+kept for another session, branch or person either. A session digest that repeats a memory
+the pack leaves out is not printed. A pack prints no date difference, no current-state
 observation and no entity summary. `memory.search`, `memory.list` and `loom_search` still
 serve both kinds, the undecided one labelled.
 

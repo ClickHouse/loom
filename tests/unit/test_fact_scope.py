@@ -419,10 +419,58 @@ def test_restated_tags_serve_no_other_line(
     assert not fact_scope.in_line(kept, "-", elsewhere)
 
 
-def test_restated_tags_of_a_named_or_no_stored_scope_are_as_said() -> None:
-    said = ["a", "repo:9999999999"]
-    assert fact_scope.restated_tags(said, ["old", f"repo:{REPO}"]) == said
+def test_restated_tags_that_name_a_scope_are_as_said() -> None:
     assert fact_scope.restated_tags(["scope:session"], BRANCH_TAGS) == ["scope:session"]
+
+
+OURS, THEIRS_TOO, THIRD = f"repo:{REPO}", "repo:9999999999", "repo:7777777777"
+
+
+@pytest.mark.parametrize(
+    ("kept", "written", "covers"),
+    [
+        ([], [], True),
+        ([], [OURS], True),
+        ([OURS], [OURS], True),
+        ([OURS, THEIRS_TOO], [OURS], True),
+        ([OURS], [THEIRS_TOO], False),
+        ([OURS], [OURS, THEIRS_TOO], False),
+        # A write with no `repo:` tag applies in every repository, the tagged row in one.
+        ([OURS], ["topic"], False),
+    ],
+)
+def test_a_row_stands_for_a_write_only_where_the_write_is_served(
+    kept: list[str], written: list[str], covers: bool
+) -> None:
+    assert fact_scope.covers_repositories(kept, written) is covers
+    # What it means for automatic recall, for a request from each repository or from none.
+    asked = [(OURS,), (THEIRS_TOO,), (THIRD,)]
+    served_too = all(
+        fact_scope.same_repository(kept, repo)
+        for repo in asked
+        if fact_scope.same_repository(written, repo)
+    )
+    assert served_too is covers
+
+
+@pytest.mark.parametrize(
+    ("stored", "said", "expected", "advice"),
+    [
+        (["old", OURS], ["a", THEIRS_TOO], ["a", THEIRS_TOO, OURS], ""),
+        ([OURS], ["a", OURS], ["a", OURS], ""),
+        # A memory of every repository is not limited to one by a repeat from it.
+        (["old"], ["a", THEIRS_TOO], ["a"], fact_scope.EVERYWHERE_ADVISORY),
+        # A write that names no repository says that the text applies in every one.
+        ([OURS], ["a"], ["a"], ""),
+        (BRANCH_TAGS, ["a", THEIRS_TOO], [*BRANCH_TAGS, "a"], fact_scope.KEPT_ADVISORY),
+    ],
+)
+def test_a_restatement_leaves_a_memory_served_wherever_it_was(
+    stored: list[str], said: list[str], expected: list[str], advice: str
+) -> None:
+    kept = fact_scope.restated_tags(said, stored)
+    assert sorted(kept) == sorted(expected)
+    assert fact_scope.kept_advisory(said, kept) == advice
 
 
 def test_scope_key_reads_only_the_scope_tags() -> None:

@@ -229,16 +229,17 @@ async def _undecided_copies(
     """The hits, of the shared copies `copies` (each its namespace and key) whose
     `loom.shared` rows are `heads`, promoted from a memory that is undecided and still holds
     the copied text. `loom.shared` holds no tags, so a copy by itself never reads undecided:
-    one whose row or source could not be read counts as undecided. An entry whose fields
-    hold a `/` can name several rows, and each is read."""
+    one whose row or source could not be read, or whose entry names no source
+    `promotion_keys` can list, counts as undecided. An entry whose fields hold a `/` can name
+    several rows, and each is read."""
     if heads is None:
         return set(copies)
     sources = {
-        i: keys
+        i: promotion_keys(entries[:1], org, copy[0])
         for i, copy in copies.items()
-        if (keys := promotion_keys(heads[copy]["promoted_from"][:1], org, copy[0]))
+        if (entries := heads[copy]["promoted_from"])
     }
-    read = guidance_heads(sorted({key for keys in sources.values() for key in keys}))
+    read = guidance_heads(sorted({key for keys in sources.values() for key in keys or ()}))
     rows = await _read_heads(read, timeout_s=timeout_s, parked=False)
     if rows is None:
         return set(sources)
@@ -250,7 +251,8 @@ async def _undecided_copies(
     return {
         i
         for i, keys in sources.items()
-        if any((key, heads[copies[i]]["content_sha256"]) in undecided for key in keys)
+        if keys is None
+        or any((key, heads[copies[i]]["content_sha256"]) in undecided for key in keys)
     }
 
 

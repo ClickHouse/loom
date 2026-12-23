@@ -14,13 +14,10 @@ from typing import Any
 from server.core import label_scope, tenant_slots
 from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
-from server.memory.app.serve_line import OUT_OF_LINE_SLACK, UNSETTLED_SLACK
-from server.memory.domain.fact_scope import SAME_REPOSITORY_SQL
 from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
 from server.memory.domain.search_types import SearchHit
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
-from server.memory.store.reads import memory_rows_by_identity_keys
 from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
@@ -265,8 +262,6 @@ _TEMPORAL_DIFF_MIN_SIMILARITY = 0.35
 # An anchored (event-dated) row within this much cosine of the best match
 # wins the operand binding over a row dated only by its session.
 _TEMPORAL_DIFF_ANCHOR_MARGIN = 0.05
-# The dated facts one operand is bound from.
-_TEMPORAL_DIFF_CANDIDATES = 3
 
 
 async def _live_operands(
@@ -293,25 +288,6 @@ async def _live_operands(
     )
 
 
-async def _served_operands(
-    ch: Any,
-    rows: list[dict[str, Any]],
-    rule: PackRule,
-    *,
-    org: str,
-    agent: str,
-    user_id: str,
-) -> list[dict[str, Any]]:
-    """The operand candidates `rows` of one writer that a pack serves, judged on their
-    current rows of `loom.memory`, which alone hold the pin that decides one."""
-    keys = [
-        (org, str(r["namespace"]), agent, user_id, str(r["session_id"]), str(r["memory_key"]))
-        for r in rows
-    ]
-    heads = await memory_rows_by_identity_keys(keys, ch=ch)
-    return [r for r, k in zip(rows, keys, strict=True) if k in heads and rule.serves(heads[k])]
-
-
 async def _resolve_operand_event_date(
     ch: Any,
     *,
@@ -324,7 +300,6 @@ async def _resolve_operand_event_date(
     min_similarity: float = _TEMPORAL_DIFF_MIN_SIMILARITY,
     run_id: str = "",
     tag_filter: TagFilter | None = None,
-    rule: PackRule | None = None,
 ) -> dict[str, Any] | None:
     """Best dated fact for one operand probe, with its resolved EVENT date.
 
@@ -345,22 +320,13 @@ async def _resolve_operand_event_date(
     }
     names = await label_scope.where(params, org=org, targets=[namespace])
     # Under a run, the date seed comes from the run's own facts; under the search's hard
-    # tag filter, from the rows it keeps; for a pack, from the rows it would serve (`rule`):
-    # another repository's leave here, and a few more are read for the ones
-    # `_served_operands` leaves out.
+    # tag filter, from the rows it keeps.
     run_sql = "AND run_id = {run_id:String}" if run_id else ""
     tag_sql = f"AND {tag_where(tag_filter, params)}" if tag_filter is not None else ""
-    repo_sql, limit = "", _TEMPORAL_DIFF_CANDIDATES
-    if rule is not None:
-        repo_sql = f"AND {SAME_REPOSITORY_SQL}"
-        params["repo_tags"] = list(rule.repo_tags)
-        limit += UNSETTLED_SLACK + OUT_OF_LINE_SLACK
     sql = f"""
         SELECT toDate(coalesce(temporal_anchor, valid_at)) AS event_date,
                cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
                substring(content_excerpt, 1, 200) AS excerpt,
-               namespace,
-               session_id,
                memory_key,
                temporal_anchor IS NOT NULL AS anchored
         FROM loom.memory_embeddings FINAL
@@ -380,20 +346,14 @@ async def _resolve_operand_event_date(
           AND coalesce(temporal_anchor, valid_at) IS NOT NULL
           {run_sql}
           {tag_sql}
-          {repo_sql}
         ORDER BY distance ASC
-        LIMIT {limit}
-        {vector_search_settings(limit=limit, table="loom.memory_embeddings")}
+        LIMIT 3
+        {vector_search_settings(limit=3, table="loom.memory_embeddings")}
     """
     try:
         # On the request's vector-scan slot; a refusal means no date answer, as any error.
         with tenant_slots.vector_scan(org):
             rows = await ch.query_all(sql, params=params)
-        if rule is not None and rows:
-            served = await _served_operands(
-                ch, rows, rule, org=org, agent=agent, user_id=params["uid"]
-            )
-            rows = served[:_TEMPORAL_DIFF_CANDIDATES]
     except Exception as e:  # noqa: BLE001 — a failed operand read means no date answer
         degradations.partial("memory.search", "temporal_diff_dropped", e)
         log.warning("_resolve_operand_event_date failed (fail-open): %s", e)
@@ -554,7 +514,6 @@ async def fetch_temporal_diff(
     to_observation: bool = False,
     run_id: str = "",
     tag_filter: TagFilter | None = None,
-    rule: PackRule | None = None,
 ) -> dict[str, Any] | None:
     """Deterministic interval between two event dates, computed server-side.
 
@@ -600,7 +559,6 @@ async def fetch_temporal_diff(
                 embedding_model=embedding_model,
                 run_id=run_id,
                 tag_filter=tag_filter,
-                rule=rule,
             )
             for v in operand_vecs
         ]

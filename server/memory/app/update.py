@@ -709,6 +709,7 @@ async def _update_conflict_check(
     embedding: list[float],
     cfg_task: Any,
     op: str,
+    undecided: bool,
 ) -> Any:
     """The semantic conflict check memory.set runs, on the revised value and against
     peers of the revised row's scope key (an apply-everywhere is judged against
@@ -728,6 +729,7 @@ async def _update_conflict_check(
     from server.observability.otel import traced
 
     cfg = await cfg_task
+    tags = _revised_tags(input, existing)
     # A row with no vector, of a type judged alone or in an append_only namespace reads no
     # peer.
     waits = (
@@ -757,7 +759,9 @@ async def _update_conflict_check(
             new_value=serialized_value,
             new_embedding=embedding,
             new_user_id=existing.user_id,
-            write_scope=fact_scope.scope_key(_revised_tags(input, existing), existing.session_id),
+            write_scope=fact_scope.scope_key(tags, existing.session_id),
+            write_tags=tags,
+            undecided=undecided,
             **cfg.check_kwargs(),
         )
     if conflict_result.verdict == "rejected":
@@ -1350,6 +1354,7 @@ async def _embed_and_check(
         embedding=embedding,
         cfg_task=cfg_task,
         op=op,
+        undecided=stage == "undecided",
     )
     conflict_result = memory_stage.undisputed(
         conflict_result,

@@ -7,11 +7,16 @@
 3. Embeddings close, normalized forms differ → real conflict. Caller
    inserts and flags both rows status='conflicted' + conflict_with. A peer
    that reads undecided (`memory_stage`) is in no conflict and owes the
-   conflict resolver no judgement; merge, duplicate and a substitution's
-   refinement still read it.
+   conflict resolver no judgement; merge, a substitution's refinement and an
+   undecided write's duplicate still read it.
 4. Pinned short-circuit: a non-pinned write conflicting with a pinned
    peer is rejected with 409 PINNED_CONFLICT — pinned is a write-time
    invariant, not a UI badge.
+
+A write merges into, or is a duplicate of, only a peer served in every repository the
+write would be (`fact_scope.covers_repositories`); a peer that says the same and is not
+disputes nothing either. A decided write is no duplicate of an undecided peer, which
+automatic recall leaves out.
 
 A key-identified row (KEY_IDENTIFIED_TYPES) skips the merge, duplicate and
 refines steps and the pinned short-circuit: a row under another key is
@@ -26,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -517,6 +522,7 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
         run_id=str(r.get("run_id") or "-"),
         valid_at=_as_datetime(r.get("valid_at")),
         undecided=bool(r.get("undecided")),
+        scope_tags=tuple(r.get("scope_tags") or ()),
     )
 
 
@@ -622,6 +628,8 @@ async def check_on_commit(
     resolved_policy: str | None = None,
     allowlisted_keys: dict[str, tuple[str, str]] | None = None,
     write_scope: tuple[str, ...],
+    write_tags: Sequence[str] = (),
+    undecided: bool = False,
 ) -> ConflictResult:
     """Run the 4-step algorithm. Caller raises 409 on verdict=='rejected'
     and applies merge/conflict flags on insert.
@@ -630,6 +638,9 @@ async def check_on_commit(
     an everywhere fact is never absorbed by a session row, and a one-time override never
     disputes, replaces or is refused by the standing rule (a close pinned everywhere row
     does not refuse a scoped write, which cannot change it).
+
+    `write_tags`, `undecided`: the new row's tags and whether it reads undecided
+    (`memory_stage`): which peers may stand for it.
 
     `resolved_duplicate_threshold` / `resolved_policy` / `allowlisted_keys`: the
     namespace reads a caller already made (a point write's `prefetch_write_config`, a
@@ -704,6 +715,8 @@ async def check_on_commit(
         resolved_policy=resolved_policy,
         resolved_duplicate_threshold=resolved_duplicate_threshold,
         allowlisted_keys=allowlisted_keys,
+        write_tags=write_tags,
+        undecided=undecided,
     )
     return dataclasses.replace(result, read_ids=frozenset(str(r["memory_id"]) for r in rows))
 
@@ -723,6 +736,8 @@ async def _verdict_on(
     resolved_policy: str | None,
     resolved_duplicate_threshold: float | None,
     allowlisted_keys: dict[str, tuple[str, str]] | None,
+    write_tags: Sequence[str],
+    undecided: bool,
 ) -> ConflictResult:
     """`check_on_commit`'s verdict on the peers it read (`rows`, of the write's scope)."""
     if not rows:
@@ -742,12 +757,19 @@ async def _verdict_on(
 
     all_peers, foreign = _split_by_writer_scope([_peer_of(r) for r in rows], scope)
     peers = [p for p in all_peers if p.similarity >= threshold]
+    new_canonical = canonical(new_value)
+
+    def covers(p: ConflictPeer) -> bool:
+        return fact_scope.covers_repositories(p.scope_tags, write_tags)
+
     # Merge, the pinned fence, substitution and duplicate read `peers`; a conflict and the
-    # resolver's mark read only the peers a write can dispute.
-    disputed = [p for p in all_peers if not p.undecided]
+    # resolver's mark read only the peers a write can dispute: no idea, nor the same words
+    # in another repository.
+    disputed = [
+        p for p in all_peers if not p.undecided and (p.canonical != new_canonical or covers(p))
+    ]
     if memory_type in KEY_IDENTIFIED_TYPES:
         return _disputed_verdict(disputed, threshold)
-    new_canonical = canonical(new_value)
     # A pinned row outside the writer's scope still blocks it. A restatement of it
     # contradicts nothing and is written, except under a token bounded to one user,
     # whose answer must not tell which value another user pinned.
@@ -768,13 +790,18 @@ async def _verdict_on(
 
     # Step 2 — canonical-form match → merge (return existing id, skip insert), unless
     # the write is run-scoped and the peer is not this run's: then the row is inserted
-    # as the run's duplicate of the peer.
+    # as the run's duplicate of the peer. A write folded into a peer its own repository is
+    # not served would be served in no session there.
     for p in peers:
-        if p.canonical == new_canonical:
+        if p.canonical == new_canonical and covers(p):
             return merge_or_run_duplicate(p, peers, new_run_id=new_run_id)
 
-    # Step 4 (checked before 3 — pinned short-circuit takes priority).
-    pinned_blocker = next((p for p in peers if p.pinned), None) or foreign_blocker
+    # Step 4 (checked before 3 — pinned short-circuit takes priority). A pinned peer of the
+    # same words is another repository's, and is not contradicted.
+    pinned_blocker = (
+        next((p for p in peers if p.pinned and p.canonical != new_canonical), None)
+        or foreign_blocker
+    )
     if pinned_blocker is not None:
         return ConflictResult(
             verdict="rejected",
@@ -809,14 +836,10 @@ async def _verdict_on(
         if resolved_duplicate_threshold is not None
         else await _resolve_duplicate_threshold(org, namespace)
     )
-    dup_peer = next(
-        (
-            p
-            for p in peers
-            if p.similarity >= dup_threshold and same_content_words(new_value, p.value)
-        ),
-        None,
-    )
+    same_fact = [
+        p for p in peers if p.similarity >= dup_threshold and same_content_words(new_value, p.value)
+    ]
+    dup_peer = next((p for p in same_fact if covers(p) and (undecided or not p.undecided)), None)
     if dup_peer is not None:
         return ConflictResult(
             verdict="duplicate",
@@ -825,8 +848,9 @@ async def _verdict_on(
         )
 
     # Step 3b — close-but-different (below duplicate_threshold but
-    # above conflict threshold) → conflict, for the conflict resolver to judge.
-    return _disputed_verdict(disputed, threshold)
+    # above conflict threshold) → conflict, for the conflict resolver to judge. The same
+    # fact in another repository contradicts nothing.
+    return _disputed_verdict([p for p in disputed if p not in same_fact], threshold)
 
 
 def _disputed_verdict(disputed: list[ConflictPeer], threshold: float) -> ConflictResult:

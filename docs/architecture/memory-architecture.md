@@ -3386,15 +3386,13 @@ person. Tags match as stored, case-sensitively.
   that memory's head (`guidance.attach_stage`). A pinned row is decided, so it stays. An
   answer that carries no tags or stage is judged on the rows it rests on, their line of work included
   (`pack_rule.PackRule`, whose `serves` and `sql` are twins checked on the same rows): a
-  pack's derived aggregate and date difference read only memories the pack would serve, and
-  a session digest, which repeats its memories word for word, is withheld when the pack
-  would leave out any of them (`summary_sources.current_summary_sources`): a pack's
-  shortlist of digests is twice a search's, and the sources of the second half are read only
-  when the first leaves the pack short. The date
-  difference reads ten candidates more for each of its dates and judges them on their rows
-  read by key. A procedure is judged so on the row read for its body, and the match reads
-  ten keys more, so the next one takes the place of one left out. The current-state
-  observation and entity summaries do not run for a pack.
+  pack's derived aggregate reads only memories the pack would serve, and a session digest,
+  which repeats its memories word for word, is withheld when the pack would leave out any of
+  them (`summary_sources.current_summary_sources`): a pack's shortlist of digests is twice a
+  search's, and the sources of the second half are read only when the first leaves the pack
+  short. A procedure is judged so on the row read for its body, and the match reads ten keys
+  more, so the next one takes the place of one left out. The date difference, the
+  current-state observation and the entity summaries do not run for a pack.
 - **Fail closed.** A search hit is judged, and its printed line labelled, on the head
   read's tags, else the ones a search leg or the `include_tags` point read stamped
   (`_row_tags`), never on its wire `tags`, which a failed point read leaves empty and a
@@ -3550,6 +3548,15 @@ person. Tags match as stored, case-sensitively.
   retires "always run the tests", a close pinned rule refuses only a write of its own
   scope key, and an `apply_everywhere` revision is checked against everywhere peers. A
   peer row read without its scope tags is never a peer.
+- **One repository's copy stands for no other's.** The scope key of an unscoped row does not
+  name its `repo:` tags, but automatic recall reads them, so a step that keeps one row for
+  the same words asks `fact_scope.covers_repositories`: the row has no `repo:` tag, or every
+  one the write has. It holds for the merge and duplicate verdicts, identity and hash dedup,
+  the extraction's stored neighbours and the memories it is shown as known, and for a row of
+  the same key and text under `newest_wins`. The same words in another repository are no
+  conflict. A restatement under the same key adds its repositories to the row's
+  (`joined_repositories`); a row with no `repo:` tag keeps none. Another text still replaces
+  or disputes a row whatever repository either names.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
   ([rule 224](rolling-upgrades.md#the-rules)), N stamps no scope tag until every
   replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a

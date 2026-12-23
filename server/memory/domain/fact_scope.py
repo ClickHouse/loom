@@ -21,7 +21,10 @@ On the write side, a step that lets one row or fact retire, absorb, fold, dedupl
 replace or refuse another compares only rows of one scope key (`scope_key`): an everywhere
 fact is never absorbed by a session row, and a one-time override never disputes or
 replaces the standing rule. `peers_for` keeps a peer read's rows of the write's key, and
-`peer_sql` is its ClickHouse twin for the statements that carry their own `LIMIT`.
+`peer_sql` is its ClickHouse twin for the statements that carry their own `LIMIT`. A row
+stands for a write of the same words only where the write would be served
+(`covers_repositories`), and one said again in another repository is served in both
+(`joined_repositories`).
 """
 
 from __future__ import annotations
@@ -69,6 +72,11 @@ SCOPE_MARK: Final[dict[str, str]] = {
 KEPT_ADVISORY: Final = (
     "scope_kept: this text is stored for one session, branch or person and still applies "
     "only there; memory.apply_everywhere makes it apply everywhere."
+)
+# What memory.set advises when a restatement's `repo:` tag was left out of its row's.
+EVERYWHERE_ADVISORY: Final = (
+    "everywhere_kept: this text is stored with no `repo:` tag and still applies in every "
+    "repository; memory.update with the tag in `tags` limits it to that one."
 )
 # The `loom.memory.drops` stage of a memory left off a request's line: a drop stage, not
 # an LLM stage.
@@ -199,11 +207,15 @@ def in_line_params(line: ServeLine) -> dict[str, Any]:
     }
 
 
+def _repo_tags(tags: Iterable[str]) -> set[str]:
+    return {t for t in map(str, tags) if t.startswith(REPO_PREFIX)}
+
+
 def same_repository(tags: Iterable[str], repo_tags: Collection[str]) -> bool:
     """Whether an automatic surface serves a row with `tags` to a request from the
     repositories `repo_tags` (`repo:<id>`; none = the request named none, and every row is
     served): it has no `repo:` tag, or one of them. `same_repository_sql` is its twin."""
-    held = {t for t in map(str, tags) if t.startswith(REPO_PREFIX)}
+    held = _repo_tags(tags)
     return not repo_tags or not held or not held.isdisjoint(repo_tags)
 
 
@@ -217,6 +229,37 @@ def same_repository_sql(alias: str = "") -> str:
 
 
 SAME_REPOSITORY_SQL: Final = same_repository_sql()
+
+
+def covers_repositories(kept: Iterable[str], written: Iterable[str]) -> bool:
+    """Whether a row with `kept` tags is served in every repository one with `written` tags
+    would be, so that a write of the same words may fold into it: it has no `repo:` tag, or
+    each one the write has. A write with none applies everywhere, which no tagged row does."""
+    held, said = _repo_tags(kept), _repo_tags(written)
+    return not held or (bool(said) and said <= held)
+
+
+def adds_repository(tags: Iterable[str], stored: Iterable[str]) -> bool:
+    """Whether a restatement with `tags` names a repository its row, with `stored` tags, is
+    not served in (`joined_repositories` then adds it)."""
+    said, held = list(tags), list(stored)
+    return (
+        bool(_repo_tags(said))
+        and not is_scoped([*said, *held])
+        and not covers_repositories(held, said)
+    )
+
+
+def joined_repositories(tags: Iterable[str], stored: Iterable[str]) -> list[str]:
+    """`tags` of a restatement of a row with `stored` tags, neither of them scoped: one that
+    names a repository leaves the row served wherever it was, so it keeps the row's `repo:`
+    tags beside its own, and has none when the row has none."""
+    said, held = list(tags), list(stored)
+    if not _repo_tags(said) or is_scoped([*said, *held]):
+        return said
+    repos = _repo_tags(held)
+    own = said if repos else [t for t in said if not t.startswith(REPO_PREFIX)]
+    return list(dict.fromkeys([*own, *(t for t in held if t in repos)]))
 
 
 def scoped_sql(alias: str = "") -> str:
@@ -333,12 +376,22 @@ def restated_tags(tags: Iterable[str], stored: Sequence[str]) -> list[str]:
     """`tags` of a restatement of a row with `stored` tags. One that names no scope keeps
     the row's, which only memory.apply_everywhere lifts: the same words said again do not
     turn a one-off instruction into a rule. Its own `repo:`, `branch:` and `lineage:` tags
-    go: `in_line` serves a row on any line its tags name, so one would widen the scope."""
+    go: `in_line` serves a row on any line its tags name, so one would widen the scope. An
+    unscoped row keeps its repositories (`joined_repositories`)."""
     said = list(tags)
     if is_scoped(said) or not is_scoped(stored):
-        return said
+        return joined_repositories(said, stored)
     plain = (t for t in said if not t.startswith(SCOPE_TAG_PREFIXES))
     return list(dict.fromkeys([*scope_tag_subset(stored), *plain]))
+
+
+def kept_advisory(tags: Iterable[str], kept: Iterable[str]) -> str:
+    """What memory.set advises when a restatement sent with `tags` is stored with `kept`
+    (`restated_tags`): "" when every repository it names is stored."""
+    kept = list(kept)
+    if is_scoped(kept):
+        return KEPT_ADVISORY
+    return "" if _repo_tags(tags) <= _repo_tags(kept) else EVERYWHERE_ADVISORY
 
 
 def scope_mark(kind: str) -> str:

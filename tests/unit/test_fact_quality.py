@@ -14,6 +14,7 @@ import pytest
 
 from server.memory.api.models_apply import ApplyRow, MemoryApplyOutput
 from server.memory.app.loom_search import answer_first as af
+from server.memory.app.search.evidence import _dedup_redundant_chunks
 from server.memory.domain import fact_quality as fq
 from tests.unit._search_plan import held_back_text
 
@@ -219,6 +220,20 @@ def test_a_fact_a_pack_drops_later_takes_no_evidence_with_it():
     # An explicit search serves the idea, which says it.
     kept, dropped = fq.drop_junk_and_restatements([floated, *evidence])
     assert kept[0] is floated and len(kept) == 1 and dropped["restated_evidence"] == 2
+
+
+def test_a_fact_a_pack_drops_later_takes_no_passage_with_it():
+    """Fails when the passage ranked behind an idea of the same words leaves a pack's pool
+    before the pack drops the idea."""
+    said = "The team moves the nightly billing export job to the new Kubernetes cluster"
+    floated = _hit("idea", said, rank=0.9)
+    floated._row_tags = ("decision:proposed",)
+    passage = _hit("chunk:s2:1", said, source="chunk", rank=0.8)
+    assert _dedup_redundant_chunks([floated, passage], settled_only=True) == [floated, passage]
+    # An explicit search serves the idea, and a decided fact stands for the passage.
+    assert _dedup_redundant_chunks([floated, passage]) == [floated]
+    floated._row_tags = ()
+    assert _dedup_redundant_chunks([floated, passage], settled_only=True) == [floated]
 
 
 def test_junk_facts_and_question_echo_chunks_leave():

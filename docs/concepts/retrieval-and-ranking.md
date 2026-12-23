@@ -78,9 +78,9 @@ the condition is in each leg's statement, beside the hard tag filter, so another
 repository's row, or a chunk of it, takes no candidate's place. An undecided row is dropped
 after the cut, once its tags, pin and approval are read, so the search is asked for a few
 hits more. It counts neither for the confidence nor for the abstain verdict, and no other
-row is dropped for repeating it. A digest, a count or a date difference rests only on
-memories the pack would serve (a session digest that repeats any other is withheld), and the
-legs of the current-state observation and the entity summaries do not run. A chunk of a
+row is dropped for repeating it. A digest or a count rests only on memories the pack would
+serve (a session digest that repeats any other is withheld), and the legs of the date
+difference, the current-state observation and the entity summaries do not run. A chunk of a
 session's raw turns is judged by its memory's repository alone, so the turns an undecided or
 scoped memory came from can still be printed; a chunk that belongs to no memory stays.
 `memory.search` itself ranks both

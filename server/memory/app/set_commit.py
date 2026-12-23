@@ -891,6 +891,8 @@ async def _set_conflict_verdict(
             new_user_id=input.user_id,
             new_valid_at=conflict_date(input.valid_at, input.valid_to),
             write_scope=_write_scope(input),
+            write_tags=input.tags or (),
+            undecided=memory_stage.row_stage(w.memory_row) == "undecided",
             **check_kwargs,
         )
     # An undecided write, or a distilled event, disputes nothing: its conflict lands clear,

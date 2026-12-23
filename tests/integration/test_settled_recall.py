@@ -260,30 +260,65 @@ async def test_a_packs_count_and_sum_rest_on_the_memories_it_serves(space: _Spac
     assert not any(what in rendered for what in ("crane", "satellite", "submarine"))
 
 
-async def test_a_pack_computes_time_between_the_memories_it_serves_alone(
-    space: _Space,
-) -> None:
+async def test_a_pack_computes_no_time_between_two_memories(space: _Space) -> None:
+    """Fails when a pack prints a time computed from two memories, whose row names neither."""
     space.where["agent"] = "*"  # the date read matches the request's agent alone
-    launched, audited = "We launched the billing export", "We finished the tax audit"
-    await space.save("launched", launched, ELSEWHERE, valid_at="2026-01-05T00:00:00Z")
-    await space.save("audited", audited, ELSEWHERE, valid_at="2026-03-05T00:00:00Z")
+    await space.save("launched", "We launched the billing export", valid_at="2026-01-05T00:00:00Z")
+    await space.save("audited", "We finished the tax audit", valid_at="2026-03-05T00:00:00Z")
     question = (
         "How many days passed between the day we launched the billing export "
         "and the day we finished the tax audit?"
     )
-    # 59 days: what the explicit search computes.
     found = await space.call("memory.search", {"query": question, "top_k": 5})
     assert any("59" in h["content_excerpt"] for h in found["results"])
     rendered = await space.packed(HERE, query=question)
-    assert "59" not in rendered and launched not in rendered and audited not in rendered
-    # Ideas of the same words take no place of the decided memories a time is computed from.
-    for i in range(3):
-        for key, text in (("launch_idea", launched), ("audit_idea", audited)):
-            day = f"2026-02-0{i + 1}T00:00:00Z"
-            await space.save(f"{key}_{i}", text, "decision:proposed", valid_at=day)
-    await space.save("our_launch", f"{launched} here", HERE, valid_at="2026-01-05T00:00:00Z")
-    await space.save("our_audit", f"{audited} here", HERE, valid_at="2026-03-16T00:00:00Z")
-    assert "70 days" in await space.packed(HERE, query=question)
+    assert "59" not in rendered and "We launched the billing export" in rendered
+
+
+@pytest.mark.parametrize("op", ["memory.set", "memory.bulk_set"])
+async def test_what_another_repository_holds_is_still_saved_for_this_one(
+    space: _Space, op: str
+) -> None:
+    """Fails when a save whose words another repository's memory holds folds into that
+    memory: the writer is told it is stored, and no session here is ever served it."""
+
+    async def say(key: str, text: str, *tags: str, session: str = "-") -> dict[str, Any]:
+        entry = {"memory_key": key, "value": text, "tags": list(tags)}
+        if op == "memory.set":
+            return await space.call(op, {**entry, "session_id": session})
+        return await space.call(op, {"entries": [entry], "session_id": session})
+
+    said = "The billing service tests need a local Kafka broker"
+    await say("theirs", said, ELSEWHERE)
+    assert said not in await space.packed(HERE, query=said)
+    await say("ours", said, HERE)
+    for repo in (HERE, ELSEWHERE):
+        assert said in await space.packed(repo, query=said)
+
+    # The same words under the same key: the one row is served in both.
+    shared = "The billing service builds with the hermetic toolchain"
+    await say("toolchain", shared, ELSEWHERE)
+    await say("toolchain", shared, HERE)
+    for repo in (HERE, ELSEWHERE):
+        assert shared in await space.packed(repo, query=shared)
+    found = await space.searched(shared)
+    assert set(found["toolchain"]["tags"]) == {HERE, ELSEWHERE}
+
+    # A memory of every repository stays one when this repository says it again.
+    everywhere = "The billing service amounts are integers in cents"
+    await say("cents", everywhere)
+    again = await say("cents", everywhere, HERE)
+    assert everywhere in await space.packed(ELSEWHERE, query=everywhere)
+    if op == "memory.set":
+        assert any(a.startswith("everywhere_kept:") for a in again["advisories"])
+
+
+async def test_a_decision_is_served_beside_the_idea_it_restates(space: _Space) -> None:
+    """Fails when a decision in nearly the words of an idea is stored as its duplicate."""
+    await space.save("idea", "Move CI caching to a Redis sidecar", "decision:proposed")
+    decided = "Move the CI caching to a Redis sidecar"
+    await space.save("decided", decided)
+    assert decided in await space.packed(query=decided)
 
 
 async def test_a_pack_prints_no_digest_of_a_memory_it_leaves_out(

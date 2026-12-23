@@ -793,10 +793,11 @@ class MemorySetOutput(AudienceEcho):
     # `not_searchable: ...` for a type memory.search leaves out (episodic, profile), and
     # `review_required: ...` when the namespace's review rule stored the write as a
     # proposal, `scope_kept: ...` when a restatement that names no scope kept the row's
-    # session, branch or person, `still_undecided: ...` when a decided write merged into a
-    # memory nobody decided, and `ownerless_namespace: ...` when this first write registered
-    # the namespace with no owner. A line may begin with its code and a colon. The write
-    # succeeded regardless; this is advice, not a verdict.
+    # session, branch or person, `everywhere_kept: ...` when a restatement's `repo:` tag was
+    # not stored as the row applies in every repository, `still_undecided: ...` when a
+    # decided write merged into a memory nobody decided, and `ownerless_namespace: ...` when
+    # this first write registered the namespace with no owner. A line may begin with its code
+    # and a colon. The write succeeded regardless; this is advice, not a verdict.
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
     # for a long searchable value (0 for a short value, a non-searchable type,

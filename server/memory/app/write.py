@@ -120,7 +120,7 @@ def _absent(existing: Any) -> bool:
 
 def _kept_tags(input: MemorySetInput, existing: Any) -> list[str]:
     """The tags of a restatement of `existing`, which keeps its scope when the write names
-    none, unless the write's tags say it in full (`_states_scope`)."""
+    none, and its repositories, unless the write's tags say it in full (`_states_scope`)."""
     if input._states_scope:
         return input.tags
     return fact_scope.restated_tags(input.tags, existing.tags)
@@ -952,8 +952,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             )
         kept = _kept_tags(input, existing)
         if kept != input.tags:
+            if kept_advice := fact_scope.kept_advisory(input.tags, kept):
+                advice.append(kept_advice)
             input = input.model_copy(update={"tags": kept})
-            advice.append(fact_scope.KEPT_ADVISORY)
 
     if held and existing is not None:
         input = _as_held(input, existing)

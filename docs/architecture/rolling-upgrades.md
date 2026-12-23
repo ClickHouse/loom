@@ -16742,7 +16742,9 @@ in ClickHouse as before.
      (`serve_line.drop_unsettled`). N-1 serves an undecided memory, labelled, in a pack for
      a prompt and before an edit, ignores `X-Loom-Repo-Ids` and serves every repository's
      memories. While both serve, what a session gets depends on the replica that answers.
-     Nothing is stored, so a rollback needs no step.
+     A save on N-1 still folds into another repository's memory of the same words, and one
+     under that memory's key replaces its `repo:` tags; saved again on N, it is served in
+     both repositories. No row takes a new form, so a rollback needs no step.
      `tests/integration/test_settled_recall.py` checks N's side; the mixed-version gate
      does not check this rule.
 

@@ -743,6 +743,37 @@ async def test_a_promoted_copy_takes_the_stage_of_its_source_for_a_pack_alone(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entries", "stage"),
+    [
+        (["o/n/only-three/fields"], "undecided"),
+        (["elsewhere/n/a/u/s/k"], "undecided"),
+        ([], "decided"),
+    ],
+    ids=["malformed", "another-org", "none"],
+)
+async def test_a_pack_leaves_out_a_copy_whose_source_no_key_names(
+    monkeypatch: pytest.MonkeyPatch, entries: list[str], stage: str
+) -> None:
+    """Fails when a pack prints as decided a copy that names its source in a form no key can
+    be read from. A copy that names none was promoted from no memory."""
+
+    async def shared_heads(org: str, keys: Any) -> dict[Any, Any]:
+        head = {"version": 42, "content_sha256": "a" * 64, "promoted_from": entries}
+        return dict.fromkeys(keys, head)
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {}
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    for request, served in ((_INPUT, "decided"), (_pack_input(), stage)):
+        hit = _copy_hit()
+        await guidance.attach_search_guidance(request, [hit])
+        assert hit.stage == served
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("unread", ["shared_guidance_heads", "guidance_heads"])
 async def test_a_pack_leaves_out_a_promoted_copy_it_could_not_judge(
     monkeypatch: pytest.MonkeyPatch, unread: str

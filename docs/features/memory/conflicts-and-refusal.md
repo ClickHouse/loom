@@ -55,6 +55,14 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
   and no start is dated a second before it), or the peer's source stands above the
   new row's ([standing](#standing)): either answers `conflict`.
 
+A write merges into, or is a duplicate of, only a row that [automatic
+recall](search-and-ask.md) serves wherever it would serve the write: one with no `repo:`
+tag, or with every `repo:` tag the write has. A write tagged `repo:<b>` whose words a row
+tagged only `repo:<a>` holds is stored as its own `active` row, and the pair is no conflict.
+So is a write with no `repo:` tag, which applies in every repository. The same rule holds
+for the byte-identical rows `memory.bulk_set` folds, for the stored memories a capture
+leaves out as already known, and under `newest_wins` for the same text under one key.
+
 A `decision` row is identified by its key (category and scenario), not its text: in the
 write-time conflict check, a peer under another key is never a merge, a duplicate, a
 refinement or a pinned refusal, only a conflict ([decisions](../tasks-and-decisions.md#decisions)).
@@ -92,9 +100,11 @@ templated pair inside one batch retires a row behind it. It owes the conflict re
 judgement. A merge, a duplicate, the blacklist and a pinned peer's refusal still apply. A
 decided write leaves every undecided peer, whoever wrote it, out of its conflict and out
 of what it asks the resolver to judge, a key only an idea holds in another session
-included. The idea stays `active` and labelled until someone decides it, unless a decided
-write retires it under `newest_wins` (a templated substitution or the same key) or the
-value-update pass retires it behind a later-dated row. A pinned row is decided.
+included. Nor is it a duplicate of one: a decision that restates an idea in nearly the same
+words is stored as `active`. The idea stays `active` and labelled until someone decides
+it, unless a decided write retires it under `newest_wins` (a templated substitution or the
+same key) or the value-update pass retires it behind a later-dated row. A pinned row is
+decided.
 
 An event the observation worker distils from a run (source trace
 `observe.extract:event:…`) disputes nothing either. Events of one run read alike, and

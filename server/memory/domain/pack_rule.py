@@ -1,5 +1,5 @@
 """Which memory rows a pack serves, for the reads whose answer holds no row the pack could
-judge itself: a count, a date difference, a session digest, a procedure's body."""
+judge itself: a count, a session digest, a procedure's body."""
 
 from __future__ import annotations
 
