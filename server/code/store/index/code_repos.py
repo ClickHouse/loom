@@ -233,23 +233,12 @@ class CodeReposMixin(CodeRepoBase):
         now = max(time.time_ns(), seen + 1)
         params: dict[str, Any] = {"org": org, "ns": ns, "seen": seen, "v": now, **changes}
         replaced = ", ".join(f"{{{c}:{_param_type(c)}}} AS {c}" for c in changes)
-        # The caller holds the account claim every writer of the whole row holds, so the
-        # row stored now is the one the insert replaces: the write goes on only when that
-        # row is the version read, as the Postgres UPDATE's `version = $3` decides.
+        # The insert copies the stored row only while it is the version read, as the
+        # Postgres UPDATE's `version = $3` decides, and answers the rows it wrote. Filtered
+        # in a subquery: a REPLACE alias is visible to the WHERE of its own SELECT. No
+        # deduplication token: a retry selects again.
         with decision_reads():
-            stored = await self._ch.query_one(
-                """
-                SELECT version FROM loom.code_repos FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND active AND row_kind != 'access'
-                """,
-                {"org": org, "ns": ns},
-            )
-            if not stored or int(stored["version"]) != seen:
-                return False
-            # Filtered in a subquery: a REPLACE alias is visible to the WHERE of its own
-            # SELECT.
-            await self._ch.execute(
+            written = await self._ch.execute(
                 f"""
                 INSERT INTO loom.code_repos
                 SELECT * REPLACE ({replaced}, now() AS updated_at,
@@ -261,8 +250,9 @@ class CodeReposMixin(CodeRepoBase):
                 )
                 """,
                 params,
+                dedup=False,
             )
-        return True
+        return written > 0
 
     async def deactivate_code_repo(self, org: str, ns: str) -> bool:
         """The active row → a new version with `active = false`, every column but the

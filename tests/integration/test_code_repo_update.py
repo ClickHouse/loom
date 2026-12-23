@@ -129,6 +129,60 @@ async def test_a_write_over_a_row_that_changed_since_it_was_read_writes_nothing(
     assert now is not None and now["forge"] == "git" and int(now["version"]) > seen
 
 
+async def test_a_write_that_lands_nothing_answers_false(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row moves on between the read and the write: the write lands no row, and it
+    answers so, as the Postgres UPDATE that matches nothing does, so no change is reported
+    or journaled for it."""
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.store.index import CodeRepo
+    from server.core import pg, pg_code_repos
+
+    org = admin_of
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main")
+    )
+    store = CodeRepo()
+    read = await store.code_repo_row(org, added.namespace)
+    assert read is not None
+    seen = int(read["version"])
+    if pg.enabled():
+        change = pg_code_repos.change_fields
+
+        async def moved_first(o: str, ns: str, changes: Any, *, version: int) -> bool:
+            assert await change(o, ns, {"forge": "gitlab"}, version=version)
+            return await change(o, ns, changes, version=version)
+
+        monkeypatch.setattr(pg_code_repos, "change_fields", moved_first)
+    else:
+        execute = store._ch.execute
+        moved = {"org": org, "ns": added.namespace, "seen": seen, "v": seen + 1_000_000}
+
+        async def moved_first(sql: str, params: Any = None, **kw: Any) -> int:
+            if sql.lstrip().startswith("INSERT INTO loom.code_repos"):
+                await execute(
+                    """
+                    INSERT INTO loom.code_repos
+                    SELECT * REPLACE ('gitlab' AS forge, toUInt64({v:UInt64}) AS version)
+                    FROM (
+                        SELECT * FROM loom.code_repos FINAL
+                        WHERE org = {org:String} AND namespace = {ns:String}
+                          AND version = {seen:UInt64}
+                    )
+                    """,
+                    moved,
+                    dedup=False,
+                )
+            return await execute(sql, params, **kw)
+
+        monkeypatch.setattr(store._ch, "execute", moved_first)
+    assert not await store.change_code_repo_fields(read, {"forge": "git"})
+    now = await store.code_repo_row(org, added.namespace)
+    assert now is not None and now["forge"] == "gitlab"
+
+
 async def test_an_update_refuses_a_namespace_another_repository_took_before_its_claim(
     admin_of: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

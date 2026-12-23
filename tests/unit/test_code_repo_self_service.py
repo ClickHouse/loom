@@ -2394,6 +2394,30 @@ async def test_a_branch_inherits_the_git_proxy_identity_and_only_a_platform_admi
     assert [r["git_proxy_identity"] for r in _registered(plane)] == [IDENTITY] * 2
 
 
+@pytest.mark.asyncio
+async def test_a_branch_from_another_remote_takes_no_git_proxy_identity_and_needs_no_platform_admin(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A branch fetched from another remote does not take the index's git proxy identity,
+    so the platform admin that identity asks for is not asked of its maintainer."""
+    from tests.unit.principals import acting_as
+
+    under = _probes(monkeypatch)
+    with acting_as(_platform_admin()):
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(
+                org=ORG, repo="acme/widgets", branch="main", git_proxy_identity=IDENTITY
+            )
+        )
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG, namespace="code-widgets", branch="dev", git_remote="fork/widgets"
+        )
+    )
+    assert under == [IDENTITY, ""]
+    assert [r["git_proxy_identity"] for r in _registered(plane)] == [IDENTITY, ""]
+
+
 @pytest.mark.parametrize("identity", ["acme:widgets", "two words", "a/b", "x" * 129, "ok\n"])
 def test_a_git_proxy_identity_outside_its_shape_is_refused_on_the_wire(identity: str) -> None:
     from pydantic import ValidationError as WireError

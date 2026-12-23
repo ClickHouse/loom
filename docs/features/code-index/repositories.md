@@ -211,8 +211,8 @@ Rules:
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
   repository's git presents to that proxy, from a platform admin only: the caller
   `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` asks for below, with or without that
-  setting. A branch inherits it, so `code.repo.add_branch` on such an index takes a
-  platform admin too
+  setting. A branch of the index's remote inherits it, so `code.repo.add_branch` on such
+  an index takes a platform admin too, unless the branch comes from another remote
   ([git through a forward proxy](../../operations/code-index-operations.md#git-through-a-forward-proxy)).
 - A branch is indexed the way the index it is added from is when it is added: it takes
   that index's path rules (`path_prefixes`, `exclude`, `embed_exclude`, `exclude_generated`), its compiler
@@ -406,7 +406,8 @@ HTTPS/SSH URL, never a path, and not the index's own) and, for a private remote,
 that remote, with a mirror of its own:
 
 - It never takes the index's token or git proxy identity: with no `access_token` it is
-  read with none. An `access_token` without `git_remote` is refused (`BAD_REPO`), and
+  read with none, so a proxied index's branch from another remote takes no platform
+  admin. An `access_token` without `git_remote` is refused (`BAD_REPO`), and
   so is a `git_remote` for an index added by path.
 - Its namespace is `code-<stem>-<branch>`, or `code-<stem>` for `main` or `master`, which
   for the other remote's `main` is the index's own: name it with `name`, or the call is

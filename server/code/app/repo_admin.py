@@ -1913,8 +1913,8 @@ async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
     entry can be added from at all: a repository index whose stored token opens, one this
     deployment fetches, the rule of an entry added by path (`_require_path_entry_read`,
     asked of the row as read; such an entry stores no token, so none is opened and none
-    is missed), every build taking the branch claim when a stem is inherited, a sandbox,
-    and the platform admin a git proxy identity asks for."""
+    is missed), every build taking the branch claim when a stem is inherited, and a
+    sandbox."""
     from server.code.domain.index.repos import repo_for_namespace
 
     await reg.refresh_db_repos(force=True)
@@ -1934,11 +1934,6 @@ async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
     stem = reg.inherited_stem(src)
     await _require_branch_claim_fleet(stem)
     await _require_sandbox()
-    # The branch inherits the entry's git proxy identity: as for naming one in an add.
-    _require_git_proxy_admin(
-        src.git_proxy_identity,
-        f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
-    )
     return src, stem
 
 
@@ -1991,6 +1986,12 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     )
     src, stem = await _branch_source(input)
     git_remote, token, proxy_identity, provider = _branch_remote(src, input)
+    # A branch of the index's remote inherits its git proxy identity: as for naming one in
+    # an add. A branch from another remote fetches under none.
+    _require_git_proxy_admin(
+        proxy_identity,
+        f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
+    )
     if input.name:
         await _require_branch_claim_fleet(input.name)
         stem = input.name
