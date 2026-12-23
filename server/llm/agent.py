@@ -11,6 +11,7 @@ from typing import Any, ClassVar, Final, Protocol
 
 from server.core import request_tail, shielded
 from server.core.errors import AssistantUpstreamError
+from server.core.quotes import quote_in
 from server.llm import traits
 from server.settings import settings
 
@@ -56,6 +57,14 @@ class SearchResult:
     title: str  # its title, else its address
     blocks: tuple[str, ...]  # the read text, split: "".join(blocks) is the text read
     marker: str  # the caller's citation of this document, written where a span cites it
+
+    def quoted(self, start: int, end: int, quote: str) -> str | None:
+        """The text of blocks `start` to `end` (exclusive) when they exist and hold `quote`
+        (`quote_in`); else None."""
+        if not 0 <= start < end <= len(self.blocks):
+            return None
+        text = "".join(self.blocks[start:end])
+        return text if quote_in(quote, text) else None
 
 
 @dataclass(frozen=True)

@@ -500,7 +500,7 @@ async def _bounded(tools: Tools, prepared: Sequence[Prepared], limit: int) -> No
 
     async def gated(p: Prepared) -> None:
         # Waits for its lane's lock before a slot, so a send waiting for the lock holds none.
-        async with lanes.get(_lane(p)) or contextlib.nullcontext(), gate:
+        async with lanes.get(_lane(p), contextlib.nullcontext()), gate:
             await tools.dispatch(p)
 
     tasks = [asyncio.create_task(gated(p)) for p in prepared]

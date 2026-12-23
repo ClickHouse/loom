@@ -1678,13 +1678,15 @@ the provider replaces the oldest tool results with a placeholder before the mode
 them. Citations still verify, since the check reads Loom's own receipts of what each call
 returned, never the provider's context. The provider may count a citation's
 `search_result_index` over the search results its clearing left rather than over the
-request's, which moves a later result's index down past the cleared ones; a citation is
-therefore matched to the first search result from its index on with the citation's
-`source`, and checked against that result as any other. A [repeat](#repeats) carries the
-result it repeats, which the model may no longer see. A clear changes the conversation the
-provider cached after the prefix, so the turn after it writes that part again and reads
-less from the cache; the instructions and tools stay cached. The other routes send neither
-field, so the setting changes nothing there.
+request's, which moves a later result's index down past the cleared ones, where a cleared
+read of the same document can stand. A citation is therefore matched, among the search
+results from its index on with the citation's `source`, to the first whose cited blocks
+hold its quote, else to the first of them, and checked against that result as any other.
+A [repeat](#repeats) of a call from an earlier turn carries that call's result, which the
+model may no longer see. A clear changes the conversation the provider cached after the
+prefix, so the turn after it writes that part again and reads less from the cache; the
+instructions and tools stay cached. The other routes send neither field, so the setting
+changes nothing there.
 
 ## Who can use it
 

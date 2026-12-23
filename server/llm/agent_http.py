@@ -762,19 +762,25 @@ class AnthropicStream:
                 "the model returned an invalid citation", reason="model_failed"
             )
         index, start, end = (raw[k] for k in _SPAN_INDEXES)
-        result = self._result(index, source)
+        result = self._result(index, source, cited, start, end)
         self.turn.citations.append(CitationSpan(result, source, cited, start, end))
         if result is not None:
             self.cited.setdefault(block, []).append(result.marker)
 
-    def _result(self, index: int, source: str) -> SearchResult | None:
-        """The result a span names by `index` and `source`: the first from `index` on with
-        that address, else the one at `index`, which then fails the caller's check, else
-        None. Once the provider cleared old tool results it may count `index` over the
-        search results it left, which drops the oldest: the result cited is then the one
-        at its index or a later one, never an earlier one."""
+    def _result(
+        self, index: int, source: str, quote: str, start: int, end: int
+    ) -> SearchResult | None:
+        """The result a span names: among those from `index` on with its `source`, the
+        first whose blocks `start` to `end` hold its `quote`, else the first of them; else
+        the one at `index`, which then fails the caller's check; else None. Once the
+        provider cleared old tool results it may count `index` over the search results it
+        left, which drops the oldest: the result cited is then the one at `index` or a later
+        one, and a cleared read of the same address may come before it, which the quote
+        tells apart."""
         later = self.results[index:]
-        return next((r for r in later if r.source == source), later[0] if later else None)
+        named = [r for r in later if r.source == source] or later[:1]
+        held = (r for r in named if r.quoted(start, end, quote) is not None)
+        return next(held, named[0] if named else None)
 
     def _usage(self, raw: dict[str, Any], *, initial: bool) -> None:
         if initial:
