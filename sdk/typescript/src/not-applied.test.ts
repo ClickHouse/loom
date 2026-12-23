@@ -229,6 +229,16 @@ describe("an answer audience", () => {
     expect(sent).toEqual([undefined, undefined]);
   });
 
+  it("is sent to MCP in no header, and named for a tool call's argument", async () => {
+    vi.stubEnv("LOOM_AUDIENCE", "");
+    const { c, sent } = client({}, "group:g");
+    await c.transport.request("POST", "/mcp", { json: {} });
+    expect(sent).toEqual([undefined]);
+    expect(c.transport.audience).toBe("group:g");
+    const viaHeaders = new Transport({ baseUrl: "http://loom.test", headers: { "x-loom-audience": " everyone " } });
+    expect([viaHeaders.audience, client({}, "").c.transport.audience]).toEqual(["everyone", ""]);
+  });
+
   it("defaults to LOOM_AUDIENCE, which the option overrides", async () => {
     vi.stubEnv("LOOM_AUDIENCE", "everyone");
     const env = client({ ...N, audience: "everyone" });

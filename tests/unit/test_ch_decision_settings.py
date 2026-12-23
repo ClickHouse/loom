@@ -226,6 +226,31 @@ async def _mirror_check(client: _SettingsRecorder) -> None:
     assert not plan.failed
 
 
+async def _mirror_confirm(client: _SettingsRecorder) -> None:
+    """The plan's read of the rows of the copies past their source's recheck age, which
+    decides the copies a recheck asks about: a wrong read serves one."""
+    key = ("acl-mirror", "11111111-2222-4333-8444-555555555555")
+    plan = ReadPlan(
+        "acme",
+        sources={key: "docs"},
+        listing_starts={key: datetime(2026, 1, 1, tzinfo=UTC)},
+        recheck_ages={key: source_access.RecheckAge(60, "gdrive")},
+    )
+    document = {
+        "namespace": key[0],
+        "source_uri": f"gdrive:f1#{key[1]}",
+        "tags": [f"source-id:{key[1]}"],
+    }
+    copy = source_access.Admitted("docs", dict(document), document)
+    # No row comes back: the copy is withheld.
+    assert await plan.confirm([copy]) == []
+    assert not plan.failed
+    # The rows' read (`documents.page_documents`), whose table the record cuts off.
+    assert [sql[:48] for sql, _ in client.sent] == [
+        "SELECT namespace, source_uri, title, source_link"
+    ]
+
+
 async def _mirror_admission(client: _SettingsRecorder) -> None:
     """The plan's admission of a mirrored source's access sets, which decides the counts a
     catalogue reader sees: the source's scope read again and the reader's groups read
@@ -905,6 +930,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "mirror permission check": _mirror_check,
+    "mirror recheck row read": _mirror_confirm,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
     # Whether an address a bot mapping names is a person's, which drops it from what the bot
@@ -1369,6 +1395,7 @@ async def test_a_registry_read_that_decides_sends_the_cache_off(
 
 
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here
+@pytest.mark.page_documents  # a copy's row read is a decision statement too
 @pytest.mark.parametrize("funnel", sorted(FUNNELS))
 async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch

@@ -269,12 +269,11 @@ from loom import (
     ops,
 )
 from loom._not_applied import AUDIENCE_HEADER
-from loom._toolsets import TOOLSET_MAX_CHARS
 from loom.cli_declaration import agent_options, answer_hint, scope
 from loom.cli_default_namespace import take_identity
 from loom.cli_docs import _escaped
 from loom.errors import AuthInsufficient, BackendUnavailable, NotAppliedError
-from loom.ops import OPS
+from loom.ops import OPS, TOOLSET_MAX_CHARS
 from loom.run import run_header
 from loom.transport import HEADER_VALUE_RULE, is_header_value
 

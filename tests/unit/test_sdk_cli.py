@@ -270,15 +270,14 @@ def test_a_code_or_tracker_call_gets_no_default_namespace(wire, capsys, monkeypa
 
 def test_the_cli_defaults_the_namespace_of_the_ops_mcp_fills() -> None:
     """Fails when `loom call` fills the namespace of an op MCP leaves to the caller (a
-    tracker op, `arg_check.asks_namespace`, or a code op) or leaves one MCP fills."""
+    tracker or code op, `arg_check.fills_namespace`) or leaves one MCP fills."""
     import typing
 
-    from server.transport.arg_check import asks_namespace
+    from server.transport.arg_check import fills_namespace
 
     for op, spec in ops.OPS.items():
         takes = "namespace" in typing.get_type_hints(getattr(ops, spec.input))
-        mcp_fills = takes and not (asks_namespace(op) or op.startswith("code."))
-        assert cli._takes_default_namespace(op) == mcp_fills, op
+        assert cli._takes_default_namespace(op) == (takes and fills_namespace(op)), op
 
 
 @pytest.mark.parametrize("org", ["*", None], ids=["star-org", "no-org"])

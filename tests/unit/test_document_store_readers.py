@@ -460,6 +460,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a rolling source's sweep purges the versions below each live head, a withheld one too
     "knowledge.app.rolling_sweep._purge_versions": "retirement and sync",
     "knowledge.app.source_claims.heads_under_claim": "writer",
+    # a recheck reads the rows of the copies past their source's age, each in its mirror,
+    # to ask their source about them
+    "knowledge.app.source_access.ReadPlan.confirm": "mirror",
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",

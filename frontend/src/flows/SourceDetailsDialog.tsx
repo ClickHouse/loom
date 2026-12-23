@@ -349,6 +349,12 @@ export function SourceDetailsDialog({
                   onEditPrivacy={() => openPrivacy(undefined)}
                   onOpenRule={(rule) => openPrivacy({ rule })}
                   onOpenOptout={() => openPrivacy({ setting: "optout_reaction" })}
+                  onRecheckSaved={(recheck_after_s) => {
+                    setDetail((d) =>
+                      d?.access_rule ? { ...d, access_rule: { ...d.access_rule, recheck_after_s } } : d,
+                    );
+                    onChanged();
+                  }}
                 />
               )}
               {section === "content" && <Content org={org} namespace={namespace} detail={detail} />}

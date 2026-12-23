@@ -197,7 +197,9 @@ session for each tool call pays one pack. A coding plugin's connection (`X-Loom-
 claude-code` or `codex`) gets no section, since the plugin's session-start hook prints
 its own; `server/discover` runs no recall. Nor does a bot registered with
 `require_audience` on a token that names no audience: the recall names none, so its pack
-would be refused.
+would be refused. Nor does a connection that declares `x-loom-caller-type: sdk`: the
+SDKs' toolset helper reads memory through its own calls, which carry its Agent's
+audience, namespace and user.
 
 Methods served: `initialize`, `notifications/initialized`,
 `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `prompts/list`,
@@ -213,6 +215,13 @@ client's version when it is one of these, else `2025-11-25`. An
 error `-32022`, whose `data.supported` lists the served ones. `server/discover`
 answers with the same list, the capabilities, the server identity and the
 instructions.
+
+**What the connection serves.** The `initialize` result's `_meta.loom` names the toolset
+the connection lists (`toolset`), in canonical form: lower-cased, its parts joined with
+`+` and each named once, or the deployment's default when `?toolset=` names none it
+serves. `reply_chars` is the connection's `?reply_chars=` ceiling, or `null` when the URL
+sends none or one the server cannot read. A client that asked for a toolset reads here
+whether it got it: the SDKs' toolset helper refuses a connection whose echo differs.
 
 ## Authentication
 
@@ -343,8 +352,8 @@ What a client gets with and without a plugin is in
   pinned to an end user are two callers; two tokens of one org claim, subject, pin and
   root (the root of a token's chain, which the share below names) are one. The agent a
   session's client name gave it, whether the reading rule of
-  `loom_search` was sent, and the positive check of a run `X-Loom-Run-Id` claims are kept
-  for that caller and that id together: under the same id a token of another org claim or
+  `loom_search` was sent, and the answer of the check of a run `X-Loom-Run-Id` claims are
+  kept for that caller and that id together: under the same id a token of another org claim or
   subject, or one pinned to another end user, has its own of each, as under an id nobody
   used. `DELETE /mcp` drops the caller's own kept agent and reading-rule mark. A client
   therefore sends the same token, or tokens minted for the same end user, on every
@@ -493,7 +502,8 @@ What a client gets with and without a plugin is in
   characters, as every namespace a call names is; a call past that sends the namespace
   or the repository's short name.
 - **Implicit run.** One run per (org, token subject, pinned end user, session), begun in the
-  run ledger by the session's first run-scoped tool call and filed in the
+  run ledger by the session's first run-scoped tool call that does not take a claimed run
+  and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
   names its own run, `code.*`, which acts as the deployment's code identity,
   `working_memory.*` and `conversation.update`, where `run_id` scopes or binds the
@@ -501,7 +511,9 @@ What a client gets with and without a plugin is in
   `knowledge.reports.submit` in a namespace other than the run's, which
   [checks its run there](../features/runs.md#mcp-sessions), and a `decision.record`
   naming no run, which takes the run `X-Loom-Run-Id` claims when that run is the
-  caller's active run in the default namespace), and reads are
+  caller's active run in the default namespace; on a connection that declares
+  `x-loom-caller-type: sdk` every call naming no run or naming that run takes it, a
+  read as its label), and reads are
   labelled with it but not filtered, the reads that write a read receipt and take no `run_id` included (`search.query`, `knowledge.get`,
   `memory.get_by_id`, `memory.for_file`, `procedure.match`). A run opened with `run.begin` has an id
   of its own and records the session's run in `metadata.session_run`, so the
