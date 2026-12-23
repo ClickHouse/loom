@@ -8,16 +8,17 @@
 // The scripts whose answer the host does wait for (a prompt's two lookups, a
 // bug report's test cost, command conventions and command cost lines, the
 // context, the note on a code answer, the test line and a PR's decisions block
-// offer after a tool call, the gates at Stop) run in the hook itself, side by
-// side, and what they answer goes to the host as one answer: what has come when
-// the wait for each is over, so one that is still running then has no answer
-// and the others keep theirs. Of those it starts only the ones wired for the
-// call's tool whose plane the install's mode runs, of a prompt's three scripts
-// and the test gate at Stop only the ones the install's options turn on, and
-// after a shell command the tests line only when the command may have written a
-// file, the test report only when it starts a test runner or shows a pytest
-// refusing the report's option, and the offer only when it ran `gh pr create`
-// or `gh pr edit`: where none is, the hook loads no script.
+// offer after a tool call, the note a failed command brings, the gates at Stop)
+// run in the hook itself, side by side, and what they answer goes to the host as
+// one answer: what has come when the wait for each is over, so one that is still
+// running then has no answer and the others keep theirs. Of those it starts only
+// the ones wired for the call's tool whose plane the install's mode runs, of a
+// prompt's three scripts, the error recall and the test gate at Stop only the
+// ones the install's options turn on, and after a shell command the tests line
+// and the error recall only when the command may have written a file, the test
+// report only when it starts a test runner or shows a pytest refusing the
+// report's option, and the offer only when it ran `gh pr create` or `gh pr
+// edit`: where none is, the hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -75,8 +76,8 @@
 // moved, so the next Stop sends the conversation turns again.
 //
 // Each script checks the install's mode and its own switch itself
-// (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `vocabularyMode`,
-// `promptContextOn`, `gateMode`); the launcher reads the planes and switches
+// (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `errorRecallMode`,
+// `vocabularyMode`, `promptContextOn`, `gateMode`); the launcher reads the planes and switches
 // of the scripts the host waits for (WAITED) only to leave one unloaded. What
 // the launcher does itself is the ledger's, keeping the run's begin and
 // counting which store a tool call saved to, and memory's: noting the files a
@@ -90,6 +91,7 @@ import { spawnDetached } from "../lib/flush-job.mjs";
 import {
   agentMode,
   envSwitch,
+  errorRecallMode,
   gateHoldsStop,
   parsePayload,
   planeEnabled,
@@ -281,7 +283,19 @@ export const WAITED = {
   ],
   // A test command that exits non-zero is a failed call: its report is read here,
   // so that no later command's result carries its digest.
-  PostToolUseFailure: [TEST_REPORT],
+  PostToolUseFailure: [
+    TEST_REPORT,
+    // Waited for past its request's bound (ERROR_REQUEST_MS, lib/error-recall.mjs).
+    {
+      script: "loom-error-recall",
+      tools: "Bash|PowerShell",
+      planes: ["memory"],
+      recall: true,
+      on: (env) => errorRecallMode(env) === "on",
+      when: (payload) => !payload.is_interrupt && !readsOnly(commandText(payload.tool_input)),
+      waitMs: 2000,
+    },
+  ],
   Stop: [
     // A held stop is one more model request: only where the install asks for it.
     { script: "loom-test-gate", planes: ["code"], on: gateHoldsStop },

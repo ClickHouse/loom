@@ -94,30 +94,31 @@ is JSON on stdin.
   prompt's two lookups and a bug report's test cost, command conventions
   and command cost lines (`loom-prompt-pack`, `loom-prompt-recall`, `loom-prompt-rows`;
   **What a prompt gets**, below, says which are on), after a tool call the
-  file context, the mentor hint, the blast radius, the tests line and the
-  test report, each for the tools its row names, and at Stop the gates. It
-  prints what they answered as one answer, each script's text unchanged on a
-  line of its own, in the order of the events table: the code pointers, then
-  the test cost, command conventions and command cost lines, then the
-  recall; a file's
+  file context, the mentor hint, the blast radius, the tests line, the test
+  report and the note on a failed command, each for the tools its row names,
+  and at Stop the gates. It prints what they answered as one answer, each
+  script's text unchanged on a line of its own, in the order of the events
+  table: the code pointers, then the test cost, command conventions and
+  command cost lines, then the recall; a file's
   memory, then its test line; the reasons of the gates that hold a stop as
   one block. Of those it loads only the scripts for the call's tool whose
   plane the install's mode runs (**Modes**, below), of a prompt's three
-  scripts and the test gate at Stop only the ones the options turn on, after
-  a shell command the test line only when the command may have written a
-  file (**loom-test-gate**, below), the test report only when it starts a
-  test runner or its output shows a pytest refusing the report's option
-  (**loom-test-report**, below), and none where there is none; the recording
-  scripts are loaded in every mode, and each checks its plane itself. One
-  that throws or does not load has no answer and the others keep theirs. So
-  does one still running when the wait for its answer is over: a second
-  before the launcher's own exit (twice the request bound plus ten seconds),
-  and two seconds for the file context after a read. Before it starts the
-  detached process at a prompt it writes the run's begin to the session's
-  run state (**loom-run**, below), with the checkout lookup the scripts
-  share. Before a tool call the host starts the one script wired for the
-  tool, the shunt or the file context, and before a shell command none,
-  unless the command runs a program the shunt judges (**loom-code-shunt**).
+  scripts, the error recall and the test gate at Stop only the ones the
+  options turn on, after a shell command the test line and the error recall
+  only when the command may have written a file (**loom-test-gate**, below),
+  the test report only when it starts a test runner or its output shows a
+  pytest refusing the report's option (**loom-test-report**, below), and
+  none where there is none; the recording scripts are loaded in every mode,
+  and each checks its plane itself. One that throws or does not load has no
+  answer and the others keep theirs. So does one still running when the wait
+  for its answer is over: a second before the launcher's own exit (twice the
+  request bound plus ten seconds), and two seconds for the file context
+  after a read and for the error recall. Before it starts the detached
+  process at a prompt it writes the run's begin to the session's run state
+  (**loom-run**, below), with the checkout lookup the scripts share. Before
+  a tool call the host starts the one script wired for the tool, the shunt
+  or the file context, and before a shell command none, unless the command
+  runs a program the shunt judges (**loom-code-shunt**).
 - **Where a hook has nothing to add, less is waited for.** Under Claude Code
   a shell command starts no process before it unless it runs a program the
   shunt judges and, after
@@ -160,10 +161,11 @@ is JSON on stdin.
 - **It keeps its state in `$TMPDIR`** (`lib/tmp-state.mjs`,
   `loom-<kind>-<sha1(key)[0:12]>`). Losing a state file only makes the next
   run behave like the first. The list of shown records (`shown-records`,
-  below) and what the session's automatic recall did (`recall-gate`, **What a
-  prompt gets**) are logs, `.jsonl`, to which each process of a session appends
-  a line (`lib/session-log.mjs`): processes that run side by side lose none of
-  each other's entries. So are the files a session read or edited under
+  below), what the session's automatic recall did (`recall-gate`, **What a
+  prompt gets**) and the failures it looked up (`error-recall`,
+  **loom-error-recall**, below) are logs, `.jsonl`, to which each process of a
+  session appends a line (`lib/session-log.mjs`): processes that run side by side
+  lose none of each other's entries. So are the files a session read or edited under
   `prompt_recall=topic` (`session-paths`, **The topic gate**). A log of 256 KB
   takes no more lines.
 - **It does not recurse.** A Stop gate blocks at most once per distinct
@@ -362,6 +364,7 @@ receives on stdout.
 | PostToolUse Edit\|Write\|MultiEdit, in loom-record                                                                                         | loom-blast-radius     | tool_input, cwd, transcript                           | JSON additionalContext                              | code.impact; code.test_gate for a file's first edit (`LOOM_TEST_GATE=off` or `block` stops that one); run.intent with the edit's diff headers, while the server serves it, and a line for each other active run that changes the changed symbols, or whose code calls them or is called by them, once per run and symbol (**loom-blast-radius, other runs**)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_BLAST_RADIUS=off` (code.impact); `LOOM_RUN_LEDGER=off` (the intent)                                                                                                                                            |
 | PostToolUse Bash\|PowerShell, in loom-record                                                                                               | loom-test-gate        | tool_input, cwd, transcript                           | JSON additionalContext                              | code.test_gate for each changed file the command names, once per file; not loaded for a command that only reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `LOOM_TEST_GATE=off` or `block`                                                                                                                                                                                      |
 | PostToolUse, PostToolUseFailure Bash, in loom-record                                                                                       | loom-test-report      | tool_input, tool_response, error                      | JSON additionalContext                              | none: reads the result file a pytest run of the command wrote for the session, at most 2 MB, and notes in the session's state what a run of one test file cost; not loaded for a command that starts no test runner                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `LOOM_TEST_REPORT=off`                                                                                                                                                                                               |
+| PostToolUseFailure Bash\|PowerShell, in loom-record                                                                                        | loom-error-recall     | tool_input, error, cwd, session_id, agent_id          | JSON additionalContext                              | context.pack of the home namespace's memories and decisions, with the program, its subcommand and at most three error lines as the query, for a command that failed with an environment error; once per failure between two compactions, five times a session for each agent; $TMPDIR error-recall; not loaded for a command that only reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_ERROR_RECALL` is off unless set; `LOOM_PROMPT_CONTEXT=off`; `LOOM_NO_RECALL_AGENTS`; `LOOM_RECALL_HOLDOUT`                                                                                                     |
 | PostToolUse Bash\|PowerShell, in loom-record, after a `gh pr create` or `gh pr edit` that ran                                              | loom-pr-offer         | tool_input, tool_response, cwd, session_id, agent_id  | JSON additionalContext                              | decision.pr_block with the PR's changed paths and, when the session's run holds the PR, its run id; before it, for a `gh pr edit` of the PR whose head is the checkout's branch, run.progress with the PR's number and head branch; an offer once per change of the block's decisions (**loom-pr-offer**)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_PR_DECISIONS=off`; `LOOM_NO_RECALL_AGENTS` (for the types it names); `LOOM_RECALL_HOLDOUT` (in its share of sessions)                                                                                          |
 | PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd                                                                              | loom-record           | the payload                                           | the one answer of the event's `in loom-record` rows | starts one detached process for the event's `detached` rows, after a tool call only where loom-capture records something of the call or the run's report is due, and runs the event's `in loom-record` rows itself; under `prompt_recall=topic` it notes the files a finished call read or edited (`session-paths`); before a compaction, it runs all of them itself; at Stop, and after a tool call whose report is due, it stamps the run's turn and wait in the session's `run-progress` state and hands the stamp to the detached process; at SessionEnd it removes that state and reads the session's test report once more, for the cost of a run that outlived its command, and removes it; after a shell command it notes its runs and what a slow call took, and at a SessionEnd with no credential it removes the session's command conventions and command cost state (**loom-record, command conventions**, **loom-record, command cost**)                                                                                                                                                                                                                                                                                | each script's own                                                                                                                                                                                                    |
 | PostToolUse, PostToolUseFailure, detached                                                                                                  | loom-capture          | tool_*, session_id, cwd                               | none                                                | observe.record; code.outcome; the recalled-keys stash; run.progress with what the call did (`last_action`: a program, tool or path, never an argument), the checks a shell call ran (**loom-run, checks**), and the commits and pull request it made (**loom-run, commits**), at once after a wait, a Stop, a check, a commit, a push or a pull request, else at most once a minute (`progressDue`, which reads on the host path the marker and, for an edit or a move, the run flags and the intent state), off the record only the wait it clears or the turn it reopens; run.intent with the files the call changed or moved (`git mv`, `git rm`, a directory's files included) that the run has not recorded, at once, while the server serves it; after an answered AskUserQuestion, one decision.record per answered question (**loom-run, asked decisions**); started only for a call it records something of                                                                                                                                                                                                                                                                                                                  | no token; `LOOM_RUN_LEDGER=off` (the run's report, intent and decisions); `LOOM_CAPTURE_ASKED_DECISIONS=off` (the decisions)                                                                                         |
@@ -521,6 +524,7 @@ record: the run, the code it changes and its usage counters.
 | loom-code-note         | code                                                                                                                                                                                                                                       |
 | loom-code-shunt        | code; its `gh` issue-search redirect asks the tracker and runs with memory too                                                                                                                                                             |
 | loom-conversation      | memory                                                                                                                                                                                                                                     |
+| loom-error-recall      | memory                                                                                                                                                                                                                                     |
 | loom-file-context      | memory; where code runs, a read or an edit renews a lapsed repository entry; ledger (the run.intent before a file's first edit)                                                                                                            |
 | loom-flush             | memory: every job it delivers is a memory script's                                                                                                                                                                                         |
 | loom-mentor-hint       | memory and code together: a hint names the plane a session is not using                                                                                                                                                                    |
@@ -557,22 +561,24 @@ These install options decide which run; a variable of the same meaning
 outranks its option, and a wiring with no install option (Codex, a
 hand-wired client) sets the variable.
 
-| Option             | Variable                | Default | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------------ | ----------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prompt_pack`      | `LOOM_PROMPT_PACK`      | `auto`  | `auto`: `loom-prompt-pack` searches the code index with the prompt and adds up to three pointers where the server the session talks to holds the checkout's own repository, and sends no prompt text where it does not. `on`: it searches whatever index the repository lookup matched to the checkout. `off`: never. Needs the code plane.                                                                                                                                                                                        |
-| `prompt_recall`    | `LOOM_PROMPT_RECALL`    | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `topic`: then again at each change of topic (**The topic gate**, below). `on`: on every qualifying prompt. With any of them, `loom-subagent-recall` asks for each subagent's task at its start. `off`: never, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows. Needs the memory plane.                                                                                  |
-| `prompt_context`   | `LOOM_PROMPT_CONTEXT`   | on      | Off: neither lookup runs, whatever the two rows above say, and a bug report gets no test cost, command conventions or command cost line and no team vocabulary. The plugin adds nothing to a prompt or a subagent's start and sends their text to no lookup.                                                                                                                                                                                                                                                                       |
-| `vocabulary`       | `LOOM_VOCABULARY`       | on      | Off: no team vocabulary in the primer, after a prompt, at a subagent's start or at a file read. Prompts are matched on this machine. Sent to `namespace.try_ontology` (the first 2,000 characters, secrets removed): with `prompt_recall` off, each subagent's task; and, when the session's manifest was cut or its start could not read it, each prompt whose recall did not match its terms, which under `first` is every prompt after the first. Needs the memory plane. Codex reads `vocabulary` in `~/.loom/config.json`.    |
-| `no_recall_agents` | `LOOM_NO_RECALL_AGENTS` | empty   | Subagent types that get no memory, separated by commas (`code-reviewer,verifier`); `all` for every subagent. Such a subagent gets no recall and no team vocabulary at its start, no memory, document section or vocabulary term on its file reads and edits, and no offer of a pull request's decisions; the warning about another run's edits stays. A type is compared whole, in any case, a plugin's with its prefix (`my-plugin:reviewer`). Empty: subagents follow `prompt_recall`. `none` in the variable clears the option. |
+| Option             | Variable                | Default | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------ | ----------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `prompt_pack`      | `LOOM_PROMPT_PACK`      | `auto`  | `auto`: `loom-prompt-pack` searches the code index with the prompt and adds up to three pointers where the server the session talks to holds the checkout's own repository, and sends no prompt text where it does not. `on`: it searches whatever index the repository lookup matched to the checkout. `off`: never. Needs the code plane.                                                                                                                                                                                                                        |
+| `prompt_recall`    | `LOOM_PROMPT_RECALL`    | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `topic`: then again at each change of topic (**The topic gate**, below). `on`: on every qualifying prompt. With any of them, `loom-subagent-recall` asks for each subagent's task at its start. `off`: never, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows. Needs the memory plane.                                                                                                                  |
+| `error_recall`     | `LOOM_ERROR_RECALL`     | empty   | `on`: `loom-error-recall` looks a shell command up in memory when it failed with an environment error. Empty: off. Any word but `on`, `true`, `yes` and `1` is off. Needs the memory plane. Claude Code only: Codex tells no hook that a command failed.                                                                                                                                                                                                                                                                                                           |
+| `prompt_context`   | `LOOM_PROMPT_CONTEXT`   | on      | Off: none of these lookups runs, whatever the three rows above say, and a bug report gets no test cost, command conventions or command cost line and no team vocabulary. The plugin adds nothing to a prompt, a subagent's start or a failed command and sends their text to no lookup.                                                                                                                                                                                                                                                                            |
+| `vocabulary`       | `LOOM_VOCABULARY`       | on      | Off: no team vocabulary in the primer, after a prompt, at a subagent's start or at a file read. Prompts are matched on this machine. Sent to `namespace.try_ontology` (the first 2,000 characters, secrets removed): with `prompt_recall` off, each subagent's task; and, when the session's manifest was cut or its start could not read it, each prompt whose recall did not match its terms, which under `first` is every prompt after the first. Needs the memory plane. Codex reads `vocabulary` in `~/.loom/config.json`.                                    |
+| `no_recall_agents` | `LOOM_NO_RECALL_AGENTS` | empty   | Subagent types that get no memory, separated by commas (`code-reviewer,verifier`); `all` for every subagent. Such a subagent gets no recall and no team vocabulary at its start, no memory, document section or vocabulary term on its file reads and edits, no note after a failed command, and no offer of a pull request's decisions; the warning about another run's edits stays. A type is compared whole, in any case, a plugin's with its prefix (`my-plugin:reviewer`). Empty: subagents follow `prompt_recall`. `none` in the variable clears the option. |
 
 `loom-session-start`, `loom-prompt-recall`, `loom-prompt-rows`,
-`loom-subagent-recall` and `loom-file-context` ask one gate before they read
-memory (`mayRecall`, `lib/recall-gate.mjs`): the install's mode, the
-off-the-record switch, `loom: no-recall` (not for a session's start),
-`prompt_context` (not for a session's start or a file's memory),
-`no_recall_agents`, the holdout and the pause below. Each hook then reads the
-switch of its own lookup. `loom-pr-offer`, which runs in every mode, asks for
-`no_recall_agents` (`memoryFree`, the same file) and the holdout alone.
+`loom-subagent-recall`, `loom-error-recall` and `loom-file-context` ask one
+gate before they read memory (`mayRecall`, `lib/recall-gate.mjs`): the
+install's mode, the off-the-record switch, `loom: no-recall` (not for a
+session's start), `prompt_context` (not for a session's start or a file's
+memory), `no_recall_agents`, the holdout and the pause below. Each hook then
+reads the switch of its own lookup. `loom-pr-offer`, which runs in every
+mode, asks for `no_recall_agents` (`memoryFree`, the same file) and the
+holdout alone.
 A session starts in the main thread, which no agent type makes memory-free.
 Claude Code names the subagent at its
 start and in its tool events (`agent_id`, `agent_type`); a payload with a type
@@ -590,8 +596,8 @@ with less than 250 ms. A read whose repository lookup got no answer, and left
 too little time to ask about the file, is an unanswered call.
 Two calls that run side by side can both miss, and an answer that arrives
 during a pause ends it. The hooks that count are the session start (its
-pack), the prompt recall, the subagent recall and the file context; the
-prompt's rows and its `namespace.try_ontology` request obey the pause and
+pack), the prompt recall, the subagent recall, the error recall and the file
+context; the prompt's rows and its `namespace.try_ontology` request obey the pause and
 count nothing. During a pause a prompt still gets the vocabulary terms matched
 on this machine, and under `first` and `topic` a first prompt leaves the
 session's first recall for the next prompt. A resumed or compacted session's
@@ -604,12 +610,12 @@ A hash of the session's id says whether the session is held out (`recallArm`,
 `lib/recall-labels.mjs`), so every hook of it agrees, a resume keeps the arm,
 and a larger share keeps the sessions of a smaller one. A held-out session
 gets no stored text from a hook: a primer without the parts a pause leaves
-out, no recall, vocabulary or prompt rows, no memory at a subagent's start or
-on a file read or edit, no tracker answer to a GitHub issue search (the search
-runs), and no offer of a pull request's decisions. The agent's own Loom calls,
-the `loom:` switches, the code pointers and answers, the warning about another
-run's edits and every report go on. Each start but a compaction's says so, in
-every mode:
+out, no recall, vocabulary or prompt rows, no memory at a subagent's start,
+after a failed command or on a file read or edit, no tracker answer to a
+GitHub issue search (the search runs), and no offer of a pull request's
+decisions. The agent's own Loom calls, the `loom:` switches, the code pointers
+and answers, the warning about another run's edits and every report go on.
+Each start but a compaction's says so, in every mode:
 `Loom: this session gets no recalled memory (holdout, LOOM_RECALL_HOLDOUT=10). Loom tools still answer.`
 Under Claude Code's plugin the person reads it as the systemMessage, also with
 `LOOM_INJECT_CONTEXT=false`; elsewhere it is the primer's first line.
@@ -670,17 +676,18 @@ after the start, the prompts that got none and why, and the pauses. A note
 counts each time a hook adds it: a prompt's one-line pointer to a record of a
 file, and the record in that file's block later, are two.
 
-**What a recall's request names.** Each request of the four hooks that count
+**What a recall's request names.** Each request of the five hooks that count
 carries the session's run (`X-Loom-Run-Id`) and what started it
 (`X-Loom-Recall-Trigger`): `session_start`, or `compaction` for the start
 after one, `first_prompt`, `prompt`, `topic` or (under `prompt_recall=topic`)
-`compaction` for a prompt, `subagent` or `file`. A file's lookup
+`compaction` for a prompt, `subagent`, `error` or `file`. A file's lookup
 adds the last 80 characters of its path in the checkout
 (`X-Loom-Recall-Cause`), unless they include one outside printable ASCII or
 the redaction finds a secret in the path; a file outside the checkout sends
-none. The three hooks that ask for a pack name each repository the checkout
-answers to (`X-Loom-Repo-Ids`, `repo:<id>` for each remote, at most 16), and
-none outside one. A server that does not read a header ignores it.
+none. A failed command's adds its program and subcommand (`make test`), where
+they are known. The four hooks that ask for a pack name each repository the
+checkout answers to (`X-Loom-Repo-Ids`, `repo:<id>` for each remote, at most
+16), and none outside one. A server that does not read a header ignores it.
 
 A prompt that reads as a bug report also gets the lines of three memory rows
 of the checkout's repository, the test cost line, the command conventions
@@ -814,15 +821,15 @@ in.
   config names another server than the MCP entry's, the primer says so. The
   hook saves the control-plane base of the endpoint in use, the `server_url`
   option's or the default's, excluding `/mcp` and the query but keeping any
-  proxy prefix. It also saves the mode parsed from the
-  endpoint, the prompt pointers setting, the `prompt_context` and
-  `prompt_recall` options as written, and whether it ran for the plugin. The
-  status script reads these from `loom-install-<hash>.json` because its shell
-  does not receive the install options. For an invalid endpoint it saves only
-  that mark (`invalid`) and the plugin flag: the status script then reports
+  proxy prefix. It also saves the mode parsed from the endpoint, the prompt
+  pointers setting, the `prompt_context`, `prompt_recall` and `error_recall`
+  options as written, and whether it ran for the plugin. The status script
+  reads these from `loom-install-<hash>.json` because its shell does not
+  receive the install options. For an invalid endpoint it saves only that
+  mark (`invalid`) and the plugin flag: the status script then reports
   `server` FAIL, setup has no block, `loom-brief` stops with the endpoint's
-  message, the session gets no test report, and a job replay stops silently and
-  keeps its job file until the endpoint is fixed.
+  message, the session gets no test report, and a job replay stops silently
+  and keeps its job file until the endpoint is fixed.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
   `LOOM_CONTEXT_RUNS=true`). A new or cleared conversation whose prompts get
@@ -1946,6 +1953,40 @@ in.
   the task. A refusal of the token by either removes the files, and the
   try's 404 a stub's only. With no answer the subagent gets no term. The
   ids join the subagent's own seen list.
+- **loom-error-recall.** `LOOM_ERROR_RECALL`, else the install option
+  `error_recall`, turns it on. A command that failed is read on this machine
+  first (`lib/error-signature.mjs`): the last 4,000 characters of its output,
+  redacted, for a line that states an environment error (a port in use, a
+  refused connection, a command, package, variable or file that is missing, a
+  denied permission, a version that does not fit, an error code). A failed
+  assertion or an exit code alone is none, and no request is made. Of the
+  command only the program and its subcommand are read, never an operand: of
+  `make up && make test` the part that a line of the output names, else
+  `make` alone. The query is that and at most three error lines, 400
+  characters.
+  Each failure is asked once by each agent between two compactions, and an
+  agent asks five times a session: the `error-recall` log holds a hash of the
+  command, its first error line without ids, paths and numbers, and the port,
+  package, variable or error code the error names. So the same failure at
+  another line is the same, and one on another port is not. The hook appends
+  its line before it asks, and the order of the lines decides between two that
+  run at once.
+  The request is one `context.pack` of the home namespace's memories and
+  decisions with 1.5 s, inside the launcher's wait of 2 s. The rows of the
+  namespaces the user took up are not asked for: they carry no confidence.
+  At most one record is added (`lib/error-recall.mjs`): the first of a pack at
+  or above `LOOM_PROMPT_RECALL_MIN_CONF` whose text or key names the failure's
+  port, package, variable or error code. A package counts only in a note that
+  says where it comes from (an install, an extra, `PATH`), so a note that only
+  uses its name is left out, and the error code beside a package (`TS2307`)
+  counts for nothing: every missing package has it. An error that names none of
+  these takes a note that names the same command and states the same kind of
+  error. A record that was refuted, set aside, contradicted or is out of date
+  is passed over, and one of code as it was before a commit that `HEAD` has is
+  treated as at a prompt. The line above the block says what matched, who wrote
+  the note and when; the record is cut at 800 characters, under what the pack
+  says of its labels (`undecided`). One that the session's start or a prompt
+  gave can come back once here, and none comes twice for errors.
 - **loom-prompt-pack.** `LOOM_PROMPT_PACK`, else the install option
   `prompt_pack`, says `auto` (the default), `on` or `off`, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) keeps it off
@@ -3955,7 +3996,7 @@ its `run.complete` and exits at once.
 
 Install-time options (`claude plugin install clickhouse-loom@loom --config key=value`)
 reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url`, `token`,
-`local_first`, `prompt_pack`, `prompt_recall`, `no_recall_agents`,
+`local_first`, `prompt_pack`, `prompt_recall`, `error_recall`, `no_recall_agents`,
 `prompt_context` ([what a prompt gets](#what-a-prompt-gets)), `stop_test_gate` (**loom-test-gate**, above),
 `test_report` (**loom-test-report**, above), `pr_decisions`
 (**loom-pr-offer**, above), `native_memory`
@@ -4030,12 +4071,13 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                                                                                                | the setup line                                                                                                                                                                                                                                                                                                                                                                       |
 | `LOOM_NATIVE_MEMORY` (unset), the `native_memory` option / config key                                                                         | session-start, loom-client-status                                                                            | both: no session-start line about native memory, and its notice only once it is newly turned on or written while off; loom-status says so on its row                                                                                                                                                                                                                                 |
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start                                                                                 | briefs, the primer line, a fixed key for the hooks and the loom-brief helper, the flusher's bound                                                                                                                                                                                                                                                                                    |
-| `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-rows, prompt-recall, subagent-recall, loom-record, session-start, loom-client-status     | off: the plugin adds nothing to a prompt or a subagent's start and notes no command conventions and no command cost                                                                                                                                                                                                                                                                  |
+| `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-rows, prompt-, error-, subagent-recall, loom-record, session-start, loom-client-status   | off: the plugin adds nothing to a prompt, a subagent's start or a failed command and notes no command conventions and no command cost                                                                                                                                                                                                                                                |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall, subagent-recall, loom-record, capture, loom-client-status                                     | first, topic, on or off; a value that names none is off; off leaves the memory search to the primer                                                                                                                                                                                                                                                                                  |
-| `LOOM_NO_RECALL_AGENTS` (empty), the `no_recall_agents` option                                                                                | prompt-recall, prompt-rows, subagent-recall, file-context, pr-offer, loom-client-status                      | the subagent types, separated by commas, or `all`, that get no memory (**What a prompt gets**)                                                                                                                                                                                                                                                                                       |
-| `LOOM_RECALL_HOLDOUT` (0)                                                                                                                     | session-start, prompt-recall, prompt-rows, subagent-recall, file-context, pr-offer, run, usage               | the percent of sessions, 0 to 100, that get no memory from the hooks and still report (**What a prompt gets**)                                                                                                                                                                                                                                                                       |
+| `LOOM_ERROR_RECALL` (off), the `error_recall` option                                                                                          | error-recall, loom-record, loom-client-status                                                                | on: a command that failed with an environment error is looked up once in memory; off with `LOOM_PROMPT_CONTEXT=off` whatever it says                                                                                                                                                                                                                                                 |
+| `LOOM_NO_RECALL_AGENTS` (empty), the `no_recall_agents` option                                                                                | prompt-recall, prompt-rows, error-recall, subagent-recall, file-context, pr-offer, loom-client-status        | the subagent types, separated by commas, or `all`, that get no memory (**What a prompt gets**)                                                                                                                                                                                                                                                                                       |
+| `LOOM_RECALL_HOLDOUT` (0)                                                                                                                     | session-start, prompt-recall, prompt-rows, error-recall, subagent-recall, file-context, pr-offer, run, usage | the percent of sessions, 0 to 100, that get no memory from the hooks and still report (**What a prompt gets**)                                                                                                                                                                                                                                                                       |
 | `LOOM_VOCABULARY` (on), the `vocabulary` option / config key                                                                                  | prompt-recall, subagent-recall, file-context, session-start, loom-record                                     | off: no team vocabulary anywhere; `LOOM_PROMPT_CONTEXT=off` turns it off too                                                                                                                                                                                                                                                                                                         |
-| `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall, subagent-recall                                                                               | the confidence bar, hits per plane, pack budget, injected cap                                                                                                                                                                                                                                                                                                                        |
+| `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall, subagent-recall, error-recall (the confidence bar alone)                                      | the confidence bar, hits per plane, pack budget, injected cap                                                                                                                                                                                                                                                                                                                        |
 | `LOOM_PROMPT_RECALL_FORMAT` (full)                                                                                                            | prompt-recall, subagent-recall                                                                               | `pointers`: one line for each record, its labels and first sentence (**loom-prompt-recall, pointers**); any other value is full                                                                                                                                                                                                                                                      |
 | `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk, or a pick worded `high` or `medium`), `LOOM_PROMPT_PACK_TOP_K` (3)   | prompt-pack, loom-record, session-start, loom-client-status, loom-setup                                      | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                                                                                                                                                                                                                                                                                                      |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                                                                                                  | the bound for a prompt that asks for no pick: its repository lookup and its answer, together                                                                                                                                                                                                                                                                                         |

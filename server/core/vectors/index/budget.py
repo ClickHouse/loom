@@ -522,11 +522,33 @@ def levels() -> dict[str, Levels]:
         return {k: v for k, v in _LEVELS.items() if now - v.at < LEVELS_FRESH_SECONDS}
 
 
+# When this process's last pass counted the document namespaces in each state of their
+# coded copy's back-fill, and the counts (`vector_copy_backfill`).
+_copy_counts: tuple[float, dict[str, int]] | None = None
+
+
+def record_copy_counts(counts: Mapping[str, int]) -> None:
+    global _copy_counts
+    with _LEVELS_LOCK:
+        _copy_counts = (time.monotonic(), dict(counts))
+
+
+def copy_counts() -> dict[str, int]:
+    """The namespaces in each state of the copy back-fill, as a pass here counted them
+    lately; none when no pass ran here within `LEVELS_FRESH_SECONDS`."""
+    with _LEVELS_LOCK:
+        held = _copy_counts
+    if held is None or time.monotonic() - held[0] >= LEVELS_FRESH_SECONDS:
+        return {}
+    return dict(held[1])
+
+
 def reset_levels() -> None:
     """Tests only."""
+    global _copy_counts, _managed
     with _LEVELS_LOCK:
         _LEVELS.clear()
+        _copy_counts = None
     with _DISAGREED_LOCK:
         _DISAGREED.clear()
-    global _managed
     _managed = None

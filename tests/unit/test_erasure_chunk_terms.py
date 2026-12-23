@@ -36,10 +36,10 @@ class _SagaCH:
         self.events: list[tuple[str, dict[str, Any]]] = []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
-        if sql == steps.TERMS_FILL_WAIT:
+        if sql == steps.TERMS_FILL.of_namespaces:
             self.events.append(("wait_read", dict(params or {})))
             return {"wait_ms": self.wait_ms}
-        if sql == steps.TERMS_FILL_WAIT_ORG:
+        if sql == steps.TERMS_FILL.of_org:
             self.events.append(("org_wait_read", dict(params or {})))
             return {"wait_ms": self.org_wait_ms}
         self.events.append(("count", dict(params or {})))
@@ -127,9 +127,9 @@ def test_the_wait_is_what_is_left_of_the_fence(tmp_path: Path) -> None:
 
     def wait(*namespaces: str, org: str = "o") -> float:
         if namespaces:
-            sql, params = steps.TERMS_FILL_WAIT, {"org": org, "ns": list(namespaces)}
+            sql, params = steps.TERMS_FILL.of_namespaces, {"org": org, "ns": list(namespaces)}
         else:
-            sql, params = steps.TERMS_FILL_WAIT_ORG, {"org": org}
+            sql, params = steps.TERMS_FILL.of_org, {"org": org}
         (row,) = run([], sql, params, path=tmp_path)
         return int(row["wait_ms"] or 0) / 1000
 

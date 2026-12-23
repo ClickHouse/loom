@@ -68,7 +68,13 @@ from server.knowledge.api.models_docset import (
 )
 from server.knowledge.api.models_knowledge import NamedNamespaces, _SearchHit
 from server.knowledge.api.models_legal_holds import omit_none
-from server.knowledge.api.models_links import ExpandRequest, LinkedItem, NodeCut
+from server.knowledge.api.models_links import (
+    ExpandRequest,
+    LinkedItem,
+    LinkedTo,
+    NodeCut,
+    NotLinked,
+)
 from server.knowledge.api.models_live_search import LiveSourceRef
 from server.knowledge.domain.catalog_card import CardState, IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
@@ -196,6 +202,16 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # Keep only documents from sources of these kinds (a source's `kind`); with `sources`,
     # both must hold. At most `search_sources_max` kinds. Empty = every kind.
     kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
+    # Keep only documents with a visible link to the item at `address`, of `relations`
+    # (unset: any), `direction` read from the address's side (default both); memory,
+    # profile, conversations, tracker, the catalogue and live sources are skipped
+    # (`filtered_out`). A link counts only when the caller reads the item that asserts it
+    # and both its ends. Unset = no such filter.
+    linked_to: LinkedTo | None = None
+    # Keep only documents with no visible link of `relations`, `direction` read from the
+    # document's side; the other sections are skipped as for `linked_to`. Unset = no such
+    # filter.
+    not_linked: NotLinked | None = None
     # relevance: best first. recent: newest first by last change; the knowledge section
     # reads by words in date order with no reranker and pages past `top_k` by its
     # `cut.next`, conversations list newest first, and memory, profile and tracker are

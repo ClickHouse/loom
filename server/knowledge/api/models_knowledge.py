@@ -105,8 +105,10 @@ from server.knowledge.api.models_links import (
     ExpandRequest,
     Graph,
     LinkedItem,
+    LinkedTo,
     LinksRequest,
     NodeCut,
+    NotLinked,
 )
 from server.knowledge.api.models_live_search import (
     KnowledgeLiveHit,
@@ -715,6 +717,19 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # Keep only documents from sources of these kinds (a source's `kind`); with `sources`,
     # both must hold. At most `search_sources_max` kinds. Empty = every kind.
     kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
+    # Keep only documents with a visible link to the item at `address`, of `relations`
+    # (unset: any), `direction` read from the address's side (default both). A link counts
+    # only when the caller reads the item that asserts it and both its ends. Unset = no
+    # such filter.
+    linked_to: LinkedTo | None = None
+    # Keep only documents with no visible link of `relations`, `direction` read from the
+    # document's side. Unset = no such filter.
+    not_linked: NotLinked | None = None
+    # The link filters as the documents they keep and leave out
+    # (`link_filters.LinkFilterTerms`), set in process by a caller that compiled them
+    # before any section reads, so the search compiles them no second time. Never on the
+    # wire.
+    _links: Any = PrivateAttr(default=None)
     # At most this many hits are returned (1 to `search_top_k_max`, 100 by default).
     top_k: int = Field(default=5, ge=1, le=SEARCH_TOP_K_WIRE_MAX)
     # "this" → input.namespace only, and for a collection the collections inside it the
@@ -1016,10 +1031,11 @@ class KnowledgeSearchOutput(AudienceEcho):
     # namespace's vector index, approximate), `ivf` (a namespace's clusters,
     # approximate), or more than one; empty when no vector leg ran.
     vector_methods: list[str] = Field(default_factory=list)
-    # Each searched namespace whose method is `hnsw` or `ivf` that this search ranked by
-    # brute force, as `{namespace, reason}` with the reason `building`, `merging`,
-    # `filtered`, `page_size`, `requested`, `unverified` or `failed`; empty when there is
-    # none.
+    # Each searched namespace ranked by brute force in place of its `hnsw` index, `ivf`
+    # clusters or complete copy, as `{namespace, reason}` with the reason `building`,
+    # `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`. The copy
+    # is the coded copy a namespace ranked by brute force is read from once it is
+    # complete; a read of it that fails is `failed`. Empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty
