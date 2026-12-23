@@ -129,7 +129,10 @@ later turn finds the new one published. A turn that raises still purges but reco
 its state, and a cancelled turn (the pass's deadline, a shutdown) stops without purging:
 an address either one wrote and did not purge keeps its older versions until it is next
 written. A legal hold on an address keeps its older versions, and the address leaves
-the queue. Since a purge takes every version below the head, an address where another
+the queue: beside the set it read at its start, the turn reads the holds by address for
+those it is about to purge (`legal_holds.held_documents`), and holds it cannot read
+there purge nothing and keep the queue.
+Since a purge takes every version below the head, an address where another
 writer's text lies below (a copy another source retired, an upload) keeps all its
 versions, this source's among them. A full listing that walks every folder reaches
 every due copy. A turn that lists only changed files reads every copy four times
@@ -162,7 +165,10 @@ privacy-removes with cause `rolling_expired`, mechanism `retention`, 200 address
 - and, through the purge, each version past it below a newer live copy, as a turn's purge
   does, never at a held address, below a new version still owed to ClickHouse under the
   Postgres authority (a later sweep finds it again), or where another writer's text lies
-  below.
+  below. Beside the set the sweep read at its start, the holds are read by address before
+  each purge call of at most 1,000 addresses (`legal_holds.held_documents`): an address
+  one covers then keeps its versions and counts in `rolling_deferred`, and holds that
+  cannot be read there end the sweep as a failure does.
 
 The purge worker then deletes every version and copy before the window ends. A sweep
 starts no read, removal or purge past the leg's deadline; one cut there records no sweep
@@ -517,6 +523,9 @@ For each source, under its turn lease:
    On a chat source, once that step ends on a short page, rewrite each thread whose first
    message is past the cut-off and whose last is not, oldest first message first, 500 to
    a page as that step reads, 50 at a time with the controls version read before each,
+   and the holds of the threads a chunk would rewrite read by address before its writes
+   (`legal_holds.held_documents`: a thread one covers then is left as it is and owes no
+   purge, and holds that cannot be read there end the visit as a failure does),
    and within the same per-source bound. A visit that stops before a short page keeps
    where it stopped (`thread_after`), and the next goes on from there, so a thread the
    leg cannot rewrite is read once a sweep. Each is decided on its head and its turn map:
@@ -528,7 +537,10 @@ For each source, under its turn lease:
    a word of the text. Once the leg stops, `document_purge.purge_documents` purges every
    version below each of the visit's rewrites with `vectors="now"`, at most 1,000
    addresses (`document_purge.MAX_ADDRESSES`) to a call; after a call that fails, the
-   rest wait for the next visit. A head that moved since the read waits for the next
+   rest wait for the next visit. Each call, of a visit's rewrites or of the owed purges,
+   follows a read of the holds for its addresses: one a hold covers then keeps its
+   versions and stays owed, and a call whose holds cannot be read purges nothing and
+   leaves its addresses owed. A head that moved since the read waits for the next
    sweep; a head whose map keeps no message is removed through `privacy_remove`. Each
    rewrite is stored without the sync gate, so it is judged as a sweep judges a stored
    copy: one that a rule whose sweep already passed the thread (swept, or its cursor
