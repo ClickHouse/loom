@@ -1349,7 +1349,8 @@ async def _read_own(
     """One statement over the caller's other namespaces for the rows on `line` that name
     the file, beside the read of their links to code in it, then one for the rows those
     links reach, whatever the number of namespaces: the rows past the head filter, and how
-    many it dropped. None with no such namespace, or with a token that names no
+    many it dropped. No private note is one of them: `_private_rows` reads those about the
+    request's namespace. None with no such namespace, or with a token that names no
     principal."""
     from server.auth.fanout import namespaces_to_search
     from server.memory.app.provenance import writer_actor
@@ -1381,6 +1382,7 @@ async def _read_own(
         **fact_scope.in_line_params(line),
     }
     names = await label_scope.where(params, org=input.org, targets=mine)
+    names = " AND ".join([names, *record_kinds.private_where("", params)])
     ch = get_client()
     # The memory and link statements end on ClickHouse at the bound the wait for them has.
     # The namespaces and the principal are resolved above, outside the scope: their loads
@@ -1839,19 +1841,19 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     for section in docs.sections:
         note_document_section(*section)
 
-    def laid_out(n: int) -> dict[str, Any]:
-        """The fields of the answer that its first `n` rows make."""
+    def laid_out(hits: list[_MemoryForFileHit], to_render: list[dict[str, Any]]) -> dict[str, Any]:
+        """The fields of the answer that these rows make."""
         shown: list[dict[str, Any]] = []
         rendered, tokens, truncated = render_block(
-            path, to_render[:n], input.token_budget, home=input.namespace, shown=shown
+            path, to_render, input.token_budget, home=input.namespace, shown=shown
         )
         if docs.rendered:
             one_note = current_budget().fences_copied_text
             rendered = _joined(rendered, docs.rendered, one_note=one_note)
             tokens = (len(rendered) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN
         return {
-            "total": n,
-            "hits": hits[:n],
+            "total": len(hits),
+            "hits": hits,
             "rendered": rendered,
             "tokens_estimate": tokens,
             "truncated": truncated,
@@ -1868,7 +1870,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
 
     out = MemoryForFileOutput(
         path=path,
-        **laid_out(len(hits)),
+        **laid_out(hits, to_render),
         stale_dropped=stale_dropped,
         in_instruction_file_dropped=stated,
         namespaces_skipped=unread,
@@ -1884,6 +1886,9 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         anchored_more=docs.anchored_more,
         repository_documents=docs.repository_documents,
     )
-    if notes:
-        out._team_part = out.model_copy(update=laid_out(len(rows)))
+    # A note is also among `rows` when the request names the caller's own namespace.
+    team_hits = private_notes.team_rows(hits, input.namespace)
+    if len(team_hits) < len(hits):
+        team_render = private_notes.team_rows(to_render, input.namespace)
+        out._team_part = out.model_copy(update=laid_out(team_hits, team_render))
     return out

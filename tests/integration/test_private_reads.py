@@ -19,13 +19,16 @@ import pytest
 from server.auth.jwt import mint_token
 from server.core import instances
 from server.core.ch import get_client
-from server.memory.app import read_batch
+from server.memory.app import for_file, private_notes, read_batch
+from server.memory.app.search import taken_up
 from server.observability.events import get_emitter
 from server.settings import settings
 from server.transport.mcp_tools import PRIVATE_NOTES
 from tests.integration import _in_process
 from tests.integration.test_private_notes import ANN, HOME, TEAM, _Team
 from tests.integration.test_private_notes import team as team  # the fixture
+
+pytestmark = pytest.mark.usefixtures("unhurried")
 
 FILE = "src/pay/retry.py"
 RULE = "The payment retry limit is five attempts"
@@ -43,7 +46,19 @@ READS: dict[str, tuple[str, dict[str, Any]]] = {
 }
 
 
-async def _rule(team: _Team) -> None:
+@pytest.fixture
+def unhurried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A busy machine holds a statement past the bound of a read beside an answer, which
+    then says nothing of the notes. The cases here are about who is shown one; the cut has
+    unit tests."""
+    assert private_notes.beside.__kwdefaults__
+    monkeypatch.setitem(private_notes.beside.__kwdefaults__, "seconds", 10.0)
+    monkeypatch.setattr(taken_up, "BUDGET_S", 10.0)
+    monkeypatch.setattr(for_file, "_TAKEN_UP_SECONDS", 10.0)
+    monkeypatch.setattr(for_file, "_OWN_ROWS_SECONDS", 10.0)
+
+
+async def _rule(team: _Team, **more: Any) -> None:
     await team.ok(
         "bob",
         "memory.set",
@@ -52,6 +67,7 @@ async def _rule(team: _Team) -> None:
         value=RULE,
         memory_type="semantic",
         files=[FILE],
+        **more,
     )
 
 
@@ -332,6 +348,42 @@ async def test_a_note_ranked_among_the_teams_rows_is_in_no_record_of_the_team(
             params={"org": team.org, "ns": TEAM},
         )
         assert rows and {k for r in rows for k in r["returned_keys"]} == {"retry-limit"}, table
+
+
+@pytest.mark.parametrize("wider", ["all_mine", "extra_namespaces"])
+async def test_a_file_read_of_the_callers_other_namespaces_keeps_the_teams_record(
+    team: _Team, monkeypatch: pytest.MonkeyPatch, wider: str
+) -> None:
+    """The read that adds what the caller wrote elsewhere for the file: by the deployment's
+    default scope no private note is one of those rows, and one that names the caller's own
+    namespace lists every note of it. The team's ledger counts none in either."""
+    tags = ["repo:acme/payments"]
+    asked: dict[str, Any] = {"path": FILE, "tags": tags}
+    if wider == "all_mine":
+        monkeypatch.setattr(settings, "memory_search_default_namespace_scope", "all_mine")
+    else:
+        asked["extra_namespaces"] = [HOME]
+    await _rule(team, tags=tags)
+    mine = {"memory_key": "plain/retry", "value": "My own service retries twice"}
+    in_home = {"namespace": HOME, "agent": "helper", "memory_type": "semantic", "tags": tags}
+    await team.ok("ann", "memory.set", **in_home, **mine, files=[FILE])
+    await _in_process.drain()
+    alone = await team.ok("ann", "memory.for_file", **asked)
+    assert {h["memory_key"] for h in alone["hits"]} == {"retry-limit", "plain/retry"}
+    await _noted(team, tags=tags)
+    await _noted(team, namespace="payroll", memory_key="note/payroll", tags=tags)
+
+    seen = await team.ok("ann", "memory.for_file", **asked)
+    notes = {h["memory_key"]: h["private_to"] for h in seen["hits"] if h.get("private")}
+    assert [h for h in seen["hits"] if not h.get("private")] == alone["hits"]
+    if wider == "all_mine":
+        assert notes == {KEY: TEAM} and seen["hits"][-1]["memory_key"] == KEY
+    else:
+        assert notes == {KEY: TEAM, "note/payroll": "payroll"}
+    lines = {p["memory_key"]: p["line"] for p in seen["printed"]}
+    assert all("(private)" in lines[key] for key in notes)
+    (before, after), (size, size_after) = await _events(team, TEAM)
+    assert (after, size_after) == (before, size)
 
 
 async def test_a_colleague_who_took_the_home_up_reads_no_note_of_it(

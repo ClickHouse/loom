@@ -65,6 +65,7 @@ from tests.integration.test_private_notes import _Team
 from tests.integration.test_private_notes import team as team  # the fixture
 from tests.integration.test_private_reads import FILE as PRIVATE_NOTE_FILE
 from tests.integration.test_private_reads import READS as PRIVATE_NOTE_READS
+from tests.integration.test_private_reads import unhurried as unhurried  # the fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -19877,6 +19878,7 @@ def test_an_org_admin_reads_a_widening_to_a_restricted_namespace_without_its_nam
     assert counted == {"service_accounts": "1 added", "delegation_consents": "1 added"}
 
 
+@pytest.mark.usefixtures("unhurried")
 @pytest.mark.parametrize("read", list(PRIVATE_NOTE_READS))
 async def test_a_private_note_reaches_no_other_reader_of_the_team_it_is_about(
     team: _Team, read: str

@@ -772,30 +772,35 @@ async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
         return out
     unread = MemoryGetOutput(found=False)
     note = await private_notes.beside("memory.get", functools.partial(_own_note, input), unread)
+    if note is None:
+        return out
+    # For a person who has none too: the team's ledger shows the budget of each call. Last:
+    # the read of a note notes the shape of its own kind.
+    note_budget_shape("private")
     if note is unread:
         # The team's ledger does not say that this caller has notes to read.
         request_work.file_in(input.org, SENTINEL)
-        note_budget_shape("private")
-        return out
-    return note or out
+    return note if note.found else out
 
 
 async def _own_note(input: MemoryGetInput) -> MemoryGetOutput | None:
     """The caller's private note about `input.namespace` under the key, read in their own
-    namespace, where this call's rows are then filed; None for none."""
-    to = await private_notes.held(input.org, input.namespace)
+    namespace, where this call's rows are then filed; not `found` for a person who has none
+    under it, None for a caller the notes are not for."""
+    to = await private_notes.reach(input.org, input.namespace, if_room=True)
     if to is None:
         return None
+    none = MemoryGetOutput(found=False)
+    if not await private_notes.holds(to):
+        return none
     heads = await private_notes.heads(input.org, to.home, [input.memory_key], team=to.team)
     if not heads:
-        return None
+        return none
     identity = {"agent": heads[0]["agent"], "user_id": SENTINEL, "session_id": SENTINEL}
     note = await handle_memory_get(input.model_copy(update={"namespace": to.home, **identity}))
     if not note.found:
-        return None
+        return none
     request_work.file_in(input.org, to.home)
-    # Last: the read of the note notes the shape of its own kind.
-    note_budget_shape("private")
     # An unchanged poll carries no tags to tell a private note by.
     note.private, note.private_to, note.namespace = True, to.team, to.home
     return note

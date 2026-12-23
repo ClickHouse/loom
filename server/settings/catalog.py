@@ -10918,9 +10918,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # guidance's measured increase on the "decision" shape, 15 ms on memory.get_by_id
     # (86 ms) and 30 ms on memory.get, inside 150 ms; it is not measured with the
     # guidance on.
-    # "private": a miss in the namespace answered by the caller's own private note, whose
-    # read is cut at 300 ms (`private_notes.READ_S`): that wait on top of the base budget.
-    # Not measured.
+    # "private": a miss in the namespace of a person whose own private notes were asked for
+    # the key, whether they hold one or not: that read is cut at 300 ms
+    # (`private_notes.READ_S`), on top of the base budget. Not measured.
     "memory.get": {
         "audited": 75,
         "decision": 90,

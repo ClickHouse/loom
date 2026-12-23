@@ -1927,11 +1927,13 @@ and the organisation's admins. The team's namespace never holds it
 - **What such a read records.** Receipts and served counters go to the person's own
   namespace. The team's ledger row counts the team's part of the answer
   (`private_notes.team_part`): its keys, tokens, hits and reply cut leave out the notes, those
-  an `all_mine` search ranked among its results included. So do the search's trace, query-node
+  an `all_mine` search ranked among its results included, and those `memory.for_file` read
+  because the request names the person's own namespace. So do the search's trace, query-node
   and exposure rows (`private_notes.team_rows`). A `memory.get` that a note answered is filed
   in the person's own namespace. The row's latency and statement counts are those of the whole
-  call. The latency budget of a `memory.list` is the same for every person whose notes it asks
-  for, whether they have one or not.
+  call. The latency budget of a `memory.list`, and of a `memory.get` whose key the team holds
+  no row of, is the same for every person whose notes it asks for, whether they have one or
+  not.
 - **A slow or failed read.** The notes are read beside the team's rows and cut (300 ms, 500 ms
   for `memory.for_file`), and not read when the ClickHouse pool has no free slot: the answer is
   the team's and `degraded` says `private_notes_unread`. That a person has no note about a team

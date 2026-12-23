@@ -40,6 +40,7 @@ def _entry(key: str, *tags: str) -> _MemoryListEntry:
 
 
 NOTE, RULE = _entry("note", f"private-to:{TEAM}"), _entry("rule")
+ASKED = MemoryGetInput(org="acme", namespace=TEAM, agent="helper", memory_key="note")
 
 
 def _reach(org: str = "acme", team: str = TEAM) -> private_notes.PrivateReach:
@@ -155,9 +156,6 @@ async def test_a_note_got_by_its_key_has_the_budget_of_both_reads(
     """The read of a decision notes a shape of its own, whose budget has no room for the
     team's miss."""
 
-    async def held(org: str, team: str) -> private_notes.PrivateReach:
-        return _reach(org, team)
-
     async def heads(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return [{"agent": "helper"}]
 
@@ -166,14 +164,35 @@ async def test_a_note_got_by_its_key_has_the_budget_of_both_reads(
             note_budget_shape("decision")
         return MemoryGetOutput(found=input.namespace == HOME, memory_type="decision")
 
-    monkeypatch.setattr(private_notes, "held", held)
+    _Lists(monkeypatch)
     monkeypatch.setattr(private_notes, "heads", heads)
     monkeypatch.setattr(handlers, "handle_memory_get", get)
-    note_budget_shape("")
-    asked = MemoryGetInput(org="acme", namespace=TEAM, agent="helper", memory_key="note")
-    out = await handlers.handle_memory_get_op(asked)
+    out = await handlers.handle_memory_get_op(ASKED)
     assert (out.found, out.private, out.namespace) == (True, True, HOME)
     assert current_budget_shape() == "private"
+
+
+@pytest.mark.parametrize(
+    ("person", "holds", "shape"),
+    [(True, True, "private"), (True, False, "private"), (False, False, "")],
+)
+async def test_the_budget_of_a_missed_get_never_says_whether_a_note_is_held(
+    monkeypatch: pytest.MonkeyPatch, person: bool, holds: bool, shape: str
+) -> None:
+    async def heads(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        assert holds, "a person who holds no note is sent no read of one"
+        return []
+
+    async def get(_input: MemoryGetInput) -> MemoryGetOutput:
+        return missed
+
+    missed = MemoryGetOutput(found=False)
+    lists = _Lists(monkeypatch)
+    lists.person, lists.holds = person, holds
+    monkeypatch.setattr(private_notes, "heads", heads)
+    monkeypatch.setattr(handlers, "handle_memory_get", get)
+    assert await handlers.handle_memory_get_op(ASKED) is missed
+    assert current_budget_shape() == shape and degradations.current() == []
 
 
 @pytest.mark.parametrize(
