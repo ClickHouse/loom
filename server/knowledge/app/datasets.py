@@ -284,9 +284,7 @@ async def handle_knowledge_dataset_get(
         return KnowledgeDatasetGetOutput(found=False)
     with own_write_reads():
         doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
-        if doc is None or not label_scope.admits(
-            doc, await label_scope.scope(input.org, [input.namespace])
-        ):
+        if doc is None or not await label_scope.admitted(input.org, input.namespace, doc):
             return KnowledgeDatasetGetOutput(found=False)
         rows = await datasets_repo.at_version(
             input.org, input.namespace, input.source_uri, doc.version, dataset_id=input.dataset_id

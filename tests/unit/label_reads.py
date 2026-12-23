@@ -8,9 +8,10 @@ reads the tables of each statement builder it calls (a function `analyse` is tol
 statement around the condition its caller hands it), so a caller that hands a builder the
 plain namespace term is a read without the condition. A function is guarded when it calls
 a `label_scope` condition (`where`, `where_pg`, `namespaces_sql`, `pg_namespaces`,
-`admits`), asks for a labelled org scope (`resolve_org_scope` or `every_namespace_scope`
-with `labelled=True`), calls a guarded function that reads no labelled table itself (a
-condition builder, in its module or imported), or is nested in a guarded function.
+`admits`, `admitted`), asks for a labelled org scope (`resolve_org_scope` or
+`every_namespace_scope` with `labelled=True`), calls a guarded function that reads no
+labelled table itself (a condition builder, in its module or imported), or is nested in a
+guarded function.
 """
 
 from __future__ import annotations
@@ -34,7 +35,9 @@ _FIELD = re.compile(r"\{(\w+)\}")
 OWN_TERM = re.compile(r"\bnamespace\s*(?:=|IN)\s*\{", re.IGNORECASE)
 # The calls that apply the condition; not `key_sql`, which filters by the names alone, nor
 # `scope`, which only computes the condition.
-_CONDITIONS = frozenset({"where", "where_pg", "namespaces_sql", "pg_namespaces", "admits"})
+_CONDITIONS = frozenset(
+    {"where", "where_pg", "namespaces_sql", "pg_namespaces", "admits", "admitted"}
+)
 _ORG_SCOPES = frozenset({"resolve_org_scope", "every_namespace_scope"})
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef)
 

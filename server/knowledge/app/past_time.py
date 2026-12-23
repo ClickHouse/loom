@@ -313,7 +313,7 @@ async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:
     if await copy_freshness.hidden(org, ns, uri):
         return None
     head = await documents_repo.get_one(org, ns, uri, include_superseded=True)
-    if head is None or not label_scope.admits(head, await label_scope.scope(org, [ns])):
+    if head is None or not await label_scope.admitted(org, ns, head):
         return None
     return head
 

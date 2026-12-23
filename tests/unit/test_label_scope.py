@@ -1,5 +1,5 @@
 """The read condition of a labelled table: the lapse rule, the condition's SQL forms for
-ClickHouse and Postgres, `admits` and `present`."""
+ClickHouse and Postgres, `admits`, `admitted`, `plain` and `present`."""
 
 from __future__ import annotations
 
@@ -192,6 +192,27 @@ async def test_without_a_loader_a_scope_is_the_plain_filter() -> None:
     sql = await label_scope.where(params, org="acme", targets=["b", "a", "a"])
     assert sql == "(namespace IN {ls_g0:Array(String)})"
     assert params == {"ls_g0": ["a", "b"]}
+
+
+async def test_admitted_tests_a_fetched_row_under_the_requests_scope() -> None:
+    """Fails when a keyed read's row test ignores the installed loader's scope."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"a": ("r#0:public",)})
+
+    label_scope.install(loader)
+    assert await label_scope.admitted("acme", "a", {"namespace": "a", "reach_removed": []})
+    hidden = {"namespace": "a", "reach_removed": ["r#0:public"]}
+    assert not await label_scope.admitted("acme", "a", hidden)
+
+
+def test_only_the_plain_filter_lets_one_readers_rows_serve_another() -> None:
+    """Fails when a scope that hides rows or admits a shadow's is taken as plain: a result
+    kept under it would serve one reader the rows of another."""
+    assert LabelScope(("a",)).plain and LabelScope(None).plain
+    assert not LabelScope(("a",), unheld={"a": ("r#0:public",)}).plain
+    assert not LabelScope(("a",), summary_unread=True).plain
+    assert not LabelScope(("a",), shadows={"a~derived": (5,)}).plain
 
 
 # The property: `admits` keeps exactly the rows the ClickHouse condition keeps.

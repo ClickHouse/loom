@@ -203,7 +203,7 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
         if await copy_freshness.hidden(org, namespace, source_uri)
         else await documents_repo.get_one(org, namespace, source_uri)
     )
-    if doc is not None and not label_scope.admits(doc, await label_scope.scope(org, [namespace])):
+    if doc is not None and not await label_scope.admitted(org, namespace, doc):
         doc = None
     if doc is None and plan.marked:
         checked = await source_documents.get(plan, namespace, source_uri)

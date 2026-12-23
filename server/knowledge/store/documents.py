@@ -892,9 +892,7 @@ async def section_slice(
         if head is None or head.row.get("superseded_at") is not None:
             return None
         row = head.row
-        if not label_scope.admits(
-            {**row, "namespace": namespace}, await label_scope.scope(org, [namespace])
-        ):
+        if not await label_scope.admitted(org, namespace, {**row, "namespace": namespace}):
             return None
         body = str(row.get("content") or "")[start:end]
         return SectionSlice(

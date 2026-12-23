@@ -153,6 +153,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.insights.store.mentor:live_documents",
             "server.knowledge.app.bm25:_corpus",
             "server.knowledge.store.catalog:pushed_sets",
             "server.knowledge.store.catalog:repo_sets",

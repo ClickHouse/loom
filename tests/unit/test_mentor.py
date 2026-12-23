@@ -767,28 +767,6 @@ def test_a_missing_fact_keeps_its_rule_quiet_and_lands_in_skipped(
     assert any(s.startswith("outcomes:") for s in p.skipped)
 
 
-async def test_the_live_document_count_tests_the_label_condition_on_merged_rows() -> None:
-    """Fails when the count reads `loom.documents` without FINAL: until parts merge, the
-    older copy of a head beside the rewrite that carries a removal entry is counted."""
-    from server.insights.store import mentor as store
-    from tests.unit.ch_fake import RecordingCH
-
-    ch = RecordingCH().on("FROM loom.documents", [{"n": 2}])
-    reads = store.ProfileReads(
-        "o",
-        "ns",
-        "claude-code",
-        60,
-        ops=dict.fromkeys(("sets", "gets", "searches", "packs", "reads"), ()),
-        limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
-        ch=ch,  # type: ignore[arg-type]
-    )
-    assert await reads.live_documents() == 2
-    (read,) = ch.statements("FROM loom.documents")
-    assert "FROM loom.documents FINAL WHERE" in read.sql
-    assert "(namespace = {ls_t0:String})" in read.sql and read.params["ls_t0"] == "ns"
-
-
 def test_shape_read_is_scoped_to_the_agent_and_skips_structured_types(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -148,9 +148,10 @@ erase the namespace.
 
 A read of a labelled or dependent table takes its whole namespace condition from
 `label_scope`: `where` (ClickHouse), `where_pg` (Postgres), or `admits` for a row a keyed
-read already fetched. An org-wide read asks `context.resolve_org_scope(labelled=True)`,
-which holds the same condition in place of its namespace term, and `key`, the filter over
-the names alone for a statement that holds no label column.
+read already fetched (`admitted` under the request's scope of the row's namespace). An
+org-wide read asks `context.resolve_org_scope(labelled=True)`, which holds the same
+condition in place of its namespace term, and `key`, the filter over the names alone for a
+statement that holds no label column.
 
 The condition starts from the namespaces the gate authorized for the request. A removal
 entry lapses once its rule no longer holds (`label_scope.lapsed`): the target's default
@@ -191,10 +192,12 @@ heads without text (`documents.revision_heads`, `admitted_heads`,
 document answers as missing, at every time, and none of its drafts is served or counted.
 A count or list of open drafts judges each draft against every head, and leaves out the
 drafts at an address whose newest row the condition hides. An org-wide read never serves
-a shadow row; a member reads a labelled row by naming its namespace. Write paths read
-every row, so each rewrite carries the row's label columns; so do a write's draft limits
-and its check that a row every reader of the namespace reads cites no one user's
-document.
+a shadow row; a member reads a labelled row by naming its namespace. A result kept for
+later requests, such as a repository's document listing, is kept and served only while
+the request reads the plain filter (`LabelScope.plain`), so one reader's rows never serve
+another. Write paths read every row, so each rewrite carries the row's label columns; so
+do a write's draft limits and its check that a row every reader of the namespace reads
+cites no one user's document.
 
 `tests/unit/test_label_scope_reads.py` fails for a function that reads a labelled or
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a

@@ -216,6 +216,13 @@ class LabelScope:
         it to the rows it ranks."""
         return bool(self.unheld) or self.summary_unread
 
+    @property
+    def plain(self) -> bool:
+        """Whether the condition is the plain namespace filter, so every reader of the
+        targets reads the same rows: only then may what one reader was served be kept for
+        another."""
+        return not (self.narrows or self.shadows)
+
     def leaves_out(self, target: str) -> bool:
         """Whether the condition leaves out rows of `target` itself, beyond its name: a
         vector index read, which filters only the rows its graph returned, scans it."""
@@ -383,7 +390,7 @@ def pg_namespaces(
     return f"({condition})"
 
 
-def admits(row: Mapping[str, Any] | Any, scope: LabelScope) -> bool:
+def admits(row: object, scope: LabelScope) -> bool:
     """Whether `scope`'s condition keeps `row`, one row already fetched (a mapping, or an
     object with the columns as attributes): its namespace is a target (for an org-wide
     read, any name but a reserved one) or a readable shadow of one, and it carries no
@@ -441,6 +448,12 @@ async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     if _loader is None:
         return LabelScope(targets=key)
     return await _loader(org, key)
+
+
+async def admitted(org: str, namespace: str, row: object) -> bool:
+    """`admits` of `row`, one row a keyed read of `namespace` fetched, under the current
+    request's `scope(org, [namespace])`."""
+    return admits(row, await scope(org, [namespace]))
 
 
 async def where(

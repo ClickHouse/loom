@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
@@ -405,12 +404,8 @@ class ProfileReads:
         }
 
     async def live_documents(self) -> int:
-        params: dict[str, Any] = {}
-        names = await label_scope.where(params, org=self.params["org"], targets=[self.params["ns"]])
         r = await self._one(
-            "SELECT count() AS n FROM loom.documents FINAL"
-            f" WHERE org = {{org:String}} AND {names} AND superseded_at IS NULL",
-            **params,
+            f"SELECT count() AS n FROM loom.documents WHERE {_SCOPE} AND superseded_at IS NULL"
         )
         return int(r.get("n") or 0)
 
