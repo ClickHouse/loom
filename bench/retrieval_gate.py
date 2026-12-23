@@ -208,15 +208,26 @@ def _fused(report: Mapping[str, Any]) -> bool:
     return mode == "hybrid" or (mode == "semantic" and _ran_at(report, "rewrite") == "on")
 
 
-# A condition of a run that fuses a leg: as a refusal names it, and whether a report's knobs
-# meet it.
+# A condition of a run that fuses a leg: as a refusal names it, and whether a report meets
+# it.
 _Condition = tuple[str, Callable[[Mapping[str, Any]], bool]]
 _HYBRID: Final[_Condition] = (
     "search_mode hybrid",
     lambda report: _ran_at(report, "search_mode") == "hybrid",
 )
-# The conditions of the runs that fuse each leg whose part in the fusion a report's knobs
-# decide: only they read its weight. No document search fuses `live`.
+
+
+def _named_identifiers(report: Mapping[str, Any]) -> bool:
+    """Whether a report's queries may name an identifier, the literal leg's last condition:
+    false only when its knobs ran the literal passes (hybrid mode, `literal: "auto"`) and
+    its `literal_ran`, the queries whose passes ran, is 0. Knobs that keep the passes off,
+    or a report that does not record the count, show nothing about the queries."""
+    ran = _ran_at(report, "search_mode") == "hybrid" and _ran_at(report, "literal") == "auto"
+    return not ran or report.get("literal_ran") != 0
+
+
+# The conditions of the runs that fuse each leg whose part in the fusion a report decides:
+# only they read its weight. No document search fuses `live`.
 LEG_RUNS: Final[dict[str, tuple[_Condition, ...]]] = {
     "lexical": (
         _HYBRID,
@@ -227,6 +238,7 @@ LEG_RUNS: Final[dict[str, tuple[_Condition, ...]]] = {
     "literal": (
         _HYBRID,
         ("--param literal=auto", lambda report: _ran_at(report, "literal") == "auto"),
+        ("queries that name an identifier", _named_identifiers),
     ),
     "recency": (
         ("--param prefer naming recent", lambda report: "recent" in _ran_at(report, "prefer")),
@@ -248,9 +260,9 @@ def _unmet(report: Mapping[str, Any], leg: str) -> tuple[str, ...]:
 
 def _unfused_legs(report: Mapping[str, Any]) -> set[str]:
     """The legs whose weight no request of a fused report (`_fused`) reads: `live`, which
-    no document search fuses, and each leg of `LEG_RUNS` with a condition its knobs do not
-    meet. A leg left out may still go unread, as the exact-key leg does when no query names
-    a key."""
+    no document search fuses, and each leg of `LEG_RUNS` with a condition the report does
+    not meet: its knobs, and for the literal leg the queries its `literal_ran` shows. A leg
+    left out may still go unread, as the exact-key leg does when no query names a key."""
     return {"live"} | {leg for leg in LEG_RUNS if _unmet(report, leg)}
 
 
@@ -260,7 +272,7 @@ def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | No
     serve other weights: every leg whose weight it changes is one their requests do not
     fuse (`_unfused_legs`). The runs that would measure it, if any; None when a leg it
     changes may be fused, or when the two serve the same weights. A run names only the
-    conditions `report`'s knobs do not already meet, and any one of the runs named is
+    conditions `report` does not already meet, and any one of the runs named is
     enough, so a run whose conditions hold another's is left out. SystemExit naming a
     value the server would not serve (`recorded_fusion_weights`)."""
     a = recorded_fusion_weights(one)
@@ -339,7 +351,9 @@ def unmeasurable(
         )
     if setting in (FUSION_WEIGHTS_SETTING, FUSION_K_SETTING) and not _fused(report):
         why = "their requests rank by one leg, and only a fused ranking reads it"
-        hybrid = {**report, "params": {**params, "search_mode": "hybrid"}}
+        # A run of one leg runs no literal pass, so its `literal_ran` says nothing of what
+        # a hybrid run's queries would.
+        hybrid = {**report, "params": {**params, "search_mode": "hybrid"}, "literal_ran": None}
         if (
             setting == FUSION_WEIGHTS_SETTING
             and values
@@ -417,9 +431,12 @@ def check_pair(
     if arm_setting is not None:
         recorded = all(arm_setting in r.get("settings", {}) for r in (baseline, treatment))
         # The params, and the settings outside the arm, are equal, so the baseline speaks
-        # for both; asked before a missing record, so no run is repeated only to record a
-        # setting it cannot measure.
-        cannot = unmeasurable(arm_setting, baseline, (one, other) if recorded else None)
+        # for both, and for the literal passes their queries ran when neither ran one;
+        # asked before a missing record, so no run is repeated only to record a setting it
+        # cannot measure.
+        none = all(r.get("literal_ran") == 0 for r in (baseline, treatment))
+        speaks = {**baseline, "literal_ran": 0 if none else None}
+        cannot = unmeasurable(arm_setting, speaks, (one, other) if recorded else None)
         # Two recorded values the server serves as one changed nothing: said with whatever
         # else the runs cannot measure, so the rerun it asks for is not refused in turn.
         if recorded and _as_served(one, arm_setting) == _as_served(other, arm_setting):

@@ -682,28 +682,46 @@ def test_runs_of_one_recorded_value_are_refused_with_what_they_cannot_measure(
 
 
 @pytest.mark.parametrize(
-    ("values", "why"),
+    ("values", "params", "instrument", "why"),
     [
         (
             ("", '{"live": 2}'),
+            {"search_mode": "lexical"},
+            INSTRUMENT,
             r"\(live\): no document search fuses live, so no harness run measures it$",
         ),
         (
             ("", '{"literal": 2}'),
+            {"search_mode": "lexical"},
+            INSTRUMENT,
             r"\(literal\): run each arm with --param literal=auto$",
         ),
-        (("", '{"lexical": 2}'), None),
+        (("", '{"lexical": 2}'), {"search_mode": "lexical"}, INSTRUMENT, None),
+        (
+            ("", '{"rewrite": 2}'),
+            {"search_mode": "semantic"},
+            INSTRUMENT,
+            r"\(rewrite\): run each arm with --param rewrite=on, on a deployment that turns"
+            " the leg on$",
+        ),
+        (("", '{"literal": 2}'), {"search_mode": "lexical"}, SEARCH_QUERY, None),
     ],
-    ids=["live", "literal", "lexical"],
+    ids=["live", "literal", "lexical", "semantic-rewrite", "literal-auto-no-pass-ran"],
 )
 def test_a_one_leg_weight_refusal_names_what_a_hybrid_rerun_still_needs(
-    values: tuple[str, str], why: str | None
+    values: tuple[str, str], params: dict[str, Any], instrument: dict[str, Any], why: str | None
 ) -> None:
-    """Fails when two lexical runs whose weights change only legs a hybrid run would not
-    fuse either are sent to rerun in hybrid mode alone, a pair the gate refuses in turn;
-    a change a hybrid run fuses names hybrid mode alone."""
+    """Fails when two runs of one leg whose weights change only legs a hybrid run would
+    not fuse either are sent to rerun in hybrid mode alone, a pair the gate refuses in
+    turn; a change a hybrid run fuses names hybrid mode alone, even when no literal pass
+    ran, as none does in a run of one leg."""
     reports = [
-        _report(_scores(300, 0.5), params={"search_mode": "lexical"}, settings=_weights(v))
+        {
+            **_report(
+                _scores(300, 0.5), params=params, instrument=instrument, settings=_weights(v)
+            ),
+            "literal_ran": 0,
+        }
         for v in values
     ]
     head = f"^the reports cannot measure {WEIGHTS}: their requests rank by one leg, and only a fused ranking reads it"
@@ -714,6 +732,45 @@ def test_a_one_leg_weight_refusal_names_what_a_hybrid_rerun_still_needs(
     )
     with pytest.raises(SystemExit, match=head + tail):
         gate(*reports, arm_setting=WEIGHTS)
+
+
+@pytest.mark.parametrize(
+    ("ran", "params", "why"),
+    [
+        ((0, 0), {}, r"\(literal\): run each arm with queries that name an identifier$"),
+        (
+            (0, 0),
+            {"literal": "off"},
+            r"\(literal\): run each arm with --param literal=auto$",
+        ),
+        ((0, 4), {}, None),
+        ((4, 4), {}, None),
+        ((None, None), {}, None),
+    ],
+    ids=["none-ran", "passes-off", "one-ran", "both-ran", "unrecorded"],
+)
+def test_a_literal_weight_arm_whose_queries_ran_no_literal_pass_is_refused(
+    ran: tuple[int | None, int | None], params: dict[str, Any], why: str | None
+) -> None:
+    """Fails when two `search.query` runs that change only the literal weight pass as an
+    arm though neither ran a literal pass (`literal_ran` 0 in both reports), so no literal
+    pool reached the fusion; or when one that ran a pass, or that did not record the count,
+    is refused, or when runs whose knobs keep the passes off are asked for other queries."""
+    reports = []
+    for value, count in zip(("", '{"literal": 2}'), ran, strict=True):
+        report = _report(
+            _scores(300, 0.5), params=params, instrument=SEARCH_QUERY, settings=_weights(value)
+        )
+        if count is not None:
+            report["literal_ran"] = count
+        reports.append(report)
+    if why:
+        refusal = f"^the reports cannot measure {WEIGHTS}: they change only legs.* {why}"
+        with pytest.raises(SystemExit, match=refusal):
+            gate(*reports, arm_setting=WEIGHTS)
+        return
+    (verdict,) = gate(*reports, arm_setting=WEIGHTS)
+    assert verdict.verdict == "pass"
 
 
 def test_a_setting_arm_prints_the_value_each_run_recorded(

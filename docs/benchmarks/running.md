@@ -625,16 +625,16 @@ string the server serves, as only a hand-edited report holds, is refused by name
 
 Once both runs recorded `search_fusion_weights`, the gate reads the two values as the
 server does, a leg not named weighing 1, so two spellings of one set of weights are one
-arm. It refuses a change that weighs only legs the runs do not fuse, and names the knob
-that fuses each: `live`, which no document search fuses; the lexical, exact-key and
-literal legs outside hybrid mode; the lexical leg under `lexical_weight: 0`; the literal
-leg without `literal: "auto"`, the default of `search.query` but not of
-`knowledge.search`; the recency leg without `prefer: ["recent"]`; the rewrite leg without
-`rewrite: "on"`.
+arm. It refuses a change that weighs only legs the runs do not fuse, and names what
+fuses each: `live`, which no document search fuses; the lexical, exact-key and literal
+legs outside hybrid mode; the lexical leg under `lexical_weight: 0`; the literal leg
+without `literal: "auto"`, the default of `search.query` but not of `knowledge.search`,
+or when both reports count no query whose literal passes ran (`literal_ran: 0`), which
+asks for queries that name an identifier; the recency leg without `prefer: ["recent"]`;
+the rewrite leg without `rewrite: "on"`.
 
 It checks no other setting, nor what the queries or the corpus decide: a weight for the
-exact-key or literal leg when no query names a key or an identifier,
-`search_prior_max_boost` on documents that no source grade, replacement or archive tells
+exact-key leg when no query names a key, `search_prior_max_boost` on documents that no source grade, replacement or archive tells
 apart, as in either harness's corpus, or `search_prior_recent_half_life_days` or the
 `recency` weight on passages of one age, changes no hit and still passes. So does a
 change that multiplies the weight of every leg the runs fuse by one factor: it moves no
