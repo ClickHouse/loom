@@ -36,6 +36,7 @@ SITES = {
     "server/cli/cell_scan.py::detached_tables": "a message",
     "server/cli/cell_scan.py::ch_scan_sql": "judge_clickhouse never scans a mirror",
     "server/cli/cell_writers.py::_view_reads_outside": "a message",
+    "server/cli/deployment_move.py::_check_unclaimed": "a message",
     "server/cli/deployment_move.py::check_direction": "a message",
     "server/cli/doctor.py::_doctor_llm_provider_check": "a message",
     "server/cli/instance_absorb.py::_plan": "a message",
