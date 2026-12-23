@@ -487,6 +487,25 @@ def mining_hold(entries: Mapping[str, Any], channel: str) -> Literal["", "no_ent
     return "" if normalize_mining_notice(entry, source_mines=True) == "named" else "notice"
 
 
+def mining_hold_of(detail: Mapping[str, Any]) -> Callable[[str], Literal["", "no_entry", "notice"]]:
+    """`mining_hold` of each channel of a Slack source, from its sync state's `detail`:
+    its stored channel entries, a mining confirmation no sync turn has taken yet
+    (MINING_CONFIRMED) counting at once (`settled_mining_notice`)."""
+    from server.knowledge.domain.slack_follow import confirmations  # it imports this module
+
+    raw = detail.get("slack_channels")
+    entries: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    taken = {
+        cid: settled_mining_notice(
+            channel_entry(entries[cid]), source_mines=True, confirmed_at=c.at
+        )
+        for cid, c in confirmations(detail.get(MINING_CONFIRMED)).items()
+        if isinstance(entries.get(cid), dict)
+    }
+    entries = {**entries, **taken}
+    return lambda channel: mining_hold(entries, channel)
+
+
 def parse_link(url: str) -> SlackLink | str:
     """The channel, and message, a Slack link names; a str saying why it names no public
     channel. A workspace's `https://<ws>.slack.com/archives/<C…>[/p<16 digits>]` (with a
@@ -1754,6 +1773,7 @@ __all__ = [
     "message_meta",
     "message_text",
     "mining_hold",
+    "mining_hold_of",
     "mining_since",
     "mining_turned_on",
     "normalize_mining_notice",

@@ -22,7 +22,7 @@ import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { docsText } from "../../../lib/docsText";
 import { useAbortableEffect } from "../../../lib/hooks";
-import { MINING_PENDING_NOTICE, WAITING_HEADING } from "../../../lib/knowledgeSources";
+import { MINING_GROUP, MINING_PENDING_NOTICE, WAITING_HEADING } from "../../../lib/knowledgeSources";
 import { learningSource } from "../../../lib/learningWords";
 import { kindLabel as reportKindLabel, stateLabel as reportStateLabel } from "../../../lib/reportWords";
 import { isNamespaceAdmin } from "../../../lib/role";
@@ -147,8 +147,7 @@ const KINDS: Record<string, KindSpec> = {
       query: { sources: "open" },
       name: `Open Document sources to confirm ${e.label} of ${e.target_key}`,
     }),
-    stateWords: (state) =>
-      state === MINING_PENDING_NOTICE ? "Waiting for the mining notice" : "Waiting for its notice",
+    stateWords: (state) => (state === MINING_PENDING_NOTICE ? MINING_GROUP : "Waiting for its notice"),
     fact: (e) => `source ${e.target_key}`,
   },
   // A public Slack channel a source's propose item offered: the same place, where an admin

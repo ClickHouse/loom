@@ -482,9 +482,11 @@ def _mock_mining(monkeypatch: pytest.MonkeyPatch, w: _World) -> None:
         read_deadline: float,
         may_write: Any,
         writes: Any,
+        notice_checked: bool,
     ) -> Any:
         assert (org, ns, dry_run) == (ORG, NS, False) and read_deadline > 0
-        assert may_write()
+        # The leg left out the Slack documents a channel's notice holds back.
+        assert may_write() and notice_checked
         w.mined.append((uri, pipeline_actor_var.get(), customer.attribution()))
         cost_accumulator.report_llm("m", 10, 5)
         answer = w.mine_answer
@@ -5054,21 +5056,17 @@ def test_grant_retries_moves_only_spent_entries_it_accepts() -> None:
 
 def test_a_slack_document_is_mined_once_its_last_message_is_six_hours_old() -> None:
     now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
-    young_uri, old_uri = (
-        "slack://T0ACME01/C0GENERAL/1765695600.000100",
-        "slack://T0ACME01/C0GENERAL/1765688400.000100",
-    )
-    young = {"source_uri": young_uri, "source_revision": "2026-12-14T07:00:00.000Z"}
-    old = {"source_uri": old_uri, "source_revision": "2026-12-14T05:00:00.000Z"}
-    detail = {
-        "slack_channels": {"C0GENERAL": {"read_from": "2026-12-01T00:00:00Z", "status": "ok"}}
-    }
+    young = {"source_uri": "u1", "source_revision": "2026-12-14T07:00:00.000Z"}
+    old = {"source_uri": "u2", "source_revision": "2026-12-14T05:00:00.000Z"}
     slack_src = KnowledgeSource(ORG, NS, "chat", "slack", "id-chat")
-    ripe = source_sync._ripe_of(slack_src, now, detail)
-    assert [d["source_uri"] for d in source_sync._unmined([young, old], {}, ripe=ripe)] == [old_uri]
+    ripe = source_sync._ripe_of(slack_src, now)
+    assert [d["source_uri"] for d in source_sync._unmined([young, old], {}, ripe=ripe)] == ["u2"]
     assert len(source_sync._unmined([young, old], {})) == 2
+    # A document its channel's notice holds back is not mined, however quiet.
+    held = source_sync._ripe_of(slack_src, now, {"u2"})
+    assert source_sync._unmined([young, old], {}, ripe=held) == []
     gdrive = KnowledgeSource(ORG, NS, "docs", "gdrive", "id-docs")
-    assert source_sync._ripe_of(gdrive, now, {}) is None
+    assert source_sync._ripe_of(gdrive, now) is None
 
 
 class _QueuedLease:

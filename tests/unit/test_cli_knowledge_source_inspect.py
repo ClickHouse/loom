@@ -747,6 +747,15 @@ def test_the_confirm_bound_is_the_ops() -> None:
     assert CONFIRM_CHANNELS == MAX_CONFIRM_CHANNELS
 
 
+def test_the_mining_status_is_the_ops() -> None:
+    """Fails when update and inspect look for another status of a channel waiting for the
+    mining notice than the op answers."""
+    from server.cli.knowledge_source import MINING_PENDING_NOTICE
+    from server.knowledge.domain import slack
+
+    assert MINING_PENDING_NOTICE == slack.MINING_PENDING_NOTICE
+
+
 def test_a_slack_source_prints_its_channels_and_its_window(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

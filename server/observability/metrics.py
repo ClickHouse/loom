@@ -1011,12 +1011,14 @@ def _init_knowledge_window_instruments(meter: Any) -> None:
 
 
 def _init_mining_held_instruments(meter: Any) -> None:
-    """Unmined chat documents the source sync's extraction leg held back, by why."""
+    """Unmined chat documents the source sync's extraction leg holds back, by why."""
     global _mining_held
-    _mining_held = meter.create_counter(
+    # A level, set by each sync pass that reached the extraction leg; 0 on a process that
+    # stops running the sync.
+    _mining_held = meter.create_gauge(
         name="loom.knowledge.source.mining_held",
-        description="Unmined chat documents the extraction leg held back, by reason "
-        "(notice, no_entry)",
+        description="Unmined chat documents the last sync pass's extraction leg held back, "
+        "by reason (notice, no_entry)",
         unit="1",
     )
 
@@ -3485,16 +3487,24 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
         pass
 
 
-def record_mining_held(reason: str, n: int) -> None:
-    """`n` unmined documents of a chat source the extraction leg held back in one pass,
-    by `reason`: `notice` (their channel's members were not told that a model reads it)
-    or `no_entry` (the source records no entry for their channel)."""
-    if _mining_held is None or not n:
+def set_mining_held(*, notice: int, no_entry: int) -> None:
+    """`loom.knowledge.source.mining_held` from a sync pass: the unmined documents of the
+    chat sources it mined that its extraction leg held back, by reason: `notice` (their
+    channel's members were not told that a model reads it) or `no_entry` (the source
+    records no entry for their channel). Never raises."""
+    if _mining_held is None:
         return
     try:
-        _mining_held.add(n, attributes={"reason": reason})
+        _mining_held.set(notice, attributes={"reason": "notice"})
+        _mining_held.set(no_entry, attributes={"reason": "no_entry"})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def clear_mining_held() -> None:
+    """`loom.knowledge.source.mining_held` at 0: this process runs no more sync passes, and
+    a gauge keeps exporting its last value. Never raises."""
+    set_mining_held(notice=0, no_entry=0)
 
 
 @public_only

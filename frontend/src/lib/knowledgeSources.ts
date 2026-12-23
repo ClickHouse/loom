@@ -3295,6 +3295,10 @@ export function miningWaitLine(n: number): string {
  *  CLI's words name. */
 export const WAITING_HEADING = "Channels waiting for their notice";
 
+/** The group of the channels waiting for the mining notice, and their state, wherever such
+ *  channels are listed: the waiting list, the confirm dialog and the work list. */
+export const MINING_GROUP = "Waiting for the mining notice";
+
 /** How to settle a waiting channel without reading it, wherever waiting channels are
  *  listed. */
 export const SETTLE_WITHOUT_READING =

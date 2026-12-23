@@ -162,6 +162,13 @@ EXTRACTED_CONFIDENCE = 0.5
 # The edge states of a row the run reads as its own on this document: a deleted edge names
 # no address and a refused one a decision a person marked wrong.
 _OWN_EDGE_STATES = ("live", "kept", "retired")
+# What lets a Slack copy `extract_document` refused be mined, by why its channel's notice
+# holds it (`slack_sources.copy_mining_hold`).
+_NOTICE_HELD = {
+    "notice": "post the source's notice that names decision mining in the channel and "
+    "confirm it first",
+    "no_entry": "its source records no notice confirmed for the channel",
+}
 
 
 # What a candidate did to the namespace.
@@ -590,6 +597,7 @@ async def extract_document(
     read_deadline: float | None = None,
     may_write: Callable[[], bool] | None = None,
     writes: TaskSet | None = None,
+    notice_checked: bool = False,
 ) -> ExtractReport:
     """Mine `source_uri`, a document in `namespace`, into decision records; `repo` names
     the repository its code names resolve in and `into` where the rows go (`_target`).
@@ -601,9 +609,12 @@ async def extract_document(
     in `writes` (a fresh set when none is given) for `finish_writes`. A copy of a rolling
     source (`document_reads.rolling_window`) is refused before any chunk read or model
     call, a dry run too: a decision would outlive the copy's window, and the model's
-    answer cache would keep text derived from it."""
+    answer cache would keep text derived from it. So is a Slack copy whose channel's
+    members were not told that a model reads it (`slack_sources.copy_mining_hold`), unless
+    `notice_checked`: the sync worker's leg left such copies out already."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app.document_reads import document_chunks, ordinary_get, rolling_window
+    from server.knowledge.app.slack_sources import copy_mining_hold
 
     report = ExtractReport(source_uri, dry_run)
     if error := no_model_error():
@@ -628,6 +639,14 @@ async def extract_document(
                 f"{str(meta.get('source_name') or '')!r}: its terms (source_terms: rolling) "
                 f"bound each derived copy to a {window.days}-day window, so it is not mined "
                 "for decisions"
+            )
+            return report
+        if not notice_checked and (
+            hold := await copy_mining_hold(org, namespace, source_uri, meta)
+        ):
+            report.error = (
+                f"{source_uri!r} is a copy of a Slack channel whose members were not told that "
+                f"a model reads it, so it is not mined for decisions: {_NOTICE_HELD[hold]}"
             )
             return report
         chunks = await document_chunks(org, namespace, source_uri)

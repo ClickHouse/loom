@@ -39,6 +39,7 @@ from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_source_sync_slack import _Docs, _thread, _thread_uri
 from tests.unit.test_knowledge_source_sync_slack import docs as docs
+from tests.unit.test_knowledge_sources import NS, ORG
 
 LEADERSHIP_LINK = f"https://acme.slack.com/archives/{LEADERSHIP}"
 RANDOM_LINK = f"https://acme.slack.com/archives/{RANDOM}"
@@ -85,12 +86,12 @@ def _docs_of(*channels: str) -> list[dict[str, str]]:
 
 
 def _held(src: KnowledgeSource, detail: dict[str, Any], docs: list[dict[str, str]]) -> Any:
-    """What the mining leg holds back of `docs`, and the ones it would mine now."""
-    result = source_sync.PassResult()
-    source_sync._count_held(src, docs, detail, result)
-    ripe = source_sync._ripe_of(src, datetime.now(UTC), detail)
+    """How many of `docs` the mining leg holds back, by why, and the ones it mines now."""
+    held = source_sync._held_of(src, docs, detail)
+    ripe = source_sync._ripe_of(src, datetime.now(UTC), held)
     mined = [d["source_uri"] for d in source_sync._unmined(docs, detail, ripe=ripe)]
-    return (result.mining_held_notice, result.mining_held_no_entry), mined
+    why = list(held.values())
+    return (why.count("notice"), why.count("no_entry")), mined
 
 
 def test_the_mining_notice_gate_names_its_migration_file() -> None:
@@ -263,3 +264,63 @@ def test_a_mining_confirmation_older_than_a_reading_names_nothing() -> None:
     waiting = slack_domain.channel_entry(follow="pending_notice", mining_notice="named")
     assert "mining_notice" not in slack_domain.stored_entry(waiting)
     assert slack_domain.mining_turned_on({"C1": waiting}) == {"C1": waiting}
+
+
+def test_decisions_extract_holds_back_the_copies_the_mining_leg_holds_back(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `loom decisions extract` would mine a copy of a channel the mining leg
+    holds back, or hold back one the leg mines: the same hold, read from the source's sync
+    state, an untaken confirmation counting at once."""
+    _unmined(world)
+    _mining_on(world)
+
+    def hold(channel: str, metadata: dict[str, str] | None = None) -> str:
+        uri = _thread_uri(channel, "1765700000.000100")
+        found = metadata if metadata is not None else {"source_name": "eng-slack"}
+        return asyncio.run(slack_sources.copy_mining_hold(ORG, NS, uri, found))
+
+    assert (hold(DESIGN), hold(LEADERSHIP)) == ("notice", "notice")
+    _confirm(world, monkeypatch, DESIGN)
+    assert (hold(DESIGN), hold(LEADERSHIP)) == ("", "notice")
+    # A channel the source records no entry for, and a copy no source of the namespace names.
+    assert hold(RANDOM) == "no_entry" and hold(DESIGN, {}) == "no_entry"
+    other = slack_sources.copy_mining_hold(ORG, NS, "https://docs.example.com/plan", {})
+    assert asyncio.run(other) == ""
+
+
+class _Gauge:
+    def __init__(self) -> None:
+        self.values: list[tuple[int, str]] = []
+
+    def set(self, value: int, *, attributes: dict[str, str]) -> None:
+        self.values.append((value, attributes["reason"]))
+
+
+def test_each_sync_pass_sets_the_documents_it_holds_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `loom.knowledge.source.mining_held` adds up what successive passes held
+    back, which grows with how often passes run, instead of holding the last pass's count;
+    when a pass a dependency held before its extraction leg sets it; or when a process that
+    stops running the sync keeps exporting it."""
+    from server.knowledge.workers import source_sync as sync_worker
+    from server.observability import metrics
+
+    gauge = _Gauge()
+    monkeypatch.setattr(metrics, "_mining_held", gauge)
+    passes = iter(
+        [
+            source_sync.PassResult(mining_held_notice=3, mining_held_no_entry=1),
+            source_sync.PassResult(mining_held_notice=2),
+            source_sync.PassResult(held={"dependency": "embedder", "until": "later"}),
+        ]
+    )
+
+    async def _sync() -> source_sync.PassResult:
+        return next(passes)
+
+    monkeypatch.setattr(sync_worker, "run_sync", _sync)
+    for _ in range(3):
+        asyncio.run(sync_worker.run_pass())
+    assert gauge.values == [(3, "notice"), (1, "no_entry"), (2, "notice"), (0, "no_entry")]
+    metrics.clear_mining_held()
+    assert gauge.values[-2:] == [(0, "notice"), (0, "no_entry")]

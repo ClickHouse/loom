@@ -10,6 +10,7 @@ from server.core import pg
 from server.knowledge.app.source_sync import WORKER, PassResult, run_sync
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import sources
+from server.observability import metrics
 from server.workers.status import log_pass_errors, record_pass
 
 logger = logging.getLogger("loom.workers.knowledge_source_sync")
@@ -24,6 +25,11 @@ async def run_pass() -> PassResult:
         else:
             log_pass_errors(logger, WORKER, result.errors)
         rec.outcome = outcome(result)
+    if result.held is None:
+        # A pass a dependency held stopped before the extraction leg: the last count stands.
+        metrics.set_mining_held(
+            notice=result.mining_held_notice, no_entry=result.mining_held_no_entry
+        )
     if pg.enabled():
         await _read_slack_follow()
     return result

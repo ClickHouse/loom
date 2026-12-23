@@ -841,6 +841,25 @@ def mining_waiting(src: KnowledgeSource, detail: dict[str, Any]) -> dict[str, Mi
     return waiting
 
 
+async def copy_mining_hold(
+    org: str, namespace: str, source_uri: str, metadata: Mapping[str, Any]
+) -> str:
+    """Why a Slack copy in `namespace` is not mined now (`slack_domain.mining_hold_of`),
+    from the sync state of the source its `source_name` names there: `notice` while its
+    channel's members were not told that a model reads it, `no_entry` when no such Slack
+    source records an entry for its channel. '' for a document of another address. A
+    failed read raises."""
+    channel = slack_domain.channel_of(source_uri)
+    if not channel:
+        return ""
+    name = str(metadata.get("source_name") or "")
+    src = await store.get_source(org, namespace, name) if name else None
+    if src is None or src.kind != "slack":
+        return "no_entry"
+    detail = domain.json_object((await state_of(src)).get("detail", ""))
+    return slack_domain.mining_hold_of(detail)(channel)
+
+
 def _awaiting_step(entry: dict[str, Any], add_the_app: str) -> str:
     """The step left before a confirmed offer is read, by what the last sync pass recorded
     on its stored `entry`: a place under the follow limit when that pass left it waiting
@@ -1862,6 +1881,7 @@ __all__ = [
     "check_summary",
     "config_copy",
     "config_of",
+    "copy_mining_hold",
     "follow_answer",
     "follow_notice",
     "follow_notice_sha256",

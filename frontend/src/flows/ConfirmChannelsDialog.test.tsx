@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { updateKnowledgeSource, type KnowledgeSourceUpdateResult } from "../api/knowledgeSources";
 import { ApiError } from "../lib/errors";
 import {
+  MINING_GROUP,
   MINING_PENDING_NOTICE,
   MINING_WAIT_NOTE,
   SETTLE_UNMINED,
@@ -21,7 +22,7 @@ import {
 } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
-import { ConfirmChannelsDialog, confirmWords, MINING_GROUP, WAITING_GROUP } from "./ConfirmChannelsDialog";
+import { ConfirmChannelsDialog, confirmWords, WAITING_GROUP } from "./ConfirmChannelsDialog";
 import { MINING_GROUP_ID, UNREAD_GROUP, WaitingChannels } from "./sourceDetail/WaitingChannels";
 
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({

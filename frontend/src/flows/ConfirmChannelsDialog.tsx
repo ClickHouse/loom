@@ -21,6 +21,7 @@ import {
   channelLabel,
   channelName,
   MAX_CONFIRM_CHANNELS,
+  MINING_GROUP,
   miningPending,
   OFFER_NOTE,
   offeredChannel,
@@ -50,7 +51,6 @@ function refusedFor(e: unknown, reason: string): e is ApiError {
  *  are among them. */
 export const WAITING_GROUP = "Waiting for their notice";
 export const PROPOSED_GROUP = "Proposed";
-export const MINING_GROUP = "Waiting for the mining notice";
 
 /** What confirming the chosen channels does: reading starts in each not read yet, and a
  *  read one waiting for the mining notice is mined from the next sync. */

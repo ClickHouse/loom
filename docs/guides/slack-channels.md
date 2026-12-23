@@ -466,11 +466,15 @@ channel (`expected_notice_sha256` pins the notice). A confirmed channel is mined
 next sync pass, from where its reading stands: its history is not read again.
 
 A waiting channel is listed in the namespace's worklist under `channel_pending_notice`,
-with state `mining_pending_notice`, to its admins. It opens no incident: it is read. To
-leave such a channel unmined, turn the source's mining off; turning it on again leaves each
-channel as it was. Mining is turned on only once every Loom process runs a build that holds
-these channels back; until then the update is refused, retryable, with reason
-`rollout_incomplete`.
+with state `mining_pending_notice`, to its admins. It opens no incident: it is read. A
+channel of the second kind that Loom does not read now (past the follow limit, archived,
+or the app removed from it) keeps its copies unmined until it is read again: it is then
+listed, or mined after a **Read again**, which confirms the new notice.
+`loom decisions extract` refuses a copy of a channel whose members were not told, a dry
+run too. To leave such a channel unmined, turn the source's mining off; turning it on
+again leaves each channel as it was. Mining is turned on only once every Loom process runs
+a build that holds these channels back; until then the update is refused, retryable, with
+reason `rollout_incomplete`.
 
 ## Retention, exclusion rules and the opt-out reaction
 

@@ -277,6 +277,8 @@ class WorkerSupervisor:
                     # The snapshot holds absolute deadlines: left in place, every source
                     # would read behind within one bound.
                     metrics_gauges.clear_source_freshness()
+                    # Its held documents would count beside the new holder's.
+                    metrics.clear_mining_held()
         metrics.clear_live_registrations_unsafe()
         if not kept:
             metrics_gauges.clear_code_tier_sweeps()

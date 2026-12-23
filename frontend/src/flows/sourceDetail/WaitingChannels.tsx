@@ -6,6 +6,7 @@ import {
   CHANNEL_PAGE,
   channelLabel,
   confirmable,
+  MINING_GROUP,
   MINING_WAIT_NOTE,
   miningPending,
   OFFER_NOTE,
@@ -25,10 +26,8 @@ const ConfirmChannelsDialog = lazy(() =>
   import("../ConfirmChannelsDialog").then((m) => ({ default: m.ConfirmChannelsDialog })),
 );
 
-/** The heading of the waiting list's group of channels waiting for the mining notice, and
- *  its element id, which the mining switch's answer focuses: a source's details show one
- *  waiting list. */
-export const MINING_GROUP = "Waiting for the mining notice";
+/** The element id of the waiting list's group of channels waiting for the mining notice,
+ *  which the mining switch's answer focuses: a source's details show one waiting list. */
 export const MINING_GROUP_ID = "waiting-mining-notice";
 /** The other group's heading, shown beside the mining group. */
 export const UNREAD_GROUP = "Not read yet";

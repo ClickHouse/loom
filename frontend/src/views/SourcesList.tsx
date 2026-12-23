@@ -740,6 +740,13 @@ function ScopedSourcesList({
     setReading(true);
     setNonce((n) => n + 1);
   };
+  // Edit items closed: the list is read again, as its save may have changed the items.
+  const closeEdit = () => {
+    setActing(null);
+    setReloadingItems(true);
+    setItemsStale(true);
+    reload();
+  };
 
   // Signing in again after an ended session reads the list again, so a read the session's
   // end refused does not leave the section hidden.
@@ -1256,20 +1263,12 @@ function ScopedSourcesList({
                 event.preventDefault();
                 listFocus.current?.focus();
               }}
-              onClose={() => {
-                setActing(null);
-                setReloadingItems(true);
-                setItemsStale(true);
-                reload();
-              }}
+              onClose={closeEdit}
               onUpdated={() => {
                 toast(`Updated ${acting.source.name}`, "ok");
               }}
               onShowWaiting={() => {
-                setActing(null);
-                setReloadingItems(true);
-                setItemsStale(true);
-                reload();
+                closeEdit();
                 setDetailsFocus("waiting");
                 setDetails(acting.source.name);
               }}

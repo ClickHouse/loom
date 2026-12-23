@@ -3480,21 +3480,28 @@ otherwise (`slack.normalize_mining_notice`), so the upgrade changes no channel's
 An entry that holds no walk keeps none: it is set again when the channel is read.
 
 Turning mining on (`slack_sources.update`, gated by `SLACK_MINING_NOTICE_MIGRATION`) marks
-every read entry not `named` as `pending` under the namespace's sources lease and records
-when (`mining_on_at`). A turn already running writes its entries back as it read them, so
-the waiting state is derived rather than stored: a channel of a source that mines whose
-entry is not `named` shows status `mining_pending_notice` (`slack_sources.mining_waiting`),
-whichever of `pending` and `not_named` it holds. `confirm_channels` takes such a channel
-and stores its confirmation in `mining_confirmed` ({channel id: `at`, `notice_sha256`}),
-which no turn writes; the next turn marks the entry `named` when the confirmation is not
-older than the entry's `read_from`, keeping its walk. Answers, the work list and the
-mining leg count an untaken confirmation at once.
+every entry that holds a walk and is not `named` as `pending` under the namespace's sources
+lease and records when (`mining_on_at`). A turn already running writes its entries back as
+it read them, so the waiting state is derived rather than stored: a channel of a source
+that mines that is read now (a channel item's own entry with status `ok`, or a followed or
+offered channel being read) and whose entry is not `named` shows status
+`mining_pending_notice` (`slack_sources.mining_waiting`), whichever of `pending` and
+`not_named` it holds. `confirm_channels` takes such a channel and stores its confirmation
+in `mining_confirmed` ({channel id: `at`, `notice_sha256`}), which no turn writes; the
+next turn marks the entry `named` when the confirmation is not older than the entry's
+`read_from`, keeping its walk. Answers, the work list and the mining leg count an untaken
+confirmation at once. A channel whose copies stay and that is not read now (past the
+follow limit, archived, or the app removed from it) keeps them unmined, and is neither
+listed nor confirmed: once read again it is listed, or `named` at once by a read again
+that attested the notice that names mining.
 
 The extraction leg skips a Slack document whose channel the source records no entry for
-(`no_entry`) or whose entry is not `named` (`notice`; `slack.mining_hold`), leaving its
-`mined` revision unset so it is mined once confirmed, and counts the documents it held
-(`mining_held_notice`, `mining_held_no_entry` in the pass outcome,
-`loom.knowledge.source.mining_held`). Its `pending_extract` counts only what it may mine.
+(`no_entry`) or whose entry is not `named` (`notice`; `slack.mining_hold_of`), leaving its
+`mined` revision unset so it is mined once confirmed. Each pass counts the documents it
+holds (`mining_held_notice`, `mining_held_no_entry` in the pass outcome) and sets the gauge
+`loom.knowledge.source.mining_held` from them. Its `pending_extract` counts only what it
+may mine. `loom decisions extract` refuses such a copy, a dry run too
+(`slack_sources.copy_mining_hold`).
 
 ### The follow item
 
