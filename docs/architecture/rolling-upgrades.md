@@ -16010,14 +16010,19 @@ in ClickHouse as before.
 
 699. **The gate admits a person by a grant under their verified alias** (no migration; no
      wire change). N's grant map holds the verified aliases that tie a person
-     (`grant_cache.GrantMap`), so a grant stored under such an address admits the person
-     on N, while N-1 admits by none of them, which is narrower: while both serve, a
-     request N-1 answers refuses what N admits. N moves the org's grants watermark with
-     every alias write, and N-1 does not, so a removal or a proof N-1 writes reaches N's
-     cached grant maps within `grant_cache_ttl_seconds` (10 s), the bound of a change whose
-     watermark row was never written, not within `acl_watermark_poll_seconds`. Nothing is
-     stored, so a rollback needs no step. `tests/unit/test_gate_alias_grants.py` checks
-     N's side; the mixed-version gate does not check this rule.
+     (`grant_cache.GrantMap`) and folds the rows stored under them into its ranks, and
+     N-1 reads none of those rows, so while both serve the builds differ both ways. A
+     live grant under such an address admits the person on N and not on N-1: a request
+     N-1 answers refuses what N admits. Any row under the address caps a token's claim
+     on its namespace on N at the row's live rank, 0 for a revoked or pending row
+     (`authz.claim_cap` reads `GrantMap.rank`), while N-1 lets the claim stand as minted
+     where the person holds no other row there: a request N-1 answers admits what N
+     refuses. N moves the org's grants watermark with every alias write, and N-1 does
+     not, so a removal or a proof N-1 writes reaches N's cached grant maps within
+     `grant_cache_ttl_seconds` (10 s), the bound of a change whose watermark row was
+     never written, not within `acl_watermark_poll_seconds`. Nothing is stored, so a
+     rollback needs no step. `tests/unit/test_gate_alias_grants.py` checks N's side; the
+     mixed-version gate does not check this rule.
 
 700. **A decision purge prunes the names only its rows held** (no migration, no stored
      form): N's decision purge, which a speaker erasure, a document's removal for privacy

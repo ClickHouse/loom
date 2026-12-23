@@ -528,11 +528,12 @@ async def covering(
     mapped to the person's grant there as those rows set it. A spelling folds onto a person
     as a grant row's subject does in `people_page`: by the account whose handle or verified
     email it is, or the person holding it as an address of `held`, else itself in any case.
-    A row stored under an address only a verified alias ties covers no one, as the gate's
-    grant map reads no alias; a spelling two persons hold, and one no such row covers, are
-    left out. One decision statement under ClickHouse-only, read past a grant another
-    replica just wrote, as the caller's next grant write follows the answer; raises when
-    the grants or the directory cannot be read."""
+    A row stored under an address with a letter beyond ASCII that only a verified alias
+    ties covers no one, as the gate's grant map ties no such alias (`_Tie.stranded`); a
+    spelling two persons hold, and one no such row covers, are left out. One decision
+    statement under ClickHouse-only, read past a grant another replica just wrote, as the
+    caller's next grant write follows the answer; raises when the grants or the directory
+    cannot be read."""
     if not spellings:
         return {}
     if pg.enabled():

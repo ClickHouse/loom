@@ -88,15 +88,18 @@ SETUP = (
     _account("bea", "bea", "bea@corp.example", active=0),
     _alias("bea", "bea@old.example"),
     _grant("team-b", "bea@old.example"),
-    # cy: four verified aliases. Another SSO account's email is the first (in another
+    # cy: five verified aliases. Another SSO account's email is the first (in another
     # case), an inactive account's login handle the second, an SSO account's email with a
-    # Kelvin sign the third, and an email a password account only typed the fourth.
+    # Kelvin sign the third, another account's login handle with a Kelvin sign the fourth,
+    # and an email a password account only typed the fifth.
     _account("cy", "cy", "cy@corp.example"),
     *(_alias("cy", a) for a in ("cy@old.example", "cy2@old.example", "kay@old.example")),
+    _alias("cy", "kim@old.example"),
     _alias("cy", "cy3@old.example"),
     _account("dee", "dee", "Cy@Old.example"),
     _account("cy2-old", "cy2@old.example", "", active=0),
     _account("kel", "kel", f"{KELVIN}ay@old.example"),
+    _account("kim", f"{KELVIN}im@old.example", "kim@corp.example"),
     _account("typo", "typo", "cy3@old.example", password_hash="argon2-hash"),
     *(
         _grant(ns, a)
@@ -104,9 +107,14 @@ SETUP = (
             ("team-cy1", "cy@old.example"),
             ("team-cy2", "cy2@old.example"),
             ("team-kay", "kay@old.example"),
+            ("team-kim", "kim@old.example"),
             ("team-cy3", "cy3@old.example"),
         )
     ),
+    # hal: three verified aliases no other account holds, each granted.
+    _account("hal", "hal", "hal@corp.example"),
+    *(_alias("hal", f"hal{n}@old.example") for n in (1, 2, 3)),
+    *(_grant(f"team-hal{n}", f"hal{n}@old.example") for n in (1, 2, 3)),
     # eve: a password account whose email no provider vouched for.
     _account("eve", "eve", "eve@corp.example", password_hash="argon2-hash"),
     _alias("eve", "eve@old.example"),
@@ -155,8 +163,8 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> _CH:
         ("ann@corp.example", {"team-a": 2, "team-c": 0, "team-h": 2}, {"a.smith@old.example"}),
         # Deactivated: no alias of hers is read.
         ("bea", {}, set()),
-        # Held by another account (any case), an inactive account's handle, an email with a
-        # Kelvin sign; an email a password account only typed holds nothing.
+        # Held by another account (any case), an inactive account's handle, an email or a
+        # handle with a Kelvin sign; an email a password account only typed holds nothing.
         ("cy", {"team-cy3": 2}, {"cy3@old.example"}),
         # No verified email of the person's own: no alias ties them.
         ("eve", {}, set()),
@@ -174,12 +182,38 @@ async def test_the_grant_map_holds_the_aliases_admitted_and_their_rows(
     assert got.ranks == ranks
     assert got.held[0] == subject
     proved = {"a.smith@old.example", "ann.p@old.example", "ann.r@old.example", "bea@old.example"}
-    proved |= {"cy@old.example", "cy2@old.example", "kay@old.example", "cy3@old.example"}
+    proved |= {"cy@old.example", "cy2@old.example", "kay@old.example", "kim@old.example"}
+    proved |= {"cy3@old.example"}
     proved |= {"eve@old.example", "fäy@old.example", "g@acme.example"}
     held = set(got.held) - {subject}
     assert held & proved == aliased
     # An entry is dropped by a grant written under any spelling it holds.
     assert aliased <= got.spellings
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("subject", "limit", "aliased"),
+    [
+        # Past the cap, the first aliases in address order are read and the rest dropped.
+        ("hal", 3, ["hal1@old.example", "hal2@old.example", "hal3@old.example"]),
+        ("hal", 2, ["hal1@old.example", "hal2@old.example"]),
+        # The cap cuts the verified aliases before the check that no other account holds
+        # them: cy's first, which an inactive account's handle holds, takes the one place,
+        # so cy holds none rather than the next one, which admits cy.
+        ("cy", 1, []),
+        ("cy", 2, ["cy3@old.example"]),
+    ],
+)
+async def test_a_read_past_the_alias_cap_holds_fewer_aliases_never_more(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, subject: str, limit: int, aliased: list[str]
+) -> None:
+    """`_alias_limit()` bounds the aliases one read takes (`LIMIT`), in person and address
+    order: a read past it holds fewer of them, and their rows set no rank."""
+    monkeypatch.setattr(grant_cache, "_alias_limit", lambda: limit)
+    got = await grant_cache._read(ORG, subject)
+    assert [s for s in got.held if s.endswith("@old.example")] == aliased
+    assert got.ranks == {"team-" + a.split("@")[0]: 2 for a in aliased}
 
 
 @pytest.mark.asyncio

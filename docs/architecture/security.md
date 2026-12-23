@@ -2138,9 +2138,13 @@ namespace list names what the gate admits, and `grants.list`, its member count a
 - Every alias write moves the org's grants watermark (`alias_rows.write`: a claim, a
   proof, a removal, in the write's own transaction under Postgres), and so does a user
   erasure's deletion of a person's aliases. A deactivation or registration of an account
-  and a link or unlink of an email, which can end an alias's admission, move it as every
-  such registry and link write does. So no cached grant map outlives one of these changes
-  past `acl_watermark_poll_seconds`, as none outlives a revoked grant.
+  and a link or unlink of an email, which can end an alias's admission, move it too. So
+  no cached grant map outlives one of these changes past `acl_watermark_poll_seconds`, as
+  none outlives a revoked grant. A namespace row that a first write registers
+  (`namespace_autoregister`) or `loom namespaces-adopt` writes moves no watermark, yet one
+  whose owner is the address ends the alias's admission as another account's login name
+  does: a cached map outlives that row by up to `grant_cache_ttl_seconds`, the bound of a
+  change whose watermark row was never written.
 - A grant read that fails, the aliases' part included, refuses as any failed grant read
   does: a cached map stands in only while it is younger than
   `jwt_revocation_max_stale_seconds` and no watermark move has superseded it, and the
