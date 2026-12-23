@@ -980,8 +980,9 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     set_states([out], states)
     set_dependencies(out, states)
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
-    await mark_protected(input.org, [(out, row)])
-    await _read_flagged_fields(input, row, sha, out)
+    await asyncio.gather(
+        mark_protected(input.org, [(out, row)]), _read_flagged_fields(input, row, sha, out)
+    )
     return out
 
 
