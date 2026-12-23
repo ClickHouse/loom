@@ -42,6 +42,7 @@ from server.settings import settings
 from server.tracker.domain import sources
 from server.tracker.domain.scope import Audience
 from server.tracker.domain.sources import DbSource
+from server.tracker.store.source import qa_intel
 
 logger = logging.getLogger("loom.tracker.registry_sources")
 
@@ -212,6 +213,8 @@ async def _read(*, force: bool, ch: Any | None) -> bool:
         _warn_of_unopened(read)
         sources.set_registered(read)
         _LOADED_AT = now
+        # A source another process removed leaves the map here: its client closes with it.
+        await qa_intel.close_removed()
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
         degradations.partial("tracker", "sources_registry_unread", e)
         logger.warning(

@@ -1070,13 +1070,27 @@ async def test_check_runs_the_contract_now_and_says_unreachable(monkeypatch) -> 
 async def test_rotate_needs_a_namespace_admin_and_reconnects(_cfg, monkeypatch):
     ch = _cfg
     await handle_tracker_source_add(_add_input())
-    qi._slot(KEY).client = object()  # a live connection with the old password
+
+    class _Live:
+        def __init__(self) -> None:
+            self.signs_in_as, self.closed = qs.credentials_for(KEY), False
+
+        async def close(self) -> None:
+            self.closed = True
+
+    async def build(credential: str) -> _Live:
+        return _Live()
+
+    monkeypatch.setattr(qi, "_build_client", build)
+    old = await qi._get_client(KEY)  # a live connection with the old password
     out = await handle_tracker_source_rotate(
         TrackerSourceRotateInput(org=ORG, name="clickstack", user="loom_ro2", password="n3w")
     )
     assert out.contract["ok"] is True and out.rotated_at
     assert qs.credentials_for(KEY) == ("loom_ro2", "n3w")
-    assert qi._slot(KEY).client is None  # dropped: the next read reconnects
+    # The next read signs in with the new credential; the old connection is closed.
+    new = await qi._get_client(KEY)
+    assert old.closed and not new.closed and new.signs_in_as == ("loom_ro2", "n3w")
     rows = ch.inserted["loom.qa_sources"]
     assert len(rows) == 2 and rows[-1]["user"] == "loom_ro2" and rows[-1]["created_by"] == "alice"
     # bob: no admin grant on any of its namespaces → refused; on the standard one
@@ -1298,6 +1312,13 @@ async def test_remove_retires_the_row_and_the_namespaces(_cfg, monkeypatch, stat
             TrackerSourceRemoveInput(org=ORG, name="clickstack", confirm="no")
         )
     assert ei.value.to_detail()["code"] == "CONFIRM_REQUIRED"
+    closed: list[str] = []
+
+    class _Live:
+        async def close(self) -> None:
+            closed.append("clickstack")
+
+    qi._slot(KEY).client = _Live()  # a live connection to the source
     out = await handle_tracker_source_remove(
         TrackerSourceRemoveInput(org=ORG, name="clickstack", confirm="clickstack")
     )
@@ -1308,6 +1329,8 @@ async def test_remove_retires_the_row_and_the_namespaces(_cfg, monkeypatch, stat
     assert deleted == ["tracker-clickstack", "tracker-stack-private"]
     assert ch.inserted["loom.qa_sources"][-1]["active"] is False
     assert KEY not in qs.endpoints() and rs.find(ORG, "clickstack") is None
+    # The refresh that follows the removal closes the source's connection.
+    assert closed == ["clickstack"] and KEY not in qi._slots
     with pytest.raises(ValidationError) as ei:
         await handle_tracker_source_remove(
             TrackerSourceRemoveInput(org=ORG, name="clickstack", confirm="clickstack")

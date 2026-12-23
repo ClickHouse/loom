@@ -16,6 +16,12 @@ one async clickhouse_connect client (`readonly = 2`,
 breaker (CLOSED / OPEN / HALF_OPEN, the Langfuse score breaker's shape), so a slow
 or absent service costs a request one bounded read and then nothing for the
 cooldown — the caller answers `tracker_unavailable`, not a 500.
+
+A client follows the source map of its process: a read builds the client again when
+the source's address or credential is no longer what the client was built from, and
+the registry refresh closes the client of a source the map no longer holds. So a
+rotation or a removal one process served reaches every other within
+`tracker_sources_refresh_seconds`.
 """
 
 from __future__ import annotations
@@ -49,6 +55,8 @@ class QaIntelUnavailable(RuntimeError):
 @dataclass
 class _Slot:
     client: Any | None = None
+    # What `client` was built from (`_built_from`); it holds the password, so no repr.
+    built_from: tuple[Any, ...] = field(default=(), repr=False)
     breaker: SourceCircuit = field(default_factory=SourceCircuit)
     # Held while the client is built: reads that arrive together on a cold
     # slot (a brief's fan-out) share one client instead of each building one
@@ -143,14 +151,37 @@ async def _pinned_address(credential: str, host: str) -> str:
     return address
 
 
+def _built_from(credential: str) -> tuple[Any, ...]:
+    """Where a source's client connects and who it signs in as, from the source map."""
+    ep = _sources.endpoint(credential)
+    where = (ep.host, ep.port, ep.secure, ep.database) if ep is not None else ()
+    return (where, _user_password(credential))
+
+
+async def _closed(client: Any | None) -> None:
+    if client is None:
+        return
+    try:
+        await client.close()
+    except Exception:  # noqa: BLE001 — a failed close still drops the client
+        pass
+
+
 async def _get_client(credential: str) -> Any:
+    """The source's client, built again when the map holds another address or credential
+    than the one it was built from: the stale client is closed first, so no read signs
+    in with a credential the source's row no longer holds, whatever the build answers."""
     slot = _slot(credential)
-    if slot.client is not None:
+    if slot.client is not None and slot.built_from == _built_from(credential):
         return slot.client
     async with slot.building:
-        if slot.client is None:
+        built_from = _built_from(credential)
+        if slot.client is None or slot.built_from != built_from:
+            stale, slot.client = slot.client, None
+            await _closed(stale)
             slot.client = await _build_client(credential)
-    return slot.client
+            slot.built_from = built_from
+        return slot.client
 
 
 async def _build_client(credential: str) -> Any:
@@ -387,27 +418,18 @@ async def probe() -> dict[str, Any]:
     return out
 
 
-async def forget(credential: str) -> None:
-    """Drop a source's client so the next read reconnects with the current
-    credential (rotation); the breaker is kept."""
-    slot = _slots.get(credential)
-    if slot is None or slot.client is None:
-        return
-    try:
-        await slot.client.close()
-    except Exception:  # noqa: BLE001 — a failed close still drops the client
-        pass
-    slot.client = None
+async def close_removed() -> None:
+    """Close the client of every source the map no longer holds and drop its slot,
+    breaker included: a source registered later under the key is another service."""
+    held = _sources.endpoints()
+    for credential in [c for c in _slots if c not in held and c not in CREDENTIALS]:
+        await _closed(_slots.pop(credential).client)
 
 
 async def close() -> None:
     for slot in _slots.values():
-        if slot.client is not None:
-            try:
-                await slot.client.close()
-            except Exception:  # noqa: BLE001 — shutdown closes every other client
-                pass
-            slot.client = None
+        client, slot.client = slot.client, None
+        await _closed(client)
 
 
 __all__ = [
@@ -418,9 +440,9 @@ __all__ = [
     "circuit_record",
     "circuit_status",
     "close",
+    "close_removed",
     "configured",
     "credentials",
-    "forget",
     "is_budget_timeout",
     "is_quota_error",
     "is_result_cap_error",
