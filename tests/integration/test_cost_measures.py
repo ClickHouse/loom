@@ -36,13 +36,8 @@ from tests.integration import _in_process, _vector_index
 from tests.integration._event_fixtures import insert_event_rows
 from tests.integration._eventually import eventually, overrides_adopted
 from tests.integration._resources import auth_on, unique_org
-from tests.integration.test_vector_search_option import NS as INDEXED_NS
-from tests.integration.test_vector_search_option import (
-    STATE_READ_S,
-    _documents,
-    _Namespace,
-    _whole,
-)
+from tests.integration._vector_search import NS as INDEXED_NS
+from tests.integration._vector_search import STATE_READ_S, Namespace, corpus, whole_scope
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")]
 
@@ -406,8 +401,8 @@ async def test_index_memory_is_the_loaded_bytes_the_vector_search_status_reports
     its index memory is the status's figure for that scope exactly, both read from the
     same build row, and no other scope of the status reports loaded bytes."""
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as http:
-        ns = _Namespace(http, "cost-index", mint_test_token)
-        added = await ns.op("knowledge.bulk_add", entries=_documents())
+        ns = Namespace(http, "cost-index", mint_test_token)
+        added = await ns.op("knowledge.bulk_add", entries=corpus())
         await ns.op("knowledge.vector_search_set", method="hnsw")
         async with _in_process.stores():
             await _vector_index.build_until_ready(
@@ -416,22 +411,22 @@ async def test_index_memory_is_the_loaded_bytes_the_vector_search_status_reports
 
         async def ready() -> dict[str, Any] | None:
             status = await ns.op("knowledge.vector_search_status")
-            return status if _whole(status).get("phase") == "ready" else None
+            return status if whole_scope(status).get("phase") == "ready" else None
 
-        # The status reads the scope's phase through the state cache; a graph that is
-        # not ready yet counts nothing in the summary, while its recorded bytes show.
+        # The status reads the scope's phase through the state cache: compare the figures
+        # once it says ready, the condition the cost page states for them to agree.
         status = await eventually(
             ready, max_wait=STATE_READ_S, interval=1.0, description="a ready graph"
         )
-        whole = _whole(status)
-        assert whole["memory_bytes"] > 0, whole
+        scope = whole_scope(status)
+        assert scope["memory_bytes"] > 0, scope
         loaded = [
             (c["vector_class"], s["scope"], s["memory_bytes"])
             for c in status["classes"]
             for s in c["scopes"]
             if s.get("memory_bytes")
         ]
-        assert loaded == [("documents", "", whole["memory_bytes"])], loaded
+        assert loaded == [("documents", "", scope["memory_bytes"])], loaded
         today = _today().isoformat()
         out = await ns.op(
             "cost.summary",
@@ -442,7 +437,7 @@ async def test_index_memory_is_the_loaded_bytes_the_vector_search_status_reports
         )
     (row,) = out["rows"]
     assert row["namespace"] == INDEXED_NS, row
-    assert row["index_memory_bytes"] == out["total_index_memory_bytes"] == whole["memory_bytes"]
+    assert row["index_memory_bytes"] == out["total_index_memory_bytes"] == scope["memory_bytes"]
 
 
 @pytest_asyncio.fixture

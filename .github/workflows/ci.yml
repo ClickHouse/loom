@@ -2258,6 +2258,7 @@ jobs:
           tests/integration/test_vector_index_read.py
           tests/integration/test_vector_index_writes.py
           tests/integration/test_vector_search_option.py
+          tests/integration/test_cost_measures.py::test_index_memory_is_the_loaded_bytes_the_vector_search_status_reports
           tests/integration/test_vector_method_slots.py
           tests/integration/test_ivf_method.py
           tests/integration/test_erasure_chunk_vectors.py

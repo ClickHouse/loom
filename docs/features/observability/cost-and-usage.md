@@ -205,11 +205,11 @@ follow items a namespace admin may not be admitted to.
 
 `measures` adds three figures the ledger does not hold:
 
-| Measure        | Row field            | What it counts                                                                                                                                                                                                    |
-| -------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `storage`      | `storage_bytes`      | bytes on disk today: each active part's `bytes_on_disk` in each table keyed by `org` and `namespace`, times the namespace's share of the part's rows                                                              |
-| `index_memory` | `index_memory_bytes` | bytes of the namespace's loaded vector index graphs (documents and memories) today, as their build rows record them; a graph still building, or whose row does not say how its bytes were counted, counts nothing |
-| `compute`      | `compute_cpu_s`      | ClickHouse CPU seconds (user plus system) of the statements tagged with the operation and request id of a summary's ledger row, over the window, on every replica                                                 |
+| Measure        | Row field            | What it counts                                                                                                                                                                                                                     |
+| -------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storage`      | `storage_bytes`      | bytes on disk today: each active part's `bytes_on_disk` in each table keyed by `org` and `namespace`, times the namespace's share of the part's rows                                                                               |
+| `index_memory` | `index_memory_bytes` | bytes of the namespace's loaded vector index graphs (documents and memories) today, as their build rows record them; a graph not ready since its build began, or whose row does not say how its bytes were counted, counts nothing |
+| `compute`      | `compute_cpu_s`      | ClickHouse CPU seconds (user plus system) of the statements tagged with the operation and request id of a summary's ledger row, over the window, on every replica                                                                  |
 
 Storage and index memory are per namespace: they fill rows grouped by `namespace` alone,
 and the single row when `group_by` is empty, where they are the scope's sum. A namespace
@@ -258,12 +258,13 @@ What the measures leave out:
   reused for calls of the same operation in the org counts the statements of all of them
   in each of their rows.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
-  documents graph is ready, it equals the `memory_bytes` that
-  `knowledge.vector_search_status` reports for the documents class's namespace-wide
-  scope: both read the same build row. A graph still being built, and every graph while
-  `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` is `0`, counts nothing here, though the status
-  shows the bytes its build recorded. Memories' graphs count from their own build rows
-  the same way; the status reports no loaded bytes for the memory class.
+  documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
+  that `knowledge.vector_search_status` reports for the documents class's namespace-wide
+  scope: both read the same build row. A memory graph adds its own recorded bytes, which
+  the status does not report. A graph that has not been ready since its build began
+  counts nothing here, while the status already shows a figure for it. A graph that was
+  ready and is catching up still counts, although the status reads its phase as
+  `building`. While `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` is `0`, no graph counts.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/cost.summary" \
