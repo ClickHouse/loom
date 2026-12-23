@@ -1872,8 +1872,8 @@ def billed_as(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]
 def hosted_verifiers(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
     """The extraction verifier models a local run cannot price: those not billed as
     LOCAL_MODEL_PRICE. A capture's reply adds their tokens to the extraction's under the
-    extraction model's name (`pipeline.py`), so on a free local server they would count
-    at $0. Empty when the server's own model is not billed as local."""
+    extraction model's name (`server/memory/app/pipeline.py`), so on a free local server
+    they would count at $0. Empty when the server's own model is not billed as local."""
     if billed_as(str(health.get("llm_model") or ""), health, settings) != LOCAL_MODEL_PRICE:
         return []
     named = str(settings.get("memory_extract_verify_models") or "")

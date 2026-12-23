@@ -1618,8 +1618,9 @@ async def test_preflight_unpriced_extraction_model_exits_2(
     [
         ("qwen-local:3b", True, "(off)", ""),
         ("qwen-local:3b", True, "qwen-local:3b", ""),
-        # A local server's model named as a hosted one is the server's own model: $0.
-        ("gpt-4o-mini", True, "(off)", ""),
+        # A local server's model named as a hosted one is the server's own model: $0, where
+        # its hosted rate would show at the stub's token counts.
+        ("gpt-6-astra", True, "(off)", ""),
         ("qwen-local:3b", False, "(off)", "unpriced"),
         # On a metered server a model named `local` bills as `local:local`, unpriced.
         ("local", False, "(off)", "unpriced"),
@@ -1671,6 +1672,21 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
     cost = next(t for t in out.splitlines() if t.lstrip().startswith("cost"))
     assert "~$0.00 of $6.00" in cost
     assert not [r for r in caplog.records if "no price for model" in r.getMessage()]
+
+
+@pytest.mark.parametrize("header", ["", "X-Customer-Id"], ids=["own-server", "metered"])
+def test_the_settings_say_whether_the_local_server_is_free(
+    monkeypatch: pytest.MonkeyPatch, header: str
+) -> None:
+    """`server_settings()` marks the local server free as the server's own ledger decides
+    (`is_free_local_server`): a customer header names a customer for a gateway to meter
+    by, so a run against it is not priced at $0. Fails when the flag ignores the server's
+    settings."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://127.0.0.1:11434/v1")
+    monkeypatch.setattr(settings, "inference_customer_header", header)
+    assert cp.server_settings()["local_llm_free"] is (not header)
 
 
 async def test_capture_timeout_s_bounds_every_post(
