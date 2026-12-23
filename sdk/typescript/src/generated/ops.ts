@@ -15046,6 +15046,19 @@ export interface VectorClassDefault {
   exact_tables?: string[];
 }
 
+export interface VectorIvfStatus {
+  generation?: number;
+  clusters?: number | null;
+  clusters_capped_by?: string;
+  probes?: number;
+  codes_multiplier?: number;
+  fresh_rows?: number;
+  checked_recall?: number | null;
+  checked_recall_strict?: number | null;
+  phase?: string;
+  detail?: string;
+}
+
 export interface KnowledgeVectorSearchSetOutput {
   method: "brute_force" | "hnsw";
   state: "off" | "building" | "ready" | "failed";
@@ -15070,6 +15083,7 @@ export interface KnowledgeVectorSearchSetOutput {
   eligible: boolean;
   refusal?: string;
   class_defaults?: VectorClassDefault[];
+  ivf?: VectorIvfStatus | null;
   changed?: boolean;
 }
 
@@ -15106,6 +15120,7 @@ export interface KnowledgeVectorSearchStatusOutput {
   eligible: boolean;
   refusal?: string;
   class_defaults?: VectorClassDefault[];
+  ivf?: VectorIvfStatus | null;
 }
 
 export interface LearningsListInput {

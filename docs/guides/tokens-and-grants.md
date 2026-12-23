@@ -426,6 +426,14 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   unverified account naming it, and the grants there of the tokens those accounts made.
   When the address held a row of its own there, its revoke also takes the grants of the
   tokens those accounts made there, unless one still holds an active grant of its own.
+- **A grant under an address reaches the person who proved it as an alias.** Once a person
+  proves an address as their
+  [verified alias](../features/knowledge.md#a-persons-email-aliases), a grant stored under
+  it admits them, one made before the proof included, while the alias admits them: their
+  account is active with a verified email and no other account holds the address. An
+  address with a letter beyond ASCII is the exception: grant it again once the alias is
+  verified, which writes the grant under the person's login name. A removal of the alias
+  ends it as a revoke does, within `LOOM_ACL_WATERMARK_POLL_SECONDS` in every process.
 - **Registering is owning.** `namespace.register` makes the caller the namespace's `admin`.
   With self-signup (`LOOM_IDENTITY_PROVIDER=trust-network`) the first principal to claim a
   name owns it; `loom claim-release --org <org> --namespace <ns>` revokes its grants,
@@ -469,10 +477,11 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 email tied to it and an address the person holds as a
 [verified alias](../features/knowledge.md#a-persons-email-aliases) fold into one row, the
 other spellings in `also`. A person with an active grant reads `active` at their highest
-active role, with any request of theirs in `pending_role`. The gate admits nobody by a row
-stored under an alias's address before the person proved it, since it ties accounts alone:
-such a row sets no role and stays in `also`, and a person with no other row is listed by
-it, under the address. A page holds up to `limit` rows (default 100, at most 500). When
+active role, with any request of theirs in `pending_role`. A row stored under an alias's
+address before the person proved it counts as theirs, as the gate admits them by it,
+except at an address with a letter beyond ASCII, by which the gate admits nobody: such a
+row sets no role and stays in `also`, and a person with no other row is listed by it,
+under the address. A page holds up to `limit` rows (default 100, at most 500). When
 more people follow, the answer carries `truncated: true` and a `next_cursor`; send it back
 as `cursor`, with the same `org` and `namespace`, until `next_cursor` is null. A person is
 folded before the page is cut, so no page splits one. The cursor names the namespace it
@@ -558,9 +567,10 @@ in the Python SDK sends the same call.
   spelling for and `grants.revoke` of the spelling reaches; anything else folds onto itself
   in any case. An unverified email or an alias not yet proved ties nothing: it is covered
   only by a row stored under it. Only the rows the gate reads answer for a person: a row
-  stored under an address before the person proved it as an alias admits nobody, so it
-  covers no spelling of theirs, the address included, and the grant the program then makes
-  to the address is written under the login handle.
+  stored under an address before the person proved it as an alias admits them and covers
+  every spelling of theirs, unless the address has a letter beyond ASCII. Such a row
+  admits nobody, so it covers no spelling of theirs, the address included, and the grant
+  the program then makes to the address is written under the login handle.
 - **An email two active accounts verify names neither**, so it is answered `null`. A row
   stored under such an email folds onto the account whose handle sorts first, as
   `grants.list` lists it, though the gate admits both accounts by it, so the other

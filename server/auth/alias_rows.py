@@ -5,8 +5,11 @@ nothing until the person proves the address by signing in with it at the identit
 in a round trip of its own that signs nobody in (`server.auth.alias_proof`), which makes it
 `verified`. A verified alias names the person as a verified email does
 (`aliases.verified_tie`, `reader_identity.resolve_reader`), so an item's access list naming
-the address admits the person, and a grant made to it is written under the person's handle
-(`aliases.canonical_subject`). A removal writes `removed` and keeps the row, so an address
+the address admits the person, a grant made to it is written under the person's handle
+(`aliases.canonical_subject`), and the gate's grant map holds it, so a grant stored under
+the address before the proof admits the person (`grant_cache.GrantMap`). Every write moves
+the org's grants watermark (`write`), so no process serves a grant map read before it past
+`acl_watermark_poll_seconds`. A removal writes `removed` and keeps the row, so an address
 that was a person's stays known.
 
 The rows live in the head of the memory authority, the store `aliases._rows` reads the
@@ -46,7 +49,7 @@ from typing import Any
 
 from server.auth import aliases, machines, pg_alias_rows
 from server.auth.oauth_store import token_id
-from server.core import boot_copies, ch_params, leases, mode_steps, pg
+from server.core import boot_copies, ch_params, grant_cache, leases, mode_steps, pg
 from server.core.ch import decision_reads, get_client, own_write_reads, sequential_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_ms, to_naive_utc
@@ -418,16 +421,27 @@ def _next(row: AliasRow | None, **change: Any) -> dict[str, Any]:
 async def write(rows: Sequence[AliasRow]) -> None:
     """Store `rows`, committed before this returns: every read that names a person by an
     alias reads the rows uncached, so the next one finds the change, and a cache keyed by
-    the org's alias generation (`aliases.generation`) misses in this process."""
+    the org's alias generation (`aliases.generation`) misses in this process. Each org's
+    grants watermark moves with the write, since the cached grant maps hold a person's
+    verified aliases (`grant_cache.GrantMap`): under Postgres in the write's own
+    transaction, under ClickHouse-only once the insert returns or raises (a write whose
+    reply was lost may have landed). This process drops the org's maps at once; every
+    other one within `acl_watermark_poll_seconds`."""
     if not rows:
         return
     values = [asdict(r) for r in rows]
+    orgs = sorted({r.org for r in rows})
     if pg.enabled():
-        async with pg.transaction() as conn:
-            await pg_alias_rows.upsert(conn, values)
+        async with grant_cache.writing() as w:
+            await pg_alias_rows.upsert(w.conn, values)
+            for org in orgs:
+                w.changing(org)
     else:
-        await get_client().insert(TABLE, values, settings=committed_insert_settings())
-    for org in {r.org for r in rows}:
+        async with AsyncExitStack() as announced:
+            for org in orgs:
+                await announced.enter_async_context(grant_cache.announced(org))
+            await get_client().insert(TABLE, values, settings=committed_insert_settings())
+    for org in orgs:
         aliases.invalidate_org(org)
 
 

@@ -128,6 +128,35 @@ def test_start_runs_lite_on_the_directory_and_waits_for_it(
     assert data.stat().st_mode & 0o777 == 0o700 and (data / "lite.log").exists()
 
 
+@pytest.mark.parametrize("local_llm", [None, "ollama", "off"])
+def test_start_passes_the_local_llm_choice_to_the_lite_it_starts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, local_llm: Any
+) -> None:
+    """`local_llm` is Lite's LOOM_LOCAL_MODELS; None leaves the environment as it is."""
+    _serve(monkeypatch, {})
+    monkeypatch.setenv("LOOM_LOCAL_MODELS", "off")
+    envs: list[dict[str, str] | None] = []
+    monkeypatch.setattr(
+        lite.subprocess, "Popen", lambda argv, **kw: envs.append(kw["env"]) or _Proc(None)
+    )
+    with pytest.raises(TimeoutError):
+        lite.start(tmp_path, timeout_s=2, local_llm=local_llm)
+    if local_llm is None:
+        assert envs == [None]
+    else:
+        assert len(envs) == 1 and envs[0] is not None
+        assert envs[0] == {**os.environ, "LOOM_LOCAL_MODELS": local_llm}
+
+
+def test_start_refuses_another_local_llm_before_it_starts_anything(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    started = _serve(monkeypatch, {})
+    with pytest.raises(ValueError, match="local_llm takes 'ollama' or 'off'"):
+        lite.start(tmp_path / "x", local_llm="llama")  # type: ignore[arg-type]
+    assert started == [] and not (tmp_path / "x").exists()
+
+
 def test_start_defaults_to_the_directory_lite_defaults_to(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -175,7 +204,10 @@ def test_start_names_the_log_when_lite_exits_without_serving(
     monkeypatch.setattr(
         lite.subprocess, "Popen", lambda argv, **kw: _Proc(1)
     )  # another Loom on the port
-    with pytest.raises(RuntimeError, match="could not be installed, or port 7777 is taken") as e:
+    with pytest.raises(
+        RuntimeError,
+        match="could not be installed, port 7777 is taken, or its settings refused the start",
+    ) as e:
         lite.start(tmp_path)
     assert str(tmp_path / "lite.log") in str(e.value)
 
@@ -203,7 +235,9 @@ def test_start_on_port_0_blames_no_port_when_lite_exits_without_serving(
 ) -> None:
     _serve(monkeypatch, {})
     monkeypatch.setattr(lite.subprocess, "Popen", lambda argv, **kw: _Proc(1))
-    with pytest.raises(RuntimeError, match=r"\(Lite could not be installed\)"):
+    with pytest.raises(
+        RuntimeError, match=r"\(Lite could not be installed, or its settings refused the start\)"
+    ):
         lite.start(tmp_path, port=0)
 
 
@@ -339,6 +373,36 @@ def test_ephemeral_on_a_named_port_asks_lite_for_it(monkeypatch: pytest.MonkeyPa
     started = _ephemeral(monkeypatch)
     with lite.ephemeral(port=7790):
         assert started[0].argv[3:5] == ["--port", "7790"]
+
+
+@pytest.mark.parametrize("local_llm", [None, "ollama", "off"])
+def test_ephemeral_passes_local_llm_as_lites_option(
+    monkeypatch: pytest.MonkeyPatch, local_llm: Any
+) -> None:
+    """The option, not `start`'s LOOM_LOCAL_MODELS: its directory is new each time, so
+    the preset applies to that Lite alone. None leaves the environment's choice."""
+    started = _ephemeral(monkeypatch)
+    envs: list[Any] = []
+    popen = lite.subprocess.Popen
+    monkeypatch.setattr(
+        lite.subprocess, "Popen", lambda argv, **kw: envs.append(kw.get("env")) or popen(argv, **kw)
+    )
+    with lite.ephemeral(local_llm=local_llm):
+        (proc,) = started
+    assert proc.argv[7:] == ([] if local_llm is None else ["--local-llm", local_llm])
+    assert envs == [None]
+
+
+def test_ephemeral_refuses_another_local_llm_before_it_starts_anything(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    started = _ephemeral(monkeypatch)
+    # Its scratch directory would be made here, so an empty directory shows none was.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    with pytest.raises(ValueError, match="local_llm takes 'ollama' or 'off'"):
+        with lite.ephemeral(local_llm="llama"):  # type: ignore[arg-type]
+            pass
+    assert started == [] and list(tmp_path.iterdir()) == []
 
 
 def test_ephemeral_stops_lite_when_its_block_raises(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -6,7 +6,9 @@ direction, an authority class, the endpoint types allowed at each end, typed att
 and upstream spellings (aliases). A namespace entry of a seed name replaces the seed
 entry; one whose relation fields are all at their defaults (a memory verb registered
 under a seed name) takes the seed's fields with its own status, description and
-cardinality. Memory verbs ignore the relation fields.
+cardinality. A memory verb's aliases count for declared cardinality, for a closure and for
+the ontology warnings, and a closure also accepts its inverse (`relation_map`); the other
+relation fields apply to links only.
 
 Pure: `server/identity/app/namespace_ontology.py` reads the rows, and link writers and
 readers call `normalise`, `check_attributes` and `settle_authority` over the index it

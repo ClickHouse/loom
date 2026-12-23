@@ -411,12 +411,12 @@ async def handle_grants_resolve(input: GrantsResolveInput) -> GrantsResolveOutpu
     subject, by the one map every grant fold reads (`aliases.alias_holders`): onto the
     person whose login handle, verified email or verified alias it is, the person
     grants.create writes a grant to it for, else onto itself. Only the rows the gate reads
-    answer for the person: a row stored under an address only a verified alias ties admits
-    nobody, so it covers no one. The answer names no spelling but those sent and the stored
-    subjects grants.list names, and none for a person with no such row there. Every read
-    sees a grant or an alias another replica just wrote, as the caller's next grant write
-    follows the answer. A read that fails refuses the call (503), never answering a
-    spelling as ungranted."""
+    answer for the person: a row stored under an address beyond ASCII that only a verified
+    alias ties admits nobody (`grant_cache.GrantMap`), so it covers no one. The answer
+    names no spelling but those sent and the stored subjects grants.list names, and none
+    for a person with no such row there. Every read sees a grant or an alias another
+    replica just wrote, as the caller's next grant write follows the answer. A read that
+    fails refuses the call (503), never answering a spelling as ungranted."""
     spellings = list(dict.fromkeys(input.subjects))
     try:
         held = await aliases.alias_holders(input.org, spellings, granted_on=[input.namespace])
