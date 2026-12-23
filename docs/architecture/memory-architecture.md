@@ -2127,9 +2127,10 @@ were last written at, `''` on a link they are not computed for.
   names them in the order of the members. None is shown while one of those links is stale.
   `dependencies_changed_more` adds up the links' `deps_more`, which hold no names, so a
   callee past the fifth on two links counts twice. `memory.bulk_get`, `memory.get_by_id`,
-  `memory.list`, search and recall do not show it: a changed callee often leaves the memory
-  true, and `bench/dependency_marks.py` measures how often on a repository's history. It
-  moves no rank and hides nothing: under a token cap the lessons are fitted without it, and
+  `memory.list`, `memory.for_file`, search and recall do not show it: a changed callee
+  mostly leaves the memory true. Of 50 marks drawn from two repositories' history,
+  [3 were worth a second look](../benchmarks/results.md#changed-dependencies-of-linked-notes).
+  It moves no rank and hides nothing: under a token cap the lessons are fitted without it, and
   it takes the room they leave.
 - **Bounds.** The step reads file versions out of the 256 a pass may read of one
   repository to date changes, after the links' own. A pass that may read no more, or found

@@ -32,6 +32,7 @@ from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
 from server.knowledge.api.models_sources import (
+    PreviewBackfill,
     PreviewItem,
     PreviewKey,
     PreviewLink,
@@ -75,6 +76,7 @@ from server.knowledge.domain.source_profile import (
 )
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents as documents_store
+from server.knowledge.store import item_derive as item_derive_store
 from server.knowledge.store import source_rules
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
@@ -224,6 +226,32 @@ async def read(src: KnowledgeSource) -> StoredProfile:
     return (await for_sources(src.org, [key], ids={key: src.source_id}))[key]
 
 
+async def read_org(org: str, sources: Sequence[KnowledgeSource]) -> dict[str, StoredProfile]:
+    """The profile `read` answers for each of `sources`, sources of one org across its
+    namespaces, by source id: from the rows of its own id, in one statement for them all
+    (`source_rules.org_profile_rows`), never one a source. A source whose rows this build
+    cannot decode is left out, and counted in one log line; a failed read raises as the
+    store raised it."""
+    pairs = sorted({(s.namespace, s.name) for s in sources})
+    if not pairs:
+        return {}
+    with query_step_tag("knowledge.source.profile"):
+        rows = await source_rules.org_profile_rows(org, pairs, profiles.RUN_KINDS)
+    held: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in rows:
+        held.setdefault((str(r["namespace"]), str(r["source_name"])), []).append(r)
+    out: dict[str, StoredProfile] = {}
+    unreadable = 0
+    for s in sources:
+        try:
+            out[s.source_id] = stored_of(held.get((s.namespace, s.name), []), s.source_id)
+        except profiles.ProfileUnreadable:
+            unreadable += 1
+    if unreadable:
+        log.warning("source profiles in %s unreadable: %d sources", org, unreadable)
+    return out
+
+
 async def for_item(
     org: str, namespace: str, source_uri: str, tags: Sequence[str]
 ) -> tuple[ItemRef, StoredProfile] | None:
@@ -254,12 +282,19 @@ async def _stored(src: KnowledgeSource) -> tuple[list[dict[str, Any]], StoredPro
     try:
         return rows, profiles.decode(_of(rows, src.source_id))
     except profiles.ProfileUnreadable as e:
-        raise PreconditionFailedError(
-            f"this server cannot read the stored profile row {e.row}; change the profile "
-            "from a server of the release that wrote it",
-            reason="profile_unreadable",
-            row=e.row,
-        ) from e
+        raise unreadable_refusal(e) from e
+
+
+def unreadable_refusal(e: profiles.ProfileUnreadable) -> PreconditionFailedError:
+    """The 409 `profile_unreadable`, naming the row, of a change to a source whose stored
+    profile row this build cannot decode: a later release wrote it, and only a server of
+    that release reads it."""
+    return PreconditionFailedError(
+        f"this server cannot read the stored profile row {e.row}; change the source "
+        "from a server of the release that wrote it",
+        reason="profile_unreadable",
+        row=e.row,
+    )
 
 
 # ---- checking ----
@@ -881,7 +916,32 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
                             revision=row.revision,
                             doc_version=row.version,
                         )
-    return sample.answer(rules)
+        answer = sample.answer(rules)
+        if namespace and domain.governed(src):
+            answer.backfill = await _backfill(src, namespace, before.profile, candidate)
+    return answer
+
+
+async def _backfill(
+    src: KnowledgeSource,
+    namespace: str,
+    before: profiles.SourceProfile,
+    after: profiles.SourceProfile,
+) -> PreviewBackfill:
+    """What the backfill an apply starts would re-derive: every live copy of the source
+    when a class this build applies digests otherwise under `after`, else none. The
+    copies are counted only for a source shown to every reader of its namespace
+    (`served`), as its other sync counts are: a mirrored source's read 0, since its copies
+    are each shown only to the readers its access list admits."""
+    from server.knowledge.app import item_links_write  # it imports this module
+
+    applied = item_links_write.applied_classes()
+    was, now = profiles.class_digests(before, applied), profiles.class_digests(after, applied)
+    classes = sorted({c for c in applied if was.get(c, "") != now.get(c, "")})
+    if not classes or not domain.served(src):
+        return PreviewBackfill(classes=classes)
+    items = await item_derive_store.live_count(src.org, namespace, domain.copy_tag(src))
+    return PreviewBackfill(items=items, classes=classes)
 
 
 async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:

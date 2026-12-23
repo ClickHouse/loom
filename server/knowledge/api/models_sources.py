@@ -505,6 +505,17 @@ class PreviewItem(BaseModel):
     keys_total: int | None = None
 
 
+class PreviewBackfill(BaseModel):
+    """What an apply of the change would re-derive."""
+
+    # The source's stored items the backfill after an apply re-derives; 0 when no rule
+    # class it applies changes, and where the source's other sync counts are not shown,
+    # as for a mirrored source.
+    items: int = 0
+    # The profile classes whose rules the change alters, sorted: links, extractors, keys.
+    classes: list[str] = Field(default_factory=list)
+
+
 class ProfilePreview(BaseModel):
     """What a profile change would do to the source's stored items: a stable sample of
     them, read as the caller may read them, and nothing written."""
@@ -528,6 +539,28 @@ class ProfilePreview(BaseModel):
     rules: dict[str, RuleChanges] = Field(default_factory=dict)
     # True when an item, a link list or an item's keys were cut at their bound.
     truncated: bool = False
+    # The items an apply would re-derive and the classes that change; null when the source
+    # holds no copy.
+    backfill: PreviewBackfill | None = None
+
+
+class KnowledgeSourceDerivation(BaseModel):
+    """The source's re-derivation of its stored items: current, a backfill after a
+    profile apply, a catch-up after a build applies a new rule class, or cancelled. The
+    counts are the running lap's, or the last one's; `unprocessed` also counts the items
+    the hourly repair gave up on since that lap ended."""
+
+    # The profile version the lap targets.
+    profile_version: int = 0
+    state: Literal["current", "backfill", "catch_up", "cancelled"] = "current"
+    # Items the lap examined, and the live items it started with.
+    done: int = 0
+    total: int = 0
+    # Items the lap gave up on, and the repair since it ended, by reason.
+    unprocessed: dict[str, int] = Field(default_factory=dict)
+    # When the lap started and, once it ended, when it ended, ISO UTC; '' for none.
+    started_at: str = ""
+    finished_at: str = ""
 
 
 # ---------------------------------------------------------------------------------------
@@ -1932,6 +1965,15 @@ class ExtractorDefault(BaseModel):
     version: int
 
 
+_DERIVATION = (
+    "The re-derivation of the source's stored items after a profile change: its state "
+    "and profile version, and where the source's other sync counts are shown its done, "
+    "total and unprocessed counts; null for a worker source, before every live replica "
+    "runs the link writers, for a mirrored source whose namespace has no live mirror, and "
+    "when it could not be read."
+)
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -2130,6 +2172,7 @@ class KnowledgeSourceEntry(BaseModel):
         "version and counters since that version first ran; the counters read zero where "
         "the source's other sync counts are not shown, as for a mirrored source.",
     )
+    derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -2791,6 +2834,12 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "when the source gives no answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. "
         "0 turns it off; null leaves it as stored.",
     )
+    derivation: Literal["cancel", "resume"] | None = Field(
+        None,
+        description="Cancel the re-derivation of the source's stored items that a profile "
+        "apply started, or resume a cancelled one; a namespace admin's, sent with no other "
+        "change.",
+    )
 
 
 # Why a user target the source already maps admits nothing: Loom knows it as a person
@@ -2941,6 +2990,12 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         exclude_if=lambda value: value is None,
         description="With profile and dry_run: what the change would do to the source's "
         "stored items; left out otherwise.",
+    )
+    derivation: KnowledgeSourceDerivation | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The re-derivation after a call that sent derivation, or after an "
+        "applied profile change that started one; left out otherwise.",
     )
 
 
@@ -3322,6 +3377,7 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         description="The stored link profile's version, 0 while none is stored; absent "
         "with `profile`.",
     )
+    derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
