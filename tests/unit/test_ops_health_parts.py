@@ -186,7 +186,7 @@ def test_a_count_left_out_grades_the_answer_only_when_the_reach_was_not_read(
     async def org_whole_read(org: str) -> tuple[str, str]:
         return read, ""
 
-    async def no_gaps(ch: Any) -> list[Any]:
+    async def no_gaps(ch: Any, **_served: Any) -> list[Any]:
         return []
 
     monkeypatch.setattr(ops_mod, "org_whole_read", org_whole_read)
@@ -210,7 +210,7 @@ def test_a_worker_held_for_an_llm_is_no_failed_worker(
     import server.core.ch as _ch
     from server.workers.status import get_registry
 
-    async def no_gaps(ch: Any) -> list[Any]:
+    async def no_gaps(ch: Any, **_served: Any) -> list[Any]:
         return []
 
     monkeypatch.setattr(ops_mod, "session_search_checks", no_gaps)

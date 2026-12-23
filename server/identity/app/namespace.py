@@ -217,9 +217,9 @@ def _row_kind(input: NamespaceRegisterInput, existing: dict[str, Any] | None) ->
     stored = str(existing.get("kind") or "memory")
     if input.kind == "bench" and stored != "bench":
         raise ValidationError(
-            f"{input.namespace!r} is registered as a {stored} namespace, and kind 'bench' "
-            "is given to a new name only: leave kind out to keep its kind, or register a "
-            "new name as bench",
+            f"{quoted_name(input.namespace)} is registered as a {stored} namespace, and kind "
+            "'bench' is given to a new name only: leave kind out to keep its kind, or "
+            "register a new name as bench",
             field="kind",
             reason="bench_on_registered",
         )

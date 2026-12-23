@@ -735,6 +735,7 @@ def test_a_model_configuration_the_key_manager_has_not_unwrapped_refuses_with_2(
     monkeypatch.setattr(provider_runtime, "configurations", AsyncMock(return_value=[config]))
     monkeypatch.setattr(provider_runtime, "_applied_version", "")
     monkeypatch.setattr(provider_runtime, "_maintenance_config_id", None)
+    monkeypatch.setattr(provider_runtime, "_sealed_held", False)
     monkeypatch.setattr(provider_runtime, "_environment_settings", None)
     monkeypatch.setattr(settings, "sealing_secret", "")
     monkeypatch.setattr(settings, "sealing_kms_key", "wrapped")

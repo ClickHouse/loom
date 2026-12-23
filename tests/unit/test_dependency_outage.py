@@ -1135,6 +1135,39 @@ def test_an_embedding_call_that_returns_ends_the_embedder_hold(
     assert dependency_holds.held_shared() is None
 
 
+@pytest.mark.parametrize("package", [False, True], ids=["key", "package"])
+def test_a_write_whose_embedder_this_process_cannot_build_holds_the_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch, package: bool
+) -> None:
+    """An embedder without its key or the local embedder's package fails every write: the
+    embedder's own check meets the same refusal and counts it down, so the turn holds on
+    the embedder and no file is charged. Fails with either class's `failure_dependency`
+    dropped."""
+    from server.embedding.embedder import EmbedderExtraMissing, EmbedderKeyMissing
+
+    refusal = (
+        EmbedderExtraMissing("local:bge-small", "fastembed is not installed")
+        if package
+        else EmbedderKeyMissing("m", "openai", "OPENAI_API_KEY is not set")
+    )
+
+    def builds_none() -> Any:
+        raise refusal
+
+    async def upsert(*_: Any, **__: Any) -> Any:
+        return builds_none()
+
+    monkeypatch.setattr("server.embedding.get_embedder", builds_none)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert detail["status"] == "dependency_hold" and detail["file_waits"] == {}
+    held = dependency_holds.held_shared()
+    assert held is not None and held.dependency == "embedder"
+    assert _uri("doc1") not in world.docs
+
+
 def test_an_item_failure_is_charged_at_once_and_holds_nothing(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
