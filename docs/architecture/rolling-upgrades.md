@@ -16399,6 +16399,33 @@ in ClickHouse as before.
      Rolled back, N-1 reads the rows N wrote for such a call as rows of another call, and
      digests the field again in the rows it writes. `tests/unit/test_ledger_keyed_args.py`
      checks N's side; the mixed-version gate does not check this rule.
+713. **A user erasure beside a legal hold waits at every held document that names an
+     original of the user's upload records, and the release of a user's wait deletes
+     the user's upload record of each original its documents name** (`steps_held.held_scope`
+     and `steps_held.release_keys`; no migration, no stored form, no step name). N's
+     record of held documents writes a wait row for each held document with a stored
+     version that names an original of the user's upload records, whoever wrote it,
+     and in an erasure's own run for a held head committed in Postgres and not yet
+     published that names one, or at whose address a version stored or not yet settled
+     names one. N's release runner of a user deletes the user's upload record of each
+     original a stored version of its documents names, but one that a document under
+     an active hold names, one a held head not yet published names, one a version
+     stored or not yet settled at such a head's address names, and one another document
+     the user wrote names; the bytes and the catalog row go where no other writer's
+     document needs them. A release runner of N, a user's or a namespace's, leaves a
+     document with a delivery not yet settled at its address that names an original or
+     an artifact to the pass after the delivery lands. A server of N-1 records a wait
+     for the held documents with a row of the user's alone, its user's runner deletes
+     the record of an original no other document of the namespace names, and its
+     runners take a document whatever deliveries its address holds. Both builds store
+     rows of one form: a wait row N wrote at another writer's document is a row N-1's
+     release leg runs as any other and writes `done`. An erasure whose record step a
+     server of N-1 ran holds no such row: once every server runs N, the same request
+     again records it, or with no hold left deletes the record. A rollback needs no
+     step of its own. `tests/unit/test_held_statements.py`,
+     `tests/unit/test_legal_holds_local_ch.py` and
+     `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
