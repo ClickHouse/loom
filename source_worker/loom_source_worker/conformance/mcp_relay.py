@@ -3,16 +3,18 @@ runs its read-only scenarios through: the suite never holds the credential, and 
 request that could write reaches the upstream.
 
 The relay listens on a loopback address alone, for the run's life, at a random path that
-only the URL it yields names, and answers 404 on any other, so another process on the
-host cannot send a request the credential is added to. It answers 403 to a request whose
-`Host` is not its own address and port, as one from a browser page that rebinds its name
-to the loopback address is, and to one that carries an `Origin`, which a browser adds
-and the suite does not. Each POST body is read as one JSON-RPC message. A request whose
-method is outside RELAYED is answered `-32601` and never sent, and a notification or a
-response outside it is dropped: the suite's tool scenarios call tools by test names, and
-a real upstream may hold a tool of such a name that writes.
-What is sent on is the message the relay read, written again, so an upstream that parses
-a body another way (one with a repeated key, say) reads the method the relay checked.
+only the URL it yields names, and answers 404 on any other, so a process on the host
+that cannot read the suite's command line, which carries that URL, cannot send a request
+the credential is added to. It answers 403 to a request whose `Host` is not its own
+address and port, as one from a browser page that rebinds its name to the loopback
+address is, and to one that carries an `Origin`, which a browser adds and the suite does
+not. Each POST body is read as one JSON-RPC message. A request whose method is outside
+RELAYED is answered `-32601` and never sent, and a notification or a response outside it
+is dropped: the suite's tool scenarios call tools by test names, and a real upstream may
+hold a tool of such a name that writes.
+What is sent on is the message the relay read, written again, with an `Mcp-Method`
+header that names its method, so an upstream that parses a body another way (one with a
+repeated key, say) or routes on the header reads the method the relay checked.
 Requests go to the upstream, the session's GET and DELETE included, by the rules of the
 worker's outbound MCP client: the endpoint's name is resolved to a public address at
 each request and the request is sent to that address, no redirect is followed, no proxy
@@ -47,8 +49,12 @@ RELAYED: Final = frozenset({"initialize", "notifications/initialized", "ping", "
 NOT_RELAYED: Final = -32601  # JSON-RPC's "method not found"
 MAX_BODY_BYTES: Final = 32_768  # not a setting: the worker's MCP client's bound on a request
 REQUEST_TIMEOUT_S: Final = 30.0  # not a setting: a connection, a write, a pool wait
+# The request headers sent on as the suite sent them: the protocol's, but for the two that
+# mirror the body. The relay sets `Mcp-Method` from the message it checked and sends no
+# `Mcp-Name`: no relayed method names a tool, a resource or a prompt.
+_SENT_HEADERS: Final = PROTOCOL_HEADERS - {"mcp-method", "mcp-name"}
 _ANSWERED_HEADERS: Final = frozenset({"content-type", "mcp-session-id", "mcp-protocol-version"})
-_STARTUP_S: Final = 10.0
+_STARTUP_S: Final = 10.0  # not a setting: how long the relay waits for its listener to start
 
 Resolver = Callable[[str], Awaitable[ipaddress.IPv4Address | ipaddress.IPv6Address | None]]
 
@@ -66,14 +72,19 @@ class _Upstream:
         self._client = client
         self._resolve = resolve
 
-    async def send(self, method: str, headers: dict[str, str], body: bytes) -> httpx.Response:
-        """The upstream's answer, streaming, from the address its name resolves to now."""
+    async def send(
+        self, method: str, headers: dict[str, str], body: bytes, checked: str | None
+    ) -> httpx.Response:
+        """The upstream's answer, streaming, from the address its name resolves to now.
+        `checked` is the method of the message `body` holds, None for a GET or a DELETE."""
         host = self._url.raw_host.decode("ascii")
         address = await self._resolve(host)
         if address is None:
             raise _Unreachable
-        sent = {name: value for name, value in headers.items() if name in PROTOCOL_HEADERS}
+        sent = {name: value for name, value in headers.items() if name in _SENT_HEADERS}
         sent.update({"host": self._url.netloc.decode("ascii"), "accept-encoding": "identity"})
+        if checked is not None:
+            sent["mcp-method"] = checked
         if self._token:
             sent["authorization"] = f"Bearer {self._token}"
         request = self._client.build_request(
@@ -107,6 +118,7 @@ def _app(upstream: _Upstream, netloc: str, path: str) -> Starlette:
         if request.headers.get("host", "").lower() != netloc or "origin" in request.headers:
             return Response(status_code=403)
         body = b""
+        checked: str | None = None  # the method of the message sent on
         if request.method == "POST":
             read = b""
             async for chunk in request.stream():
@@ -121,8 +133,9 @@ def _app(upstream: _Upstream, netloc: str, path: str) -> Starlette:
                 return Response(status_code=400)
             if (refused := _refused(message)) is not None:
                 return refused
+            checked = message["method"]
         try:
-            answer = await upstream.send(request.method, dict(request.headers), body)
+            answer = await upstream.send(request.method, dict(request.headers), body, checked)
         except (_Unreachable, AddressResolutionError, httpx.HTTPError, OSError):
             return Response(status_code=502)
         if 300 <= answer.status_code < 400:

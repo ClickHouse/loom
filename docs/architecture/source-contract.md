@@ -123,7 +123,7 @@ the recorded answers ends before the deadline.
 
 | Step              | Holds when                                                                                                                                                                                                                                                                                                                                                                                         | Fails with                                                              |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| checkpoint replay | a fresh reader resumed from the checkpoint of the first, the middle and the last page with pages after it lists exactly those pages, in order                                                                                                                                                                                                                                                      | `checkpoint_replay`                                                     |
+| checkpoint replay | a fresh reader resumed from the checkpoint of the first, the middle and the last page with pages after it lists exactly the documents of the pages after it, in order                                                                                                                                                                                                                              | `checkpoint_replay`                                                     |
 | expired cursor    | over the epoch the manifest names `expired_epoch`, whose first call answers that the cursor expired, a reader resumed from the first page's checkpoint starts its listing over rather than raise: it ends no page complete before it listed the recorded set, and reports nothing gone                                                                                                             | `expired_cursor`                                                        |
 | future cursor     | with `future_item` modified a day past the recording's `clock`, the changed-since listing still names the edit: the checkpoint stays at or before the clock                                                                                                                                                                                                                                        | `future_cursor`                                                         |
 | concurrent writes | the first page listed from one epoch and the rest, resumed at its checkpoint, from one that holds inserts, edits and deletes made in between: each document both epochs hold is listed once, each insert and edit by the rest or the changes after it, and nothing still held is reported gone, nor anything unless the spec claims `removal_evidence`                                             | `resume_skipped`, `resume_repeated`, `concurrent_missed`, `resume_gone` |
@@ -133,11 +133,11 @@ The expired-cursor step runs on fixtures that name the epoch, which a spec recor
 its reader declares how its upstream says a cursor expired. The concurrent-writes step
 needs the manifest's `ids` and a first page with more after it, and fails `no_fixtures`
 without them. The watermark step runs when the manifest sets `watermark`, which needs
-`boundary_edited`. Its turns fetch each document they list, so its fixtures hold a fetch
-of every document of `e0` and of each change in `e1`, more than the one fetch an epoch
-that `record_mapped.py` records. On a recording of one page it runs its turns with no
-failed put. It reads through the sync engine, which the harness does not import, so the
-turn's qualification and the `qualify` command hand it to the harness
+`ids` and `boundary_edited`. Its turns fetch each document they list, so its fixtures
+hold a fetch of every document of `e0` and of each change in `e1`, more than the one
+fetch an epoch that `record_mapped.py` records. On a recording of one page it runs its
+turns with no failed put. It reads through the sync engine, which the harness does not
+import, so the turn's qualification and the `qualify` command hand it to the harness
 (`watermark.STEPS`).
 
 **Fuzzing.** The worker's tests drive each reference reader (`mapped`, `sitemap`,
@@ -157,23 +157,23 @@ reads it: the read-only scenarios `server-initialize` and `tools-list`, judged a
 protocol revision the worker's MCP client asks for, `2025-11-25`. The suite is pinned
 with its lockfile in `source_worker/conformance-suite/` and runs on node 22. It never
 holds the credential: it talks to a relay on a loopback address (`mcp_relay.py`), at a
-random path that only the suite is given, which adds the bearer token
+random path that only the suite's command line names, which adds the bearer token
 `--credential-file` holds and sends on only `initialize`, `notifications/initialized`,
 `ping`, `tools/list` and the session's GET and DELETE, by the outbound rules of the
 worker's MCP client: a public address resolved at each request, only the protocol's own
-headers, no redirect followed and no proxy setting read. Every other request is
-answered `-32601`, so no scenario calls a tool that could write, and a message is sent
-on as the relay parsed it. The relay refuses a request whose `Host` is not its own
-address or that carries an `Origin`, so a browser page cannot reach it, and answers 404
-on any other path, so another local process cannot use the token. The command prints
-the check `mcp_conformance`: `passed`, `failed` with `exit_<code>` or `timeout`, or
-`not_run` with `node_missing`, `suite_missing` or `not_started`. With `--json` it keeps
-what the suite printed, which names the scenario that failed, in a file only its owner
-may read and names its path as `output`; it never logs it. It proves no word. CI runs
-the whole suite against the model upstream the worker's tests use, with a baseline of
-the scenarios the model does not serve
-(`source_worker/tests/fixtures/mcp_suite_baseline.yml`): a scenario that fails and is
-not listed fails the job, and so does a listed one that passes.
+headers, no redirect followed and no proxy setting read. Every other request is answered
+`-32601`, so no scenario calls a tool that could write, and a message is sent on as the
+relay parsed it, with an `Mcp-Method` header that names its method. The relay refuses a
+request whose `Host` is not its own address or that carries an `Origin`, so a browser
+page cannot reach it, and answers 404 on any other path, so a local process that cannot
+read the suite's command line cannot use the token. The command prints the check
+`mcp_conformance`: `passed`, `failed` with `exit_<code>` or `timeout`, or `not_run` with
+`node_missing`, `suite_missing` or `not_started`. With `--json` it keeps what the suite
+printed, which names the scenario that failed, in a file only its owner may read and
+names its path as `output`; it never logs it. It proves no word. CI runs the whole suite
+against the model upstream the worker's tests use, with a baseline of the scenarios the
+model does not serve (`source_worker/tests/fixtures/mcp_suite_baseline.yml`): a scenario
+that fails and is not listed fails the job, and so does a listed one that passes.
 
 **The digest binding.** The `conformance` block sits inside the spec and pins its
 fixtures by `fixtures_sha256`: the SHA-256 over the sorted lines

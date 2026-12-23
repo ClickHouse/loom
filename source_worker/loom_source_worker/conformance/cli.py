@@ -76,7 +76,10 @@ _DESCRIPTION = (
     "pattern is checked on the fixtures. Exit 0 when every claimed word is proven and the "
     "link pattern passed (a read mapping with no conformance block claims none), 1 when "
     "one failed, 2 for a usage error, a spec that cannot be qualified here, or a profile "
-    "with no conformance block."
+    "with no conformance block. --mcp-conformance runs the read-only scenarios of the MCP "
+    "conformance suite against the MCP endpoint at --url, through a loopback relay that "
+    "holds its token: exit 0 when the check passed, 1 when it failed, 2 for a usage error "
+    "or a suite that could not run."
 )
 # What a read mapping that loads with no `conformance` block prints after its digest.
 _LOADS = "the mapping loads, and holds no conformance block to qualify"

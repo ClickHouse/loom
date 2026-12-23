@@ -125,6 +125,22 @@ async def test_the_upstream_reads_the_method_the_relay_checked() -> None:
     assert upstream.methods == ["tools/list"]
 
 
+async def test_the_method_header_the_upstream_reads_names_the_method_the_relay_checked() -> None:
+    # Headers that name a tool call over a body that lists the tools.
+    named = {**ACCEPT, "mcp-method": "tools/call", "mcp-name": "delete_everything"}
+    upstream = NotifyingUpstream(TOKEN)
+    seen = _Seen(upstream)
+    async with relay(ENDPOINT, TOKEN, transport=seen, resolve=_public) as url:
+        async with httpx.AsyncClient(trust_env=False) as client:
+            await client.post(url, json=_call("tools/list"), headers=named)
+            await client.delete(url, headers={**named, "mcp-session-id": "scripted-session"})
+    listed, ended = seen.requests
+    assert listed.headers["mcp-method"] == "tools/list"
+    assert "mcp-method" not in ended.headers
+    assert not any("mcp-name" in sent.headers for sent in seen.requests)
+    assert upstream.methods == ["tools/list"]
+
+
 async def test_a_request_named_for_another_host_or_from_an_origin_is_refused() -> None:
     upstream = NotifyingUpstream(TOKEN)
     async with relay(ENDPOINT, TOKEN, transport=upstream, resolve=_public) as url:

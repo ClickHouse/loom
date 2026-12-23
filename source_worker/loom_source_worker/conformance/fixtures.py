@@ -136,6 +136,8 @@ class Manifest(_Model):
     def _coherent(self) -> Manifest:
         if self.expect.future_item is not None and self.clock is None:
             raise ValueError("a future item is a day past the recording's clock")
+        if self.expect.watermark and not self.expect.ids:
+            raise ValueError("the watermark step's turns hold every recorded id")
         if self.expect.watermark and self.expect.boundary_edited is None:
             raise ValueError("the watermark step's changed-since turn puts the boundary edit")
         return self
