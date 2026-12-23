@@ -503,7 +503,7 @@ tests:
       - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="worker"}
         values: 40x45
     alert_rule_test:
-      - eval_time: 5m
+      - eval_time: 12m
         alertname: LoomNamespaceCheckStale
         exp_alerts: []
       - eval_time: 26m
@@ -544,6 +544,8 @@ tests:
   - name: a sustained rollup delay with a live storage probe
     interval: 1m
     input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="worker"}
+        values: 40x40
       - series: loom_sli_namespace_check_time_seconds{job="loom/loom.loom",instance="old"}
         values: "0x40"
       - series: loom_sli_rollup_lag_s_seconds{job="loom/loom.loom",instance="old"}
@@ -573,6 +575,8 @@ tests:
   - name: a missing rollup on the new leader warns even when the previous series remains
     interval: 1m
     input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="worker"}
+        values: 40x40
       - series: loom_sli_namespace_check_time_seconds{job="loom/loom.loom",instance="old"}
         values: "0x40"
       - series: loom_sli_rollup_lag_s_seconds{job="loom/loom.loom",instance="old"}

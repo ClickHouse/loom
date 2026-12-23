@@ -123,6 +123,7 @@ groups:
           (time() - max(loom_sli_namespace_check_time_seconds{job="__JOB__"}) >= 900
             or absent_over_time(loom_sli_namespace_check_time_seconds{job="__JOB__"}[15m]))
           and on () loom_process_open_fds_ratio{job="__JOB__"}
+          and on () count(loom_process_open_fds_ratio{job="__JOB__"} offset __STARTUP_SECONDS__s)
         for: 10m
         labels:
           severity: warning
@@ -149,6 +150,8 @@ groups:
             )
             unless (loom_sli_rollup_lag_s_seconds{job="__JOB__"} <= 600)
           )
+          and on () loom_process_open_fds_ratio{job="__JOB__"}
+          and on () count(loom_process_open_fds_ratio{job="__JOB__"} offset __STARTUP_SECONDS__s)
         for: 10m
         labels:
           severity: warning
