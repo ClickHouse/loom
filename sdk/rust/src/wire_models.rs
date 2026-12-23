@@ -3219,6 +3219,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("lifecycle", ""),
             ("machine_authored", ""),
             ("page", ""),
+            ("recheck_permissions", ""),
             ("reply_chars", ""),
             ("sources", ""),
             ("audience", "audience"),
@@ -3363,6 +3364,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("match", ""),
             ("namespaces", ""),
             ("order", ""),
+            ("recheck_permissions", ""),
             ("reply_chars", ""),
             ("session_ids", ""),
             ("since", ""),
@@ -9451,6 +9453,12 @@ pub struct KnowledgeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recheck_permissions: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
@@ -9535,6 +9543,7 @@ impl KnowledgeSearchInput {
             live_sources: None,
             coverage: None,
             snippet_chars: None,
+            recheck_permissions: None,
             fields: None,
             format: None,
             lifecycle: None,
@@ -9774,6 +9783,10 @@ impl KnowledgeSearchInput {
     }
     pub fn snippet_chars_null(mut self) -> Self {
         self.snippet_chars = Some(None);
+        self
+    }
+    pub fn recheck_permissions(mut self, recheck_permissions: impl Into<Integer>) -> Self {
+        self.recheck_permissions = Some(recheck_permissions.into());
         self
     }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -126882,6 +126895,12 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recheck_permissions: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
@@ -127037,6 +127056,7 @@ impl SearchInput {
             sections: None,
             coverage: None,
             snippet_chars: None,
+            recheck_permissions: None,
             fields: None,
             format: None,
             lifecycle: None,
@@ -127279,6 +127299,10 @@ impl SearchInput {
     }
     pub fn snippet_chars_null(mut self) -> Self {
         self.snippet_chars = Some(None);
+        self
+    }
+    pub fn recheck_permissions(mut self, recheck_permissions: impl Into<Integer>) -> Self {
+        self.recheck_permissions = Some(recheck_permissions.into());
         self
     }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {

@@ -8540,6 +8540,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lifecycle": "",
         "machine_authored": "",
         "page": "",
+        "recheck_permissions": "",
         "reply_chars": "",
         "sources": "",
         "audience": "audience",
@@ -8621,6 +8622,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "match": "",
         "namespaces": "",
         "order": "",
+        "recheck_permissions": "",
         "reply_chars": "",
         "session_ids": "",
         "since": "",
@@ -24706,6 +24708,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    recheck_permissions: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
     format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -24769,6 +24772,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    recheck_permissions: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
     format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -41108,6 +41112,7 @@ class SearchQueryInput(TypedDict, total=False):
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    recheck_permissions: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
     format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -41178,6 +41183,7 @@ class SearchQueryBody(TypedDict, total=False):
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    recheck_permissions: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
     format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]

@@ -59,6 +59,7 @@ from server.knowledge.app import (
     coverage_tally,
     hit_copies,
     live_search,
+    permission_recheck,
     repo_docs,
     source_publication,
 )
@@ -1200,10 +1201,12 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     reviewed_only = plan.input.reviewed_only
     sections_deadline = deadline if mirrored is None else Earlier(deadline, PUBLICATION_RESERVE_S)
     # Under the Postgres authority all the sections' reads count on one scan slot claim.
+    # The knowledge section's renders recheck one page, whose asks they count together.
     with (
         nullcontext() if mirrored is None else private_work(),
         scan_slots.counting(plan.org),
         coverage_tally.collect() as tally,
+        permission_recheck.one_page(),
     ):
         results = {r.name: r for r in await run_sections(plan, sections_deadline)}
         _raise_fatal(results.values(), reviewed_only=reviewed_only)
@@ -1279,6 +1282,12 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         payload[SERVED_PAST] = [
             r.past for r in results.values() if r.leg.state in SERVED_STATES and r.past
         ]
+        if knowledge is not None:
+            # The rechecks are named for the hits the answer serves, after every step
+            # above that leaves hits out.
+            knowledge.notes = permission_recheck.served_notes(
+                knowledge.notes, [hit["ref"] for hit in payload["knowledge"].get("results", ())]
+            )
         return payload, _coverage(results.values(), payload, held, cut=reach.audience_cut())
 
 

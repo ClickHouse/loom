@@ -55,6 +55,7 @@ from server.knowledge.api.models_docset import (
     LiteralPass,
     LiteralText,
     Preference,
+    RecheckPermissions,
     ReplyFormat,
     Rewrite,
     SeenRef,
@@ -270,6 +271,9 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # cut hit carries `snippet_truncated` and a `next` that reads the whole passage. Other
     # sections' hits are not cut. Unset = the whole passage.
     snippet_chars: SnippetChars = None
+    # How many top per-item knowledge hits to recheck live at the source (0 to 50, capped
+    # by knowledge_search_recheck_max_items); default 0.
+    recheck_permissions: RecheckPermissions = 0
     # Only these hit fields, by name, in every section; each hit also keeps what
     # addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`,
     # `ref`, `next` and `source_class`. An unknown name is refused (reason

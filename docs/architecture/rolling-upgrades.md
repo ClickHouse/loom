@@ -15373,6 +15373,37 @@ in ClickHouse as before.
      operator step, and a rollback needs none.
      `tests/unit/test_same_text_write_time.py` checks N's side.
 
+674. **A search's live access recheck, and a fresh read that shows access neither way**
+     (no migration; wire change; `permission_recheck`, `fresh.verify`). N's
+     `knowledge.search` and `search.query` take `recheck_permissions`. N-1 names it in
+     `ignored_args`, which the Python SDK raises as `NotAppliedError`, and serves every
+     hit as last synced with no `coverage.rechecked` or `recheck_unavailable`. A
+     `search.query` listing ordered by date that N parks keeps the call's arguments in
+     its note, `recheck_permissions` among them, and N rechecks the top of what each
+     later page lists past the cursor. N-1 reads a parked note's arguments without
+     checking for unknown keys, so a later page N-1 serves is not rechecked, names nothing
+     in `ignored_args` and carries no `rechecked`; N serves a listing N-1 parked as N-1
+     does, its arguments holding no `recheck_permissions`. N's `knowledge.get` with
+     `fresh` serves as stored a mirrored copy whose current access the source shows
+     neither way: a list the source withheld, access evidence that cannot be read, or a
+     shared source's credential the upstream refused for the item answer
+     `fresh_unavailable: "unavailable"`, and a shared source's copy of a kind whose
+     reader reads no access list answers `no_binding` with no upstream call. N-1 answers
+     each of them `found: false`, as for a caller the item's list leaves out, so a client
+     can read the copy from N and not from N-1 until every replica runs N; a copy whose
+     current list leaves the caller out answers `found: false` on both. N files a
+     recheck's `live.leg` audit row under the copy's mirror, which only N's
+     `LoomPermissionRecheckFailing` gauge reads, and N-1 files none. A recheck's outcomes
+     live in its request's memory alone, so a rollback needs no step: N-1 ignores the
+     `recheck_permissions` of the notes N parked until they expire after
+     `search_page_ttl_s`, and the rows N filed under mirrors stay for the audit log's
+     retention, read by nothing. `tests/unit/test_permission_recheck.py`,
+     `tests/unit/test_parked_recent.py`, `tests/unit/test_live_fresh.py` and
+     `tests/integration/test_permission_recheck.py` check N's side; the mixed-version gate
+     checks that each build applies `recheck_permissions` or names it in `ignored_args`
+     on both ops over HTTP and MCP's `loom_op`, and does not check a parked listing or
+     `knowledge.get`.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -15603,6 +15634,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   which counts the name the caller cannot read in `namespaces_unread_count`; a base
   build that does not know them names them in `ignored_args`, on which the Python SDK
   raises `NotAppliedError`, and answers no count (`named_namespaces_across`, rule 622);
+- `search.query` and `knowledge.search` with `recheck_permissions`, over HTTP and MCP's
+  `loom_op`, are applied by this build; a base build that does not know the field names
+  it in `ignored_args`, on which the Python SDK raises `NotAppliedError`
+  (`recheck_across`, rule 674; a base build that knows it answers as this build does);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,

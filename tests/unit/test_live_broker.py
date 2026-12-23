@@ -554,6 +554,35 @@ async def test_a_private_leg_leaves_a_row_that_names_its_source_and_nothing_it_r
     assert {r["namespace"] for r in rows} == {"team"}
 
 
+async def test_a_leg_with_an_audit_namespace_files_its_row_there_with_its_outcome(
+    engine: ScriptedEngine, rows: list[dict[str, Any]]
+) -> None:
+    """Fails when a leg that names an audit namespace (a permission recheck's, under the
+    copy's mirror) is filed under its registration's namespace, where a reader of the
+    collection lists it, names its item, or loses its outcome codes under private work,
+    which the recheck gauge reads; and when a leg without one leaves its registration's
+    namespace."""
+    mirror = "acl-" + "0" * 24
+    rechecked = replace(
+        leg(registration("rechecked"), engine),
+        kind="verify",
+        locator="doc://item",
+        audit_namespace=mirror,
+    )
+    plain = leg(registration("plain"), engine)
+    engine.script(rechecked.id, Fail())
+    with private_work():
+        await broker.run([rechecked, plain], time.monotonic() + 2, reach())
+    await _drain()
+    filed = {r["subject"]["source_name"]: r for r in rows if r["event"] == "live.leg"}
+    assert filed["rechecked"]["namespace"] == mirror
+    assert filed["plain"]["namespace"] == "team"
+    subject = filed["rechecked"]["subject"]
+    assert (subject["state"], subject["reason"]) == ("unavailable", "upstream_error")
+    assert "locators" not in subject and "doc://item" not in json.dumps(subject)
+    assert "state" not in filed["plain"]["subject"]
+
+
 async def test_service_legs_are_audited_as_service_runs_and_kept_out_of_the_request(
     engine: ScriptedEngine, rows: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

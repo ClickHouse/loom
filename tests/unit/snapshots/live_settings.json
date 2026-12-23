@@ -202,6 +202,7 @@
  "knowledge_revalidate_items_per_pass",
  "knowledge_search_fanout_kinds",
  "knowledge_search_max_namespaces",
+ "knowledge_search_recheck_max_items",
  "knowledge_search_rerank_default",
  "knowledge_search_rerank_excerpt_chars",
  "knowledge_search_rerank_skip_incident_share",

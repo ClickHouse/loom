@@ -4005,6 +4005,7 @@
           "include_turns",
           "coverage",
           "machine_authored",
+          "recheck_permissions",
           "extra"
         ],
         "search_page": [
@@ -4026,6 +4027,7 @@
           "include_turns",
           "coverage",
           "machine_authored",
+          "recheck_permissions",
           "extra"
         ],
         "synthesize": [
