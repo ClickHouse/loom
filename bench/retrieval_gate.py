@@ -267,15 +267,18 @@ def _unfused_legs(report: Mapping[str, Any]) -> set[str]:
     return {"live"} | {leg for leg in LEG_RUNS if _unmet(report, leg)}
 
 
-def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | None:
+def unfused_weights(
+    one: Any, other: Any, report: Mapping[str, Any], *, mode: str = ""
+) -> str | None:
     """Why two runs like `report` cannot measure a change of
     `FUSION_WEIGHTS_SETTING` from the value `one` recorded to `other`, two values that
     serve other weights: every leg whose weight it changes is one their requests do not
     fuse (`_unfused_legs`). The runs that would measure it, if any; None when a leg it
     changes may be fused, or when the two serve the same weights. A run names only the
     conditions `report` does not already meet, and any one of the runs named is
-    enough, so a run whose conditions hold another's is left out. SystemExit naming a
-    value the server would not serve (`recorded_fusion_weights`)."""
+    enough, so a run whose conditions hold another's is left out; `mode`, when set, is
+    the search_mode every run named needs besides. SystemExit naming a value the server
+    would not serve (`recorded_fusion_weights`)."""
     a = recorded_fusion_weights(one)
     b = recorded_fusion_weights(other)
     changed = sorted(leg for leg in {*a, *b} if a.get(leg) != b.get(leg))
@@ -286,9 +289,10 @@ def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | No
     why = f"they change only legs their requests do not fuse ({', '.join(changed)})"
     if not runs:
         return f"{why}: no document search fuses live, so no harness run measures it"
+    rerun = f"run each arm in search_mode {mode} with" if mode else "run each arm with"
     if len(runs) == 1:
-        return f"{why}: run each arm with {runs[0]}"
-    return f"{why}: run each arm with one of: {'; '.join(runs)}"
+        return f"{why}: {rerun} {runs[0]}"
+    return f"{why}: {rerun} one of: {'; '.join(runs)}"
 
 
 def unmeasurable(
@@ -358,7 +362,7 @@ def unmeasurable(
         if (
             setting == FUSION_WEIGHTS_SETTING
             and values
-            and (more := unfused_weights(*values, hybrid))
+            and (more := unfused_weights(*values, hybrid, mode="hybrid"))
         ):
             return f"{why}, and in search_mode hybrid {more}"
         return f"{why}: run each arm in search_mode hybrid, the default"

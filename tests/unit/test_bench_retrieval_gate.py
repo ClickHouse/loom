@@ -695,15 +695,15 @@ def test_runs_of_one_recorded_value_are_refused_with_what_they_cannot_measure(
             ("", '{"literal": 2}'),
             {"search_mode": "lexical"},
             INSTRUMENT,
-            r"\(literal\): run each arm with --param literal=auto$",
+            r"\(literal\): run each arm in search_mode hybrid with --param literal=auto$",
         ),
         (("", '{"lexical": 2}'), {"search_mode": "lexical"}, INSTRUMENT, None),
         (
             ("", '{"rewrite": 2}'),
             {"search_mode": "semantic"},
             INSTRUMENT,
-            r"\(rewrite\): run each arm with --param rewrite=on, on a deployment that turns"
-            " the leg on$",
+            r"\(rewrite\): run each arm in search_mode hybrid with --param rewrite=on, on a"
+            " deployment that turns the leg on$",
         ),
         (("", '{"literal": 2}'), {"search_mode": "lexical"}, SEARCH_QUERY, None),
     ],
