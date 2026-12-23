@@ -881,7 +881,11 @@ progress (read again every ten seconds while a method the namespace set is being
 or its coded copy back-fills) and the server's sentence, and for a ready graph the
 recall checked on the namespace's own chunks and its size on disk and in memory. Under a
 ready graph one line adds the embedding model and its dimensions, when the index was
-built and last verified, its parts and the share of its rows that are dead. Then each
+built and last verified, its parts and the share of its rows that are dead; under a scope
+read through clusters, one line in the words `loom knowledge vector-search status`
+prints: the serving generation and its clusters or the copy read as one cluster, the
+probes, the codes multiplier, the recall, the fresh tier's rows and whether upkeep is
+due. Then each
 warning of the scope, the coded copy's progress and every class's default, read-only; a
 platform admin is pointed at **Deployment settings**, where the defaults are changed. A
 failed build offers **Retry build**, which sends the dry run again. A viewer sees the

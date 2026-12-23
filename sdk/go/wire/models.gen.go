@@ -1697,6 +1697,17 @@ type CitedDocument struct {
 	Missed    *int64  `json:"missed,omitempty"`
 }
 
+// ClassStatus is a model used by Loom operations.
+type ClassStatus struct {
+	VectorClass    string                     `json:"vector_class"`
+	Default        string                     `json:"default"`
+	ExactTables    *[]string                  `json:"exact_tables,omitempty"`
+	EmbeddingModel string                     `json:"embedding_model"`
+	EmbeddingDim   int64                      `json:"embedding_dim"`
+	VectorCopy     Optional[VectorCopyStatus] `json:"vector_copy,omitempty"`
+	Scopes         *[]ScopeStatus             `json:"scopes,omitempty"`
+}
+
 // CleanUpGroup is a model used by Loom operations.
 type CleanUpGroup struct {
 	Group string `json:"group"`
@@ -28645,13 +28656,6 @@ type Validity struct {
 	To   Optional[string] `json:"to,omitempty"`
 }
 
-// VectorClassDefault is a model used by Loom operations.
-type VectorClassDefault struct {
-	VectorClass string    `json:"vector_class"`
-	Method      string    `json:"method"`
-	ExactTables *[]string `json:"exact_tables,omitempty"`
-}
-
 // VectorCopyStatus is a model used by Loom operations.
 type VectorCopyStatus struct {
 	State     string           `json:"state"`
@@ -28718,6 +28722,7 @@ type VectorSearchStatusInput struct {
 	ReplySet        Optional[string] `json:"reply_set,omitempty"`
 	Org             string           `json:"org"`
 	Namespace       string           `json:"namespace"`
+	VectorClass     Optional[string] `json:"vector_class,omitempty"`
 }
 
 // VectorSearchStatusOutput is a model used by Loom operations.

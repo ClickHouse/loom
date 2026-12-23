@@ -27,6 +27,7 @@ from server.knowledge.domain.vector_search_option import duration_text, size
 from tests.unit.cli_notes import NOTED, NOTES
 
 Call = tuple[str, dict[str, Any]]
+ROOT = Path(__file__).resolve().parents[2]
 SET = "knowledge.vector_search_set"
 STATUS = "knowledge.vector_search_status"
 GIB = 1 << 30
@@ -320,6 +321,77 @@ def test_a_scope_line_leaves_out_what_the_answer_does_not_hold() -> None:
         assert line == "shared: configured ivf; serving ivf; clustering 0%"
     assert cli.scope_line(_scope(scope="agent:bot", label="One agent")).startswith("One agent:")
     assert cli.scope_line(_scope(phase="below_minimum")).endswith("; below minimum")
+
+
+def _ivf_scope(**over: Any) -> dict[str, Any]:
+    """The documents whole-namespace scope read through its third generation's clusters."""
+    block = {
+        "clusters_capped_by": "",
+        "probes": 64,
+        "codes_multiplier": 50,
+        "checked_recall_strict": 0.975,
+        "band": 0,
+        "band_held_by": "",
+    }
+    return (
+        _scope(
+            configured="ivf",
+            serving="ivf",
+            source="override",
+            recall=0.981,
+            clusters=240,
+            generation=3,
+            fresh_rows=1_200,
+            recentre_due=False,
+            ivf=block,
+        )
+        | over
+    )
+
+
+def test_the_ivf_line_names_what_the_clusters_hold() -> None:
+    # the lines the feature page shows, as a ready scope's status gives them
+    page = (ROOT / "docs/features/document-vector-search.md").read_text()
+    scope = _ivf_scope()
+    [line] = cli.ivf_line(scope)
+    assert line == (
+        "ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 "
+        "(strict 0.975), fresh tier 1,200 rows"
+    )
+    assert f"\n  {cli.scope_line(scope)}\n    {line}\n" in page
+    # a generation whose detail records no cluster count names none, and a cap follows it
+    capped = scope["ivf"] | {"clusters_capped_by": "router"}
+    assert cli.ivf_line(_ivf_scope(clusters=None, recall=None, ivf=capped)) == [
+        "ivf: generation 3 (capped by router), probes 64, multiplier 50, fresh tier 1,200 rows"
+    ]
+    # every count takes thousands separators, as the dashboard prints it
+    wide = _ivf_scope(generation=1_024, ivf=scope["ivf"] | {"probes": 4_096})
+    assert cli.ivf_line(wide)[0].startswith("ivf: generation 1,024, 240 clusters, probes 4,096,")
+    whole = _ivf_scope(generation=0, clusters=None, recall=None, recentre_due=True)
+    assert cli.ivf_line(whole) == [
+        "ivf: read as one cluster, probes 64, multiplier 50, fresh tier 1,200 rows, upkeep due"
+    ]
+    # a viewer's answer holds no generation, fresh tier or upkeep
+    viewer = _ivf_scope(generation=None, fresh_rows=None)
+    assert cli.ivf_line(viewer) == [
+        "ivf: 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 0.975)"
+    ]
+    assert cli.ivf_line(_scope()) == [] and cli.ivf_line(_scope(ivf=None)) == []
+
+
+def test_an_ivf_scope_prints_its_clusters_under_its_sentence(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status = _status()
+    status["classes"][0]["scopes"] = [_ivf_scope(detail="A sentence on the build.")]
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    lines = capsys.readouterr().out.splitlines()
+    at = lines.index("  whole namespace: configured ivf; serving ivf, 240 clusters; ready")
+    assert lines[at + 1 : at + 3] == [
+        "    A sentence on the build.",
+        f"    {cli.ivf_line(_ivf_scope())[0]}",
+    ]
 
 
 def test_a_scope_prints_its_warnings_and_a_viewer_reads_no_figures(

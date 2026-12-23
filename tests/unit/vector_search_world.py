@@ -189,8 +189,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     async def read_slots(spec: vi.IndexSpec, slots: Any, **_: Any) -> list[dict[str, Any]]:
         return [r for r in w.generation if r["slot"] in slots]
 
-    async def oldest_generation(org: str, namespace: str, cls: str, scope: str) -> int:
-        return w.oldest
+    async def generation_span(org: str, namespace: str, cls: str, scope: str) -> tuple[int, int]:
+        return w.oldest, w.oldest
 
     async def live_chunks(org: str, namespace: str, **_: Any) -> int:
         return w.chunks
@@ -219,7 +219,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(index_state, "write_slot", write_slot)
     monkeypatch.setattr(index_state, "write_reset", write_reset)
     monkeypatch.setattr(index_state, "declared_width", declared_width)
-    monkeypatch.setattr(vector_centroids, "oldest_generation", oldest_generation)
+    monkeypatch.setattr(vector_centroids, "generation_span", generation_span)
     monkeypatch.setattr(repo, "live_chunks", live_chunks)
     monkeypatch.setattr(repo, "written_7d", written_7d)
     monkeypatch.setattr(repo, "parts", lambda *a, **k: _value(w.parts))

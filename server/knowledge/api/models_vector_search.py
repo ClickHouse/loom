@@ -181,7 +181,9 @@ class ScopeStatus(BaseModel):
     detail: str = ""
     # Whole percent while the index builds; null otherwise.
     progress: int | None = Field(default=None, ge=0, le=100)
-    # recall@10 of the index against the exact scan, from its last check.
+    # recall@10 of the index against the exact scan, from its last check; for ivf, the
+    # check of the serving generation or of a build under way or failed, so null while a
+    # ready build serves no generation.
     recall: float | None = None
     # ivf: the clusters of the serving generation; null at generation 0.
     clusters: int | None = None

@@ -3169,37 +3169,16 @@ Set the vector search method of one class and scope of a namespace.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other']` | `'documents'` | The class whose method is set. |
-| `scope` | `str` | `''` | '' for the whole namespace; agent:<agent> for one agent's conversations. |
+| `scope` | `str` | `''` | '' for the whole namespace; agent:&lt;agent> for one agent's conversations. |
 | `method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf', 'brute_force', 'default']` | required | exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default to clear the scope's override, so it follows the class default. |
 | `dry_run` | `bool` | `False` | True states what the change costs and writes nothing. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `method` | `Literal['brute_force', 'hnsw']` | What knowledge.vector_search_set chose; 'brute_force' for a namespace that never set it, and for one whose method row says 'ivf', which that op does not write: its `ivf` block holds that method's state. |
-| `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
-| `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
-| `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'queued', 'held', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free… |
-| `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
-| `embedding_model` | `str` | The embedding model the build is of, or would be. |
-| `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
-| `chunks_live` | `int` | The namespace's live chunks of that model. |
-| `chunks_indexed` | `int` | The rows the index holds. |
-| `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
-| `parts` | `int` | The parts the index is stored in. |
-| `checked_recall` | `float \| None` | recall@10 of the index against the exact scan on 30 of the namespace's own chunks, from the last build; null before a build checked it. |
-| `built_at` | `datetime \| None` | When the build was first ready; null before that. |
-| `verified_at` | `datetime \| None` | When the index build last verified the index; null unless the state is 'ready'. |
-| `index_bytes` | `int` | The index's bytes on disk. |
-| `memory_bytes` | `int` | The bytes the index's graphs take in ClickHouse's vector index cache once loaded, as the build last counted them, or the block model of their parts where it has not. |
-| `memory_counted_by` | `Literal['observed', 'block_capacity']` | How memory_bytes was counted: 'observed' (the cache's growth when the build loaded the graphs) or 'block_capacity' (the allocator's block model of their parts). |
-| `budget_limit` | `str` | The setting that holds or queues the build: vector_index_memory_budget_bytes, vector_index_memory_org_share_max, vector_index_builds_in_flight or vector_index_builds_in_flight_per_org; '' when none does. |
-| `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
-| `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
-| `eligible` | `bool` | Whether 'hnsw' may be set now. |
-| `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
-| `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
-| `ivf` | `VectorIvfStatus \| None` | For a namespace whose method row says `ivf`: its clusters; null otherwise. |
-| `vector_copy` | `VectorCopyStatus \| None` | The namespace's coded copy; null for a namespace with no live chunk and no copy. |
+| `classes` | `list[ClassStatus]` | The status after the call: every vector class, as the status answers it; a dry run answers its own class alone. |
+| `can_change_defaults` | `bool` | Whether the caller may change the class defaults: a platform admin. |
+| `org_budget` | `OrgBudget \| None` | The org's use of the budgets, for a namespace admin; null for a viewer, and when the budget could not be read. |
+| `dry_run` | `DryRun` | What the change costs, answered by every call: a dry run and an apply alike. |
 | `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
 | `applied` | `list[Applied]` | How brute_force or default was served: the method it resolved to. |
 
@@ -3221,30 +3200,8 @@ Read a namespace's vector search method of every class and scope.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `method` | `Literal['brute_force', 'hnsw']` | What knowledge.vector_search_set chose; 'brute_force' for a namespace that never set it, and for one whose method row says 'ivf', which that op does not write: its `ivf` block holds that method's state. |
-| `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
-| `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
-| `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'queued', 'held', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free… |
-| `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
-| `embedding_model` | `str` | The embedding model the build is of, or would be. |
-| `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
-| `chunks_live` | `int` | The namespace's live chunks of that model. |
-| `chunks_indexed` | `int` | The rows the index holds. |
-| `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
-| `parts` | `int` | The parts the index is stored in. |
-| `checked_recall` | `float \| None` | recall@10 of the index against the exact scan on 30 of the namespace's own chunks, from the last build; null before a build checked it. |
-| `built_at` | `datetime \| None` | When the build was first ready; null before that. |
-| `verified_at` | `datetime \| None` | When the index build last verified the index; null unless the state is 'ready'. |
-| `index_bytes` | `int` | The index's bytes on disk. |
-| `memory_bytes` | `int` | The bytes the index's graphs take in ClickHouse's vector index cache once loaded, as the build last counted them, or the block model of their parts where it has not. |
-| `memory_counted_by` | `Literal['observed', 'block_capacity']` | How memory_bytes was counted: 'observed' (the cache's growth when the build loaded the graphs) or 'block_capacity' (the allocator's block model of their parts). |
-| `budget_limit` | `str` | The setting that holds or queues the build: vector_index_memory_budget_bytes, vector_index_memory_org_share_max, vector_index_builds_in_flight or vector_index_builds_in_flight_per_org; '' when none does. |
-| `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
-| `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
-| `eligible` | `bool` | Whether 'hnsw' may be set now. |
-| `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
-| `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
-| `ivf` | `VectorIvfStatus \| None` | For a namespace whose method row says `ivf`: its clusters; null otherwise. |
-| `vector_copy` | `VectorCopyStatus \| None` | The namespace's coded copy; null for a namespace with no live chunk and no copy. |
+| `classes` | `list[ClassStatus]` | Every vector class, in the order documents, memory, code, conversations, entities, tracker, other. |
+| `can_change_defaults` | `bool` | Whether the caller may change the class defaults: a platform admin. |
+| `org_budget` | `OrgBudget \| None` | The org's use of the budgets, for a namespace admin; null for a viewer, and when the budget could not be read. |
 
 <!-- prettier-ignore-end -->

@@ -119,6 +119,16 @@ _SCOPE_DEFAULTS: Final = {
 }
 # The methods a deployment state can refuse a scope.
 _INDEXED: Final[tuple[Method, ...]] = (vi.HNSW, vi.IVF)
+# The reasons an `ivf` build's row gives a scope: its copy is read as one cluster, its
+# build failed, or it waits for ClickHouse to apply the deletes of the rows it moved.
+_IVF_REASONS: Final = frozenset(
+    {
+        vector_ivf_build.ONE_CLUSTER,
+        vi.RECALL_CHECK_FAILED,
+        vi.DELETES_UNAPPLIED,
+        rules.REASON_DELETES_PENDING,
+    }
+)
 # The reasons of a graph whose `building` row reports no progress of its own: a build
 # that waits.
 _NOT_BUILDING: Final = frozenset({vi.QUEUED, vi.HELD})
@@ -298,9 +308,10 @@ async def _graph(
 
 async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any]:
     """The fields of the documents whole-namespace scope configured or serving `ivf`:
-    its serving generation, as its `generation` row records it, its build's reason and
-    recall, its upkeep, as its `maintenance` row records it, and its band of the coded
-    copy. A build row of another method's build is no state of it."""
+    its serving generation, as its `generation` row records it, its build's reason (why
+    the copy is read as one cluster, why the build failed or what it waits for) and
+    recall, its upkeep, as its `maintenance` and `recentre` rows record it, and its band
+    of the coded copy. A build row of another method's build is no state of it."""
     rows = {
         str(r["slot"]): r
         for r in await index_state.read_slots(
@@ -332,12 +343,23 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     )
     index = docs.index
     built = index.detail if index.detail.get("method") == vi.IVF else {}
-    reason = str(built.get("reason") or "") if index.build in (vi.READY, vi.FAILED) else ""
-    checked = served or built
+    build = index.build if built else ""
+    reason = str(built.get("reason") or "") if build in (vi.READY, vi.FAILED) else ""
+    waiting = int(built.get(vector_ivf_build.WAITING) or 0)
+    if build in (vi.CLUSTERING, vi.VERIFYING) and waiting:
+        reason = rules.REASON_DELETES_PENDING
+    # The serving generation's recall, or that of a check under way or failed: a ready
+    # build's is the generation's it served, which a user erasure may have deleted.
+    checked = served or (built if build != vi.READY else {})
     clusters = int(served["clusters"]) if served.get("clusters") else None
     band = (rows.get(methods.TABLE_SLOT) or {}).get("detail") or {}
     out: dict[str, Any] = {
-        "detail_facts": {"recall": built.get("recall"), "floor": vi.RECALL_FLOOR_METHOD},
+        "detail_facts": {
+            "recall": built.get("recall"),
+            "floor": vi.RECALL_FLOOR_METHOD,
+            "read": rules.ivf_read(generation) if build == vi.FAILED else "",
+            "deletes": f"{waiting:,}",
+        },
         "recall": _recall(checked.get("recall")),
         "clusters": clusters,
         "generation": generation,
@@ -359,7 +381,7 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
             band_held_by=str(band.get("band_held_by") or ""),
         ),
     }
-    if reason in (vector_ivf_build.ONE_CLUSTER, vi.RECALL_CHECK_FAILED):
+    if reason in _IVF_REASONS:
         out["reason"] = reason
     return out
 
@@ -425,6 +447,8 @@ async def _scope(
         floor=facts.get("floor", vi.RECALL_FLOOR),
         rows=f"{thresholds.scan_rows(cls):,}",
         setting=thresholds.setting(cls),
+        read=facts.get("read", ""),
+        deletes=facts.get("deletes", ""),
     )
     return ScopeStatus(
         scope=scope,

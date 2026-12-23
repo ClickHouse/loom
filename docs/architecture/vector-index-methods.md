@@ -78,7 +78,8 @@ namespace's scopes, cuts one only after its kind and class, which hold none. The
 its own takes the namespace-wide row, a stored `default` is the class default with no
 such fallback, a stored `brute_force` is the class's scan, and a method this release does
 not serve for the class, or a word it does not know, is served as the scan. `hnsw` serves
-once its `build` row is `ready`, and an unreadable state serves the scan. A writer of a
+once its `build` row is `ready`, `ivf` serves as one cluster until its `generation` row
+names a generation, and an unreadable state serves the scan. A writer of a
 slot of another class or scope, or of a method other than `hnsw` and `brute_force`,
 waits until every live process runs the migration that adds `vector_class`
 (`METHOD_SLOTS_MIGRATION`, [rolling upgrades rule 480](rolling-upgrades.md#the-rules)).

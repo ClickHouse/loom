@@ -4,7 +4,8 @@
  *  sends a dry run and shows what the change would cost; only Confirm sends the change,
  *  and Cancel sends nothing. A method the server refuses is a disabled entry with its
  *  sentence under the control. Under the state of a ready graph, one line says what it is
- *  built of, when it was built and last verified, its parts and its dead rows. */
+ *  built of, when it was built and last verified, its parts and its dead rows; under that
+ *  of a scope read through clusters, one line says what its clusters hold. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, within } from "../test/rtl";
@@ -17,6 +18,7 @@ import type {
   NamespaceInfo,
   VectorClassStatus,
   VectorDryRun,
+  VectorIvfStatus,
   VectorScopeStatus,
   VectorSearchMethod,
   VectorSearchStatus,
@@ -99,19 +101,26 @@ const READY: VectorScopeStatus = {
   memory_counted_by: "block_capacity",
 };
 
-/** The clusters of a namespace whose method row says `ivf`, serving its third generation. */
-const IVF: VectorIvfStatus = {
-  generation: 3,
-  clusters: 240,
+/** The documents whole-namespace scope read through clusters, serving its third generation. */
+const IVF_BLOCK: VectorIvfStatus = {
   clusters_capped_by: "",
   probes: 64,
   codes_multiplier: 50,
-  fresh_rows: 1_200,
-  checked_recall: 0.981,
   checked_recall_strict: 0.975,
-  phase: "ready",
-  detail: "",
+  band: 0,
+  band_held_by: "",
 };
+const IVF: VectorScopeStatus = {
+  ...SCAN,
+  configured: "ivf",
+  serving: "ivf",
+  recall: 0.981,
+  generation: 3,
+  clusters: 240,
+  fresh_rows: 1_200,
+  ivf: IVF_BLOCK,
+};
+const ivfLine = () => within(block()).queryByTestId("vector-search-ivf");
 
 // The server's times carry their zone; these are minutes before the call.
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
@@ -454,6 +463,31 @@ describe("NamespaceSettingsDialog document vector search", () => {
     await open(answer(SCAN));
     expect(index()).toBeNull();
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a scope read through clusters hides them, words them otherwise than the
+  // command line prints them, or prints a generation, a recall or a fresh tier the
+  // answer does not hold.
+  it("a scope read through clusters shows them in the command line's words", async () => {
+    await open(answer(IVF));
+    expect(ivfLine()?.textContent).toBe(
+      "ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 0.975), fresh tier 1,200 rows",
+    );
+    cleanup();
+    const capped = { ...IVF_BLOCK, clusters_capped_by: "router" };
+    await open(answer({ ...IVF, ivf: capped, recentre_due: true }));
+    expect(ivfLine()).toHaveTextContent("generation 3, 240 clusters (capped by router), probes 64");
+    expect(ivfLine()).toHaveTextContent(/, upkeep due$/);
+    cleanup();
+    await open(answer({ ...IVF, generation: 0, clusters: null, recall: null, fresh_rows: 4_000 }));
+    expect(ivfLine()?.textContent).toBe("ivf: read as one cluster, probes 64, multiplier 50, fresh tier 4,000 rows");
+    cleanup();
+    // A viewer's answer holds neither the generation nor the fresh tier.
+    await open(answer({ ...IVF, generation: null, fresh_rows: null }), "viewer");
+    expect(ivfLine()?.textContent).toBe("ivf: 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 0.975)");
+    cleanup();
+    await open(answer(SCAN));
+    expect(ivfLine()).toBeNull();
   });
 
   // Fails when a scope's warning is dropped.

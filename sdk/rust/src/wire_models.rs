@@ -3320,6 +3320,22 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "knowledge.vector_search_set",
+        &[
+            ("scope", ""),
+            ("vector_class", ""),
+            ("audience", "audience"),
+        ],
+    ),
+    (
+        "knowledge.vector_search_status",
+        &[
+            ("vector_class", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
+    ),
+    (
         "memory.export_evidence",
         &[
             ("own", "own"),
@@ -3821,7 +3837,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("audience", "audience")],
     ),
     ("knowledge.suites.get", &[("audience", "audience")]),
-    ("knowledge.vector_search_status", &[("reply_offset", "")]),
     (
         "learnings.list",
         &[("reply_offset", ""), ("audience", "audience")],

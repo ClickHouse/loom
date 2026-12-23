@@ -104,6 +104,32 @@ function stateText(scope: VectorScopeStatus): string {
   return words.join(" ");
 }
 
+/** The clusters of a scope with an `ivf` block, in the words the command line prints them:
+ *  the serving generation and its clusters, or the copy read as one cluster, then the
+ *  probes, the codes multiplier, the last check's recall, the fresh tier and whether
+ *  upkeep is due, each part the answer holds. "" for any other scope. */
+function ivfText(scope: VectorScopeStatus): string {
+  const ivf = scope.ivf;
+  if (!ivf) return "";
+  let parts: string[] = [];
+  if (scope.generation === 0) {
+    parts = ["read as one cluster"];
+  } else {
+    if (scope.generation) parts.push(`generation ${fmtInt(scope.generation)}`);
+    if (scope.clusters) parts.push(`${fmtInt(scope.clusters)} clusters`);
+    if (ivf.clusters_capped_by && parts.length) parts[parts.length - 1] += ` (capped by ${ivf.clusters_capped_by})`;
+  }
+  parts.push(`probes ${fmtInt(ivf.probes)}`, `multiplier ${fmtInt(ivf.codes_multiplier)}`);
+  if (typeof scope.recall === "number") {
+    const strict =
+      typeof ivf.checked_recall_strict === "number" ? ` (strict ${ivf.checked_recall_strict.toFixed(3)})` : "";
+    parts.push(`recall ${scope.recall.toFixed(3)}${strict}`);
+  }
+  if (typeof scope.fresh_rows === "number") parts.push(`fresh tier ${fmtInt(scope.fresh_rows)} rows`);
+  if (scope.recentre_due) parts.push("upkeep due");
+  return `ivf: ${parts.join(", ")}`;
+}
+
 /** A ready graph on one line under its state: the embedding model with the vector width,
  *  when it was built and last verified, its parts and the share of its rows that are dead.
  *  A number is drawn as answered, zero included, and a part whose field the answer lacks
@@ -236,11 +262,11 @@ type Read = VectorSearchStatus | "absent" | "failed" | null;
 type Dry = { method: VectorSearchMethod; answer: VectorSearchSetAnswer };
 
 /** A namespace's document vector search method, in the settings dialog: the method of the
- *  whole namespace's documents, its state, the coded copy's progress and each class's
- *  default. A pick sends a dry run and shows what the change would cost; only Confirm
- *  sends the change, and Cancel sends nothing. A namespace with no documents, a server
- *  that does not serve the operations and a caller who may not read the status show
- *  `empty`. */
+ *  whole namespace's documents, its state (with its clusters, for a scope read through
+ *  them), the coded copy's progress and each class's default. A pick sends a dry run and
+ *  shows what the change would cost; only Confirm sends the change, and Cancel sends
+ *  nothing. A namespace with no documents, a server that does not serve the operations
+ *  and a caller who may not read the status show `empty`. */
 export function NamespaceVectorSearchControl({
   org,
   namespace,
@@ -385,6 +411,11 @@ export function NamespaceVectorSearchControl({
         {stateText(scope)}
       </p>
       <IndexLine docs={docs} scope={scope} />
+      {scope.ivf && (
+        <p className="m-0 break-words text-xs text-text-muted" data-testid="vector-search-ivf">
+          {ivfText(scope)}
+        </p>
+      )}
       {(scope.warnings ?? []).map((w) => (
         <p key={w.code} className="m-0 text-xs text-text-muted" data-testid="vector-search-warning">
           {w.text}

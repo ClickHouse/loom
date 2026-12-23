@@ -10121,7 +10121,7 @@ in ClickHouse as before.
      both builds read a `method` row that says `hnsw` as the index and any other value as
      brute force, `ivf`, a word neither knows and a row of another class's slot included,
      so both rank the same rows. N's `knowledge.vector_search_status` answers a block
-     per class (rule 599), which N-1 answers without. N's `knowledge.vector_search_set`
+     per class (rule 735), which N-1 answers without. N's `knowledge.vector_search_set`
      compares the class's scan a `brute_force` request stores with the stored value, so
      over a `method` row a later release wrote (`ivf`, say) it writes the scan where N-1
      answers no change.
@@ -16792,34 +16792,6 @@ in ClickHouse as before.
      rotation made during the rollout reaches such a process when N replaces it.
      Rollback: nothing stored. `tests/unit/test_qa_intel_client.py` checks N's side; the
      mixed-version gate does not check this rule.
-599. **The vector search status answers a block per class, and a set names a class, a
-     scope and one of four methods** (`knowledge.vector_search_status` and
-     `knowledge.vector_search_set`; no migration): N's status answers `classes`, one
-     block per vector class with its default, its embedding model and coded copy and a
-     block per scope (the method configured and serving, its phase, figures and a
-     `refused` sentence per method), beside `can_change_defaults` and `org_budget`.
-     N-1's flat fields are gone from the top of the answer: the method, state, reason
-     and sizes are read in the documents class's namespace-wide scope (`chunks_live` as
-     `rows`, `chunks_indexed` as `indexed_rows`, `index_bytes` as `storage_bytes`,
-     `checked_recall` as `recall`), `eligible` and `refusal` in its `refused`,
-     `estimate` in a set's `dry_run`, `class_defaults` in each block's `default`, `ivf`
-     in the scope and `vector_copy` in the class. A client written for N-1's answer
-     reads no method in N's, and N's CLI and dashboard read no class in N-1's (N's CLI
-     says the server answers an older release); neither fails. N's set takes
-     `vector_class`, `scope` and the methods `exact`, `codes_first` and `ivf`, and
-     stores a `brute_force` request as the class's scan.
-     N-1 ignores the two fields and names them in `ignored_args`, so a set it serves
-     changes the documents method of the whole namespace in place of the scope asked
-     for. N's CLI sends a dry run before every `--apply` and stops, exit 2, when the dry
-     run's `ignored_args` names either field; the dashboard holds Confirm on it, and the
-     SDKs raise their not-applied error (`server/operations/applied_fields.py`). Every
-     applied set waits for `METHOD_SLOTS_MIGRATION` (rule 480), so N writes no slot
-     N-1 cannot read. A rollback needs no step: N-1 reads every row N wrote.
-     `tests/unit/test_vector_search_option.py` and
-     `tests/unit/test_cli_knowledge_vector_search.py` check N's side, and the
-     mixed-version gate checks the status and the set across both builds
-     (`vector_methods_across`).
-
 725. **Automatic recall leaves out undecided memories and other repositories'** (no
      migration). On N, `context.pack`, `memory.stack` and `memory.for_file` leave out an
      undecided memory and one tagged only with repositories the request does not name
@@ -17129,6 +17101,34 @@ in ClickHouse as before.
      `tests/unit/test_mcp_claimed_run.py` check N's side; the mixed-version gate does
      not check this rule.
 
+735. **The vector search status answers a block per class, and a set names a class, a
+     scope and one of four methods** (`knowledge.vector_search_status` and
+     `knowledge.vector_search_set`; no migration): N's status answers `classes`, one
+     block per vector class with its default, its embedding model and coded copy and a
+     block per scope (the method configured and serving, its phase, figures and a
+     `refused` sentence per method), beside `can_change_defaults` and `org_budget`.
+     N-1's flat fields are gone from the top of the answer: the method, state, reason
+     and sizes are read in the documents class's namespace-wide scope (`chunks_live` as
+     `rows`, `chunks_indexed` as `indexed_rows`, `index_bytes` as `storage_bytes`,
+     `checked_recall` as `recall`), `eligible` and `refusal` in its `refused`,
+     `estimate` in a set's `dry_run`, `class_defaults` in each block's `default`, `ivf`
+     in the scope and `vector_copy` in the class. A client written for N-1's answer
+     reads no method in N's, and N's CLI and dashboard read no class in N-1's (N's CLI
+     says the server answers an older release); neither fails. N's set takes
+     `vector_class`, `scope` and the methods `exact`, `codes_first` and `ivf`, and
+     stores a `brute_force` request as the class's scan.
+     N-1 ignores the two fields and names them in `ignored_args`, so a set it serves
+     changes the documents method of the whole namespace in place of the scope asked
+     for. N's CLI sends a dry run before every `--apply` and stops, exit 2, when the dry
+     run's `ignored_args` names either field; the dashboard holds Confirm on it, and the
+     SDKs raise their not-applied error (`server/operations/applied_fields.py`). Every
+     applied set waits for `METHOD_SLOTS_MIGRATION` (rule 480), so N writes no slot
+     N-1 cannot read. A rollback needs no step: N-1 reads every row N wrote.
+     `tests/unit/test_vector_search_option.py` and
+     `tests/unit/test_cli_knowledge_vector_search.py` check N's side, and the
+     mixed-version gate checks the status and the set across both builds
+     (`vector_methods_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -17360,7 +17360,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   later release writes them, is searched by each build as a search that asks for brute
   force is; each build answers its status, this build with a block for every vector
   class; and a `brute_force` set through this build writes the class's scan over the
-  `ivf` row (`vector_methods_across`, rules 480 and 599; the base build's checks skipped
+  `ivf` row (`vector_methods_across`, rules 480 and 735; the base build's checks skipped
   where it has no vector search method);
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the

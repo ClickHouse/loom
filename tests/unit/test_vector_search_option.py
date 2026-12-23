@@ -931,7 +931,7 @@ async def test_an_ivf_scope_reports_its_generation_and_band(world: World) -> Non
         "recall_strict": 0.96,
     }
     world.generation = [
-        {"slot": "generation", "value": "3", "detail": served},
+        {"slot": "generation", "value": "3:a1", "detail": served},
         {"slot": "table/documents", "value": "loom.chunk_ivf", "detail": {"band": 64}},
     ]
     scope = _scope(await _status())
@@ -943,16 +943,79 @@ async def test_an_ivf_scope_reports_its_generation_and_band(world: World) -> Non
 
 
 async def test_an_ivf_scope_reports_when_its_upkeep_is_due(world: World) -> None:
+    """The upkeep is due with an oversized cluster, or a cluster a delete took rows from
+    that is not re-centred yet."""
     world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps({"method": vi.IVF}))
     served = {"clusters": 4, "fresh_rows": 12, "trained_at": "2026-05-01 00:00:00.000"}
     counted = {"fresh_rows": 40, "oversized": 0, "counted_at": "2026-05-01 01:00:00.000"}
     upkeep = {"slot": "maintenance", "value": "", "detail": counted}
-    world.generation = [{"slot": "generation", "value": "3", "detail": served}, upkeep]
+    recentre = {"slot": "recentre", "value": "", "detail": {}}
+    world.generation = [{"slot": "generation", "value": "3:a1", "detail": served}, upkeep, recentre]
     world.oldest = 3
     scope = _scope(await _status())
     assert (scope.fresh_rows, scope.recentre_due) == (40, False)
     counted["oversized"] = 1
     assert _scope(await _status()).recentre_due is True
+    counted["oversized"], recentre["value"] = 0, "[7]"
+    assert _scope(await _status()).recentre_due is True
+
+
+async def test_an_ivf_scope_a_user_erasure_emptied_reports_no_recall(world: World) -> None:
+    """A user erasure empties the `generation` row and leaves the build `ready` until the
+    next pass: its recall was measured on the deleted generation, so none is reported.
+    A failed check's recall is reported over the same row."""
+    measured = {"method": vi.IVF, "recall": 0.981, "recall_strict": 0.975}
+    world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps(measured))
+    world.generation = [{"slot": "generation", "value": "", "detail": {"ids": [1, 4]}}]
+    scope = _scope(await _status())
+    assert scope.ivf is not None and (scope.generation, scope.phase) == (0, "ready")
+    assert (scope.recall, scope.ivf.checked_recall_strict) == (None, None)
+
+    failed = {**measured, "reason": vi.RECALL_CHECK_FAILED}
+    world.row.update(build=vi.FAILED, build_detail=json.dumps(failed))
+    scope = _scope(await _status())
+    assert scope.ivf is not None and (scope.recall, scope.ivf.checked_recall_strict) == (
+        0.981,
+        0.975,
+    )
+
+
+@pytest.mark.parametrize(
+    ("build", "detail", "reason", "said"),
+    [
+        (vi.FAILED, {"reason": vi.RECALL_CHECK_FAILED}, vi.RECALL_CHECK_FAILED, "recall check"),
+        (vi.FAILED, {"reason": vi.DELETES_UNAPPLIED}, vi.DELETES_UNAPPLIED, "for an hour"),
+        (vi.VERIFYING, {"unapplied_deletes": 1200}, "deletes_pending", "apply 1,200 deletes"),
+        (vi.CLUSTERING, {"unapplied_deletes": 8}, "deletes_pending", "apply 8 deletes"),
+        (vi.CLUSTERING, {}, "", ""),
+    ],
+)
+async def test_an_ivf_build_says_why_it_failed_or_what_it_waits_for(
+    world: World, build: str, detail: dict[str, Any], reason: str, said: str
+) -> None:
+    world.row.update(
+        method=vi.IVF, build=build, build_detail=json.dumps({"method": vi.IVF, **detail})
+    )
+    scope = _scope(await _status())
+    assert (scope.phase, scope.reason) == (build, reason)
+    assert said in scope.detail and bool(scope.detail) == bool(said)
+
+
+async def test_a_failed_ivf_build_says_what_its_searches_read(world: World) -> None:
+    """A failed retrain leaves the generation that served: the sentence names it, and a
+    namespace that served none is read as one cluster."""
+    failed = {"method": vi.IVF, "reason": vi.RECALL_CHECK_FAILED, "recall": 0.81}
+    world.row.update(method=vi.IVF, build=vi.FAILED, build_detail=json.dumps(failed))
+    scope = _scope(await _status())
+    assert scope.detail.endswith("searches read its coded copy as one cluster.")
+
+    world.generation = [{"slot": "generation", "value": "3:a1", "detail": {"clusters": 220}}]
+    scope = _scope(await _status())
+    assert scope.generation == 3
+    assert scope.detail == (
+        f"The clusters' recall check measured 0.81 (needs {vi.RECALL_FLOOR_METHOD:.2f}); "
+        "searches read the clusters of generation 3."
+    )
 
 
 async def test_a_scope_of_another_method_has_no_ivf_block(world: World) -> None:

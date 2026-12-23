@@ -118,11 +118,13 @@ REASON_FLEET: Final = "fleet_upgrading"
 REASON_DISABLED: Final = "disabled"
 REASON_ONE_CLUSTER: Final = "one_cluster"
 REASON_DEFAULT_NOT_BUILT: Final = "default_not_built"
+REASON_DELETES_PENDING: Final = "deletes_pending"
 
 # One sentence for each reason a scope's status carries. Placeholders: `{serving}`,
 # `{configured}` (methods, through METHOD_WORDS), `{limit}` (the setting that queues or
 # holds a build), `{recall}` and `{floor}` (a recall check's figure and the bar it
-# missed), `{rows}` and `{setting}` (a class's scan threshold and its setting).
+# missed), `{rows}` and `{setting}` (a class's scan threshold and its setting),
+# `{deletes}` (the deletes an `ivf` build waits for ClickHouse to apply).
 DETAIL: Final[Mapping[str, str]] = {
     vi.SKIP_BUILDING: (
         "The graph is being built; {serving} serves until it passes its recall check."
@@ -177,11 +179,26 @@ DETAIL: Final[Mapping[str, str]] = {
         "No build begins for a scope that follows the class default, {configured}; "
         "{serving} serves until {configured} is set for it."
     ),
+    REASON_DELETES_PENDING: (
+        "The build waits for ClickHouse to apply {deletes} deletes of the rows it moved "
+        "into their clusters."
+    ),
     "not_built": "The graph is not built; {serving} serves until it is.",
     "failed": "The build failed; {serving} keeps serving.",
     "method_not_served": "This release cannot serve {configured} for this class; {serving} serves.",
     "unknown_method": ("The stored method is one this release does not know; {serving} serves."),
     "state_unread": "The method could not be read; {serving} serves.",
+}
+# Why an `ivf` build failed, by the reason its `build` row names, then what its searches
+# read meanwhile (`{read}`, `ivf_read`).
+IVF_FAILED: Final[Mapping[str, str]] = {
+    vi.RECALL_CHECK_FAILED: (
+        "The clusters' recall check measured {recall} (needs {floor}); searches read {read}."
+    ),
+    vi.DELETES_UNAPPLIED: (
+        "ClickHouse left the deletes of the rows the build moved into their clusters "
+        "unapplied for an hour (system.mutations says why); searches read {read}."
+    ),
 }
 # A queued build that names no setting: the set wrote it, and the next pass of the
 # index worker begins it or names the slot it waits for.
@@ -215,11 +232,24 @@ class _Facts(dict[str, Any]):
         return ""
 
 
+def ivf_read(generation: int) -> str:
+    """What the searches of an `ivf` scope read: the clusters of its serving generation,
+    or at generation 0 its coded copy as one cluster."""
+    return (
+        f"the clusters of generation {generation:,}"
+        if generation
+        else "its coded copy as one cluster"
+    )
+
+
 def detail(reason: str, **facts: Any) -> str:
     """The sentence of `reason` formatted with the scope's `facts`, each method through
-    METHOD_WORDS; '' for no reason, or one with no sentence."""
+    METHOD_WORDS; '' for no reason, or one with no sentence. A failed `ivf` build's
+    sentence (`read` given) also says what its searches read."""
     limit = str(facts.get("limit") or "")
-    if reason == vi.QUEUED and not limit:
+    if reason in IVF_FAILED and facts.get("read"):
+        template = IVF_FAILED[reason]
+    elif reason == vi.QUEUED and not limit:
         template = QUEUED_FOR_PASS
     elif reason == vi.HELD and not limit:
         template = HELD_UNNAMED

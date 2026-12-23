@@ -3,11 +3,12 @@ vector class and scope, over a running server's `knowledge.vector_search_status`
 `knowledge.vector_search_set` ops, as the token's principal.
 
 `status` prints one block per class that holds a scope, each scope on one line with its
-sentence, warnings and figures, then the other classes' defaults and the org's use of
-the memory budget. `set` sends a dry run first and prints what the change costs; only
-`--apply` sends the change, and only when the server took every field the dry run
-sent: a server that ignores `vector_class` or `scope` would set the documents method in
-place of the scope asked for. With `--json` either command prints the op's answer.
+sentence, warnings, clusters and figures, then the other classes' defaults and the
+org's use of the memory budget. `set` sends a dry run first and prints what the change
+costs; only `--apply` sends the change, and only when the server took every field the
+dry run sent: a server that ignores `vector_class` or `scope` would set the documents
+method in place of the scope asked for. With `--json` either command prints the op's
+answer.
 """
 
 from __future__ import annotations
@@ -132,6 +133,36 @@ def _figures(scope: dict[str, Any]) -> list[str]:
     return ["; ".join(parts)] if parts else []
 
 
+def ivf_line(scope: dict[str, Any]) -> list[str]:
+    """The clusters of a scope with an `ivf` block, as the dashboard prints them:
+    `ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 (strict
+    0.975), fresh tier 1,200 rows, upkeep due`. Each part the answer holds: a viewer's
+    holds no generation, fresh tier or upkeep."""
+    block = scope.get("ivf")
+    if not block:
+        return []
+    generation = scope.get("generation")
+    if generation == 0:
+        parts = ["read as one cluster"]
+    else:
+        parts = [f"generation {generation:,}"] if generation else []
+        if scope.get("clusters"):
+            parts.append(f"{scope['clusters']:,} clusters")
+        if block.get("clusters_capped_by") and parts:
+            parts[-1] += f" (capped by {block['clusters_capped_by']})"
+    parts += [f"probes {block['probes']:,}", f"multiplier {block['codes_multiplier']:,}"]
+    if scope.get("recall") is not None:
+        recall = f"recall {scope['recall']:.3f}"
+        if block.get("checked_recall_strict") is not None:
+            recall += f" (strict {block['checked_recall_strict']:.3f})"
+        parts.append(recall)
+    if scope.get("fresh_rows") is not None:
+        parts.append(f"fresh tier {scope['fresh_rows']:,} rows")
+    if scope.get("recentre_due"):
+        parts.append("upkeep due")
+    return ["ivf: " + ", ".join(parts)]
+
+
 def copy_line(block: dict[str, Any]) -> str:
     """The line of a class's coded copy, with the status's own progress figure:
     `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since <time>`."""
@@ -157,7 +188,7 @@ def _class_block(block: dict[str, Any]) -> list[str]:
         lines.append("  " + scope_line(scope))
         notes = [scope["detail"]] if scope.get("detail") else []
         notes += [w["text"] for w in scope.get("warnings") or []]
-        lines += ["    " + line for line in notes + _figures(scope)]
+        lines += ["    " + line for line in notes + ivf_line(scope) + _figures(scope)]
     return lines
 
 
