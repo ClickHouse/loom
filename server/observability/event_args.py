@@ -1549,6 +1549,7 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "read_sources": "the source an edit context read beside the definitions",
         "overlay_unused": "the sent changed files the answer did not use, each with why",
         "overlay_changes": "what the sent edits changed among the rows the answer read",
+        "registrations": "where the first definition is put in a table, an event emitter or a list",
     },
     "insights.query": {
         "columns": "the columns of `rows`",
