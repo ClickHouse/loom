@@ -2410,8 +2410,9 @@ carried). It is visible to the next `FINAL` read, keeps prior versions in `memor
 Only automatic retirement without permanent refusal has a restore window. Physical removal
 is for erasure, documents removed for privacy and the decisions mined from them, stale
 vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
-chunk versions of imported documents, and an instance transfer's stored bundle and older
-versions.
+chunk versions of imported documents, an instance transfer's stored bundle and older
+versions, and the audit chain's markers of removed receipts once expiry covers their
+windows.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -2649,6 +2650,16 @@ versions.
   it ended, drops what the transfer no longer keeps: a run, a part request, a read of a
   stored bundle an erasure reached, and the worker's pass over what a run cut off left. A
   part is up to 4 MiB, so the bundle is never rewritten in place.
+
+- **The audit verifier** deletes the `erased` and `revoked` markers of
+  `loom.audit_removal_markers` in the windows the receipt stream's expiry coverage has
+  reached, as it advances that coverage (`drop_covered_removed` in
+  `server/insights/store/audit_markers.py`): a recount
+  there reads fewer receipts as lawful without them. It counts them first by the table's
+  key and sends a lightweight `DELETE FROM` only when there is one, not waited for
+  (`lightweight_deletes_sync = 0`). The markers' TTL, two days past the longest receipt
+  retention the setting accepts, removes them when the verifier does not
+  ([the receipt stream](../features/observability/audit.md#the-receipt-stream)).
 
 - **The privacy purges** delete every version and copy of a document removed for privacy
   (`knowledge_document_purge`, `server/knowledge/store/document_purge.py`) and of the

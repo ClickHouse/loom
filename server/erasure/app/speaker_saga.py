@@ -88,6 +88,7 @@ from server.erasure.store import speaker_suppressions as entries_store
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store.rows import RequestRow
 from server.erasure.store.speaker_items import After, Item, decision_item, key_of, key_text
+from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.app import (
     document_state,
     legal_holds,
@@ -1925,7 +1926,7 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
     namespaces, spellings = await receipt_scope(run)
     counted = await steps_ledgers.count_speaker_rows(run.org, namespaces, spellings)
     for table, n in counted.items():
-        _bump(out, table if table in steps_ledgers.RECEIPT_TABLES else f"events:{table}", n)
+        _bump(out, table if table in RECEIPT_TABLES else f"events:{table}", n)
     code = await speaker_code_rows.count_code_rows(
         run.org, run.code_namespaces(), await run.logins()
     )

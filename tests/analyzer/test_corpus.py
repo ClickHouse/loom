@@ -313,10 +313,52 @@ def test_drive_defects_are_moved_symbols_not_stub_rows() -> None:
     assert corpus.is_drive_defect(AttributeError("module 'server.x' has no attribute 'f'"))
     assert corpus.is_drive_defect(TypeError("f() got an unexpected keyword argument 'y'"))
     assert corpus.is_drive_defect(TypeError("f() missing 1 required keyword-only argument: 'ch'"))
+    assert corpus.is_drive_defect(TypeError("f() takes 2 positional arguments but 3 were given"))
+    assert corpus.is_drive_defect(
+        TypeError("f() takes from 1 to 2 positional arguments but 3 were given")
+    )
+    # the form Python gives when the call also passes a keyword-only argument (`ch=`)
+    assert corpus.is_drive_defect(
+        TypeError(
+            "f() takes 2 positional arguments but 3 positional arguments "
+            "(and 1 keyword-only argument) were given"
+        )
+    )
     assert corpus.is_drive_defect(ImportError("cannot import name 'g'"))
     # a stub row answers 0 for a column it was not scripted with
     assert not corpus.is_drive_defect(TypeError("'int' object is not iterable"))
     assert not corpus.is_drive_defect(AttributeError("'int' object has no attribute 'isoformat'"))
+
+
+async def test_an_erasure_step_called_with_a_moved_signature_fails_its_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step that no longer takes the arguments `_run_steps` passes raises a drive defect
+    once the module's other steps have rendered, so the moved-symbol test sees it."""
+    from server.erasure.store import steps_labels
+    from tests.analyzer.cases import erasure
+
+    async def delete_moved_by_namespace(org: str, *, ch: Any = None) -> int:
+        return 0
+
+    monkeypatch.setattr(
+        erasure,
+        "_steps",
+        lambda module, suffix: [
+            delete_moved_by_namespace,
+            steps_labels.delete_label_state_by_namespace,
+        ],
+    )
+    ch = corpus.RecordingCH(erasure._ROWS)
+    with pytest.raises(TypeError) as raised:
+        await erasure._run_steps(
+            ch, {"saga": False}, "server.erasure.store.steps_labels", "_by_namespace", "n"
+        )
+    assert corpus.is_drive_defect(raised.value), str(raised.value)
+    assert "delete_moved_by_namespace()" in str(raised.value)
+    deletes = [sql for _, sql, _ in ch.calls if "DELETE" in sql]
+    assert any("loom.label_removals" in sql for sql in deletes)
+    assert any("loom.label_sets" in sql for sql in deletes)
 
 
 def test_shapes_file_is_in_written_form() -> None:

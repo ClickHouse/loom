@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from server.core import per_item_scope, pg, request_work
@@ -44,6 +45,17 @@ def served_family(item: Admitted) -> tuple[str, str]:
     return item.namespace, item.candidate["source_uri"].rsplit("#", 1)[0]
 
 
+def _stored(item: Admitted) -> tuple[str, str]:
+    """The copy's own address: its mirror and its source URI."""
+    return item.candidate["namespace"], item.candidate["source_uri"]
+
+
+def _chunk(item: Admitted) -> tuple[str, str, int]:
+    """The chunk a copy holds, under the address it is served at, which the copies of
+    one item in several sources share."""
+    return *served_family(item), int(item.candidate["chunk_idx"])
+
+
 async def collect_leg(
     plan: ReadPlan,
     query: HybridSearchQuery,
@@ -55,10 +67,12 @@ async def collect_leg(
     written_after: datetime | None = None,
 ) -> list[Admitted]:
     """Close one ranked discovery stream when its admitted pool fills or it ends
-    (`_first_admitted`). A pool that fills names its last copy in `filled`: the stream
-    was closed there, so copies may follow it. `written_after` keeps the recent leg's
-    copies written in that time's second or after (`recent_statement`), for whether a
-    listing changed since it was read.
+    (`_first_admitted`). The pool fills at `limit` chunks, and keeps each source's copy of
+    a chunk in the stream's order: `discover` serves the first one its source admits. A
+    pool that fills names its last copy in `filled`: the stream was closed there, so
+    copies may follow it. `written_after` keeps the recent leg's copies written in that
+    time's second or after (`recent_statement`), for whether a listing changed since it
+    was read.
 
     With a tally open, the leg also counts the copies of the sources whose listing is
     past the bound (`ReadPlan.stale_sources`) from a statement of its own, closed at
@@ -76,15 +90,19 @@ async def collect_leg(
     try:
         with sequential_reads(), private_work():
             if sources:
+                # A copy past its source's recheck age is asked about once the stream is
+                # closed and the copy kept (`recheck`): the open stream holds one of the
+                # process's stream slots.
                 out = await _first_admitted(
                     plan,
                     query,
                     leg,
                     sources,
-                    plan.check,
+                    partial(plan.check, live=False),
                     limit=limit,
                     ordinary=ordinary,
                     written_after=written_after,
+                    each_source=True,
                 )
             if stale:
                 after = query.after if leg == "recent" else None
@@ -100,7 +118,7 @@ async def collect_leg(
         request_work.mark_mirrored()
     if plan.failed or plan.unread:
         return []
-    if filled is not None and len(out) >= limit:
+    if filled is not None and len({_chunk(item) for item in out}) >= limit:
         filled[leg] = out[-1]
     return out
 
@@ -169,36 +187,40 @@ async def _first_admitted(
     limit: int,
     ordinary: set[tuple[str, str]] | None,
     written_after: datetime | None = None,
+    each_source: bool = False,
 ) -> list[Admitted]:
     """The first `limit` copies of `sources` that `leg` ranks, each chunk once, that
     `check` admits and search would show (`ReadPlan.discoverable`), read 64 chunks a
-    check from one statement closed once they are found or it ends. The bound falls after
-    the check, so a copy the reader cannot open takes no place in it. A copy of a document
-    the ordinary scan ranked (`ordinary`) is left out, and on a later page of a search
-    ordered by date (`query.after`) a copy counts only when the date and the address it
-    is served under sort after the position (`search_order.copy_position`): a copy at the
-    position's own address and second is left out whatever its version, as one answered
-    or shadowed there. `written_after` keeps the copies written in that time's second
-    or after."""
+    check from one statement closed once they are found or it ends; with `each_source`,
+    each source's copy of those chunks, the copies of one chunk counted once toward
+    `limit`. The bound falls after the check, so a copy the reader cannot open takes no
+    place in it. A copy of a document the ordinary scan ranked (`ordinary`) is left out,
+    and on a later page of a search ordered by date (`query.after`) a copy counts only
+    when the date and the address it is served under sort after the position
+    (`search_order.copy_position`): a copy at the position's own address and second is
+    left out whatever its version, as one answered or shadowed there. `written_after`
+    keeps the copies written in that time's second or after."""
     after = query.after if leg == "recent" else None
     ordinary = ordinary or set()
     out: list[Admitted] = []
-    seen: set[tuple[str, str, int]] = set()
+    chunks: set[tuple[str, str, int]] = set()  # the chunks in `out`
+    copies: set[tuple[str, str, int]] = set()  # and the copies of them it holds
 
     async def take(batch: list[dict[str, Any]]) -> None:
         for item in await check(batch, chunks=True):
             if not plan.discoverable(item):
                 continue  # a fetch by address still serves it
-            family = served_family(item)
-            key = (*family, int(item.candidate["chunk_idx"]))
+            family, key = served_family(item), _chunk(item)
             if after is not None:
                 dated_at = parse_iso_dt(item.candidate.get("dated_at"))
                 if copy_position(dated_at, *family) >= after:
                     continue  # answered on an earlier page, under its original address
-            if family not in ordinary and key not in seen:
-                seen.add(key)
+            copy = (*_stored(item), key[2]) if each_source else key
+            if family not in ordinary and copy not in copies:
+                copies.add(copy)
+                chunks.add(key)
                 out.append(item)
-                if len(out) >= limit:
+                if len(chunks) >= limit:
                     break
 
     # Open and consume in this coroutine: acquiring all streams first can deadlock when
@@ -211,9 +233,9 @@ async def _first_admitted(
             if len(batch) == 64:
                 await take(batch)
                 batch = []
-                if len(out) >= limit or plan.failed or plan.unread:
+                if len(chunks) >= limit or plan.failed or plan.unread:
                     break  # a failed check admits nothing more
-        if batch and len(out) < limit:
+        if batch and len(chunks) < limit:
             await take(batch)
     return out
 
@@ -301,7 +323,8 @@ async def discover(
     ordinary: set[tuple[str, str]] | None = None,
     filled: dict[store.Leg, Admitted] | None = None,
 ) -> dict[store.Leg, list[Admitted]]:
-    """Select all discovery queries from the request, independently of hidden matches."""
+    """Select all discovery queries from the request, independently of hidden matches.
+    Each leg's pool holds one copy of each chunk (`_served`)."""
     pools = await asyncio.gather(
         *(
             collect_leg(plan, query, leg, limit=limit, ordinary=ordinary, filled=filled)
@@ -310,7 +333,37 @@ async def discover(
     )
     if plan.failed or plan.unread:
         return {}
-    return await recheck(plan, dict(zip(legs, pools, strict=True)), discovery=True)
+    checked = await recheck(plan, dict(zip(legs, pools, strict=True)), discovery=True, live=False)
+    return await _served(plan, checked)
+
+
+async def _served(
+    plan: ReadPlan, pools: dict[store.Leg, list[Admitted]]
+) -> dict[store.Leg, list[Admitted]]:
+    """Each leg's pool with one copy of each chunk: of the copies several sources hold,
+    the first in the leg's order that its source admits now (`ReadPlan.confirm`), as a
+    fetch serves the item from a copy its source admits. A leg's next copy of a chunk is
+    asked about only once the source of the one before it dropped it, so no source is
+    asked about a copy the search would not serve."""
+    chains: dict[tuple[store.Leg, tuple[str, str, int]], list[Admitted]] = {}
+    for leg, pool in pools.items():
+        for item in pool:
+            chains.setdefault((leg, _chunk(item)), []).append(item)
+    served: dict[tuple[store.Leg, tuple[str, str, int]], Admitted] = {}
+    for depth in range(max(map(len, chains.values()), default=0)):
+        asked = {
+            key: chain[depth]
+            for key, chain in chains.items()
+            if key not in served and depth < len(chain)
+        }
+        kept = {_stored(item) for item in await plan.confirm(list(asked.values()))}
+        served |= {key: item for key, item in asked.items() if _stored(item) in kept}
+    if plan.failed or plan.unread:
+        return {}
+    return {
+        leg: [item for item in pool if served.get((leg, _chunk(item))) is item]
+        for leg, pool in pools.items()
+    }
 
 
 async def hydrate(
@@ -320,15 +373,16 @@ async def hydrate(
     model: str,
     discovery: bool,
     embedded_only: bool = True,
+    live: bool = True,
 ) -> dict[store.Leg, list[Hydrated]]:
     """Keep text private until its exact key passes the post-fetch permission check;
-    `discovery` as `recheck` takes it."""
+    `discovery` and `live` as `recheck` takes them."""
     if plan.failed or plan.unread:
         return {}
     set_query_tag("knowledge.mirror.hydrate")
     try:
         with private_work(), sequential_reads():
-            checked = await recheck(plan, pools, discovery=discovery)
+            checked = await recheck(plan, pools, discovery=discovery, live=live)
             keys = list(
                 dict.fromkeys(
                     store.chunk_key(item.candidate) for pool in checked.values() for item in pool
@@ -345,7 +399,7 @@ async def hydrate(
                     if key not in wanted or key in rows:
                         raise ValueError("ambiguous hydrated chunk")
                     rows[key] = row
-            checked = await recheck(plan, checked, discovery=discovery)
+            checked = await recheck(plan, checked, discovery=discovery, live=live)
             return {
                 leg: [
                     Hydrated(item, rows[store.chunk_key(item.candidate)])
@@ -360,11 +414,16 @@ async def hydrate(
 
 
 async def recheck(
-    plan: ReadPlan, pools: dict[store.Leg, list[Admitted]], *, discovery: bool
+    plan: ReadPlan, pools: dict[store.Leg, list[Admitted]], *, discovery: bool, live: bool = True
 ) -> dict[store.Leg, list[Admitted]]:
     """Re-read retained permissions before content use, keeping each leg's own scores.
     `discovery` for a search, which also drops a copy search leaves out (`discoverable`),
-    as `collect_leg` does; a read by address keeps it."""
+    as `collect_leg` does; a read by address keeps it. With `live`, the sources of the
+    copies kept are asked then about those past their recheck age (`ReadPlan.confirm`),
+    in one call outside the batches' lock. A search asks in `discover`, about each leg's
+    pool before fusion cuts it to the page and about no copy it leaves out, and its later
+    rechecks ask again about none. A read that holds a stream passes False and asks once
+    the stream is closed."""
     set_query_tag("knowledge.mirror.recheck")
     unique = {
         store.chunk_key(item.candidate): item.candidate for pool in pools.values() for item in pool
@@ -372,17 +431,22 @@ async def recheck(
     candidates = list(unique.values())
     admitted = {}
     for start in range(0, len(candidates), 64):
-        checked = await plan.check(candidates[start : start + 64], chunks=True)
+        checked = await plan.check(candidates[start : start + 64], chunks=True, live=False)
         admitted.update({store.chunk_key(item.candidate): item for item in checked})
     if plan.failed or plan.unread:
         return {}
     # A listing or group snapshot may expire, or a source turn `discover_org_wide` off,
     # while another batch is rechecked.
-    admitted = {
-        key: item
-        for key, item in admitted.items()
+    kept = [
+        item
+        for item in admitted.values()
         if plan.current(item) and (not discovery or plan.discoverable(item))
-    }
+    ]
+    if live:
+        kept = await plan.confirm(kept)
+        if plan.failed:
+            return {}
+    admitted = {store.chunk_key(item.candidate): item for item in kept}
     return {
         leg: [
             replace(

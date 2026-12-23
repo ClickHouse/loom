@@ -1665,6 +1665,55 @@ Then, for the source it names:
   document that long after their access was removed: re-send its assignment with the
   longer bound. The bound is how late a revoked reader may still be shown a copy.
 
+## LoomChatAppDeadLetters
+
+The chat app's store holds turns in `dead`: each failed `store.max_attempts` times (5 by
+default) and is not asked again until someone replays it. The rule is the
+[chat app chart's](../../chat_app/chart/README.md), with no wait: the app reads its store
+every few seconds into `loom.chat_app.dead_turns` and exports it each
+`telemetry.export_interval_s`.
+
+First step: list the dead turns, newest first, with each one's attempts and the reason of
+its last failure:
+
+```bash
+chat-app --config /etc/loom-chat-app/config.yaml replay --list
+```
+
+The same rows are in the store, for a store you can query (Postgres, or the embedded
+file with `sqlite3`):
+
+```sql
+SELECT turn_id, attempts, reason, updated_at FROM chat_turns
+WHERE state = 'dead' ORDER BY updated_at DESC LIMIT 50;
+```
+
+A reason such as `backend_unavailable` or `loom_5xx` says Loom failed for longer than the
+attempts last; fix that first ([chat app failures](../architecture/chat-app.md#failures)).
+Then `chat-app replay <turn_id>` sends one turn back to be answered with its attempts
+reset, and the alert clears once no dead turn is left. A turn left dead is deleted with
+the others after `store.retention_days`.
+
+## LoomChatAppNotReady
+
+For 5 minutes, a chat app replica failed a readiness check, named by the alert's `check`
+label, or no replica of the release exported its readiness for 10 minutes (`check`
+`no_telemetry`). A replica that is not ready still stores and acknowledges its events,
+but every question it picks gets the unavailable sentence and none reaches Loom.
+
+First step: the [readiness table](chat-app.md#readiness) gives each check's cause and its
+fix. The replica's `readiness_changed` log line names every failing check with what it
+points at, such as `namespace_unreachable:policies`, its status file
+(`/run/chat-app/ready.json` under the chart) holds the check names, and each question
+refused meanwhile logs a `not_ready_refusal` error line with its request id.
+
+- `no_telemetry`: no replica runs, or none reaches the collector. Check the Deployment's
+  Pods, `telemetry.otlpEndpoint` and the NetworkPolicy's egress to the collector.
+- `contract_too_old` during a Loom upgrade: replicas of the old build answer without a
+  field the app reads, and the check clears once every Loom replica serves the new one.
+- `embedded_store_taken`: a second Pod opened the embedded store's file, which serves one
+  replica; the chart's `Recreate` strategy keeps an upgrade from doing so.
+
 ## Related
 
 - [Billing](billing.md)

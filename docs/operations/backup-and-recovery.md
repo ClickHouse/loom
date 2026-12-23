@@ -345,13 +345,15 @@ workers off on an address no client is configured for, as above.
 
 ## Verifying the audit log after a restore
 
-`python dev/verify_audit_chain.py [--org X] [--ts-since YYYY-MM-DD] [--json]` recomputes
-every `audit_log` row's content hash and exits 1 on a mismatch, 2 when it could not
-verify (bad arguments, no target, a failed query), 0 otherwise (zero rows is a pass). A
-mismatch report names the row by partition, timestamp and request id, never its actor,
-subject or namespace. The `audit_verifier` worker runs the same per-row check on a
-schedule. The check is per-row tamper detection, not a hash chain over rows; the hourly
-checkpoints are chained separately ([audit](../features/observability/audit.md)).
+`loom compliance verify-chain [--from DATE] [--to DATE] [--all] [--json]` recounts every
+audit checkpoint window of the range (the audit rows and the read receipts), checks each
+signed note and link, and recomputes every `audit_log` row's content hash. It exits 1 on
+a break, 2 when it could not read the chain (bad arguments, no database, a failed query,
+an unreadable key history), 0 otherwise. It prints one state per window, never a count,
+digest, org, namespace or person. The `audit_verifier` worker runs the same checks on a
+schedule ([verifying offline](../features/observability/audit.md#verifying-offline)).
+The notes verify after a reseal restore: a reseal moves the audit key's private part and
+keeps every public part, retired keys included.
 
 ## Undoing changes inside a namespace
 

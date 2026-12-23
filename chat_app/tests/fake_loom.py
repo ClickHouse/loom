@@ -7,10 +7,12 @@ the key's gate or the global gate opens. A disconnect, or a stream that stops be
 end, releases the key, and the stream's end marks it completed. A bot signs in at the
 fake's token endpoint, which issues a token to any client assertion and records it.
 
-`/v1/whoami` answers as Loom does for a trusted caller: acting for the person the
-request names, who holds a grant of their own and is active, with `who` replacing
-fields (`ABSENT` drops one) and `who_error` refusing instead. `/v1/ops.capabilities`
-answers `capabilities`.
+`/v1/whoami` answers as Loom does for a trusted caller: a viewer bot on the home
+namespace whose token ends in 30 days, acting strictly for the person the request names,
+who holds a grant of their own and is active, with `who` replacing fields (`ABSENT`
+drops one) and `who_error` refusing instead. `/v1/ops.capabilities` answers
+`capabilities`, recording each request in `capabilities_asked`, and `/v1/health/ready`
+answers `health_status`.
 """
 
 from __future__ import annotations
@@ -43,6 +45,13 @@ _MESSAGES = {
 }
 
 
+def stream_events(text: str) -> list[Any]:
+    """The events of a stream fixture's text, one a line. Lines end at a newline only:
+    str.splitlines() also breaks at U+2028, U+2029 and U+0085, which the writer leaves
+    unescaped inside strings."""
+    return [json.loads(line) for line in text.split("\n") if line]
+
+
 def refusal(reason: str, run_id: str) -> tuple[int, dict[str, Any]]:
     """The contract's `duplicate` refusal with this reason and run id, as the status and
     detail `FakeLoom.errors` holds."""
@@ -62,8 +71,7 @@ def _replaced(value: Any, old: str, new: str) -> Any:
 
 class FakeLoom:
     def __init__(self, stream: str = "ok") -> None:
-        lines = (STREAMS / f"{stream}.jsonl").read_text(encoding="utf-8").splitlines()
-        self.events: list[Any] = [json.loads(line) for line in lines if line]
+        self.events = stream_events((STREAMS / f"{stream}.jsonl").read_text(encoding="utf-8"))
         self.answers: dict[str, str] = {}  # question -> the answer text to send instead
         self.errors: dict[str, tuple[int, dict[str, Any]]] = {}  # question -> status, detail
         self.cut: set[str] = set()  # questions whose stream stops before `[DONE]`
@@ -79,7 +87,12 @@ class FakeLoom:
         self.ceiling: list[dict[str, Any]] = [
             {"namespace": "handbook", "open": True, "granted": True}
         ]
-        self.capabilities: dict[str, Any] = {"audit_reads_required": "off"}
+        self.capabilities: dict[str, Any] = {
+            "audit_reads_required": "off",
+            "ops": [{"name": "assistant.ask", "request_fields": ["question", "turn_key"]}],
+        }
+        self.capabilities_asked: list[dict[str, Any]] = []  # each request's body
+        self.health_status = 200
         # question -> an error event sent once the stream started
         self.stream_errors: dict[str, dict[str, Any]] = {}
         # "loom:first" and "loom:[DONE]" as each stream sends them; a test may add its
@@ -176,18 +189,32 @@ class FakeLoom:
         body: dict[str, Any] = {
             "authenticated": True,
             "subject": APP_SUBJECT,
+            "namespaces": ["handbook"],
+            "wielded_roles": [],
+            "ns_roles": {"handbook": "viewer"},
+            "exp": int(time.time()) + 30 * 86_400,
             "effective_subject": person or APP_SUBJECT,
             "impersonated_by": APP_SUBJECT if person else "",
         }
         if person:
-            body |= {"holds_own_grant": True, "acted_for_active": True}
+            body |= {
+                "acting_for_mode": "strict",
+                "holds_own_grant": True,
+                "acted_for_active": True,
+            }
         if ceiling:
             body["ceiling_access"] = self.ceiling
         body |= self.who
         return JSONResponse({k: v for k, v in body.items() if v is not ABSENT})
 
     async def _capabilities(self, request: Request) -> Response:
+        body = await request.json()
+        with self._lock:
+            self.capabilities_asked.append(body)
         return JSONResponse(self.capabilities)
+
+    async def _health(self, request: Request) -> Response:
+        return JSONResponse({}, self.health_status)
 
     async def _stream(
         self,
@@ -245,6 +272,7 @@ class FakeLoom:
                 Route("/oauth/token", self._token, methods=["POST"]),
                 Route("/v1/whoami", self._whoami, methods=["GET"]),
                 Route("/v1/ops.capabilities", self._capabilities, methods=["POST"]),
+                Route("/v1/health/ready", self._health, methods=["GET"]),
             ]
         )
         sock = socket.socket()

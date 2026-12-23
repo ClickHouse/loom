@@ -3,13 +3,15 @@
 A turn in a direct conversation, the only kind the app answers in, picked again after a
 lost lease, a drain or `chat-app replay` first looks for the answer an earlier attempt
 posted, and settles from it instead of asking again. Both passes then run the turn's
-checks (`Runner._checks`): the conversation, the person, the question and, for a mapped
-person, Loom's confirmation that it acts for them. A refused turn gets the app's own
-sentence, and no answer is asked for. The checks read through caches, so the answering
-pass repeats them without new calls, and refuses with the same sentence when a fact
-changed between the passes. Only the admission pass counts the question against its
-person's limit, in every attempt: the count leaves the turn's own row out, so a turn whose
-earlier pass ended before or after the count is counted once.
+checks (`Runner._checks`): the conversation, the person, the question, the replica's
+readiness and, for a mapped person, Loom's confirmation that it acts for them. A refused
+turn gets the app's own sentence, and no answer is asked for. A replica that is not
+ready refuses every turn before its first Loom call, with the unavailable note. The
+checks read through caches, so the answering pass repeats them without new calls, and
+refuses with the same sentence when a fact changed between the passes. Only the
+admission pass counts the question against its person's limit, in every attempt: the
+count leaves the turn's own row out, so a turn whose earlier pass ended before or after
+the count is counted once.
 
 The answering pass asks Loom under the turn's request id, and posts nothing until the
 answer is whole: its citations checked and its completion read. Every post goes through
@@ -22,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import secrets
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
@@ -53,6 +55,7 @@ from loom_chat_app.loom_client import (
     classify,
 )
 from loom_chat_app.loom_client import Final as FinalAnswer
+from loom_chat_app.readiness import State as ReadinessState
 from loom_chat_app.store.base import REPLAYED, Store, StoreUnavailable, Turn, posted_item
 
 Part = Literal["answer", "progress", "stopped", "note", "chart", "pointer"]
@@ -94,6 +97,7 @@ class Runner:
         store: Store,
         adapter: Adapter,
         loom: LoomClient,
+        readiness: Callable[[], ReadinessState],
         *,
         holder: str,
     ) -> None:
@@ -101,6 +105,7 @@ class Runner:
         self.store = store
         self.adapter = adapter
         self.loom = loom
+        self.readiness = readiness  # the replica's readiness now (`Readiness.current`)
         self.holder = holder
         # The scheduler takes one before it leases a turn for its answering pass.
         self.slots = limits.Slots(cfg.limits.inflight_per_replica)
@@ -196,6 +201,8 @@ class Runner:
         # Counted in every admission pass: an earlier pass may have ended before its count.
         if turn.was == "stored" and not await self._within_limit(turn, facts.kind):
             return None
+        if not await self._ready(turn, facts.kind):
+            return None
         if isinstance(decision, identity.Mapped):
             confirmed = await identity.confirm_grant(
                 decision,
@@ -220,6 +227,24 @@ class Runner:
                 await self._refuse(turn, confirmed, facts.kind)
                 return None
         return TurnContext(facts.kind, _asker(decision), asked.text)
+
+    async def _ready(self, turn: Turn, kind: ConversationKind) -> bool:
+        """Whether the replica is ready. A replica that is not refuses the turn with the
+        unavailable note, settling it with the first failing check as the reason, so no
+        question is asked while Loom's trust, its acting-for or the app's token is
+        broken."""
+        failures = self.readiness().failures
+        if not failures:
+            return True
+        unavailable = Refused("unavailable", "error", failures[0].name)
+        await self._refuse(turn, unavailable, kind)
+        logs.error(
+            "not_ready_refusal",
+            turn_id=turn.turn_id,
+            request_id=turn.request_id,
+            checks=[f.name for f in failures],
+        )
+        return False
 
     async def _within_limit(self, turn: Turn, kind: ConversationKind) -> bool:
         """Whether the question is within its person's limit. Past it, the first question

@@ -99,6 +99,7 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     PASSED_STATUSES,
     READS_AS,
+    RECHECK_AFTER_S,
     REMOVAL_MARK,
     STATE_KEY_PREFIX,
     SYNC_STATE_CONSUMER,
@@ -113,6 +114,7 @@ from server.knowledge.domain.sources import (
     items_from_config,
     json_object,
     options_in,
+    recheck_after,
     retired,
     state_key,
     stored_config,
@@ -449,6 +451,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         discover_org_wide=discovers_org_wide(stored),
         reads_as=mapping or {},
         reads_as_unread=mapping is None,
+        recheck_after_s=recheck_after(native),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -1081,14 +1084,15 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         else {}
     )
     if src.credential_mode != "crawl":
-        # A crawl source's options are its selectors alone: it is mirrored, never mined
-        # or tagged.
+        # A crawl source's options are its selectors alone: it is mirrored, never mined,
+        # tagged or rechecked live (`takes_recheck`).
         stored = {
             **({"mine_decisions": False} if not src.mine_decisions else {}),
             **({"repo": src.repo} if src.repo else {}),
             **({"kind_options": src.kind_options} if src.kind_options else {}),
             **({"rate_budget": src.rate_budget} if src.rate_budget else {}),
             **({READS_AS: src.reads_as} if src.reads_as else {}),
+            **({RECHECK_AFTER_S: src.recheck_after_s} if src.recheck_after_s else {}),
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True

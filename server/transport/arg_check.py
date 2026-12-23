@@ -66,6 +66,14 @@ def asks_namespace(op_name: str) -> bool:
     return op_name.startswith("tracker.")
 
 
+def fills_namespace(op_name: str) -> bool:
+    """Whether MCP may fill a call of `op_name` that names no `namespace` with the caller's
+    default memory namespace: not a code op, whose namespace comes from the connection's
+    code scope or the code plane, nor a tracker op (`asks_namespace`). MCP's default fill
+    and the SDKs' generated `NO_DEFAULT_NAMESPACE_OPS` both read it."""
+    return not (asks_namespace(op_name) or op_name.startswith("code."))
+
+
 # The input fields in which a call names one org.
 ORG_FIELDS: tuple[str, ...] = ("org", "from_org")
 

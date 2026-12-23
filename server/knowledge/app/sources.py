@@ -253,6 +253,17 @@ _DISCOVERY_WORKER = (
     "discover_org_wide applies to a source whose copies the namespace's readers read; a "
     "source worker's own registration keeps its copies for its owner"
 )
+_RECHECK_ADMIN = "recheck_after_s is set by a namespace administrator"
+_RECHECK_WORKER = (
+    "recheck_after_s applies to a source whose copies the namespace's readers read; a "
+    "source worker's own registration keeps its copies for its owner"
+)
+_RECHECK_PER_ITEM = (
+    "recheck_after_s applies to a shared or connected source whose copies are read per "
+    "item through each copy's access list, which a live re-read can ask; a crawl's "
+    "copies are never re-read live, and a source assigned to a worker bounds its lists "
+    "with permission_lag_bound_s instead"
+)
 # The days of retirements inspect counts, inside the 120 days a finished removal record
 # is kept.
 RETIREMENT_WINDOW_DAYS = 30  # not a setting: the answer names it, and no reader tunes it
@@ -925,7 +936,8 @@ def _access_rule(
     a container (`listed`) or reads the documents it names. A source worker's registration
     names exact resources and no mode adds one, so its answer is false for every reader.
     A mirrored assignment also answers the bound every read applies to a copy's list, and
-    whether its own is above the deployment's cap, which applies instead."""
+    whether its own is above the deployment's cap, which applies instead. A source that
+    takes a recheck age (`domain.takes_recheck`) answers it, and any other None."""
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -957,6 +969,7 @@ def _access_rule(
         limits=list(rule.limits),
         permission_lag_bound_s=bound,
         capped=capped,
+        recheck_after_s=src.recheck_after_s if domain.takes_recheck(src) else None,
     )
 
 
@@ -3081,6 +3094,8 @@ async def _update(
         return await _set_reads_as(src, input, input.reads_as)
     if input.discover_org_wide is not None:
         return await _set_discovery(src, input, input.discover_org_wide)
+    if input.recheck_after_s is not None:
+        return await _set_recheck_age(src, input, input.recheck_after_s)
     # Before `paused`, which a source assigned to a worker takes beside it.
     if (budget := _sent_rate_budget(input.rate_budget)) is not None:
         return await _set_rate_budget(src, input, budget)
@@ -3499,6 +3514,42 @@ async def _labels_without_bot(org: str, mapping: Mapping[str, Sequence[str]]) ->
         log.warning("reads_as: the bots could not be read for the label hint: %s", type(e).__name__)
         return None
     return sorted(set(mapping) - declared)
+
+
+async def _set_recheck_age(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, seconds: int
+) -> KnowledgeSourceUpdateOutput:
+    """Set the source's recheck age, sent with no other change, for a namespace
+    administrator, under the sources lease; a value the source holds writes nothing. Only
+    a shared or connected source whose copies are read per item takes one
+    (`domain.takes_recheck`), at most the bound its copies' lists are read within
+    (`knowledge_source_acl_stale_seconds`), past which a copy is withheld whatever a
+    recheck would say. An age is stored only once every live process keeps it
+    (`RECHECK_AGE_MIGRATION`); turning it off writes no new shape."""
+    if domain.is_worker_source(src) and not domain.is_assigned(src):
+        raise ValidationError(_RECHECK_WORKER, code="SOURCE_WORKER_OWNED")
+    if other := sorted(catalog_admin.sent_fields(input) - {"recheck_after_s"}):
+        raise BadConfigError(
+            f"recheck_after_s is set in its own call: send it without {', '.join(other)}",
+            reason="recheck_alone",
+        )
+    if not domain.takes_recheck(src):
+        raise BadConfigError(_RECHECK_PER_ITEM, reason="recheck_after_s")
+    bound = int(settings.knowledge_source_acl_stale_seconds)
+    if seconds > bound:
+        raise ValidationError(
+            f"recheck_after_s is at most {bound} seconds, the bound a copy's access list "
+            "is read within (knowledge_source_acl_stale_seconds)",
+            reason="recheck_above_bound",
+        )
+    await _require_source_admin(input.org, input.namespace, refused=_RECHECK_ADMIN)
+    if seconds:
+        await source_gates.require_fleet(domain.RECHECK_AGE_MIGRATION)
+    async with sources_lease(input.org, input.namespace):
+        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        if fresh.recheck_after_s != seconds:
+            await store.insert_source(dataclasses.replace(fresh, recheck_after_s=seconds))
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
 async def _set_assigned_rate_budget(
@@ -5376,10 +5427,12 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
             **_reads_as_audit(mapping),
             "dry_run": input.dry_run,
         }
-    # `paused` and `discover_org_wide` are flags and a declared rate a limit, not content:
-    # a marked request's row names them too.
-    paused = {} if input.paused is None else {"paused": input.paused}
+    # `paused` and `discover_org_wide` are flags, and a declared rate and a recheck age
+    # limits, not content: a marked request's row names them too.
+    paused: dict[str, Any] = {} if input.paused is None else {"paused": input.paused}
     paused |= _option_audit(input)
+    if input.recheck_after_s is not None:
+        paused["recheck_after_s"] = input.recheck_after_s
     if request_work.mirror_marked():
         return {"org": input.org, "namespace": input.namespace, "name": response["name"], **paused}
     attested: dict[str, Any] = {}

@@ -1342,10 +1342,15 @@ export interface CompletableEntry {
   description: string;
 }
 
-/** list_mine's rows, with its `completes_registration` beside them on the array: one read
- *  answers both, and a caller that reads only the rows sees an array. Absent from a server
- *  a release behind. */
-export type MineRows = MyNamespaceEntry[] & { completes_registration?: CompletableEntry[] };
+/** list_mine's rows, with its `completes_registration` and `token_roles_read` beside them on
+ *  the array: one read answers all three, and a caller that reads only the rows sees an
+ *  array. `completes_registration` is absent from a server a release behind.
+ *  `token_roles_read` false: the token's own role on each row could not be read, so a null
+ *  `token_role` there is not "no role" (`tokenRolesUnread`). */
+export type MineRows = MyNamespaceEntry[] & {
+  completes_registration?: CompletableEntry[];
+  token_roles_read?: boolean;
+};
 
 /** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:
  *  list_mine stops calling it new and answers it as in the caller's sessions. */
@@ -1354,12 +1359,15 @@ export async function markNamespaceSeen(org: string, namespace: string): Promise
 }
 
 export async function listMine(org: string, opts: RequestOpts = {}): Promise<MineRows> {
-  const r = await post<{ rows: MyNamespaceEntry[]; completes_registration?: CompletableEntry[] }>(
-    "/v1/namespace.list_mine",
-    { org },
-    opts.signal,
-  );
-  return Object.assign(r.rows, { completes_registration: r.completes_registration });
+  const r = await post<{
+    rows: MyNamespaceEntry[];
+    completes_registration?: CompletableEntry[];
+    token_roles_read?: boolean;
+  }>("/v1/namespace.list_mine", { org }, opts.signal);
+  return Object.assign(r.rows, {
+    completes_registration: r.completes_registration,
+    token_roles_read: r.token_roles_read,
+  });
 }
 
 export interface MemoryProvenanceLink {

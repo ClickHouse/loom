@@ -11,7 +11,8 @@ from __future__ import annotations
 import asyncio
 import json
 import random
-from collections.abc import AsyncIterator, Mapping
+import time
+from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
@@ -108,17 +109,24 @@ def _mention(
 
 
 class SocketEvents:
-    def __init__(self, web: WebApi) -> None:
+    def __init__(self, web: WebApi, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._web = web
+        self._clock = clock
         self._ws: ClientConnection | None = None
         self._greeted = self._replaced = False
-        self.connected = False  # the open connection said hello
+        # When the connection went down: the start of `events()`, or the close of one
+        # that said hello. None while an open one has said hello, and before `events()`.
+        self._down_at: float | None = None
+
+    def down_for(self) -> float:
+        return 0.0 if self._down_at is None else self._clock() - self._down_at
 
     async def events(self) -> AsyncIterator[PlatformEvent]:
         """The events of one connection after another, until cancelled. When the
         platform asks for a new connection it is opened at once; after any other end,
         after 2, 4, 8 … seconds, at most 30, jittered, counted from the last connection
         that said hello."""
+        self._down_at = self._clock()
         failures = 0
         while True:
             try:
@@ -145,7 +153,8 @@ class SocketEvents:
                     if not isinstance(frame, dict):
                         continue
                     if frame.get("type") == "hello":
-                        self.connected = self._greeted = True
+                        self._greeted = True
+                        self._down_at = None
                     elif frame.get("type") == "disconnect":
                         self._replaced = True
                         return
@@ -162,7 +171,8 @@ class SocketEvents:
                             yield event
             finally:
                 self._ws = None
-                self.connected = False
+                if self._down_at is None:
+                    self._down_at = self._clock()
 
     async def ack(self, envelope_id: str) -> None:
         """Acknowledge an envelope; a connection that closed since leaves it to come again."""

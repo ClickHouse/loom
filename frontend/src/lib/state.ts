@@ -13,7 +13,7 @@ import {
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
 import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
-import { NAMESPACE_NAME, canReadNamespace, isCollectionName, withReached } from "./namespace";
+import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import {
@@ -860,7 +860,11 @@ export const useStore = create<AppState>((set, get) => ({
             myNamespaces:
               s.reachedNamespaces.length === 0
                 ? s.myNamespaces
-                : s.myNamespaces && s.myNamespaces.filter((m) => !s.reachedNamespaces.includes(m)),
+                : s.myNamespaces &&
+                  sameAnswer(
+                    s.myNamespaces,
+                    s.myNamespaces.filter((m) => !s.reachedNamespaces.includes(m)),
+                  ),
           };
     }),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
