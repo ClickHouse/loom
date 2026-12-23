@@ -10,14 +10,15 @@ LOOM_CH_HOST."""
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from server.auth.jwt import mint_token
-from server.core import instances
+from server.core import instances, request_work
 from server.core.ch import get_client
 from server.memory.app import for_file, private_notes, read_batch
 from server.memory.app.search import taken_up
@@ -274,6 +275,31 @@ async def test_receipts_are_filed_in_the_home(team: _Team, monkeypatch: pytest.M
     assert {r["operation"]: r["filed"] for r in rows} == {op: [HOME] for op, _ in READS.values()}
 
 
+async def test_a_reply_that_serves_a_note_served_from_the_home(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the run's record of its reads takes (`run_reads.record_reply`): what the run
+    writes next is labelled from it."""
+    collect, served = request_work.collect_served, []
+
+    @contextmanager
+    def collected() -> Iterator[request_work.Served]:
+        with collect() as noted:
+            yield noted
+        served.append(noted.namespaces)
+
+    await _rule(team)
+    await _noted(team)
+    monkeypatch.setattr(request_work, "collect_served", collected)
+    await _reads(team, "ann")
+    by_read = dict(zip(READS, served, strict=True))
+    assert HOME not in by_read.pop("count")  # it serves no entry
+    assert all(HOME in namespaces for namespaces in by_read.values()), by_read
+    served.clear()
+    await _reads(team, "bob")
+    assert not any(HOME in namespaces for namespaces in served)
+
+
 async def test_the_teams_ledger_shows_no_difference(team: _Team) -> None:
     await _rule(team)
     await _reads(team, "ann")
@@ -359,8 +385,10 @@ async def test_a_note_past_the_page_is_in_no_count_of_the_team(team: _Team) -> N
     await _noted(team, value="The payment retry limit is six attempts here")
     first = await team.ok("ann", "memory.search", **asked, paging=True)
     assert [h["memory_key"] for h in first["results"]] == ["retry-limit"]
+    # The page is stored by an insert the search does not wait for.
+    await get_client().execute("SYSTEM FLUSH ASYNC INSERT QUEUE")
     page = await team.ok("ann", "memory.search", **asked, page=first["next_page"])
-    assert [h["memory_key"] for h in page["results"]] == [KEY]
+    assert [h["memory_key"] for h in page["results"]] == [KEY], page["abstain_code"]
     assert (first["candidates_total"], page["candidates_total"]) == (2, 2)
     rows, _ = await _events(team, TEAM)
     counted = [(r["args"]["out_candidates_total"], r["args"]["out_served_n"]) for r in rows]

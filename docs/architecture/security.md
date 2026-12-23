@@ -1925,7 +1925,8 @@ and the organisation's admins. The team's namespace never holds it
   team is not beside this one's rows: it is labelled where a read of the person's own
   namespace meets it, and left out of the reads of taken-up namespaces.
 - **What such a read records.** Receipts and served counters go to the person's own
-  namespace. The team's ledger row counts the team's part of the answer
+  namespace, and a run that was served a note has [read](../features/runs.md#run-reads-and-parent-runs)
+  that namespace. The team's ledger row counts the team's part of the answer
   (`private_notes.team_part`): its keys, tokens, hits, candidate count and reply cut leave
   out the notes, those an `all_mine` search ranked among its results or past them included,
   and those `memory.for_file` read because the request names the person's own namespace. So
