@@ -1322,6 +1322,13 @@ async def test_removing_an_org_admin_ends_the_tokens_its_role_was_signed_into(
     later = mint_token("ann", "acme", ["ann"], ["org_admin"], issued_at=int(time.time()) + 10)
     assert verify_token(later).has_role(Role.ORG_ADMIN)  # a token minted after the removal
     assert len(revocations.rows) == 1
+    # Each removal is recorded with who made it, the repeat as one that changed nothing.
+    removed = [kw for e, kw in cell_writes.events if e == "org_admin.revoked"]
+    assert [(kw["org"], kw["namespace"], kw["subject"]) for kw in removed] == [
+        ("acme", "-", {"subject": "ann", "changed": True}),
+        ("acme", "-", {"subject": "ann", "changed": False}),
+    ]
+    assert removed[0]["actor"].endswith(ADMIN.subject)
 
 
 async def test_a_repeated_removal_moves_the_cutoff_later_never_earlier(
@@ -1463,6 +1470,8 @@ async def test_an_org_admin_change_answers_and_records_whether_it_changed_anythi
         {"subject": "bob", "changed": False},
         {"subject": "bob", "changed": True},
     ]
+    revoked = [kw["subject"] for e, kw in cell_writes.events if e == "org_admin.revoked"]
+    assert revoked == [{"subject": "bob", "changed": True}, {"subject": "bob", "changed": False}]
     assert ended == [("acme", "bob")] * 2
     # The op's row records the answer's `changed` beside the org and the account.
     for op in ops_org_admins.OPERATIONS:

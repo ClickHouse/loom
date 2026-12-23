@@ -40,8 +40,7 @@ class OrgRetentionOutput(BaseModel):
     retention_applies_by: datetime | None = None
     changed: bool | None = Field(
         default=None,
-        description="Whether this org.set_retention call changed the org's stored default: "
-        "false when the days it sent are the days already stored, and nothing is written. "
-        "Null from org.retention, which changes nothing, and from a server one release "
-        "behind, which does not say.",
+        description="Whether org.set_retention changed the stored default, false when it "
+        "sent the days already stored; null from org.retention and from a server a release "
+        "behind.",
     )

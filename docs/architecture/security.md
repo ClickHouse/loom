@@ -818,7 +818,9 @@ needs an account of the org, since a row on a name nobody holds would keep the n
 from taking it, and is audited as `org_admin.granted`; the role takes effect at the account's
 next sign-in. `org.admin.add` and `org.admin.remove` answer `changed`: false when the
 account already was an org admin, or an earlier call had removed it, and such a call
-leaves the row as it is. The op's audit row and the `org_admin.granted` row record it. The
+leaves the row as it is. The op's audit row records it, and so does the row each add and
+each removal writes through either op: `org_admin.granted` for an add and
+`org_admin.revoked` for a removal, which is where an `org.update` records it. The
 answer is the write's own: on Postgres the one statement that grants or revokes says
 whether it changed the row, and in ClickHouse the row is read under the org's lease, which
 the write is made under. A removal of an account that never was an org admin answers 404.

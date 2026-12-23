@@ -417,7 +417,7 @@ async def test_a_revoke_after_a_row_written_at_a_clock_ahead_still_ends_it() -> 
     assert not await org_admins.is_admin(org, "ann")
 
 
-async def test_two_revokes_and_two_grants_started_together_take_turns(
+async def test_revokes_and_grants_started_together_take_turns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     org = unique_org("turns")
@@ -440,6 +440,10 @@ async def test_two_revokes_and_two_grants_started_together_take_turns(
     (_, first), (last_live, last) = written
     assert last_live and last == first + 1
     assert await org_admins.is_admin(org, "ann")
+    # A revocation and a grant of the live row: the revocation ends it in either order,
+    # and the grant makes it live again only when it ran second.
+    ended, again = await asyncio.gather(org_admins.revoke(org, "ann"), org_admins.grant(org, "ann"))
+    assert ended is True and await org_admins.is_admin(org, "ann") == again
 
 
 async def test_a_role_read_after_a_removal_mints_a_writer_issued_before_its_cutoff() -> None:

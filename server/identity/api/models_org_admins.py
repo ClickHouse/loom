@@ -31,7 +31,6 @@ class OrgAdminChangeOutput(BaseModel):
     )
     changed: bool | None = Field(
         default=None,
-        description="Whether this call changed that: false when the account already was "
-        "an org admin of the org (org.admin.add), or an earlier call had removed it "
-        "(org.admin.remove). Null from a server one release behind, which does not say.",
+        description="Whether this call changed the account's standing as org admin, false "
+        "for a repeat that found it already so; null from a server a release behind.",
     )

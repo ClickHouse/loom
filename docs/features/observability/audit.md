@@ -104,6 +104,9 @@ and `org.scim.issue` record no outcome. The person and the address of an alias a
 The rows of `org.admin.add` and `org.admin.remove` name the account as the call sent it,
 a principal like the row's actor: an add is refused for a subject with no account in the
 org, and a removal for one that never was an org admin, and a refused call writes no row.
+An add also writes an `org_admin.granted` row and a removal an `org_admin.revoked` row,
+each with the account and `changed`; a platform admin's `org.update` with `add_org_admin`
+or `remove_org_admin` writes that row too, and its outcome is read there.
 A name that matched nothing is stored as `null`, with no hash and no length
 (`audit.named_if`): the issuer, connection id or domain of a call that deleted or removed
 nothing, a token id the org holds no token under, and the person and the address of an

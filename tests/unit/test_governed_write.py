@@ -592,6 +592,18 @@ async def test_a_postgres_revocation_answers_what_its_one_statement_did(
     assert conn.statements == [org_admins._REVOKE]
 
 
+@pytest.mark.parametrize("keep_one", [False, True])
+async def test_a_postgres_revocation_of_a_revoked_row_leaves_no_record(
+    journal: Journal, postgres_admins: Any, monkeypatch: pytest.MonkeyPatch, keep_one: bool
+) -> None:
+    conn = postgres_admins(["user:bo"], revoked=False, held=True)
+    monkeypatch.setattr(
+        governance_journal, "_stored", journal.stored([{**_ADA, "revoked_at": NOW}])
+    )
+    assert await org_admins.revoke("acme", "user:ada", keep_one=keep_one) is False
+    assert conn.statements == [org_admins._REVOKE] and journal.effects() == []
+
+
 @pytest.mark.parametrize(
     ("stored", "granted", "recorded"),
     [

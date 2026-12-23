@@ -3325,8 +3325,10 @@ invite, a namespace's mirrors, a source's registration, exclusions, push registr
 crawl approvals, and a record schema. The op behind one answers a lost commit with 503
 `POSTGRES_UNAVAILABLE` and `outcome_unknown: true`. Read what the op writes and send the call
 again: most of them write the same row in place, or find it and write nothing. An
-`org.admin.add` or `org.admin.remove` sent again finds the row as the first send left it
-and answers `changed: false`, which its audit row records. These do not:
+`org.admin.add` or `org.admin.remove` sent again where the first send landed finds the row
+as that send left it and answers `changed: false`, which its audit row records: the send
+whose answer was lost made the change and wrote no row. Where the first send did not land,
+the call sent again makes the change and answers `changed: true`. These do not:
 
 - `loom signing-key rotate` and `POST /v1/admin/cell.signing_keys_rotate` make a new key at
   each run, so a rotation whose first run landed leaves two. `loom signing-key list` shows
