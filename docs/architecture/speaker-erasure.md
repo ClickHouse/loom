@@ -983,7 +983,7 @@ N-1 then runs its `speaker.purge_versions`, it purges the documents N recorded `
 there but leaves them out of the mirror line's count. A saga a build before 367 completed with a mirror included may have left such versions:
 once N serves alone, `loom erasure-re-verify --completed-since <time> --resume` counts
 them and runs the steps that own them again
-([rolling upgrades](rolling-upgrades.md), rule 711).
+([rolling upgrades](rolling-upgrades.md), rule 713).
 
 `erasure.suppressions_list` and `erasure.suppressions_remove` need no migration. A build
 N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a

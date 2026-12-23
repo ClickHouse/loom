@@ -18,6 +18,7 @@ from server.knowledge.domain.recording_scope import RECORDING_SCOPE_MIGRATION
 from server.knowledge.store.catalog import INDEX_MIGRATION
 from server.live.domain.cards import CATALOG_LINES_MIGRATION
 from server.memory.domain.entity_kinds import ENTITY_RECORDS_MIGRATION
+from server.memory.domain.usage_score import USAGE_FORMULA_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -442,19 +443,22 @@ def test_the_journal_files() -> None:
         "363_vector_centroids.sql",
         "364_context_plane_columns.sql",
         "365_source_pause_gate.sql",
+        "366_usage_formula_gate.sql",
         "367_speaker_mirror_versions_gate.sql",
     ]
 
 
 def test_the_gate_constants_name_their_files() -> None:
-    """A write of a vocabulary or provenance field waits for the fleet at the constant's
-    migration, so a renumber that misses the constant would wait on another file."""
+    """A write of a vocabulary or provenance field, and the usage fold's one pass over every
+    total, wait for the fleet at the constant's migration, so a renumber that misses the
+    constant would wait on another file."""
     assert (MIGRATIONS / f"{VOCABULARY_MIGRATION}_ontology_vocabulary.sql").is_file()
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_RECORDS_MIGRATION}_entity_records.sql").is_file()
     assert (MIGRATIONS / f"{PROVENANCE_MIGRATION}_provenance_columns.sql").is_file()
     assert (MIGRATIONS / f"{HOLD_COLUMNS_MIGRATION}_context_plane_columns.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_SCOPE_MIGRATION}_recording_scope_gate.sql").is_file()
+    assert (MIGRATIONS / f"{USAGE_FORMULA_MIGRATION}_usage_formula_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

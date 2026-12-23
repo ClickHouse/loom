@@ -1020,6 +1020,10 @@ The links are read where the code is:
   where the deployment's default scope is `all_mine` and the call carries a `repo:`
   tag, also the rows the caller wrote in their other namespaces
   ([reading several namespaces](identities-and-namespaces.md#reading-several-namespaces)).
+  It reads the links of the repository an `extra_namespaces` entry names, else of the
+  one the first `repo:` tag names, else of the addressed namespace when that is a code
+  namespace. A call that names no repository, or one that is not indexed, shows no link
+  state.
   A line whose code changed, was not found again or went says so and
   names the first indexed commit at which it read so, and a line whose code is now at
   another path or symbol says where (each hit lists those links as `code_moved`);

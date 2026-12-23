@@ -408,7 +408,7 @@ class MemoryGetOutput(
     # Server-enforced char cap on `value` (NULL = no cap).
     char_limit: int | None = None
     # Recall credits: reads by a credited reader (memory.search with auto_touch, from a
-    # client that posts outcomes), folded from loom.memory_usage_* into the ranking signal.
+    # client that posts outcomes), folded from loom.memory_usage_*; no ranking reads it.
     # A context pack, a memory.ask or an uncredited search adds none: see served_count.
     recall_count: int = 0
     # When a credited read last returned the row; None = no credit yet.
@@ -1064,7 +1064,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """List memory keys under this identity, optionally filtered.
 
     Capped at 1000 entries per call and paged by `offset`. `sort_by`:
-    "recency" (created_at DESC) or "score" (evidence_count + recall_count*0.5 DESC).
+    "recency" (created_at DESC) or "score" (most helpful first: reported use,
+    citations and evidence count, being shown does not).
     `quotas` enforces per-memory_type slot counts when sort_by=score, e.g.
     {"observation": 8, "principle": 5} returns at most 13 rows.
 
@@ -1092,8 +1093,9 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # 2,048); `value_truncated` says when the row holds more. Hidden from the
     # MCP listing; agents keep the full preview.
     preview_chars: int = Field(default=2048, ge=40, le=2048)
-    # `recency` (newest first) or `score` (evidence_count + 0.5 × recall_count,
-    # highest first).
+    # `recency` (newest first) or `score` (the most helpful first, by what readers
+    # reported: use, citations and evidence, less harm; then the newest). Being shown
+    # does not count, and a pinned memory keeps the count it was written with.
     sort_by: Literal["recency", "score"] = "recency"
     # With `sort_by: score`, the most entries per memory type (`{"principle": 5}`);
     # a type not named, or at 0, is uncapped. Ignored for `recency`.

@@ -116,6 +116,24 @@ async def test_off_by_default_answer_unchanged(
 
 
 @pytest.mark.asyncio
+async def test_a_code_namespace_reads_its_own_documents(
+    monkeypatch: pytest.MonkeyPatch, memory: list[dict[str, Any]]
+) -> None:
+    """Fails when a request in a code namespace that names no other repository reads no
+    documents."""
+    asked: list[str] = []
+
+    async def documents(**kw: Any) -> HookDocuments:
+        asked.append(kw["repo"])
+        return _part("x")
+
+    monkeypatch.setattr(covering, "hook_documents", documents)
+    await mff.handle_memory_for_file(_input(namespace=TRUNK, extra_namespaces=[]))
+    await mff.handle_memory_for_file(_input(extra_namespaces=[]))  # a memory namespace
+    assert asked == [TRUNK]
+
+
+@pytest.mark.asyncio
 async def test_documents_past_the_deadline_drop_with_a_note(
     monkeypatch: pytest.MonkeyPatch, memory: list[dict[str, Any]]
 ) -> None:
