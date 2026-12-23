@@ -4915,6 +4915,19 @@ lists the key not retired (kind `audit_key`, owned by the deployment), the activ
 after a rotation, the one waiting to sign, without its private part; a retired key is not
 listed.
 
+With a governance journal store, the key history a note is checked against is the
+journal's genesis and rotation records, which a write to `loom.audit_keys` cannot change,
+and a key signs only once that history lists it (`server/insights/app/audit_signing.py`,
+through which every audit note is signed and checked): the checkpoint leg seals unsigned,
+and an evidence pack export is refused with 503 `evidence_unavailable`, until the drainer
+has recorded a new key's rotation. A key rotated for compromise is trusted for the journal
+records up to its `compromised_after` seq, so `loom compliance verify-chain --journal`
+reports a checkpoint it signed past that seq as a `signature` break, which covers no
+unsigned window, and the key signs nothing again, not even after a restore of
+`loom.audit_keys` to before its rotation. It takes a window sealed again as restored only
+after a `restore.reconciled` record whose note the same history verifies, so a writer of
+the governance outbox cannot excuse a checkpoint row it deleted or rewrote.
+
 ### Credential inventory
 
 Every column holding a sealed value is one entry of `server/core/sealed_columns.py`:

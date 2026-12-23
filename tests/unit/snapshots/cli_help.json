@@ -27,9 +27,9 @@
   "options: -h, --help show this help message and exit --trusted-key VKEY a verifier key the signature must be by (repeatable; default: the pack's key history)"
  ],
  "loom compliance verify-chain": [
-  "usage: loom compliance verify-chain [-h] [--from DATE] [--to DATE] [--all] [--json]",
-  "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read.",
-  "options: -h, --help show this help message and exit --from DATE First window, a date (its 00:00Z) or an ISO time (default: --to less 7 days) --to DATE End of the range, a date (through its whole day) or an ISO time (default: now) --all Print every window, verified ones included --json Print one JSON object"
+  "usage: loom compliance verify-chain [-h] [--from DATE] [--to DATE] [--all] [--json] [--journal | --no-journal]",
+  "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read. With a governance journal store, each window's checkpoint is also matched against the journal's latest record of it.",
+  "options: -h, --help show this help message and exit --from DATE First window, a date (its 00:00Z) or an ISO time (default: --to less 7 days) --to DATE End of the range, a date (through its whole day) or an ISO time (default: now) --all Print every window, verified ones included --json Print one JSON object --journal, --no-journal Match each window's checkpoint against the governance journal's latest record of it (default: on when a governance journal store is configured)"
  ],
  "loom login": [
   "usage: loom login [-h] [--profile PROFILE] [--server SERVER] [--no-browser] [--org ORG] [--wait WAIT]",

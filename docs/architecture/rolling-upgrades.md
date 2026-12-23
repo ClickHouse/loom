@@ -15850,12 +15850,32 @@ in ClickHouse as before.
      is configured, N hands the outbox a record of each sealed checkpoint, each evidence
      pack's manifest, each erasure it completes and each applied `loom reconcile`. N-1
      writes none of them, so an erasure N-1 completes has no receipt and a pack it
-     exports no record; nothing reads these records yet. N-1's verifier decodes N's
+     exports no record. Two commands read them, each run with no server of the other
+     build required: `loom compliance verify-chain --journal` matches checkpoints and
+     restore records, so a restore N-1 reconciled, which leaves no restore record, shows
+     the windows sealed again after it as `journal_rewrite`; `loom reconcile` joins each
+     erasure it replays with its receipt, so an erasure N-1 completed is left to the
+     recovery worker, which runs its saga again whole. N's erasure request record and its
+     receipt carry the requester, and the request record the urgency; N-1's request
+     record carries neither, so an erasure N-1 requested that N's reconcile leaves to the
+     recovery worker resumes under the reconcile's actor and normal urgency. N's drainer
+     seals `requester` at any depth of a record, a source rule's governed-write record
+     included; the drainer seals by its own build's fields. N is
+     the first release after 1.4, whose upgrade is a full stop, and the journal store
+     first ships in it, so no drainer of a build that leaves `requester` plain appends
+     beside N, and a rollback is the full stop's restore, after which no build reads a
+     sealed requester as text. With a journal store, N signs a note only with a key the
+     journal's key history lists, which N-1 does not check; a note either build signs
+     verifies under that history once the drainer records the key's rotation. N keeps an
+     erasure's scope whole in its request record up to 1 MiB, where N-1 named a scope over
+     4 KB by its digest; either build's reconcile reads both. N-1's verifier decodes N's
      progress row and writes its own without either field, so the next checkpoint leg N
      runs walks from the oldest checkpoint again, at most 1,000 records a run, each under
      the id it had. A rollback leaves the records in the outbox, which N-1 never reads.
      `tests/unit/test_governance_journal_evidence.py` checks a progress row without the
-     fields; the mixed-version gate does not check this rule.
+     fields, `tests/unit/test_journal_replay.py` an erasure with no receipt and
+     `tests/unit/test_audit_journal_match.py` a window sealed again with no restore
+     record; the mixed-version gate does not check this rule.
 
 693. **A user erasure's rewrite of the user's name on documents keeps an owed row's
      lease in its `fenced_until`** (`document_people.scrub` under the Postgres
@@ -16792,21 +16812,75 @@ in ClickHouse as before.
      ClickHouse authority nothing changes. No gate holds the rollout, and the mixed-version
      gate does not check this rule.
 
-727. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+727. **A decision of a branch's inheritance keeps the registry row's `updated_at`** (no
+     migration; no stored form; no wire change). N's refresher writes a decided
+     `inherits_trunk_access` and a new `version`, and keeps every other column of the
+     branch's registry row as stored, `updated_at` among them, in ClickHouse and on the
+     Postgres head. N-1's writes the time of the decision into `updated_at`. The
+     registrar of either build orders a registry row's `updated_at` against its
+     directory row's to tell which row holds the newer access, so a row that N-1 decided
+     reads to it as written at the decision, until the row's next access change. A
+     `code.repo.set_access` on the branch writes both rows with the access it names.
+     Rollback: nothing stored differs in form.
+     `tests/unit/test_code_repo_decision_time.py` and `tests/unit/test_pg_code_repos.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+728. **A person erasure reads an included mirror by every stored version**
+     (`371_speaker_mirror_versions_gate.sql`, no statement;
+     `scopes.MIRROR_VERSIONS_MIGRATION`): in each mirror a `speaker` erasure includes,
+     N's saga reads every document any stored version of which names the person by
+     email, Slack id or upstream id, not only those whose head does. It records `erased`
+     one whose head no longer holds the person, or has none, and purges the versions
+     below its head, or every row under a deleted head that does not name them by a name
+     alone; the mirror line counts those too, and N's census counts such a document the
+     saga did not record and reopens `speaker.rewrite`. N-1 reads a mirror by its heads
+     alone: it leaves the versions below a head edited or deleted since the preview, and
+     its census counts none of them. So N's confirmation that includes a mirror line
+     answers 503 `OVERLOADED`, reason `rollout_incomplete`, until `machines.fleet_at`
+     says every live replica runs migration 371, which implies 327 (rule 607), erasing
+     nothing; and N stores such a scope with `mirror_versions: true`, a top-level key
+     N-1's parser refuses, as it refuses any key it does not know (rule 695). An N-1
+     replica that resumes a saga N started fails it before any step, having erased
+     nothing more, and N-1's `erasure.status` and `erasure.list` read the scope as
+     unreadable and show it to an org-wide admin only; N's
+     `loom erasure-re-verify --resume` finishes it, after a rollback once N serves
+     again. A scope with no included mirror holds no such key and runs on either build
+     alike. A scope N-1 stored with an included mirror parses on N: N resumes it reading
+     the mirror by every version from the step it resumes at, and its census, which ends
+     every run, counts what a step N-1 completed left there, so the next resume runs
+     that step again. When N-1 then runs `speaker.purge_versions` of such a saga, it
+     purges the documents N recorded `erased` there but leaves them out of the mirror
+     line's count, which a platform admin alone reads. N-1's release runner judges a
+     held mirror document N recorded `erased` by every match: once its hold is released
+     while N-1 serves, a head that names the person by a name alone is rewritten, or
+     removed for good when deleted, as is a deleted head written since the hold, where N
+     keeps the head and purges only the rows below it. It does nothing for a held
+     deleted head that holds no turn or participant of the person and that no `erased`
+     record names, such as one held for its title alone or one written during the hold
+     over a document held: the head and every row below it stay, where N removes the
+     first and purges below the second. The fence form of a speaker saga is unchanged,
+     so N-1's fences hold N's sagas as before. A saga a build before 371 completed with
+     a mirror included may have left such versions: once N serves alone,
+     `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
+     steps that own them again. `tests/unit/test_speaker_prepare_refusals.py`,
+     `tests/unit/test_speaker_scope.py` and `tests/unit/test_speaker_saga_steps.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+729. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `371_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `372_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `155_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
      `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 371, or
+     replica, in every deployment sharing the database, has a schema version below 372, or
      no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 371 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 372 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
      N-1's `org.create`, sign-up and import worker do not read an absorb's claim of the
