@@ -885,9 +885,11 @@ stored) and `removed`. With extractors, each listed item also holds its first 10
 matches, each extractor's in the title, then in the body, in text order, each with its
 span, its text and up to 60 characters either side, the end it asserted and its outcome,
 and the sums gain `matched`, `read_in_part` (the items an extractor read in part) and
-`match_<reason>` for each drop reason. A range check reads the highest number among the
-drawn items the caller may read, never the stored highest, which would count the items
-hidden from the caller. The answer carries the titles and match context of the items it
+`match_<reason>` for each drop reason. A match shows no text a read leaves out
+(`hidden_text.served`): one in or across such a passage is counted and not listed, and the
+context of another ends at the nearest one (`extraction.served_note`). A range check reads
+the highest number among the drawn items the caller may read, never the stored highest,
+which would count the items hidden from the caller. The answer carries the titles and match context of the items it
 lists, so the dry run is receipted as a read of each listed item at the revision it read
 ([read receipts](read-receipts.md#what-gets-a-receipt)).
 

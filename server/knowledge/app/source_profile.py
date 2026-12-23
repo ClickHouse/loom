@@ -41,7 +41,7 @@ from server.knowledge.api.models_sources import (
     ProfilePreview,
 )
 from server.knowledge.app import copy_freshness, source_publication
-from server.knowledge.domain import extraction, reference_rules
+from server.knowledge.domain import extraction, hidden_text, reference_rules
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.addresses import (
@@ -854,14 +854,15 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     rewrite (a new authority, trust entry or attributes) and remove on up to
     PREVIEW_ITEMS stored items the caller may read, drawn in a stable order from twice as
     many (`sample_source_uris`), with each item's extractor matches, their spans and a
-    little context either side, and the keys a write under the change would give its
-    chunks, by the write path's matcher (`key_outputs.key_spans`). An item the caller may
-    not read is neither listed nor counted, nor read by a range check, and a stored row
-    this build cannot read refuses the preview (`_stored`). Each listed item is noted at
-    the revision read (`note_document`), for the receipts of the update op's dry run. A
-    deployment's rules read at most `extraction.DEPLOYMENT_SCAN_CHARS` of each item, which
-    bounds the preview's scans. The update op's gate admits a writer of the namespace: a
-    writer previews what an admin applies."""
+    little context either side, none of it from a passage a read leaves out (`_cuts`),
+    and the keys a write under the change would give its chunks, by the write path's
+    matcher (`key_outputs.key_spans`). An item the caller may not read is neither listed
+    nor counted, nor read by a range check, and a stored row this build cannot read
+    refuses the preview (`_stored`). Each listed item is noted at the revision read
+    (`note_document`), for the receipts of the update op's dry run. A deployment's rules
+    read at most `extraction.DEPLOYMENT_SCAN_CHARS` of each item, which bounds the
+    preview's scans. The update op's gate admits a writer of the namespace: a writer
+    previews what an admin applies."""
     # Imported here: the link writer and the key outputs module import this module.
     from server.knowledge.app import item_links_write, key_outputs
 
@@ -909,7 +910,9 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
                 )
                 for i, (row, o) in enumerate(zip(rows, p.owners, strict=True)):
                     uri = strip_mirror(row.source_uri, row.tags)
-                    if sample.add(uri, row.title, o, keys[i] if keying else None):
+                    key = keys[i] if keying else None
+                    cuts = _cuts(row) if linking else ()
+                    if sample.add(uri, row.title, o, key, cuts=cuts):
                         note_document(
                             namespace,
                             row.source_uri,
@@ -991,6 +994,7 @@ async def _texts(
     check read, a chunk at a time, so a preview plans each chunk before it reads the next
     text. An item written again since is left out: its new row was not checked. A mirrored
     copy written again also fails its proof, which refuses the whole answer."""
+    # served: hidden_text.served — a match shows no text a read leaves out (`_cuts`)
     kept = 0
     for chunk in batched(checked, _PREVIEW_CHUNK):
         wanted = list(chunk[: PREVIEW_ITEMS - kept])
@@ -1004,6 +1008,14 @@ async def _texts(
             yield rows
         if kept >= PREVIEW_ITEMS:
             return
+
+
+def _cuts(row: DocumentRow) -> tuple[tuple[int, int], ...]:
+    """The ranges of the row's text a read leaves out (`hidden_text.served`), which no
+    match a preview lists shows."""
+    if not row.hidden_json:
+        return ()
+    return hidden_text.served(row.content, row.hidden_json, row.hidden_visible).cuts
 
 
 def _link(a: LinkAssertion | LiveRow) -> PreviewLink:
@@ -1036,9 +1048,18 @@ class _Sample:
         self.reasons: Counter[str] = Counter()  # the extractors' drops, by reason
         self.truncated = False
 
-    def add(self, uri: str, title: str, o: Owned, keyed: KeyRun | None = None) -> bool:
+    def add(
+        self,
+        uri: str,
+        title: str,
+        o: Owned,
+        keyed: KeyRun | None = None,
+        *,
+        cuts: Sequence[tuple[int, int]] = (),
+    ) -> bool:
         """Count one sampled item; whether it is listed, its title, matches and keys
-        shown."""
+        shown. A match is shown as a read leaving out its text's `cuts` shows it
+        (`extraction.served_note`), and counted either way."""
         self.sampled += 1
         spans, no_key = keyed if keyed is not None else ([], Counter[str]())
         self.totals.update(no_key)
@@ -1078,7 +1099,7 @@ class _Sample:
             matched=matched,
             read_in_part=int(any(c.read_in_part for c in extracted)),
         )
-        notes = o.entry.notes
+        notes = [s for n in o.entry.notes if (s := extraction.served_note(n, cuts)) is not None]
         listed = added or changed or removed or o.counts.refused or invalid or dropped
         if not (listed or notes or spans):
             return False

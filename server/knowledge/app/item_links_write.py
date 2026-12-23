@@ -1554,6 +1554,8 @@ async def catch_up_wave(
     async with claim_sources(org, namespace, uris, wait_s=0) as held:
         if not held:
             return None
+        # not served: the heads' text derives their links and aliases as a write's does;
+        # only a count leaves
         heads = await documents_store.get_many_by_uris(
             org, namespace, uris, include_superseded=True, own_write=True
         )

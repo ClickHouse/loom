@@ -6517,6 +6517,9 @@ they say. Agents never read a marked passage:
   holds hidden text; a hidden slide or sheet refuses no original.
 - The coding plugins' file hook (`memory.for_file`) prints a covering section's text
   without it.
+- A source profile's dry run (`knowledge.source.update` with `dry_run`) counts an
+  extractor match in it and lists none, and the context it shows of another match ends
+  before it.
 
 A hidden PowerPoint slide or Excel sheet is not hidden text: it is served, and a hit or a
 passage from it is labelled (`hidden: "hidden_slide"`, `"hidden_sheet"`; `loom_search`

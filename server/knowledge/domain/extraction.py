@@ -25,7 +25,7 @@ import functools
 import string
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
 from server.core.errors import ValidationError
@@ -496,10 +496,10 @@ class _Run:
         """One scan of a field, or of one section of it, neither empty: its counts, its
         links and, for a preview, its first notes in text order. A deployment's rule reads
         within the item's reads left, and with none left reads nothing, as its scan
-        would stop at once. False when the scan stopped short (`stopped`)."""
+        would stop at once. False when the scan stopped short (`cut_short`)."""
         reads = self.reads if scan.ce.origin == "deployment" else None
         if reads is not None and not reads.chars:
-            self.stopped(scan)
+            self.cut_short(scan)
             return False
         facts = self.facts
         ctx = MatchContext(
@@ -509,7 +509,7 @@ class _Run:
             scan.ce.compiled, scan.prepared, ctx, self.budget, reads=reads, seen=scan.seen
         )
         if r.saturated:
-            self.stopped(scan)
+            self.cut_short(scan)
         scan.tally.matched += r.counts["matched"]
         for reason in reference_rules.REASONS:
             if n := r.counts[reason]:
@@ -529,7 +529,7 @@ class _Run:
             ]
         return not r.saturated
 
-    def stopped(self, scan: _Scan) -> None:
+    def cut_short(self, scan: _Scan) -> None:
         """Count the extractor read in part and hold its asserter: the references past
         the stop are unknown, so the write removes none of its links. Once an item, since
         the extractor reads nothing more of it."""
@@ -588,3 +588,19 @@ def _note(label: str, fld: TextField, text: str, m: Match, outcome: str, address
         address=address,
         outcome=outcome,
     )
+
+
+def served_note(n: MatchNote, cuts: Sequence[tuple[int, int]]) -> MatchNote | None:
+    """`n` as shown to a read that leaves out the body's `cuts` (`hidden_text.served`):
+    None for a body match inside or across a cut, else `n` with its context either side
+    ending at the nearest cut, so it shows no character the read leaves out. The title
+    holds no hidden passage."""
+    if n.field != "body" or not cuts:
+        return n
+    start, end = n.span
+    if any(a < end and start < b for a, b in cuts):
+        return None
+    lo = max((b for _, b in cuts if b <= start), default=0)
+    hi = min((a for a, _ in cuts if a >= end), default=end + len(n.after))
+    keep = min(len(n.before), start - lo)
+    return replace(n, before=n.before[len(n.before) - keep :], after=n.after[: hi - end])

@@ -1958,6 +1958,9 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
   list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
   and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).
+- **Profile dry run.** A source profile's preview derives each item's links from its stored text, as the write does,
+  and lists no extractor match in a passage `hidden_text.served` cuts; the context either side of another match ends
+  at the nearest cut (`extraction.served_note`).
 - **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
   the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served
   anyway, refuses no original (`hidden_text.holds_hidden_text`).

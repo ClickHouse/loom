@@ -1029,6 +1029,41 @@ async def test_a_preview_counts_a_key_in_a_hidden_passage_and_lists_none(
     assert (got.totals["keys"], got.totals["key_hidden"]) == (1, 1)
 
 
+async def test_a_preview_shows_no_match_text_or_context_from_a_hidden_passage(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A defect: a writer's dry run lists the match in a passage the original hid, and
+    the context of the matches beside it, though `knowledge.get` leaves the passage out
+    for that caller. The match is still counted, as the write derives it."""
+    passage = "[small print: also OPS-7]"
+    text = f"Blocked by ENG-12 {passage} and QA-3 later"
+    row = _ticket("https://tracker.example.com/acme/41", text)
+    _sampling(monkeypatch, [_hiding(row, passage)])
+    got = await source_profile.preview(SOURCE, _profile(extractors=[TICKET]))
+    (item,) = got.items
+    assert [(m.text, m.before, m.after) for m in item.matches or ()] == [
+        ("ENG-12", "Blocked by ", " "),
+        ("QA-3", " and ", " later"),
+    ]
+    assert item.matches_total == 3 and got.totals["matched"] == 3
+    shown = json.dumps([m.model_dump() for m in item.matches or ()])
+    assert "OPS" not in shown and "small print" not in shown
+
+
+async def test_a_preview_shows_a_match_in_a_passage_a_person_showed_to_agents(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passage = "[small print: also OPS-7]"
+    row = _hiding(_ticket("https://tracker.example.com/acme/41", f"See {passage}"), passage)
+    shown = row.model_copy(update={"hidden_visible": [hidden_text.passage_sha256(passage)]})
+    _sampling(monkeypatch, [shown])
+    got = await source_profile.preview(SOURCE, _profile(extractors=[TICKET]))
+    (item,) = got.items
+    assert [(m.text, m.before) for m in item.matches or ()] == [
+        ("OPS-7", "See [small print: also ")
+    ]
+
+
 async def test_a_preview_lists_a_value_hidden_first_where_it_shows(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
