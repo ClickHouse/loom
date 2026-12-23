@@ -1953,7 +1953,6 @@ _CLEAN_UP_ROW = {
     "user_id": "-",
     "session_id": "-",
     "sha": "",
-    "source_ref": "",
     "written_on": _DT.date(),
     "total": 1,
 }

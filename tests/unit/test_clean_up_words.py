@@ -29,7 +29,6 @@ def _row(**fields: Any) -> ReportRow:
         "user_id": "-",
         "session_id": "-",
         "sha": SHA,
-        "source_ref": "",
         "written_on": "2026-08-12",
     }
     return ReportRow(**(row | fields))
@@ -97,6 +96,7 @@ def _head(**fields: Any) -> MemoryRow:
         {"tombstoned_at": NOW},
         {"expires_at": NOW},
         {"reach_removed": ["readers"]},
+        {"memory_type": "definition", "agent": "-"},
     ],
     ids=lambda since: "+".join(since),
 )
@@ -110,5 +110,6 @@ def test_a_memory_changed_or_protected_since_the_report_is_not_listed(
 def test_what_changes_nothing_stays_listed_and_a_file_rule_only_as_misleading() -> None:
     kept = {"status": "conflicted", "expires_at": NOW + timedelta(days=365), "version": 9}
     assert all(still_listed(group, _row(), _head(**kept)) for group in clean_up.GROUPS)
+    assert still_listed("unused", _row(), _head(memory_type="definition"))
     ruled = _head(files=["src/*.py"])
     assert [g for g in clean_up.GROUPS if still_listed(g, _row(), ruled)] == ["misleading"]

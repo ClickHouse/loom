@@ -455,6 +455,12 @@ type CitedChunk = wire.CitedChunk
 // CitedDocument is a model used by Loom operations.
 type CitedDocument = wire.CitedDocument
 
+// CleanUpGroup is a model used by Loom operations.
+type CleanUpGroup = wire.CleanUpGroup
+
+// CleanUpRow is a model used by Loom operations.
+type CleanUpRow = wire.CleanUpRow
+
 // ClockView is a model used by Loom operations.
 type ClockView = wire.ClockView
 
@@ -3580,6 +3586,12 @@ type MemoryChangesInput = wire.MemoryChangesInput
 
 // MemoryChangesOutput is the response from memory.changes.
 type MemoryChangesOutput = wire.MemoryChangesOutput
+
+// MemoryCleanUpInput is the request to memory.clean_up.
+type MemoryCleanUpInput = wire.MemoryCleanUpInput
+
+// MemoryCleanUpOutput is the response from memory.clean_up.
+type MemoryCleanUpOutput = wire.MemoryCleanUpOutput
 
 // MemoryClearInput is the request to memory.clear.
 type MemoryClearInput = wire.MemoryClearInput
@@ -11301,6 +11313,19 @@ func (s MemoryService) Changes(ctx context.Context, since string, opts ...Option
 	return callOperation[MemoryChangesOutput](s.client, ctx, "memory.changes", in)
 }
 
+// CleanUp calls memory.clean_up.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) CleanUp(ctx context.Context, opts ...Option[MemoryCleanUpInput]) (*MemoryCleanUpOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryCleanUpOutput](s.client, ctx, "memory.clean_up", in)
+}
+
 // Clear calls memory.clear.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) Clear(ctx context.Context, confirmSubject string, opts ...Option[MemoryClearInput]) (*MemoryClearOutput, error) {
@@ -15211,6 +15236,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.bulk_set":                        {idempotent: true, readOnly: false, replays: true},
 	"memory.chain":                           {idempotent: true, readOnly: true, replays: true},
 	"memory.changes":                         {idempotent: true, readOnly: true, replays: true},
+	"memory.clean_up":                        {idempotent: true, readOnly: true, replays: true},
 	"memory.clear":                           {idempotent: true, readOnly: false, replays: true},
 	"memory.consolidate":                     {idempotent: false, readOnly: false, replays: true},
 	"memory.consolidate_apply":               {idempotent: true, readOnly: false, replays: true},

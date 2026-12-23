@@ -424,11 +424,12 @@ retraction read across namespaces under one window. It is 0 or at least 31, so t
 curator's 30-day read of `used` labels stays inside what the table keeps.
 
 - **Readers count the last N - 1 days.** `include_usage`'s counters, the usage fold's
-  `used_cited` credit, retractions and clock, the quarantine's rejection count and
-  `run.retract_credit` count only credits whose time is inside the last N - 1 days. A
-  label and its compensations share that time, so they enter and leave the window
-  together. The day short of the TTL covers clocks up to 12 hours apart: a compensation
-  written by a replica running behind, and a merging server running ahead of the reader.
+  `used_cited` credit, retractions and clock, the quarantine's rejection count, the
+  `misleading` group of `memory.clean_up` and `run.retract_credit` count only credits whose
+  time is inside the last N - 1 days. A label and its compensations share that time, so
+  they enter and leave the window together. The day short of the TTL covers clocks up to
+  12 hours apart: a compensation written by a replica running behind, and a merging server
+  running ahead of the reader.
   The usage totals keep their whole history.
 - **A credit counts only while its label is kept.** A credit whose label is gone counts
   nothing, even when its compensations remain, and each credit counts at least zero.
@@ -1930,8 +1931,15 @@ reason, and changes nothing. It reads `memory.clean_up` (viewer), which holds th
 
 Only active and conflicted memories are listed. A memory that is pinned, locked, verified
 for its current text, of sensitivity `high`, or of type `episodic` or `profile` is never
-listed, and one with file rules only under `misleading`. A dashboard read does not count as
-served. A token narrowed to one user lists and counts that user's memories alone.
+listed, nor is a definition of the whole namespace, and one with file rules only under
+`misleading`. A dashboard read does not count as served. A token narrowed to one user
+lists and counts that user's memories alone.
+
+Several agents, users or sessions can hold a memory under the same key. A run reports the
+key, so a use of one of these memories keeps all of them out of `unused`, while the days
+each was served are its own. `misleading` counts the usage events the deployment still
+keeps ([the usage ledger](#the-usage-ledger)); a use a run reported at any time keeps a
+memory out of `unused`.
 
 `unused` and `not_served` need 90 days of
 [read receipts](../../architecture/read-receipts.md). Before that they are empty, and

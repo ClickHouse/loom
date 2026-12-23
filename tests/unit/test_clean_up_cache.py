@@ -24,7 +24,6 @@ def _row(group: Group) -> ReportRow:
         user_id="-",
         session_id="-",
         sha="",
-        source_ref="",
         written_on="2026-01-01",
     )
 

@@ -24,6 +24,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.memory import store as memory_repo
 from server.memory.domain.clean_up import WHY_NOT_EXPIRE
+from server.memory.domain.delete_marks import move_trace
 from server.observability.consumer import UI_CONSUMER
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
@@ -51,12 +52,15 @@ class _Space:
             f"loom.{table}", [list(r.values()) for r in scoped], column_names=list(scoped[0])
         )
 
-    def memory(self, key: str, *, text: str = "", days: float = 200, **columns: Any) -> None:
-        """A version of `key`, written `days` ago; a later one of a key keeps its id."""
+    def memory(
+        self, key: str, *, copy: str = "", text: str = "", days: float = 200, **columns: Any
+    ) -> None:
+        """A version of `key`, written `days` ago; a later one of a key keeps its id. `copy`
+        names an agent that holds the key too, and its memory in the other calls."""
         value = text or f"what {key} says"
         row = {
-            "memory_id": self.ids.setdefault(key, str(uuid.uuid4())),
-            "agent": "bot",
+            "memory_id": self.ids.setdefault(copy or key, str(uuid.uuid4())),
+            "agent": copy or "bot",
             "memory_key": key,
             "memory_type": "semantic",
             "value": json.dumps(value),
@@ -100,12 +104,18 @@ class _Space:
             ],
         )
 
-    def daily(self, key: str, days: float) -> None:
-        """The served count of one day."""
+    def daily(self, key: str, *days: float) -> None:
+        """The memory's own served count of each of `days`."""
         row = {"memory_id": self.ids[key], "agent": "bot", "served": 1}
         self._insert(
-            "memory_served_daily", [row | {"day": _ago(days).date(), "last_at": _ago(days)}]
+            "memory_served_daily",
+            [row | {"day": _ago(d).date(), "last_at": _ago(d)} for d in days],
         )
+
+    def served(self, key: str, *days: float, **columns: Any) -> None:
+        """Both records of a recall that served the memory on each of `days`."""
+        self.receipts(key, *days, **columns)
+        self.daily(key, *days)
 
     def reads_kept_since(self, days: float) -> None:
         """The org's oldest read, made in another namespace."""
@@ -149,6 +159,7 @@ KEPT: dict[str, dict[str, Any]] = {
     "deleted": {"tombstoned_at": _ago(1)},
     "expired": {"expires_at": _ago(1)},
     "removed_reach": {"reach_removed": ["docs-readers"]},
+    "namespace_definition": {"memory_type": "definition", "agent": "-"},
 }
 # What looks like one of those and protects nothing.
 LISTED: dict[str, dict[str, Any]] = {
@@ -157,6 +168,7 @@ LISTED: dict[str, dict[str, Any]] = {
     "lock_over": {"lock_mode": "read_only", "lock_until": _ago(1)},
     "verified_before": {"verified_by": "ana", "verified_sha256": sha256_value("an older text")},
     "expires_next_year": {"expires_at": _ago(-365)},
+    "agent_definition": {"memory_type": "definition"},
 }
 
 
@@ -186,7 +198,8 @@ async def test_misleading_lists_what_misled_more_often_than_it_was_used(space: _
     space.memory("rewritten", text="the corrected text", days=10)
     space.memory("retagged")
     space.label("retagged", "misled", 4, days=20)
-    space.memory("retagged", days=10, tags=["ops"])
+    moved = move_trace("notes.md", str(uuid.uuid4()), "old_key")
+    space.memory("retagged", days=10, tags=["ops"], source_trace=moved)
 
     answer = await space.clean_up("misleading")
 
@@ -196,7 +209,8 @@ async def test_misleading_lists_what_misled_more_often_than_it_was_used(space: _
         "retagged": "Misled 4 times, never used",
     }
     # The most misled over used first.
-    assert answer["rows"][0]["memory_key"] == "retagged"
+    first = answer["rows"][0]
+    assert (first["memory_key"], first["source_ref"]) == ("retagged", "notes.md")
     assert answer["groups"] == [{"group": "misleading", "total": len(LISTED) + 3}]
     assert (answer["may_expire"], answer["why_not"], answer["receipts_since"]) == (True, "", None)
 
@@ -214,29 +228,35 @@ async def test_unused_lists_what_agents_that_report_use_were_served_and_did_not_
     ten = range(1, 11)
     for key, columns in {**KEPT, **LISTED, "file_rule": {"files": ["src/*.py"]}}.items():
         space.memory(key, **columns)
-        space.receipts(key, *ten)
+        space.served(key, *ten)
     space.memory("by_misled_report")
-    space.receipts("by_misled_report", *ten, 11, run_id="r-misled")
+    space.served("by_misled_report", *ten, 11, run_id="r-misled")
     space.memory("by_session")
-    space.receipts("by_session", *ten, run_id="-", session_id="s-1")
+    space.served("by_session", *ten, run_id="-", session_id="s-1")
     # Used by inference only, which is no report.
     space.memory("likely")
-    space.receipts("likely", *ten)
+    space.served("likely", *ten)
     space.label("likely", "likely_used", 1)
     for event in ("used", "used_cited", "evidence"):
         space.memory(event)
-        space.receipts(event, *ten)
+        space.served(event, *ten)
         space.label(event, event, 1)
+    # Its usage event has left the ledger; the totals keep the use.
+    space.memory("used_long_ago")
+    space.served("used_long_ago", *ten)
+    space._insert(
+        "memory_usage_totals", [{"memory_id": space.ids["used_long_ago"], "used_count": 1}]
+    )
     space.memory("nine_days")
-    space.receipts("nine_days", *range(1, 10), 1.01)
+    space.served("nine_days", *range(1, 10), 1.01)
     space.memory("silent_agent")
-    space.receipts("silent_agent", *ten, run_id="r-silent", session_id="s-2")
+    space.served("silent_agent", *ten, run_id="r-silent", session_id="s-2")
     space.memory("inspected")
-    space.receipts("inspected", *ten, consumer=UI_CONSUMER)
+    space.served("inspected", *ten, consumer=UI_CONSUMER)
     space.memory("fetched")
-    space.receipts("fetched", *ten, operation="memory.get")
+    space.served("fetched", *ten, operation="memory.get")
     space.memory("rewritten", text="the corrected text")
-    space.receipts("rewritten", *ten)
+    space.served("rewritten", *ten)
 
     answer = await space.clean_up("unused")
 
@@ -247,6 +267,33 @@ async def test_unused_lists_what_agents_that_report_use_were_served_and_did_not_
     }
     assert answer["rows"][0]["memory_key"] == "by_misled_report"
     assert answer["groups"] == [{"group": "unused", "total": len(LISTED) + 3}]
+
+
+@rows_are_clickhouse_s
+@pytest.mark.asyncio
+async def test_unused_tells_the_copies_of_a_key_apart(space: _Space) -> None:
+    """A run reports a key and its use is credited to one memory of it, so no copy of a used
+    key is unused. A receipt names a key too: the days count for the copy served on them."""
+    space.reads_kept_since(120)
+    space.run("r-tells", memories_used=["another"])
+    ten = range(1, 11)
+    space.memory("used_by_one")
+    space.memory("used_by_one", copy="ci")
+    space.receipts("used_by_one", *ten)
+    space.daily("used_by_one", *ten)
+    space.daily("ci", *ten)
+    space.label("ci", "used", 1)
+    space.memory("served_to_one", days=300)
+    space.memory("served_to_one", copy="docs")
+    space.served("served_to_one", *ten)
+    space.daily("docs", *range(1, 5))
+
+    answer = await space.clean_up("unused")
+
+    assert [(r["memory_key"], r["agent"], r["served_days"]) for r in answer["rows"]] == [
+        ("served_to_one", "bot", 10)
+    ]
+    assert answer["groups"] == [{"group": "unused", "total": 1}]
 
 
 @rows_are_clickhouse_s

@@ -43,6 +43,7 @@ from server.memory.domain.clean_up import (
     reason_of,
     still_listed,
 )
+from server.memory.domain.delete_marks import trace_body
 from server.memory.store import clean_up as store
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import MemoryRow
@@ -55,7 +56,7 @@ OP: Final = "memory.clean_up"
 KEEP_S: Final = 600.0  # not a setting: the age of a report the op's docs state
 KEEP_FAILED_S: Final = 60.0  # not a setting: when a failed group is read again
 READ_S: Final = 2.0  # not a setting: the op's latency budget
-_KEPT_ROWS: Final = 100_000  # not a setting: about 40 MB of keys and source names
+_KEPT_ROWS: Final = 100_000  # not a setting: about 70 MB of keys, hashes and names
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,5 +232,5 @@ def _wire(group: Group, row: ReportRow, head: MemoryRow) -> CleanUpRow:
         used=row.used,
         served_days=row.served_days,
         last_served_on=row.last_served_on,
-        source_ref=row.source_ref,
+        source_ref=trace_body(head.source_trace),
     )

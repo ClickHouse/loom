@@ -11,6 +11,8 @@ from typing import Any, Final, Literal, get_args
 
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.memory.domain.lock import refuses_retirement
+from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import attests
 
 Group = Literal["misleading", "unused", "not_served"]
@@ -22,10 +24,8 @@ WINDOW_DAYS: Final = 90  # not a setting: the rule the report states in words
 MIN_MISLED: Final = 2  # not a setting: the rule the report states in words
 MIN_SERVED_DAYS: Final = 10  # not a setting: the rule the report states in words
 
-# The served statuses, and the types an age or a use says nothing about: a session's raw
-# turns and the rendered profile.
-LISTED_STATUSES: Final = ("active", "conflicted")
-KEPT_TYPES: Final = ("episodic", "profile")
+# `memory.search` serves neither of these types, so an age or a use says nothing about one.
+KEPT_TYPES: Final = tuple(sorted(NON_SEARCHABLE_TYPES))
 
 WHY_NOT_EXPIRE: Final = (
     "This namespace removes memories by age, so Loom does not expire single ones here. "
@@ -44,7 +44,6 @@ class ReportRow:
     user_id: str
     session_id: str
     sha: str
-    source_ref: str
     written_on: str
     last_served_on: str = ""
     misled: int = 0
@@ -66,12 +65,11 @@ class Report:
 
 def cleanable(head: Any) -> bool:
     """Whether the report may name `head`, a memory row: `store.clean_up.CLEANABLE` over a
-    head read on its own, and no definition of the whole namespace, which only its own
-    write retires."""
+    head read on its own."""
     expires_at = to_naive_utc(head.expires_at)
     return (
         head.tombstoned_at is None
-        and head.status in LISTED_STATUSES
+        and head.status in SERVED_STATUSES
         and not head.pinned
         and not refuses_retirement(head)
         and not attests(head.verified_by, head.verified_sha256, head.content_sha256)

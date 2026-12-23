@@ -143,6 +143,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("memory.clean_up", true, true, &["namespace", "org"], &[]),
     (
         "memory.move",
         false,
@@ -87915,6 +87916,162 @@ impl MemoryChangesInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CleanUpGroupGroup {
+    #[serde(rename = "misleading")]
+    Misleading,
+    #[serde(rename = "unused")]
+    Unused,
+    #[serde(rename = "not_served")]
+    NotServed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CleanUpGroup {
+    pub group: CleanUpGroupGroup,
+    pub total: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CleanUpRow {
+    pub memory_key: String,
+    pub memory_id: String,
+    pub version_text: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub reason: String,
+    #[serde(default = "default_clean_up_row_misled")]
+    pub misled: Integer,
+    #[serde(default = "default_clean_up_row_used")]
+    pub used: Integer,
+    #[serde(default = "default_clean_up_row_served_days")]
+    pub served_days: Integer,
+    #[serde(default = "default_clean_up_row_last_served_on")]
+    pub last_served_on: String,
+    #[serde(default = "default_clean_up_row_source_ref")]
+    pub source_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryCleanUpOutput {
+    #[serde(default = "default_memory_clean_up_output_groups")]
+    pub groups: Vec<CleanUpGroup>,
+    #[serde(default = "default_memory_clean_up_output_rows")]
+    pub rows: Vec<CleanUpRow>,
+    #[serde(default = "default_memory_clean_up_output_next_cursor")]
+    pub next_cursor: Option<String>,
+    #[serde(default = "default_memory_clean_up_output_may_expire")]
+    pub may_expire: bool,
+    #[serde(default = "default_memory_clean_up_output_why_not")]
+    pub why_not: String,
+    #[serde(default = "default_memory_clean_up_output_receipts_since")]
+    pub receipts_since: Option<String>,
+    #[serde(default = "default_memory_clean_up_output_degraded")]
+    pub degraded: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryCleanUpInputGroup {
+    #[serde(rename = "misleading")]
+    Misleading,
+    #[serde(rename = "unused")]
+    Unused,
+    #[serde(rename = "not_served")]
+    NotServed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryCleanUpInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub group: Option<Option<MemoryCleanUpInputGroup>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl Default for MemoryCleanUpInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl MemoryCleanUpInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            group: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn group(mut self, group: MemoryCleanUpInputGroup) -> Self {
+        self.group = Some(Some(group));
+        self
+    }
+    pub fn group_null(mut self) -> Self {
+        self.group = Some(None);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryCleanUpOutput>, crate::CallFailure> {
+        client.call("memory.clean_up", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryClearOutput {
@@ -156083,6 +156240,42 @@ fn default_memory_changes_output_truncated() -> bool {
 }
 fn default_memory_changes_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_clean_up_output_groups() -> Vec<CleanUpGroup> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_clean_up_row_misled() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_clean_up_row_used() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_clean_up_row_served_days() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_clean_up_row_last_served_on() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_clean_up_row_source_ref() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_clean_up_output_rows() -> Vec<CleanUpRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_clean_up_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_clean_up_output_may_expire() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_memory_clean_up_output_why_not() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_clean_up_output_receipts_since() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_clean_up_output_degraded() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_clear_output_locked_skipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
