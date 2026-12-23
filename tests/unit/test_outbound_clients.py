@@ -49,7 +49,8 @@ _Fn = ast.FunctionDef | ast.AsyncFunctionDef
 
 _FACTORIES = {"server/clients/_http.py", "server/core/hosts.py"}
 _CLIENTS = {"AsyncClient", "Client"}
-# httpx's module-level senders, each through a client without the hook.
+# httpx's sending names: its module-level helpers, each through a client without the hook,
+# and a client's own sending methods.
 _HELPERS = {"get", "post", "put", "patch", "delete", "head", "options", "stream", "request"}
 _SENDERS = _CLIENTS | _HELPERS
 _PINNED = {"server/auth/issuer_keys.py", "server/memory/app/classify.py", "server/core/webhooks.py"}
@@ -460,8 +461,9 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     a live vetter, takes it again, or builds before refusing it; a target made outside the
     target maker; a builder call outside any function; a pin made, or a pin's host or
     address or a target's pin or base replaced; a class that extends the target class or
-    `Pinned`; a call of a call's result (`type(x)(..)`), a type held other than to read an
-    attribute of it, or a special method that makes or changes an object
+    `Pinned`; a call of a call's result (`type(x)(..)`), a type held other than to read its
+    `__name__` (a write through it would replace a slot on the class), or a special method
+    that makes or changes an object
     (`_SPECIAL_MAKERS`); and a builder, the target class, `Pinned` or `replace` passed as a
     value, by name or as an attribute, or imported under another name, which the checks
     above would not follow."""
@@ -493,7 +495,11 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
         if isinstance(c, ast.Call)
     }
     calls = sorted((c for c in ast.walk(tree) if isinstance(c, ast.Call)), key=lambda c: c.lineno)
-    attribute_of = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    name_reads = {
+        id(n.value)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute) and n.attr == "__name__" and isinstance(n.ctx, ast.Load)
+    }
     call_funcs = {id(c.func) for c in calls}
     for call in calls:
         called = _call_name(call)
@@ -511,7 +517,7 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
         elif (
             called == "type"
             and isinstance(call.func, ast.Name)
-            and id(call) not in attribute_of | call_funcs
+            and id(call) not in name_reads | call_funcs
         ):
             faults.append(f"line {call.lineno} holds an object's type")
     for special in sorted(_special_attributes(tree), key=lambda n: n.lineno):
@@ -1030,10 +1036,10 @@ def test_a_name_another_module_re_exports_is_followed() -> None:
 # before its refusal, behind a refusal that goes on, from a pin taken again, shadowed,
 # captured by a match or declared global, vetted only in a nested function, made outside
 # its maker, or at module level; a pin made, or a target's pin and base swapped, named or
-# forwarded; a call of a call's result, a type held, or a special method that makes or
-# changes a target, though `super()` and a type's name pass; a class extending the
-# target's or `Pinned`; and a builder, the target class and `replace` passed as a value,
-# by name or as an attribute, or `replace` imported under another name.
+# forwarded; a call of a call's result, a type held or written through, or a special
+# method that makes or changes a target, though `super()` and a type's name pass; a class
+# extending the target's or `Pinned`; and a builder, the target class and `replace` passed
+# as a value, by name or as an attribute, or `replace` imported under another name.
 _PLANTED_ENGINE = """
 async def by_header(client, target: _Target):
     await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
@@ -1155,6 +1161,7 @@ def retyped(target: _Target, other):
     cls = type(target)
     object.__setattr__(target, "pin", other)
     target.__setstate__([other, {}, other])
+    type(target).base = other
     return cls, target.__class__, type(other).__name__, super().__init__()
 
 async def nested_vet(row, opts):
@@ -1192,9 +1199,10 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "line 76 calls a call's result",
         "line 116 calls a call's result",
         "line 119 holds an object's type",
+        "line 122 holds an object's type",
         "line 120 uses __setattr__, which can make or change a target",
         "line 121 uses __setstate__, which can make or change a target",
-        "line 122 uses __class__, which can make or change a target",
+        "line 123 uses __class__, which can make or change a target",
         "line 61 extends _Target",
         "line 61 extends Pinned",
         "line 66 passes _row_target as a value",
