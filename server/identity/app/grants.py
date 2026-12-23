@@ -43,6 +43,7 @@ from server.identity.api.models_grants import (
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.domain.grants import GrantCover, GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
+from server.identity.store import namespaces as namespaces_repo
 from server.observability import audit
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
@@ -201,6 +202,20 @@ def enforce_principal_target(namespace: str, subject: str, *, public_grant: bool
     collection_only = subject.startswith((GROUP, AGENT)) or subject == EVERYONE
     if collection_only and not sharing.is_collection(namespace):
         raise ValidationError("groups, agents and everyone hold grants on collections only")
+
+
+async def account_subject(org: str, person: str) -> str | None:
+    """The subject an account signs in as for `person`, as stored; None when there is
+    none. An email counts only through the account it is verified for: a row's
+    `owner_email` and a grant's subject are whatever their writer typed. A handle counts
+    when an active row is owned under it or a live grant in the org is stored under it
+    (a person whose tokens Loom did not mint at sign-in has no account row): sign-up
+    refuses such a name (`self_signup.refuse_empowered`), so no later account takes
+    what was meant for it."""
+    if "@" in person:
+        return await aliases.verified_owner(org, person)
+    handle = await namespaces_repo.account_handle(org, person)
+    return handle or await grants_repo.granted_spelling(org, person)
 
 
 @asynccontextmanager

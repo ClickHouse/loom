@@ -81,7 +81,7 @@ from server.identity.app import (
     retention_stamp,
     reviewers,
 )
-from server.identity.app.grants import public_reserved
+from server.identity.app.grants import account_subject, public_reserved
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
@@ -1015,6 +1015,36 @@ def _refuse_public_owner(owner: str, existing: dict[str, Any] | None) -> None:
         raise public_reserved("'public' is a reserved name: pick a different owner")
 
 
+async def _with_owner(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, caller: str
+) -> NamespaceRegisterInput:
+    """`input` with the owner the call writes: the subject of the account `owner_email`
+    names, as stored (`account_subject`), so an account's verified email names its login
+    handle and `admin.users` lists the person once. No owner, the caller, the stored owner
+    and any owner on a server without sign-in, which has no accounts to name, are written
+    as sent, with nothing read. An owner no account of the org holds is refused: written,
+    it would list a user nobody signs in as."""
+    from server.settings import settings
+
+    owner = input.owner_email
+    _refuse_public_owner(owner, existing)
+    stored = str((existing or {}).get("owner_email") or "")
+    if owner in ("", caller, stored) or not settings.auth_actually_required():
+        return input
+    held = await account_subject(input.org, owner)
+    if held is None:
+        raise ValidationError(
+            f"owner_email {quoted_name(owner)} names no account in org "
+            f"{quoted_name(input.org)}: send your own subject, the login handle of a person "
+            "in the org, or an email verified for one",
+            field="owner_email",
+            reason="owner_unknown",
+        )
+    # An account made before `public` was reserved may sign in under it.
+    _refuse_public_owner(held, existing)
+    return input.model_copy(update={"owner_email": held})
+
+
 @pg_registry.landing()
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
@@ -1058,7 +1088,7 @@ async def handle_namespace_register(
                 )
         else:
             await refuse_taken_name(input.org, input.namespace, caller, ch)
-        _refuse_public_owner(input.owner_email, existing)
+        input = await _with_owner(input, existing, caller)
 
         # A previewed change (the attribution opt-out list) is planned before anything is
         # judged or written: its dry run, or a call sent without the dry run's value,

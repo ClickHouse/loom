@@ -62,6 +62,11 @@ class NamespaceClient:
     ) -> dict[str, Any]:
         """Register this Agent's namespace, or rewrite its row.
 
+        `owner_email` is the caller's own subject, or the login handle or
+        verified email of a person in the org, which is stored as their
+        handle; "" registers no owner. A server with sign-in refuses an
+        owner no account of the org holds (422, `reason` `owner_unknown`).
+
         A setting left None keeps the stored value, and a new namespace
         takes the server's default (private, active, no endpoints,
         `auto_reinforce`, the server-wide conflict threshold). A `tags`

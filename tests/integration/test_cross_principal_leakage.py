@@ -4562,7 +4562,8 @@ def test_a_requested_copy_rule_run_tells_a_non_reader_of_the_source_nothing_of_i
 
 
 def _conflicted_pair(base: str, owner: str, org: str, ns: str) -> tuple[str, str]:
-    """Two memories in `ns` flagged as conflicting with each other; their ids."""
+    """Two memories in `ns`, which vic's token `owner` registers, flagged as conflicting
+    with each other; their ids."""
     ident = {"org": org, "namespace": ns, "agent": "a"}
     # 0.60 admits the fake n-gram embedder's distance for these two texts
     # (test_memory_conflicts uses the same pair).
@@ -4570,7 +4571,7 @@ def _conflicted_pair(base: str, owner: str, org: str, ns: str) -> tuple[str, str
         base,
         owner,
         "namespace.register",
-        {**ident, "owner_email": "victim", "conflict_threshold": 0.60},
+        {**ident, "owner_email": "vic", "conflict_threshold": 0.60},
     )
     assert r.status_code == 200, r.text
     first = "Always use 2-space indentation"
@@ -7551,7 +7552,7 @@ def test_a_namespace_or_source_naming_an_unreadable_repository_is_refused_as_an_
         assert "is unknown to this server, or you cannot read it" in details[0]["message"]
 
     # namespace.register: the reader sets the rules; the admin's call names it in vain.
-    register = {**at, "owner_email": "reader@example.com"}
+    register = {**at, "owner_email": "reader"}
     out = _post(base, reader, "namespace.register", {**register, "document_repo": r.name})
     assert out.status_code == 200, out.text[:300]
     assert out.json()["document_rules"]["document_repo_name"] == r.name
@@ -7601,7 +7602,7 @@ def test_a_member_who_cannot_read_the_default_repository_is_served_a_name_of_the
     admin = mint_test_token(org=r.org, namespaces=[ns], roles=["admin"], subject="admin")
     at = {"org": r.org, "namespace": ns}
     sent = f"ci:made/up@git.example/{r.name}"
-    register = {**at, "owner_email": "reader@example.com", "document_repo": sent}
+    register = {**at, "owner_email": "reader", "document_repo": sent}
     out = _post(base, reader, "namespace.register", register)
     assert out.status_code == 200, out.text[:300]
     # Positive control: the reader is served the repository's name beside the reference.
@@ -14417,8 +14418,8 @@ def test_a_route_the_review_rule_refuses_tells_another_tenants_service_account_n
         org=org, namespaces=[ns_x], roles=["admin"], subject="mal-bot", is_service_account=True
     )
     for ns in (*owned, ns_x):
-        token = bot if ns == ns_x else owner
-        registered = {"org": org, "namespace": ns, "owner_email": "owner@loom.test"}
+        token, subject = (bot, "mal-bot") if ns == ns_x else (owner, "vic")
+        registered = {"org": org, "namespace": ns, "owner_email": subject}
         if ns == ns_v:
             registered["review_policy"] = "independent"
         r = _post(control_plane_url, token, "namespace.register", registered)
