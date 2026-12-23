@@ -64,7 +64,9 @@ def _replaced(value: Any, old: str, new: str) -> Any:
 
 class FakeLoom:
     def __init__(self, stream: str = "ok") -> None:
-        lines = (STREAMS / f"{stream}.jsonl").read_text(encoding="utf-8").splitlines()
+        # Split at "\n" only: splitlines() also breaks at U+2028, U+2029 and U+0085, which
+        # the writer leaves unescaped inside strings.
+        lines = (STREAMS / f"{stream}.jsonl").read_text(encoding="utf-8").split("\n")
         self.events: list[Any] = [json.loads(line) for line in lines if line]
         self.answers: dict[str, str] = {}  # question -> the answer text to send instead
         self.errors: dict[str, tuple[int, dict[str, Any]]] = {}  # question -> status, detail

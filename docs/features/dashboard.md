@@ -3004,7 +3004,7 @@ shows the same namespace.
 Admins of the current namespace get a drawer with the Rules and Observe groups; org and
 platform admins also get Access, and platform admins Deployment. A viewer never sees an
 entry that would answer 403, except while the caller's roles cannot be read (the membership
-list has not answered or failed, or a scoped or delegated token's roles were not read): the
+read has not answered or failed, or a scoped or delegated token's roles were not read): the
 drawer then stays and the server decides each call. Guardrails is listed for an org admin,
 and Policies while the deployment checks history policies (`LOOM_POLICY_MODE` is `shadow` or
 `enforce`, which `/v1/health` reports as `policy_mode`).
