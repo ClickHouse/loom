@@ -30198,6 +30198,8 @@ class MemoryClearOutput(TypedDict, total=False):
     rows_affected: Required[dict[str, int]]
     total: Required[int]
     locked_skipped: NotRequired[int]
+    tombstoned_at: NotRequired[Optional[str]]
+    version: NotRequired[int]
 
 
 class MemoryConsolidateInput(TypedDict, total=False):

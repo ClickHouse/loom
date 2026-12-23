@@ -85358,6 +85358,10 @@ pub struct MemoryClearOutput {
     pub total: Integer,
     #[serde(default = "default_memory_clear_output_locked_skipped")]
     pub locked_skipped: Integer,
+    #[serde(default = "default_memory_clear_output_tombstoned_at")]
+    pub tombstoned_at: Option<String>,
+    #[serde(default = "default_memory_clear_output_version")]
+    pub version: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152740,6 +152744,12 @@ fn default_memory_changes_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_clear_output_locked_skipped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_clear_output_tombstoned_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_clear_output_version() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_consolidate_output_audience() -> Option<String> {

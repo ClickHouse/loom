@@ -1255,10 +1255,16 @@ async def bulk_tombstone_scope(
     user_id: str | None = None,
     agent: str | None = None,
     on_tombstoned: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
+    on_cutoff: Callable[[datetime, int], None] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """`memory.clear`: bulk-tombstone every live memory row matching
     (org, namespace, user_id?, agent?), plus the loom.memory_embeddings rows.
+
+    Under the ClickHouse authority `on_cutoff` is told, before the first tombstone, the
+    time every tombstone carries (naive UTC, to the second) and the version they are at:
+    each head below it, and only those, takes one at it, or one above for a head of the
+    version just below.
 
     The handler requires a concrete `user_id` or `agent` other than `'-'`
     (`"*"` arrives as unset); the repo runs the query as given (a scope-less
@@ -1283,7 +1289,9 @@ async def bulk_tombstone_scope(
         }
 
     with sequential_reads():
-        return await _clear_clickhouse_scope(org, namespace, user_id, agent, on_tombstoned, ch=ch)
+        return await _clear_clickhouse_scope(
+            org, namespace, user_id, agent, on_tombstoned, on_cutoff, ch=ch
+        )
 
 
 async def _clear_clickhouse_scope(
@@ -1292,6 +1300,7 @@ async def _clear_clickhouse_scope(
     user_id: str | None,
     agent: str | None,
     on_tombstoned: Callable[[list[dict[str, Any]]], Awaitable[None]] | None,
+    on_cutoff: Callable[[datetime, int], None] | None,
     *,
     ch: _CHClient,
 ) -> dict[str, int]:
@@ -1318,6 +1327,8 @@ async def _clear_clickhouse_scope(
         params=params,
     )
     params["clear_version"] = version_over(int((latest or {}).get("v") or 0), drawn)
+    if on_cutoff is not None:
+        on_cutoff(params["at"], int(params["clear_version"]))
     locked = locked_predicate(now="{at:DateTime}")
     locked_row = await ch.query_one(
         f"SELECT count() AS n FROM loom.memory FINAL WHERE {scope_sql} AND {locked}",

@@ -1194,7 +1194,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   removal. Any other is a delete when the store's audit log holds a call that asked for
   it, from the tombstone's second on: a `memory.delete` naming its namespace, user and
   key, or a `memory.clear` of its namespace whose user and agent, where it names them, are
-  the tombstone's. A delete call removes one row at most, its own identity's or, failing
+  the tombstone's, and whose audit row names the tombstone's second and its version, or
+  the one below. A clear tombstones only the heads it read at its start, each at its own
+  version or one above, and with its start's second: a tombstone of a value written after
+  it started, an expiry while it ran among them, is no tombstone of its own, and a clear's
+  row an older build wrote, which names neither, proves none. A delete call removes one row at most, its own identity's or, failing
   that, one of the user's, and its audit row names the version, agent and session of the
   tombstone it wrote, or that it wrote none: it counts for that tombstone alone, its own
   identity's included (an expiry of a later version may land before the row, and after a

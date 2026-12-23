@@ -20,7 +20,9 @@ async def test_clear_with_user_id_tombstones_across_tables(
 
     captured: dict[str, object] = {}
 
-    async def fake_bulk(*, org, namespace, user_id=None, agent=None, on_tombstoned=None, ch=None):
+    async def fake_bulk(
+        *, org, namespace, user_id=None, agent=None, on_tombstoned=None, on_cutoff=None, ch=None
+    ):
         captured.update(
             org=org,
             namespace=namespace,
@@ -50,6 +52,45 @@ async def test_clear_with_user_id_tombstones_across_tables(
 
 
 @pytest.mark.asyncio
+async def test_clear_names_its_tombstones_second_and_version_in_its_audit_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the ClickHouse authority the clear answers the second its tombstones carry and
+    their version, which its audit row records, as `loom restore-carry export` proves a
+    tombstone by; under Postgres, which draws a version a page, it answers neither, and its
+    row records only the input."""
+    from datetime import datetime
+
+    from server.memory import store as memory_repo
+    from server.memory.api.models_crud import MemoryClearInput
+    from server.memory.app.handlers import clear_audit_subject, handle_memory_clear
+
+    at = datetime(2026, 1, 2, 3, 4, 5)
+    told: list[tuple[datetime, int]] = []
+
+    async def fake_bulk(*, on_cutoff=None, **_: object) -> dict[str, int]:
+        for stamp in told:
+            on_cutoff(*stamp)
+        return {"loom.memory": 2, "loom.memory_embeddings": 2}
+
+    monkeypatch.setattr(memory_repo, "bulk_tombstone_scope", fake_bulk)
+    cleared = MemoryClearInput(org="o", namespace="n", user_id="alice", confirm_subject="alice")
+    out = await handle_memory_clear(cleared)
+    assert (out.tombstoned_at, out.version) == (None, 0)
+    subject = clear_audit_subject(cleared, out.model_dump(mode="json"))
+    assert "tombstoned_at" not in subject and "version" not in subject
+    told.append((at, 1_767_323_045_000_000_123))
+    out = await handle_memory_clear(cleared)
+    assert (out.tombstoned_at, out.version) == (at, 1_767_323_045_000_000_123)
+    assert out.total == 4
+    for body in (out.model_dump(mode="json"), out.model_dump()):
+        subject = clear_audit_subject(cleared, body)
+        assert subject["tombstoned_at"] == "1767323045"  # 2026-01-02 03:04:05 UTC
+        assert subject["version"] == "1767323045000000123"
+        assert subject["user_id"] == "alice"
+
+
+@pytest.mark.asyncio
 async def test_clear_with_agent_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -57,7 +98,9 @@ async def test_clear_with_agent_only(
     from server.memory.api.models_crud import MemoryClearInput
     from server.memory.app.handlers import handle_memory_clear
 
-    async def fake_bulk(*, org, namespace, user_id=None, agent=None, on_tombstoned=None, ch=None):
+    async def fake_bulk(
+        *, org, namespace, user_id=None, agent=None, on_tombstoned=None, on_cutoff=None, ch=None
+    ):
         return {"loom.memory": 3, "loom.memory_embeddings": 0}
 
     monkeypatch.setattr(memory_repo, "bulk_tombstone_scope", fake_bulk)
@@ -597,6 +640,29 @@ def _clear_ch(monkeypatch: pytest.MonkeyPatch, tombstoned: list[dict], rendered:
     ch.on("PREWHERE (org, namespace, agent, user_id, session_id, memory_key)", heads)
     monkeypatch.setattr(lifecycle, "reemit_embedding_rows_for_keys", AsyncMock(return_value=0))
     return ch.install(monkeypatch)
+
+
+@pytest.mark.asyncio
+async def test_each_tombstone_a_clear_writes_carries_the_second_and_version_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The clear tells, before its first tombstone, the second every tombstone carries and
+    the version each is at: `loom restore-carry export` reads a tombstone with another
+    second or version as no tombstone of this clear's."""
+    from server.memory.store.lifecycle import bulk_tombstone_scope
+
+    ch = _clear_ch(monkeypatch, [])
+    told: list[tuple[object, int]] = []
+
+    def cutoff(at: object, version: int) -> None:
+        assert ch.inserted("memory") == []  # before the first tombstone
+        told.append((at, version))
+
+    await bulk_tombstone_scope(org="acme", namespace="chat", user_id="u1", ch=ch, on_cutoff=cutoff)
+    ((at, version),) = told
+    written = ch.inserted("memory")
+    assert written and all(r["tombstoned_at"] == at for r in written)
+    assert all(version <= r["version"] <= version + 1 for r in written)
 
 
 @pytest.mark.asyncio

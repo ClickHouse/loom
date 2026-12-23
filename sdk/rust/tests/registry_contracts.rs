@@ -548,6 +548,16 @@ fn memory_clear() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.clear:locked_skipped"
     );
+    assert_eq!(
+        encoded["tombstoned_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.clear:tombstoned_at"
+    );
+    assert_eq!(
+        encoded["version"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.clear:version"
+    );
 }
 #[test]
 fn memory_keys() {

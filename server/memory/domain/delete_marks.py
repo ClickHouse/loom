@@ -233,7 +233,9 @@ def restore_carry_redaction_trace(exported_at: str, carried: CarriedRedaction) -
 
 def _redaction_names(carried: CarriedRedaction) -> str:
     schemas = ",".join(quote(s, safe="") for s in sorted(carried.schemas))
-    shared = ",".join(f"{quote(k, safe='')}:{int(v)}:{int(n)}" for k, v, n in sorted(carried.shared))
+    shared = ",".join(
+        f"{quote(k, safe='')}:{int(v)}:{int(n)}" for k, v, n in sorted(carried.shared)
+    )
     return f"{schemas}/{shared}"
 
 

@@ -333,7 +333,9 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert redaction["head_records"] == []
     assert {c: redaction[c] for c in _KEY} == _KEY
     # An expiry's anonymized row is no redaction: its marker value under the reason's prefix.
-    (redactions,) = [st for st in ch.statements("redacted_at IS NOT NULL") if st.params.get("anonymized")]
+    (redactions,) = [
+        st for st in ch.statements("redacted_at IS NOT NULL") if st.params.get("anonymized")
+    ]
     assert redactions.params["anonymized"] == "expired:anonymize"
     assert redactions.params["anonymized_sha"] == ANONYMIZED_SHA
     assert redactions.params["anonymized_value"] == json.dumps(ANONYMIZED_VALUE)
@@ -1894,7 +1896,11 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
     )
     assert delete_marks.restore_carry_delete(redaction) is None
     assert delete_marks.restore_carry_redaction(TRACE) is None
-    for malformed in (f"{unnamed}@redaction/", f"{unnamed}@redaction//s1:3", f"{unnamed}@redaction//s1:x:5"):
+    for malformed in (
+        f"{unnamed}@redaction/",
+        f"{unnamed}@redaction//s1:3",
+        f"{unnamed}@redaction//s1:x:5",
+    ):
         assert delete_marks.restore_carry_redaction(malformed) is None, malformed
     assert delete_marks.carried_trace(redaction) == ""
     assert delete_marks.restore_carry_delete("memory.delete_version:10") is None
@@ -1977,7 +1983,9 @@ def test_a_tombstone_of_the_backup_or_of_another_records_apply_is_left(
         ),
         # The record's apply wrote it for another delete of the key.
         "k3": _head(
-            11, tombstoned=True, source_trace=f"restore-carry:{_iso(NOW)}@9/1/semantic:9:{DELETED_AT}"
+            11,
+            tombstoned=True,
+            source_trace=f"restore-carry:{_iso(NOW)}@9/1/semantic:9:{DELETED_AT}",
         ),
     }
     keys = ("k1", "k2", "k3")
@@ -5672,8 +5680,11 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     whose audit row names B and proves it; by `memory.delete_version`, a sweep or an apply,
     whose marks name their own removal; or with B's versions gone from the history, so
     that A's is the one tombstone of the value. A `memory.clear` of the identity's user, or
-    of its agent, or of any user (`*`), after a tombstone proves it, and one of another
-    user, or one before the tombstone, does not. A delete call under the tombstone's own
+    of its agent, or of any user (`*`), whose row after a tombstone names its second and
+    its version, or the one below, proves it, as the clear wrote it; one of another user,
+    one before the tombstone, one whose row names another second, as an expiry while the
+    clear ran has, or a version further below, as a later write's tombstone has, and an
+    older build's, whose row names neither, do not. A delete call under the tombstone's own
     agent and session proves it when its audit row names no answer, as an older build's
     does, and an apply's own row none. A call whose row names its answer proves the
     tombstone whose version, agent and session it names, its own included, and none when
@@ -5777,13 +5788,19 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     def removed_by(agent: str = "", session: str = "") -> dict[str, str]:
         return {"removed_agent": agent, "removed_session_id": session}
 
+    def stamped(at: str, version: int = 2) -> dict[str, str]:
+        """What a clear's row names of its tombstones: their second and version."""
+        second = int(datetime.fromisoformat(at).replace(tzinfo=UTC).timestamp())
+        return {"tombstoned_at": str(second), "version": str(version)}
+
     later = "2026-01-01 00:10:01"
     x = {"agent": "q", "user_id": "x", "session_id": "s2"}
     audits = [
         call("memory.delete", later, agent="a", user_id="u", session_id="-", memory_key="B"),
-        call("memory.clear", later, user_id="v", agent=None),
-        call("memory.clear", later, user_id=None, agent="h"),
-        call("memory.clear", "2026-01-01 00:05:00", user_id="w", agent=None),
+        call("memory.clear", later, user_id="v", agent=None, **stamped(removed)),
+        call("memory.clear", later, user_id=None, agent="h", **stamped(removed)),
+        call("memory.clear", later, user_id=None, agent="h", **stamped(expired)),
+        call("memory.clear", "2026-01-01 00:05:00", user_id="w", agent=None, **stamped(removed)),
         call("memory.delete", later, **x, memory_key="P"),
         call("memory.delete", later, **x, memory_key="R"),
         call("memory.delete", later, agent="*", user_id="x", session_id="-", memory_key="V2"),
@@ -5817,8 +5834,8 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
                 ("O8", {"tombstoned": False, "version": "2", **removed_by()}),
             )
         ),
-        call("memory.clear", later, user_id="", agent="c2"),
-        call("memory.clear", later, user_id="*", agent="k"),
+        call("memory.clear", later, user_id="", agent="c2", **stamped(expired)),
+        call("memory.clear", later, user_id="*", agent="k", **stamped(removed, 1)),
     ]
     setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals")]
     setup += [clickhouse_local.ddl("audit_log")]
@@ -5849,8 +5866,14 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     others += [("p", "O7"), ("p", "O8")]
     others += [("p", "P"), ("p", "R"), ("p", "V"), ("p", "V2")]
     assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), *others])
-    # A clear of user w from after the tombstones proves K and M.
+    # Clears of user w from after the tombstones: an older build's row, one whose
+    # tombstones carry another second, and one whose version is further below, prove none.
     audits.append(call("memory.clear", later, user_id="w", agent=None))
+    audits.append(call("memory.clear", later, user_id="w", agent=None, **stamped(expired)))
+    audits.append(call("memory.clear", later, user_id="w", agent=None, **stamped(removed, 0)))
+    assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), *others])
+    # One that wrote them proves K and M.
+    audits.append(call("memory.clear", later, user_id="w", agent=None, **stamped(removed)))
     assert unproven() == sorted([*every_a, *others])
 
 
@@ -5897,7 +5920,14 @@ def test_a_redacted_tombstone_no_refusal_holds_is_a_delete_only_when_a_call_name
     )
     ch.on(
         "event_type = 'memory.clear'",
-        [{"namespace": "n", "user_id": "*", "agent": "*", "last": later}],
+        [
+            {
+                "namespace": "n",
+                "user_id": "*",
+                "agent": "*",
+                "calls": [(later, int(at.timestamp()), 7)],
+            }
+        ],
     )
     page = [tombstone(k, 7) for k in ("named", "unanswered", "another", "cleared")]
     entries = asyncio.run(restore_carry._proved(ch, "o", page))

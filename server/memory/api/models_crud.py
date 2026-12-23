@@ -948,6 +948,12 @@ class MemoryClearOutput(BaseModel):
     total: int  # sum across all tables
     # Live rows in scope that carried a lock in force and were left alone.
     locked_skipped: int = 0
+    # The UTC time, to the second, each tombstone it wrote carries: when it read the scope.
+    # None under the Postgres authority.
+    tombstoned_at: datetime | None = None
+    # The version of its tombstones, each at it or one above: it tombstoned only the heads
+    # below it. 0 under the Postgres authority, where each page draws its own.
+    version: int = 0
 
 
 class MemoryTouchInput(_Identity):

@@ -213,7 +213,7 @@ async def test_each_type_s_records_and_runs_go_by_its_own_last_delete(
     assert found == 2 and asked == [("decision", 8), ("runs", first)]
 
 
-_SKIP =pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+_SKIP = pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
 
 
 def _record(agent: str, version: int, rid: int) -> dict[str, Any]:

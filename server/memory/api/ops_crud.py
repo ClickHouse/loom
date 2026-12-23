@@ -55,6 +55,7 @@ from server.memory.app.apply_ops import (
 from server.memory.app.auto_resolution import handle_memory_auto_retirements
 from server.memory.app.curation import handle_memory_redact
 from server.memory.app.handlers import (
+    clear_audit_subject,
     delete_audit_subject,
     handle_memory_clear,
     handle_memory_delete,
@@ -166,6 +167,7 @@ memory_clear = Operation(
     idempotent=True,  # second clear on already-tombstoned is a no-op
     required_role=Role.ADMIN,
     audit=True,
+    audit_subject=clear_audit_subject,
 )
 
 memory_list = Operation(

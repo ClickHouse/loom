@@ -1601,7 +1601,9 @@ async def test_a_delete_of_another_type_keeps_a_run_recorded_after_a_procedure_s
     backup = {t: _rows(ch_client, o.org, t) for t in tables}
     ended = datetime.now(UTC)
     assert (await o.call("memory.delete", {"agent": "a", "memory_key": key}))["tombstoned"]
-    runs = "SELECT count() FROM loom.procedure_runs WHERE org = {o:String} AND memory_key = {k:String}"
+    runs = (
+        "SELECT count() FROM loom.procedure_runs WHERE org = {o:String} AND memory_key = {k:String}"
+    )
     assert _count(ch_client, runs, o.org, k=key) == 1  # the store keeps the other writer's
     # The first writer's row of the key, live, and the other's.
     heads = (
@@ -1612,6 +1614,7 @@ async def test_a_delete_of_another_type_keeps_a_run_recorded_after_a_procedure_s
     def live() -> tuple[int, int]:
         rows = ch_client.query(heads, settings=_SEQUENTIAL, parameters={"o": o.org, "k": key})
         return tuple(rows.result_rows[0])
+
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
@@ -2113,7 +2116,8 @@ async def test_a_split_backup_s_chunks_of_a_version_it_lacks_go_under_an_older_h
     from before the older head too. The apply judges the key's memory.set chunks by the
     copy's heads, not by the chunks the copy holds live: the version's entry purges its
     chunks, or the redaction call of that earlier version, which the copy holds, does
-    before it, which the dry run counts and leaves, and a second apply finds none."""
+    before it, which the dry run counts and leaves; a second apply finds none, and the
+    version redacted when the first kept its history row."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2178,7 +2182,8 @@ async def test_a_split_backup_s_chunks_of_a_version_it_lacks_go_under_an_older_h
         assert held() == (0 if apply else copied), out
     cleared = "only the rows its key and text select: the copy does not hold the version"
     skipped = "skipped: the copy does not hold the version"
-    if older == "kept":
-        assert statuses == [f"would issue, {cleared}", f"issued, {cleared}", skipped]
+    if older == "kept":  # the apply kept the version's row, which the next finds redacted
+        kept = "skipped: redacted in the copy"
+        assert statuses == [f"would issue, {cleared}", f"issued, {cleared}", kept]
     else:  # the earlier version's call took them, in the dry run as in the apply
         assert statuses == [skipped] * 3

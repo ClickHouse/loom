@@ -615,6 +615,8 @@ Bulk-tombstone memories in one scope.
 | `rows_affected` | `dict[str, int]` | {table_name: rows_tombstoned} |
 | `total` | `int` | sum across all tables |
 | `locked_skipped` | `int` | Live rows in scope that carried a lock in force and were left alone. |
+| `tombstoned_at` | `datetime \| None` | The UTC time, to the second, each tombstone it wrote carries: when it read the scope. |
+| `version` | `int` | The version of its tombstones, each at it or one above: it tombstoned only the heads below it. 0 under the Postgres authority, where each page draws its own. |
 
 ## `memory.consolidate`
 

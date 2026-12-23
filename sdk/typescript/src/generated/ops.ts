@@ -16271,6 +16271,8 @@ export interface MemoryClearOutput {
   rows_affected: Record<string, number>;
   total: number;
   locked_skipped?: number;
+  tombstoned_at?: string | null;
+  version?: number;
 }
 
 export interface MemoryConsolidateInput {

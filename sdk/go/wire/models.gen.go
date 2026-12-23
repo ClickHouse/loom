@@ -15462,6 +15462,8 @@ type MemoryClearOutput struct {
 	RowsAffected  map[string]int64   `json:"rows_affected"`
 	Total         int64              `json:"total"`
 	LockedSkipped *int64             `json:"locked_skipped,omitempty"`
+	TombstonedAt  Optional[string]   `json:"tombstoned_at,omitempty"`
+	Version       *int64             `json:"version,omitempty"`
 }
 
 // MemoryConsolidateApplyInput is the request to memory.consolidate_apply.

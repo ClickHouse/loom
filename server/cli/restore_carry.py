@@ -151,7 +151,9 @@ _NAMED_DELETES = (
 # with its start and records each page's refusals as it writes them). A call's row from
 # this build on names its answer, whether it tombstoned a row, and that tombstone's version,
 # agent and session (`handlers.delete_audit_subject`): each call's time, whether its row
-# names the answer, and the answer. An apply's own delete rows are left out: its
+# names the answer, and the answer. A clear's row from this build on names the second its
+# tombstones carry and their version (`handlers.clear_audit_subject`): each call's time
+# and those, 0 for a row that names none. An apply's own delete rows are left out: its
 # tombstones are marked, and a run again writes the row after a tombstone an earlier run
 # wrote.
 _DELETE_CALLS = (
@@ -175,7 +177,8 @@ _CLEAR_CALLS = (
     "SELECT namespace, if(JSONType(subject, 'user_id') = 'String', "
     "JSONExtractString(subject, 'user_id'), '*') AS user_id, "
     "if(JSONType(subject, 'agent') = 'String', JSONExtractString(subject, 'agent'), '*') "
-    "AS agent, max(ts) AS last FROM loom.audit_log "
+    "AS agent, groupUniqArray((ts, toInt64OrZero(JSONExtractString(subject, 'tombstoned_at')), "
+    "toUInt64OrZero(JSONExtractString(subject, 'version')))) AS calls FROM loom.audit_log "
     "WHERE org = {org:String} AND event_type = 'memory.clear' "
     "AND namespace IN {namespaces:Array(String)} GROUP BY namespace, user_id, agent"
 )
@@ -1242,8 +1245,9 @@ async def _proofs(
     move's own included, the refusal of its value matched may be an expiry's or a
     supersession's, which keep the value a delete of another key refused: it is a delete
     when a call of its writer's asked for it, a `memory.delete` naming its key (`_called`)
-    or a `memory.clear` of a scope that holds its identity, at or after its second, and is
-    `unproven` otherwise. The audit log's retention bounds the calls it holds; a delete no
+    at or after its second, or a `memory.clear` of a scope that holds its identity whose
+    row names the tombstone's second and version (`_cleared`), and is `unproven`
+    otherwise. The audit log's retention bounds the calls it holds; a delete no
     op call made (the extraction's forget, a procedure's supersession) has none."""
     page: list[dict[str, Any]] = []
     async for r in _spooled(deletes):
@@ -1277,7 +1281,7 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
 
     asked = [r for r in page if not _marked(r)]
     deletes: dict[_UserKey, list[_Call]] = {}
-    cleared: dict[tuple[str, str, str], datetime] = {}
+    cleared: dict[tuple[str, str, str], list[_Clear]] = {}
     if asked:
         named = {(str(r["namespace"]), str(r["user_id"]), str(r["memory_key"])) for r in asked}
         params = {"org": org, "keys": sorted(named)}
@@ -1288,7 +1292,8 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
         params = {"org": org, "namespaces": sorted({str(r["namespace"]) for r in asked})}
         for c in await query_all_sliced(ch, _CLEAR_CALLS, params, "namespaces"):
             scope = (str(c["namespace"]), str(c["user_id"]), str(c["agent"]))
-            cleared[scope] = max(_at(c["last"]), cleared.get(scope, UNIX_EPOCH))
+            made = (_Clear(_at(ts), int(at), int(v)) for ts, at, v in c["calls"])
+            cleared.setdefault(scope, []).extend(made)
 
     def called(r: dict[str, Any], named_only: bool) -> bool:
         at = _at(r["tombstoned_at"])
@@ -1296,8 +1301,8 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
         key: _UserKey = (ns, user, str(r["memory_key"]))
         if _called(r, at, deletes.get(key, []), named_only=named_only):
             return True
-        calls = [cleared.get((ns, u, a)) for u in ("*", user) for a in ("*", agent)]
-        return not named_only and any(last is not None and last >= at for last in calls)
+        calls = [c for u in ("*", user) for a in ("*", agent) for c in cleared.get((ns, u, a), [])]
+        return not named_only and any(_cleared(r, at, c) for c in calls)
 
     # A redacted tombstone of a hashed value that no refusal holds (`_unhashed`) is a
     # delete only when a call's row names it: any other is left out, not named unproven.
@@ -1319,6 +1324,26 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
 
 
 _Removed = tuple[int, str, str]  # (version, agent, session) of a delete's tombstone
+
+
+class _Clear(NamedTuple):
+    """A `memory.clear` call of a scope: the time of its audit row, and the second, in
+    Unix seconds, and the version its tombstones carry, 0 when its row names none (an
+    older build's, or one under Postgres)."""
+
+    last: datetime
+    at: int
+    version: int
+
+
+def _cleared(r: dict[str, Any], at: datetime, c: _Clear) -> bool:
+    """Whether the clear `c` wrote the tombstone `r`, made at `at`: its row from then on
+    names `r`'s second and a version `r`'s is, or one below it, as each of its tombstones
+    is (`bulk_tombstone_scope`). A clear reads its scope's heads at its start and
+    tombstones only those below its version: a tombstone of a later write, an expiry's
+    while it ran among them, is not its own, and its row, once it ended, proves none."""
+    second = int(at.timestamp())
+    return c.last >= at and c.at == second and c.version <= int(r["version"]) <= c.version + 1
 
 
 class _Call(NamedTuple):
@@ -3019,7 +3044,10 @@ def _newest_entries(path: Path) -> dict[tuple[str, ...], dict[str, Any]]:
         if e.get("unproven"):  # the apply writes no tombstone for it
             continue
         held = newest.get(key := identity_key(e))
-        if held is None or (_removed(e), int(e["version"])) > (_removed(held), int(held["version"])):
+        if held is None or (_removed(e), int(e["version"])) > (
+            _removed(held),
+            int(held["version"]),
+        ):
             newest[key] = e
     return newest
 

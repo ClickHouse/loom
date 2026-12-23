@@ -2207,6 +2207,7 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
         "session_id": "*",
         "before": naive_utc_now().isoformat(),
     }
+    cutoff: list[tuple[datetime, int]] = []
     async with governance_journal.removal(
         "memory.clear",
         org=input.org,
@@ -2224,14 +2225,35 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
             user_id=user_id,
             agent=agent,
             on_tombstoned=announce_page if subscribed else None,
+            on_cutoff=lambda at, version: cutoff.append((at, version)),
         )
     locked_skipped = int(counts.pop("locked_skipped", 0) or 0)
+    at, version = cutoff[0] if cutoff else (None, 0)
     return MemoryClearOutput(
         cleared_at=naive_utc_now(),
         rows_affected=counts,
         total=sum(counts.values()),
         locked_skipped=locked_skipped,
+        tombstoned_at=at,
+        version=version,
     )
+
+
+def clear_audit_subject(input: MemoryClearInput, response: Any) -> dict[str, Any]:
+    """What a memory.clear's audit row records: the input as the default subject shapes
+    it, and, under the ClickHouse authority, the second each of its tombstones carries, in
+    Unix seconds, and their version, each as decimal text: `loom restore-carry export`
+    proves a tombstone the clear wrote by them (`restore_carry._cleared`), and none it did
+    not, such as an expiry while it ran. The input alone when the answer names neither."""
+    from server.observability import audit
+
+    subject = audit.input_subject(input)
+    if isinstance(response, Mapping) and response.get("version") and response.get("tombstoned_at"):
+        at = response["tombstoned_at"]
+        when = at if isinstance(at, datetime) else datetime.fromisoformat(str(at))
+        subject["tombstoned_at"] = str(int(when.replace(tzinfo=when.tzinfo or UTC).timestamp()))
+        subject["version"] = str(int(response["version"]))
+    return subject
 
 
 def _touch_rows(
