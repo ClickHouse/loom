@@ -17036,7 +17036,9 @@ in ClickHouse as before.
      `go.mod` N's checkout lacks, as one the branch took out again, N leaves out of the
      key, and owes in its place, from that entry's base, or in full where the key names
      it from another commit, each module of the checkout that holds a file under its
-     directory marked `unbuilt:` and that base, whether N read the entry or another pass
+     directory marked `unbuilt:` and that base, or `unbuilt:` and any base for an entry
+     owed in full, which can have taken the place of an earlier base whose marks stand,
+     whether N read the entry or another pass
      wrote it after N's read, but for a file the window from N's watermark hands on to
      the module above or deletes with it, which N's run of that module over the window
      applies or retires, or leaves the module owed from the window's base, and which a

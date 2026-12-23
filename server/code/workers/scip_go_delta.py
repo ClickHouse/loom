@@ -51,12 +51,13 @@ in full, and owes in full a module the two name from different commits; one the 
 owes in full where the pass's map did not, as another pass may have written its rows,
 has its files with rows marked stale (`_absorb`, `_still_owed`, `_keep_owed_whole`). A
 module still owed whose `go.mod` the target lacks leaves the key, and each module that
-holds one of its files marked from its base is owed from there in its place, whether the
-pass read the entry or another pass wrote it since (`_known_retry`, `_absorb`,
-`_of_checkout`), but for a file the window from the watermark hands on or deletes with
-it, which that window's runs answer for. A module whose delta applied is built, whatever
-line of the output names it failed. A module noted `unavailable` runs again when a
-window changes it, or with a module that failed or was held beside it. A module failure
+holds one of its files marked from its base, or from any base where the key owes it in
+full, is owed from there in its place, whether the pass read the entry or another pass
+wrote it since (`_known_retry`, `_absorb`, `_of_checkout`), but for a file the window
+from the watermark hands on or deletes with it, which that window's runs answer for. A
+module whose delta applied is built, whatever line of the output names it failed. A
+module noted `unavailable` runs again when a window changes it, or with a module that
+failed or was held beside it. A module failure
 that no retry key names clears the watermark, so every module runs until a run gets as
 far as naming the modules that failed; the commit it clears is kept first
 (`DELETED_SINCE`), so the full run, in that pass or a later one, still retires the Go
@@ -137,6 +138,7 @@ from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
 )
 from server.core.ch import own_write_reads
+from server.core.ch_params import chunks
 from server.core.datetimes import utc_now
 from server.core.listed_names import quoted_name
 from server.core.paths import SCIP_HARNESS_DIR
@@ -685,7 +687,8 @@ async def _known_retry(
     `go.mod` of a module still owed, leaving its files to the module above it, and where
     the module was added after the watermark's commit no window from there names them
     (`_handed_on` reads no `go.mod` change): the run of the module that holds them now ends
-    their marks (`_end_unbuilt`), or the module stays owed. Where the window from the
+    their marks (`_end_unbuilt`, or in full its apply of each file, `_unbuilt_under`), or
+    the module stays owed. Where the window from the
     watermark names the removal, it hands each such file on or deletes it (`vacated`,
     `_runs`), and no module is owed for it: the window's run of the module that holds it
     applies or retires it, which ends its mark (`apply_delta`), or leaves the module owed
@@ -712,29 +715,43 @@ async def _of_checkout(
 ) -> tuple[dict[str, str], int]:
     """`owed`, a retry map, without its keys that are no `go.mod` dir of the checkout
     (`dirs`), and the number of those. In their place each module of the checkout that
-    holds a file under such a key's directory marked from that key's base
-    (`_mark_unbuilt`) is owed from that base, or in full where the map owes it from
-    another, as no run from either base ends the other's marks, but for a file of
-    `vacated`, one a module the window from the watermark removed held, which that
-    window's runs answer for (`_known_retry`)."""
+    holds a file under such a key's directory marked from that key's base, or from any
+    base for a key owed in full (`_unbuilt_under`), is owed from that key's base, or in
+    full where the map owes it from another, as no run from either base ends the other's
+    marks, but for a file of `vacated`, one a module the window from the watermark
+    removed held, which that window's runs answer for (`_known_retry`)."""
     known = {d or "." for d in dirs}
     kept = {m: base for m, base in owed.items() if m in known}
     dropped = {m: base for m, base in owed.items() if m not in known}
     answered = set(vacated)
     for base in sorted(set(dropped.values())):
         gone = [m for m, at in dropped.items() if at == base]
-        with own_write_reads():  # a stopped pass can have written them just now
-            marked = await repo.scip_stale_marks(
-                cfg.org, cfg.namespace, PRODUCER, value=_UNBUILT + base
-            )
-        left = [
-            p
-            for p in marked
-            if p not in answered and any(m == "." or p.startswith(f"{m}/") for m in gone)
-        ]
+        left = await _unbuilt_under(repo, cfg, base, gone) - answered
         for module in filter(None, await asyncio.to_thread(_by_module, left, dirs)):
             kept[module] = base if kept.get(module, base) == base else ""
     return kept, len(dropped)
+
+
+async def _unbuilt_under(repo: CodeRepo, cfg: RepoConfig, base: str, gone: list[str]) -> set[str]:
+    """The files under the directories of the modules `gone` marked unbuilt from `base`
+    (`_mark_unbuilt`), or from any base where `base` is a full run's "": a module owed in
+    full can have been owed from a commit before (`_owe_whole`, `_absorb`,
+    `_owe_before_move`), whose marks stand, and a full run of the module that holds such a
+    file now applies or retires it, or marks it as a skipped document, in place of that
+    mark (`_apply_run`). A skipped document's mark and a revision mark are no unbuilt
+    marks; the values are read in lists that each fit one HTTP form field (`chunks`)."""
+    prefix = f"{SCIP_STALE_PREFIX}{PRODUCER}:"
+    with own_write_reads():  # a stopped pass can have written them just now
+        marked = await repo.scip_stale_marks(
+            cfg.org, cfg.namespace, PRODUCER, value=_UNBUILT + base if base else ""
+        )
+        under = sorted(p for p in marked if any(m == "." or p.startswith(f"{m}/") for m in gone))
+        if base or not under:
+            return set(under)
+        values: dict[str, str] = {}
+        for part in chunks([prefix + p for p in under]):
+            values |= await repo.get_states(cfg.org, cfg.namespace, part)
+    return {p for p in under if values.get(prefix + p, "").startswith(_UNBUILT)}
 
 
 async def _absorb(

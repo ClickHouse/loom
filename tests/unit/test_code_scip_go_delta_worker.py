@@ -743,6 +743,9 @@ def _stateful_repo(state: dict[str, str], details: dict[str, str] | None = None)
     async def get_state(org, ns, key):
         return state.get(key, "")
 
+    async def get_states(org, ns, keys):
+        return {k: state[k] for k in keys if k in state}
+
     async def get_state_entry(org, ns, key):
         if key not in state:
             return None
@@ -760,6 +763,7 @@ def _stateful_repo(state: dict[str, str], details: dict[str, str] | None = None)
 
     writes: list[str] = []
     repo.get_state.side_effect = get_state
+    repo.get_states.side_effect = get_states
     repo.get_state_entry.side_effect = get_state_entry
     repo.set_state.side_effect = set_state
     repo.writes = writes
@@ -1427,6 +1431,7 @@ async def _retiring_pass(
     changed_from: dict[str, list[str]] | None = None,
     at_target: tuple[str, ...] = (),
     links: dict[str, str] | None = None,
+    stops: bool = False,
 ) -> tuple[
     AsyncMock, list[tuple[str, list[str], list[str], list[str]]], list[tuple[str, list[str]]]
 ]:
@@ -1445,8 +1450,10 @@ async def _retiring_pass(
     build, or `"broken"` for a failed build. Each apply is recorded as (commit, the
     documents its delta holds, the paths it deletes, the ones it skips), in the repository's
     writes as `apply:` and the deleted paths, and as `apply_delta` does it empties the
-    marks of the paths it deletes and their rows, and marks each skipped one at its commit.
-    The repository, the applies, and the harness calls (base, modules)."""
+    marks of the paths it applies or deletes, and the rows of those it deletes, and marks
+    each skipped one at its commit. The pass ends with no error, or with one where `stops`
+    (a stop the test patched in). The repository, the applies, and the harness calls
+    (base, modules)."""
     from server.code.app.index import gitrepo, scip_delta
 
     applies: list[tuple[str, list[str], list[str], list[str]]] = []
@@ -1484,8 +1491,8 @@ async def _retiring_pass(
         deleted, skipped = sorted(delta.deleted_files), sorted(delta.skipped_files)
         applies.append((delta.commit, sorted(held), deleted, skipped))
         repo.writes.append("apply:" + ",".join(deleted))
-        for p in deleted:
-            rows.discard(p)
+        rows.difference_update(deleted)
+        for p in [*held, *deleted]:
             if state.get(f"scip_stale:go:{p}"):
                 state[f"scip_stale:go:{p}"] = ""
         state.update({f"scip_stale:go:{p}": delta.commit for p in skipped})
@@ -1560,7 +1567,7 @@ async def _retiring_pass(
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
         res = await w.run_pass()
-    assert not res.errors, res.errors
+    assert bool(res.errors) is stops, res.errors
     return repo, applies, calls
 
 
@@ -2210,6 +2217,58 @@ async def test_a_retried_module_the_window_takes_out_hands_its_marks_to_the_wind
 
 
 @pytest.mark.asyncio
+async def test_a_full_retry_the_branch_takes_out_again_leaves_its_earlier_base_s_marks_to_the_module_above(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The root held `svc/old.go` at `a`. `b` adds `svc/go.mod`: `svc` fails from `a`, its
+    pass marks the file unbuilt from `a` and stops before its move. The next pass builds
+    `svc` from `a`, owes it in full before its apply (`_owe_whole`) and stops there. `d`
+    puts `a`'s tree back, so `svc` is no module of `d`, and its entry names a full run's
+    base, not the `a` of the file's mark. The root holds the file at `d` and runs in full
+    in `svc`'s place: its delta applies the file, which ends the mark, and the pass after
+    it finds the tier current."""
+    a, b, d = "a" * 40, "b" * 40, "d" * 40
+    state = {"git_head": b, "scip_commit_go": a}
+    rows = {"main.go", "svc/old.go"}
+    at_b = {
+        "dirs": ["", "svc"],
+        "changed": ["svc/go.mod"],
+        "tracked": ["go.mod", "main.go", "svc/go.mod", "svc/old.go"],
+    }
+    for stop, svc in [
+        ("_move_watermark", "broken"),
+        ("open_tier_delta", {"files": ["svc/old.go"]}),
+    ]:
+        with monkeypatch.context() as stopped:
+            stopped.setattr(w, stop, AsyncMock(side_effect=TimeoutError(stop)))
+            host = Path(tempfile.mkdtemp(dir=tmp_path))
+            await _retiring_pass(
+                monkeypatch, host, state, rows=rows, outputs={"svc": svc}, stops=True, **at_b
+            )
+    assert state["scip_commit_go"] == a
+    assert json.loads(state["scip_commit_go_retry"]) == {"svc": ""}
+    assert _marks(state) == {"scip_stale:go:svc/old.go": f"unbuilt:{a}"}
+    state["git_head"] = d
+    runs = []
+    for _ in range(2):
+        _, applies, calls = await _retiring_pass(
+            monkeypatch,
+            Path(tempfile.mkdtemp(dir=tmp_path)),
+            state,
+            dirs=[""],
+            changed=[],
+            tracked=["go.mod", "main.go", "svc/old.go"],
+            rows=rows,
+            outputs={("--full", "."): {"files": ["main.go", "svc/old.go"]}},
+        )
+        runs.append((calls, applies))
+    assert _marks(state) == {"scip_stale:go:svc/old.go": ""}
+    assert state["scip_commit_go"] == d
+    assert state["scip_commit_go_retry"] == ""
+    assert runs == [([("--full", ["."])], [(d, ["main.go", "svc/old.go"], [], [])]), ([], [])]
+
+
+@pytest.mark.asyncio
 async def test_a_dropped_retry_key_owes_each_module_that_holds_a_file_it_marked() -> None:
     """`svc` and `../x` are no modules of the checkout. `svc/old.go` and `svc/deep/y.go`
     hold marks from `a`, `svc`'s base: the root, which holds the first, is owed from `a`,
@@ -2228,6 +2287,29 @@ async def test_a_dropped_retry_key_owes_each_module_that_holds_a_file_it_marked(
     dirs = ["", "lib", "svc/deep", "web"]
     known = await w._known_retry(_marked_repo(state), _Cfg(), dirs, retry, ())
     assert known == {".": a, "svc/deep": "", "lib": a}
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_full_retry_key_owes_in_full_each_module_that_holds_a_file_left_unbuilt() -> (
+    None
+):
+    """`svc`, no module of the checkout, is owed from a full run's base, which can have
+    taken the place of the commit it was owed from (`_owe_whole`). The root, which holds
+    `svc/old.go`, marked unbuilt from `a`, and `svc/gen`, which holds `svc/gen/z.go`,
+    marked so from the full run's base, are owed in full. A skipped document's mark
+    (`svc/tool/x.go`) and a revision mark (`svc/tool/y.go`) are no unbuilt marks, and
+    `web/w.go` lies under no dropped key: `svc/tool` and `web` are not owed."""
+    a, c = "a" * 40, "c" * 40
+    state = {
+        "scip_stale:go:svc/old.go": f"unbuilt:{a}",
+        "scip_stale:go:svc/gen/z.go": "unbuilt:",
+        "scip_stale:go:svc/tool/x.go": c,
+        "scip_stale:go:svc/tool/y.go": f"revision:{c}",
+        "scip_stale:go:web/w.go": f"unbuilt:{a}",
+    }
+    dirs = ["", "svc/gen", "svc/tool", "web"]
+    known = await w._known_retry(_marked_repo(state), _Cfg(), dirs, {"svc": ""}, ())
+    assert known == {".": "", "svc/gen": ""}
 
 
 _GROUPED_PATHS = [
