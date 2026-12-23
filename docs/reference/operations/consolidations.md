@@ -30,6 +30,6 @@ A namespace's consolidation runs, newest first.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[ConsolidationRunRow]` | The namespace's consolidation runs, newest first, one per cluster examined. |
+| `rows` | `list[ConsolidationRunRow]` | The runs asked for, newest first, one per cluster examined. |
 
 <!-- prettier-ignore-end -->

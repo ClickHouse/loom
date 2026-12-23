@@ -229,7 +229,7 @@ class ConsolidationRunRow(BaseModel):
 
 
 class ConsolidationsListOutput(BaseModel):
-    # The namespace's consolidation runs, newest first, one per cluster examined.
+    # The runs asked for, newest first, one per cluster examined.
     rows: list[ConsolidationRunRow]
 
 

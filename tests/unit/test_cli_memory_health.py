@@ -567,7 +567,7 @@ def test_consolidations_prints_one_line_a_run(
     wire.replies[RUNS_OP] = _runs(1)
     code, out, _ = _run(capsys, "consolidations")
     assert (code, out.split("\n")) == (0, [RUN_LINES[0], "1 run", ""])
-    # The command takes no field token.
+    # The whole namespace's list: a filter is `loom call consolidations.list`'s.
     with pytest.raises(SystemExit) as ei:
         _run(capsys, "consolidations", "limit=5")
     assert ei.value.code == 2

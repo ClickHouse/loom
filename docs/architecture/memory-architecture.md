@@ -1938,13 +1938,13 @@ a source; a member the run left live, or one deleted before the run reached it, 
 source; a run that wrote no summary records no id. Every row of one call carries the
 call's one time. The row's insert is not waited for and never fails the merge.
 
-Each row carries the agent and the user of the call that recorded it (`memory.consolidate`
-or `memory.consolidate_apply`).
-`consolidations.list` answers a namespace's rows, newest first, of every agent and user;
-its `agent` and `user_id` keep the list to one of each, and `*` or `-` in either names
-none (`server/memory/store/consolidation_runs.py`). A call that names neither lists every
-run; the SDKs send `*` for the agent in place of their bound one
-(`OpFacts.every_agent` in `scripts/codegen/common.py`).
+Each row carries the agent and the user of the call that recorded it
+(`memory.consolidate` or `memory.consolidate_apply`). `consolidations.list` answers a
+namespace's rows, newest first, of every agent and user; its `agent` and `user_id` keep
+the list to one of each, and `*`, `-` or `''` in either names none
+(`handle_consolidations_list` in `server/memory/app/consolidate.py`). The SDKs send `*`
+for the agent in place of their bound one (`OpFacts.every_agent` in
+`scripts/codegen/common.py`).
 
 A reader that holds a memory id tells a merged memory from a deleted one with
 `live_or_merged` (`server/memory/app/id_liveness.py`), which reads the head of each key

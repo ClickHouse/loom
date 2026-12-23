@@ -25,7 +25,7 @@ import pytest
 
 from server.core import org_quota
 from server.core.errors import ValidationError
-from server.memory.api.models_admin import MemoryConsolidateInput
+from server.memory.api.models_admin import ConsolidationsListInput, MemoryConsolidateInput
 from server.memory.app import consolidate
 from server.memory.app.consolidate import (
     _consolidation_canonical_row,
@@ -2038,7 +2038,6 @@ async def test_consolidations_list_keeps_to_the_agent_and_user_asked(
     """Runs recorded by consolidations under two agents and three users (one of them
     none), read back through `consolidations.list` on clickhouse-local. Fails when the
     list ignores `agent` or `user_id`, or when one that names no one narrows it."""
-    from server.memory.api.models_admin import ConsolidationsListInput
 
     ledger = KeptCH(tmp_path, ddl("consolidation_runs"))
     # Within the table's TTL, which clickhouse-local applies at the insert.
