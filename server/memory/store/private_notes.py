@@ -13,8 +13,9 @@ from server.core.naming import SENTINEL
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.store import pg_memory
 
-# not a setting: rows come oldest first and the home is the first one the person owns
-# (`private_notes.home_of`), so the bound drops only newer namespaces
+# not a setting: rows come oldest first and `server.memory.app.private_notes.home_of`
+# takes the first one the person owns, so the bound drops only newer namespaces, unless
+# this many older names have one of the prefixes but not the person's own form
 _OWNED_MAX = 20
 
 _OWNED_SQL = f"""

@@ -351,11 +351,16 @@ caller cannot read is still refused, and one the audience does not read is never
 for the audience, whatever its place in the list. The others are counted, not searched:
 one statement counts their lexical candidates, at most the lexical leg's pool of each,
 and the answer's `coverage.withheld.audience` carries the count. The statement reads the
-question's first 32 lexemes (`query_trim.plan`). When the lexical leg searches those, as
-it does for a question of at most `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` lexemes, the count
-is a lower bound, since the vector leg's candidates are not counted. The leg searches a
-longer question by its rarest lexemes instead (`query_trim.select_rarest`), so the count
-for one can be higher or lower than what the leg would have read in those namespaces.
+first 32 lexemes of the question alone (`query_trim.plan`), with the template headings
+stripped from a question of more than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` lexemes.
+Whether the count is a lower bound depends on the lexical leg's trim. The trim is off
+when that setting is 0, or when the question, with the identifiers `expand` adds, has at
+most that many lexemes; the leg then searches the first 32 lexemes of the question and
+those identifiers, which hold every lexeme the count reads, and the count is a lower
+bound, since the vector leg's candidates are not counted. With the trim on, the leg
+searches the rarest lexemes instead (`query_trim.select_rarest`), so the count can be
+higher or lower than what the leg would have read in those namespaces: a short question
+that `expand` takes past the setting can count higher.
 The code leg is `partial` with reason `audience` whether or not the count finds any, and
 `withheld.audience` is left out when it finds none. A count that fails or does not finish
 inside the fan-out's deadline leaves the read served with no `withheld.audience` and

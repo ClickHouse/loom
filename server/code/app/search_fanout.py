@@ -216,16 +216,19 @@ async def settle(rnd: shipments.Round | None, answered: Answered) -> None:
 async def _count_withheld(
     org: str, inp: CodeSearchInput, withheld: list[str], timeout_ms: int
 ) -> int | None:
-    """The lexical candidates of the `withheld` namespaces, at most `_POOL` each, from
-    the plan the lexical leg starts from (the question's first `LEXICAL_TOKEN_CAP`
-    lexemes), with no corpus-statistics read and no ranking. None when the count fails
-    or does not finish inside `timeout_ms`: the reply is then served with no count and
-    names `code_index: audience_uncounted` in `degraded`. The vector leg's candidates are
-    not counted, so for a question of at most `code_search_query_max_tokens` lexemes the
-    count is a lower bound on what the audience lost. The leg searches a longer question
-    by its rarest lexemes, which only the corpus statistics tell
-    (`query_trim.select_rarest`), so the count for one can be higher or lower than the
-    leg's candidates."""
+    """The lexical candidates of the `withheld` namespaces, at most `_POOL` each, gated on
+    the first `LEXICAL_TOKEN_CAP` lexemes of the question alone (`query_trim.plan` with no
+    `extra_terms`: past `code_search_query_max_tokens` lexemes, those left once the
+    template headings are stripped), with no corpus-statistics read and no ranking. None
+    when the count fails or does not finish inside `timeout_ms`: the reply is then served
+    with no count and names `code_index: audience_uncounted` in `degraded`.
+    The vector leg's candidates are not counted, so while the lexical leg's trim is off
+    (the setting at 0, or a question within it with the identifiers `expand` adds) the
+    count is a lower bound on what the audience lost: the leg's first `LEXICAL_TOKEN_CAP`
+    lexemes of the question and those identifiers hold the count's. With the trim on, the
+    leg searches the rarest lexemes, which only the corpus statistics tell
+    (`query_trim.select_rarest`), so the count can be higher or lower than the leg's
+    candidates; a short question that `expand` takes past the setting can count higher."""
     from server.code.app.search.handler import _embedding_model_name
     from server.code.app.search.shared import _scope_of
     from server.code.app.search.state import _POOL
