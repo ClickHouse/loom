@@ -3750,8 +3750,9 @@ def _two_held_addresses(
     monkeypatch.setattr(steps_held, "scope_holders", scope_holders)
     monkeypatch.setattr(steps_held, "_read", read)
     monkeypatch.setattr(steps_held, "_unpublished", unpublished)
-    # A user's held scope also reads the user's upload records in Postgres, and the
-    # originals the deliveries not yet settled at the owed head's address name: none here.
+    # A user's held scope also reads the user's upload records in Postgres, and either
+    # scope reads the originals the deliveries not yet settled at the owed head's
+    # address name: none here.
     monkeypatch.setattr(steps_held, "_own_postgres_originals", no_upload_record)
     monkeypatch.setattr(steps_pg, "unsettled_originals_at", no_original)
     monkeypatch.setattr(wait_store, "_default_client", _Waits)

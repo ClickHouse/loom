@@ -623,8 +623,8 @@ the kept originals, so a record the step left fails the erasure. Its counts of t
 document tables leave out the documents ClickHouse lists as held: while a document is
 held only through a head not yet published, the census counts the rows of the scope that
 ClickHouse stores at its address, so the erasure fails, and its next run verifies it once
-the head's delivery has landed. With no such row the erasure completes with the
-document's wait row.
+the head's delivery has landed. With no such row the erasure completes, with the wait
+row of each such document of its scope.
 
 Under the Postgres authority the records are rows of `loom.document_uploaders`, counted
 by the same rule. Beside a hold `pg_document_catalog.delete` first erases whole, as

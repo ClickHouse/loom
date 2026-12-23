@@ -158,9 +158,9 @@ class HeldScope:
     # The only originals of a held namespace the erasure deletes. A namespace's scope:
     # those an erasable head names and no held head does. A user's: the user's own that
     # no stored version of a held document names, whether a head names them or not.
-    # Neither holds an original a held head not yet published names, or one a version
-    # stored at such a head's address names: for a user any version stored or not yet
-    # settled there, for a namespace the head stored there.
+    # Neither holds an original a held head not yet published names, one a delivery not
+    # yet settled at such a head's address names, or one a version stored there names:
+    # for a user any stored version, for a namespace the stored head.
     erasable_blobs: tuple[tuple[str, str], ...] = ()
     _erasable_set: frozenset[tuple[str, str]] = field(init=False, repr=False, compare=False)
 

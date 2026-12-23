@@ -4,8 +4,8 @@ erasable pages of a held namespace past one filter, and a release runner's keys.
 user's scope reads originals from every stored version of a document, a namespace's from
 the heads. A document held only through a head committed in Postgres and not yet
 published is read from Postgres, and what ClickHouse stores at its address is read by
-that address. For a user's scope the deliveries not yet settled at the address of a
-held head not yet published are read by that address too.
+that address. The deliveries not yet settled at the address of a held head not yet
+published are read by that address too, for either scope.
 
 SELECTs only, so they carry the hold subqueries a mutation cannot (`HELD_DOCUMENTS_SQL`).
 Every read is sequentially consistent and a decision read (`ch.decision_reads`: a short
@@ -408,8 +408,9 @@ class Unpublished(NamedTuple):
     # The rest: for a user the other writers' that do not name the user, at an address
     # with no row of the user's, and under a replay's bound the heads its erasure did
     # not cover. None of the scope's documents: the originals they name are kept all the
-    # same, and so are those the head ClickHouse stores at their addresses names, and
-    # for a user those every version stored there, or not yet settled there, names.
+    # same, and so are those the head ClickHouse stores at their addresses names and
+    # those a delivery not yet settled there names, and for a user those every version
+    # stored there names.
     others: list[_Head]
 
 
