@@ -15981,14 +15981,10 @@ in ClickHouse as before.
      a branch's value under the branch's claim alone, so until every replica runs N a
      yes can be decided beside a restriction of the trunk. A change of the value that
      an N-1 replica serves writes the registry row with the classification and join rule
-     that row stored. Where the directory row alone restricts the branch, or alone holds
-     a stricter join rule, that registry row is then the newer of the two and says a
-     wider access, which the registrar of either build brings the directory row to. An
-     N-1 replica's `code.repo.add_branch` stores yes for a branch it registers set apart
-     from its trunk, which then takes the trunk's readers once a change of its own
-     access ends the difference. Both hold until every replica runs N. The access
-     change, the removal and the registrar of either build hold the entry's account
-     claim, so a
+     that row stored, not the access the branch stands with by both rows, and an N-1
+     replica's `code.repo.add_branch` stores yes for a branch it registers set apart
+     from its trunk. Both follow N's rule once every replica runs N. The access change,
+     the removal and the registrar of either build hold the entry's account claim, so a
      branch add N serves is ordered with each of them, whichever build serves it. A
      branch add cut off at its write leaves every claim it holds to expire, the entry's
      among them, since the insert may still land with the access it read: for up to 60
