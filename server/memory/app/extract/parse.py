@@ -18,6 +18,8 @@ from server.memory.app.extract.models import (
 from server.memory.app.extract.scope_parse import parse_scope
 from server.memory.domain import memory_stage
 from server.memory.domain import temporal_confidence as _temporal_confidence
+from server.memory.domain.graph_quality import lemma_relation
+from server.memory.domain.search_text import canonicalize_verb
 
 
 def reply_payload(text: str) -> dict[str, Any]:
@@ -33,6 +35,20 @@ def reply_payload(text: str) -> dict[str, Any]:
     except json.JSONDecodeError as e:
         raise ExtractionError(f"invalid JSON in LLM response: {e}") from e
     return payload
+
+
+def relation_triple(rel: dict[str, Any]) -> tuple[str, str, str] | None:
+    """One `{"s", "v", "o"}` relation of a reply as a triple, or None where a point write
+    refuses it: a subject under two characters, no object, or a verb whose stored form is
+    under two (a copula stores as nothing). The subject and object are lower-cased; the
+    verb is kept as written, whitespace normalised, since the triple writer stems it once,
+    as it does a point write's, and a stem stemmed again can change (found -> find)."""
+    s = str(rel.get("s", "")).strip().lower()
+    v = " ".join(str(rel.get("v", "")).split())
+    o = str(rel.get("o", "")).strip().lower()
+    if len(s) < 2 or not o or len(lemma_relation(v)) < 2:
+        return None
+    return s, v, o
 
 
 def _parse_fact_list(
@@ -151,34 +167,23 @@ def _parse_fact_list(
         raw_relations = raw.get("relations", [])
         relations: list[tuple[str, str, str]] = []
         if isinstance(raw_relations, list):
-            from server.memory.domain.graph_quality import lemma_relation
-
             for rel in raw_relations[:4]:
-                if not isinstance(rel, dict):
-                    continue
-                s = str(rel.get("s", "")).strip().lower()
-                # The verb as written: the triple writer stems it once, as it does a
-                # point write's, since a stem stemmed again can change (found -> find).
-                v = " ".join(str(rel.get("v", "")).split())
-                o = str(rel.get("o", "")).strip().lower()
-                # Dropped as a point write refuses it: a copula stores as nothing.
-                if len(s) < 2 or not o or len(lemma_relation(v)) < 2:
-                    continue
-                relations.append((s, v, o))
+                if isinstance(rel, dict) and (triple := relation_triple(rel)):
+                    relations.append(triple)
 
-        # Per-occurrence operands for cross-session count/sum/date-diff;
-        # canonical predicate so occurrences group.
+        # Per-occurrence operands for cross-session count/sum/date-diff. The predicate
+        # as written: the derived writer stems it once, as it does a bulk write's, and
+        # occurrences group on that stem.
         raw_derived = raw.get("derived", [])
         derived: list[dict[str, object]] = []
         if isinstance(raw_derived, list):
-            from server.memory.domain.search_text import canonicalize_verb
-
             for d in raw_derived[:MAX_DERIVED_PER_FACT]:
                 if not isinstance(d, dict):
                     continue
                 obj = str(d.get("object", "")).strip()
-                pred = canonicalize_verb(str(d.get("predicate", "")))
-                if not obj or not pred:
+                pred = " ".join(str(d.get("predicate", "")).split())
+                # Dropped as the writer drops it: a predicate that stems to under two.
+                if not obj or len(canonicalize_verb(pred)) < 2:
                     continue
                 nv = d.get("numeric_value")
                 try:

@@ -1,12 +1,13 @@
-"""Extraction keeps a relation verb as the model wrote it, and the triple writer stems it
-once, as it stems a point write's: a stem stemmed again can change ("founded by" ->
-"found_by" -> "find_by"), so an extracted fact and a `memory.set` of the same fact store
-one relation."""
+"""Extraction keeps a relation verb and an operand's predicate as the model wrote them, and
+the writers stem each once, as they stem a point write's: a stem stemmed again can change
+("founded by" -> "found_by" -> "find_by"), so an extracted fact and a write of the same
+fact store one relation, and the ontology warnings compare verbs in that stored form."""
 
 from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,12 +15,13 @@ import pytest
 from server.llm.client import LLMResult
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.api.models_crud import MemorySetInput
-from server.memory.app.extract.keys import relation_canonical_key
+from server.memory.app.extract import handler
+from server.memory.app.extract.keys import apply_relation_keys
 from server.memory.app.extract.models import ExtractedFact
 from server.memory.app.extract.parse import _parse_fact_list
 from server.memory.app.extract.relations import _backfill_relations
 from server.memory.app.projections import write_entity_triples
-from server.memory.domain.graph_quality import declared_cardinality
+from server.memory.app.triple_projections import write_derived_facts
 
 # The write's arrival, passed in: the stored rows depend on no clock.
 _ARRIVED = datetime(2026, 3, 1, 12)
@@ -127,7 +129,45 @@ def test_a_fact_without_a_relation_list_keeps_its_derived_operands() -> None:
     }
     (fact,) = _parse_fact_list(json.dumps(reply))
     assert fact.relations == []
-    assert [(d["predicate"], d["object"]) for d in fact.derived] == [("buy", "lamp")]
+    assert [(d["predicate"], d["object"]) for d in fact.derived] == [("bought", "lamp")]
+
+
+async def _stored_operands(derived: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The `loom.derived_facts` rows one bulk write of these operands inserts, less the
+    insert time."""
+    write = MemoryBulkSetInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        entries=[_BulkSetEntry(memory_key="k", value="v", derived=derived)],
+    )
+    ch = _StubCH()
+    await write_derived_facts(write, [_BulkSetResult(memory_key="k", version=0)], ch=ch)
+    return [
+        {k: v for k, v in row.items() if k != "created_at"}
+        for row in ch.inserts["loom.derived_facts"]
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("predicate", "stored"),
+    [("released", "releas"), ("founded", "found"), ("raise", "rais"), ("bought", "buy")],
+)
+async def test_an_extracted_operand_is_stored_as_a_bulk_writes(predicate: str, stored: str) -> None:
+    operand = {"predicate": predicate, "object": "album"}
+    reply = {"facts": [{"key": "k", "value": "v", "derived": [operand]}]}
+    (fact,) = _parse_fact_list(json.dumps(reply))
+    from_extraction = await _stored_operands(fact.derived)
+    assert [row["predicate"] for row in from_extraction] == [stored]
+    assert from_extraction == await _stored_operands([operand])
+
+
+def test_parse_drops_an_operand_whose_predicate_the_writer_drops() -> None:
+    operands = [{"predicate": p, "object": "lamp"} for p in ("is", "x", " Bought \n ")]
+    reply = {"facts": [{"key": "k", "value": "v", "derived": operands}]}
+    (fact,) = _parse_fact_list(json.dumps(reply))
+    assert [d["predicate"] for d in fact.derived] == ["Bought"]
 
 
 class _BackfillClient:
@@ -155,22 +195,65 @@ async def test_the_backfill_keeps_verbs_as_written_and_one_triple_per_stored_ver
 
 
 @pytest.mark.asyncio
-async def test_a_declared_single_valued_verb_keys_extracted_and_backfilled_facts_alike() -> None:
-    declared = declared_cardinality([("founded_by", "one")])
+async def test_a_first_pass_and_a_backfilled_fact_key_a_single_valued_verb_alike() -> None:
+    value = "User lives in Paris."
+    stated = {"s": "user", "v": "lives in", "o": "paris"}
     reply = {
         "facts": [
             {
-                "key": "acme_founder",
-                "value": "Acme was founded by Ann.",
-                "entities": ["acme", "ann"],
-                "relations": [{"s": "acme", "v": "founded by", "o": "ann"}],
+                "key": "user_home",
+                "value": value,
+                "entities": ["user", "paris"],
+                "relations": [stated],
             }
         ]
     }
     (first_pass,) = _parse_fact_list(json.dumps(reply))
-    client = _BackfillClient([{"i": 0, "s": "acme", "v": "founded by", "o": "ann"}])
-    facts = [ExtractedFact("k", "Acme was founded by Ann.", entities=["acme", "ann"])]
+    client = _BackfillClient([{"i": 0, **stated}])
+    facts = [ExtractedFact("k", value, entities=["user", "paris"])]
     (backfilled,), _, _ = await _backfill_relations(facts, client=client)
-    # Both spell the verb as written, not its stem (`acme_found_by`).
-    assert relation_canonical_key(first_pass, declared) == "acme_founded_by"
-    assert relation_canonical_key(backfilled, declared) == "acme_founded_by"
+    # `lives in` is single-valued in the seed list. Both keys spell the verb as written,
+    # not its stem (`user_live_in`).
+    keyed = apply_relation_keys([first_pass, backfilled])
+    assert [f.memory_key for f in keyed] == ["user_lives_in", "user_lives_in"]
+
+
+async def _warnings(accepted: list[str], *verbs: str) -> list[str]:
+    """The ontology warnings for an extracted fact stating each verb, under these accepted
+    verbs."""
+    state = SimpleNamespace(extracted_facts=[{"relations": [("acme", v, "ann") for v in verbs]}])
+
+    async def ontology(org: str, namespace: str) -> dict[str, list[str]]:
+        return {"entity_type": [], "relation_verb": accepted}
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("server.identity.app.namespace_ontology.load_namespace_ontology", ontology)
+        scope = SimpleNamespace(org="o", namespace="ns")
+        return await handler._ontology_warnings(scope, state)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("accepted", "extracted"),
+    [
+        ("manag_by", "managed by"),  # a tune draft names the stored form
+        ("found_by", "founded by"),  # a draft whose stored form stems again, to find_by
+        ("founded_by", "founded by"),  # a registered name, as said
+        ("owns", "owns"),
+        ("depends_on", "depends on"),
+    ],
+)
+async def test_an_accepted_name_accepts_each_verb_stored_as_it(
+    accepted: str, extracted: str
+) -> None:
+    assert await _warnings([accepted], extracted) == []
+
+
+@pytest.mark.asyncio
+async def test_an_unaccepted_verb_warns_once_under_its_stored_form() -> None:
+    # `find_by` is `founded by` stemmed twice, as an older build's extraction stored it.
+    warnings = await _warnings(["find_by"], "founded by", "Managed  By", "managed_by")
+    assert warnings == [
+        "relation_verb:found_by not in accepted ontology",
+        "relation_verb:manag_by not in accepted ontology",
+    ]

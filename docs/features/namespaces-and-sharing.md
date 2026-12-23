@@ -2143,20 +2143,22 @@ is read again, when the card closes, or as the page goes; Undo sends nothing.
   first. Inferred facts are not counted, and a relation that is not a plain ASCII name
   (letters, digits, `_`, `.` and `-`) is not drafted, so a verb in another script gets no
   draft. The evidence cites the rows. The name is the stemmed form triples store
-  (`managed by` is stored as `manag_by`). A point write stems a verb once and extraction
-  twice (`founded by` is `found_by` from a point write and `find_by` from extraction), so
-  a registered name blocks the draft of each form: a registered `founded_by` keeps both
-  `found_by` and `find_by` from being drafted. A seed relation's own name, such as
-  `member_of`, is not drafted: rejecting it would retire the relation for links. Extraction
-  reads only the namespace's own entries, so `member_of` is among the namespace's accepted
-  verbs only once registered with `namespace.register_ontology`; send the seed's
-  `description` to keep it on the entry. While the namespace holds no entry of a seed's
-  name, a form triples store the seed in, such as `block` for `blocks`, is drafted, since
-  an entry of another name leaves the relation as it is. An entry of the seed's name, which
-  Settings → Structure stores on a retire, a restore or an edit, blocks each form as any
-  registered name does. Extraction compares a fact's verb, stemmed once, with the accepted
-  names as written, so an accepted `find_by` still draws an `ontology_warnings` entry for
-  `founded by`.
+  (`managed by` is stored as `manag_by`, and `founded by` as `found_by`, from a point
+  write and from extraction alike). A row an older build's extraction stored keeps the
+  verb stemmed twice (`find_by`), so a registered name blocks the draft of each form: a
+  registered `founded_by` keeps both `found_by` and `find_by` from being drafted. A seed
+  relation's own name, such as `member_of`, is not drafted: rejecting it would retire the
+  relation for links. Extraction reads only the namespace's own entries, so `member_of` is
+  among the namespace's accepted verbs only once registered with
+  `namespace.register_ontology`; send the seed's `description` to keep it on the entry.
+  While the namespace holds no entry of a seed's name, a form triples store the seed in,
+  such as `block` for `blocks`, is drafted, since an entry of another name leaves the
+  relation as it is. An entry of the seed's name, which Settings → Structure stores on a
+  retire, a restore or an edit, blocks each form as any registered name does. Extraction
+  compares the form triples store a fact's verb in with each accepted name, taken as
+  written and stemmed, and an `ontology_warnings` entry names that form: an accepted draft
+  `manag_by` or `found_by`, or a registered `founded_by`, draws no entry for `managed by`
+  or `founded by`, while an accepted `find_by` still draws one for `founded by`.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads

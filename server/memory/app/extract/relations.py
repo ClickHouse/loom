@@ -13,6 +13,8 @@ from server.llm import customer
 from server.llm.client import LLMResult, get_llm_client
 from server.llm.json_text import strip_code_fence
 from server.memory.app.extract.models import ExtractedFact
+from server.memory.app.extract.parse import relation_triple
+from server.memory.domain.graph_quality import lemma_relation
 from server.observability import degradations
 from server.observability.genai import llm_stage
 
@@ -96,8 +98,6 @@ async def _backfill_relations(
         raw = []
     if not isinstance(raw, list):
         raw = []
-    from server.memory.domain.graph_quality import lemma_relation
-
     # Per fact, each triple as written under the triple it is stored as: two
     # spellings of one verb ("founded by", "founded_by") are one triple.
     gained: dict[int, dict[tuple[str, str, str], tuple[str, str, str]]] = {}
@@ -108,17 +108,12 @@ async def _backfill_relations(
             n = int(rel.get("i", -1))
         except (TypeError, ValueError):
             continue
-        if not 0 <= n < len(todo):
-            continue
-        s_ = str(rel.get("s", "")).strip().lower()
-        v_ = " ".join(str(rel.get("v", "")).split())
-        o_ = str(rel.get("o", "")).strip().lower()
-        stored = lemma_relation(v_)
-        if len(s_) < 2 or len(stored) < 2 or not o_:
+        if not 0 <= n < len(todo) or (triple := relation_triple(rel)) is None:
             continue
         bucket = gained.setdefault(todo[n], {})
         if len(bucket) < 4:
-            bucket.setdefault((s_, stored, o_), (s_, v_, o_))
+            s, v, o = triple
+            bucket.setdefault((s, lemma_relation(v), o), triple)
     if not gained:
         return facts, result, 0
     out = list(facts)

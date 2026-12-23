@@ -159,10 +159,10 @@ def classify_code_concept(concept: str) -> str:
 def code_facet_relation(kind: str, fact_verbs: list[str]) -> str:
     """Pick the code edge relation for a (subject -> facet-node) edge.
 
-    `fact_verbs` are the canonical relation verbs the extractor already
-    emitted for the parent fact (e.g. "fixed", "broke"). When a fact verb
-    is itself a code relation we honor it; otherwise we fall back to the
-    kind's natural verb so the edge is still typed and traversable:
+    `fact_verbs` are the parent fact's relation verbs as written, before
+    stemming (e.g. "fixes", "broke"). When a fact verb is itself a code
+    relation we honor it; otherwise we fall back to the kind's natural verb
+    so the edge is still typed and traversable:
       error -> 'fixes' if the fact reads as a fix, else 'causes'
       file  -> 'modifies'
       commit -> 'references'
