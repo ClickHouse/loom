@@ -916,7 +916,8 @@ def _owed_world(
     """The rows above in a local ClickHouse, under a Postgres authority whose heads and
     upload records are stand-ins: the client, and what the stand-in of the owed heads
     answers by, `published` (no head is owed) and `later` (the head at
-    docs://owed-later is owed too, under a bound)."""
+    docs://owed-later is owed too, under a bound). The read of the heads an erasure
+    covered, which takes a session of its own, answers none."""
     from server.core import pg
     from server.erasure.store import hold_waits, steps_held, steps_pg
 
@@ -957,9 +958,13 @@ def _owed_world(
     async def uploaded_by(org: str, user_id: str, **_k: Any) -> list[tuple[str, str]]:
         return list(_OWED_UPLOADED) if (org, user_id) == (ORG, "ana") else []
 
+    async def none_covered(_org: str, **_k: Any) -> list[dict[str, Any]]:
+        return []
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", no_mirror)
     monkeypatch.setattr(steps_pg, "held_unpublished_heads", owed_heads)
+    monkeypatch.setattr(steps_pg, "covered_heads", none_covered)
     monkeypatch.setattr(steps_pg, "uploaded_by", uploaded_by)
     for module in (steps_held, hold_waits, store):
         monkeypatch.setattr(module, "_default_client", lambda: ch)
@@ -1093,7 +1098,7 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
     replay's bound it writes the same rows. A third such head, which the bounded read
     answers as none of the scope's and no other writer's, gets no row, and the original
     the version stored at its address names is not erasable."""
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     from server.erasure.app import saga_steps
     from server.erasure.store import steps_held
@@ -1123,7 +1128,14 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
     state["later"] = True
     replayed, bound = ERASURE[:-1] + "2", datetime(2026, 12, 3)
     written = asyncio.run(
-        saga_steps.record_held_waits(ORG, "user_id", "ana", erasure_id=replayed, before=bound)
+        saga_steps.record_held_waits(
+            ORG,
+            "user_id",
+            "ana",
+            erasure_id=replayed,
+            before=bound,
+            in_force_from=bound - timedelta(minutes=1),
+        )
     )
     assert written == 3 and recorded(replayed) == waiting
     held = asyncio.run(

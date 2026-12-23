@@ -2828,9 +2828,10 @@ async def test_a_clickhouse_restore_release_erases_a_covered_document_committed_
     ClickHouse restore the replay reads the head as one its erasure covered and writes
     its `waiting` row, and the reconcile publishes the head's version again. The
     restored copy holds no bytes of the later file, whose catalog row and upload record
-    are Postgres rows. One pass of the release leg then erases the head, the rows, the
-    bytes, both catalog rows and both upload records together and writes the row
-    `done`."""
+    are Postgres rows. One pass of the release leg then erases the head, the rows and
+    the later file's catalog row and upload record together and writes the row `done`.
+    The first file is named by the address's older version alone, so what the stores
+    hold of it follows the merges of `loom.documents`, and the case reads none of it."""
     from tests.integration.test_erasure_legal_holds import (
         _HeldAndFree,
         _leg,
@@ -2863,23 +2864,18 @@ async def test_a_clickhouse_restore_release_erases_a_covered_document_committed_
     assert _newer(_versions(ch_client, org, ns, case.held), backed_up)  # published again
     kept = await _held_document(ch_client, case)
     assert (kept["head"], kept["documents"], kept["free"]) == (1, True, 0)
-    assert kept["originals"] == {
-        "bytes": {case.kept},
-        "catalog": {case.kept, uploaded},
-        "records": {(case.user, *case.kept), (case.user, *uploaded)},
-        "stamped": set(),
-    }
+    originals = kept["originals"]
+    assert uploaded not in originals["bytes"] and originals["stamped"] == set()
+    assert uploaded in originals["catalog"]
+    assert (case.user, *uploaded) in originals["records"]
 
     assert await _leg(org, ns) == 1
     await stores.connect()  # `_leg` left this process's stores closed
-    assert await _held_document(ch_client, case) == {
-        "head": 0,
-        "documents": False,
-        "chunks": False,
-        "free": 0,
-        "originals": dict.fromkeys(("bytes", "catalog", "records", "stamped"), set()),
-        "waits": {(case.held, "done")},
-    }
+    gone = await _held_document(ch_client, case)
+    assert (gone["head"], gone["documents"], gone["chunks"], gone["free"]) == (0, False, False, 0)
+    assert gone["waits"] == {(case.held, "done")}
+    assert uploaded not in gone["originals"]["catalog"]
+    assert (case.user, *uploaded) not in gone["originals"]["records"]
 
 
 async def _recorded(org: str) -> set[tuple[Any, ...]]:
