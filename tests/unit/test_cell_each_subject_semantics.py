@@ -36,7 +36,7 @@ def test_ordinary_cli_subject_is_recorded_and_finished_without_org_expansion(
     async def known(org: str, subject: str) -> str:
         return ""
 
-    monkeypatch.setattr(subject_revocation, "unknown_org", known)
+    monkeypatch.setattr(subject_revocation, "unknown_org_refusal", known)
     monkeypatch.setattr(subject_revocation, "record", record)
     monkeypatch.setattr(subject_revocation, "finish", finish)
     monkeypatch.setattr(subject_revocation, "revoke_in_org", no_org_expansion)

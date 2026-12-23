@@ -241,10 +241,12 @@ of the subjects it was made from. A token of no one org (`*`) is refused by its 
 revocation in any org. The key holds the org with its `%` and `/` percent-encoded, so an org
 name from before the DNS-label rule gets a revocation of its own too. Two kinds of row still
 hold in every org: an `sa:` subject's, since a bot's name is unique in the deployment, and
-one written before revocations named their org, which is never narrowed, since the directory
-cannot list every org a subject holds tokens in. A revocation in an org the deployment does
-not know (no configuration names it, no namespace of it is registered and the cell does not
-hold it) is refused, since it would refuse no token (`subject_revocation.unknown_org`).
+one written before revocations named their org, which the upgrade never narrows, since the
+directory cannot list every org a subject holds tokens in; an operator narrows one by its
+jti ([deprovisioning](../operations/sso.md#deprovisioning-without-scim)). A revocation in
+`-` or in an org the deployment does not know (no configuration names it and no namespace of
+it is registered) is refused, since it would refuse no token
+(`subject_revocation.unknown_org_refusal`).
 
 Operator cutoffs only advance. Every cutoff writer holds the same subject lease while
 reading and writing the cutoff. Revoking an account records every directory spelling

@@ -88,6 +88,7 @@ class _Store:
         self.busy_names: set[str] = set()  # a token name whose revoked row cannot be written
         self.directory_down = False
         self.orgs = {"acme", "initech", "globex"}  # the orgs a namespace is registered in
+        self.orgs_down = False  # whether an org's namespaces cannot be read
 
     connected = False
 
@@ -128,6 +129,8 @@ class _Store:
         if "reason, revoked_by, issued_before" in sql:  # a subject's own row
             return self.revoked().get(p["j"])
         if "FROM loom.namespaces WHERE org = {org:String} LIMIT 1" in sql:  # a known org
+            if self.orgs_down:
+                raise ConnectionError("ClickHouse is away")
             return {"x": 1} if p["org"] in self.orgs else None
         return revocation_read(self.revocations, sql, params)
 
@@ -1070,6 +1073,47 @@ def test_an_org_this_deployment_does_not_know_revokes_nothing(
     body = {"org": "initec", "subject": "initec/user:u-1"}
     assert _client().post("/v1/admin/revoke_subject", json=body).status_code == 200
     assert sorted(store.revoked()) == ["initec/user:u-1", "sa:ci-0a1b2c"]
+
+
+def test_an_org_is_known_by_its_configuration_or_its_namespaces_alone(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org the configuration names but no namespace registers is refused, or
+    when `-` or an org a cell holds with no namespace counts as known, on a cell too: a
+    revocation in either would refuse no token."""
+    from server.auth import subject_revocation, tenancy
+
+    monkeypatch.setattr(settings, "code_org", "newco")
+    assert cli.main(["revoke-token", "--subject", "ida", "--org", "newco"]) == 0
+    assert list(store.revoked()) == [revocation.in_org_key("newco", "ida")]
+
+    async def held(org: str, **_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(settings, "cell", "cell-a")
+    monkeypatch.setattr(tenancy, "is_held", held)
+
+    def refusal(org: str, subject: str = "ida") -> str:
+        return asyncio.run(subject_revocation.unknown_org_refusal(org, subject))
+
+    assert refusal("-") == "org '-' names no tenant, so a revocation there would refuse no token"
+    assert "knows no org 'heldco'" in refusal("heldco")
+    assert refusal("newco") == refusal("-", "sa:ci-0a1b2c") == ""
+
+
+def test_an_org_that_cannot_be_looked_up_revokes_nothing(
+    store: _Store, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a subject is revoked in an org whose namespaces cannot be read, when the
+    route answers anything but 503 `BACKEND_UNAVAILABLE`, or when the CLI says it is done."""
+    store.orgs_down = True
+    body = {"org": "initech", "subject": "ida"}
+    answer = _client_answering_errors().post("/v1/admin/revoke_subject", json=body)
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (503, "BACKEND_UNAVAILABLE")
+    assert "ClickHouse is away" not in answer.text
+    assert cli.main(["revoke-token", "--subject", "ida", "--org", "initech"]) == 1
+    assert "could not be looked up" in capsys.readouterr().err
+    assert store.revocations == [] and store.audits == []
 
 
 def test_an_org_named_before_the_label_rule_keeps_its_revocation_to_itself(

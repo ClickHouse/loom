@@ -1424,8 +1424,9 @@ A subject name is an org's: `--org` names the org the revocation holds in, and t
 name's account in another org keeps working, so revoking a person in every org is one run
 per org. A token of no one org (`*`) is refused by its subject's revocation in any org. An
 end user's key (`<org>/user:<id>`) names its org, and an `sa:` name is unique in the
-deployment, so neither takes `--org` ([revocation](../architecture/security.md#tokens)). An
-org the deployment does not know is refused, since a revocation there would refuse no token.
+deployment, so neither takes `--org` ([revocation](../architecture/security.md#tokens)).
+`--org -` and an org the deployment does not know are refused, since a revocation there
+would refuse no token.
 A subject's row from before revocations named their org still holds in every org; to free
 another org's account of that name, revoke the subject in the org meant, then narrow the old
 row with `loom revoke-token --jti <subject> --issued-before <now>`

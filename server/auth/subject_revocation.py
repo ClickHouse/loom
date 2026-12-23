@@ -43,23 +43,24 @@ def cutoff(issued_before: datetime) -> datetime:
     return min(at, revocation.from_now_on())
 
 
-async def unknown_org(org: str, subject: str) -> str:
-    """Why `subject` is not revoked in `org` ('' when it is): a revocation in an org this
-    deployment does not know would refuse no token, so a misspelt org is refused rather
-    than answered as done. An org is known when the configuration names it, a namespace of
-    it is registered, or this cell holds it. An `sa:` name and an end user's key are not
+async def unknown_org_refusal(org: str, subject: str) -> str:
+    """Why a revocation of `subject` in `org` would refuse no token ('' when the org is
+    known), so that it is refused rather than answered as done: `-` names no tenant, and a
+    misspelt org holds no account. An org is known when the configuration names it or a
+    namespace of it is registered, on a cell too. An `sa:` name and an end user's key are not
     keyed by `org` (`revocation.subject_key`), so they are never refused here. Raises 503
     when the org cannot be looked up."""
-    from server.auth import identity_index, tenancy
+    from server.auth import identity_index
     from server.core import cell
-    from server.settings import settings
 
     if revocation.subject_key(org, subject) == subject:
         return ""
+    if org in cell.ORG_FREE:
+        return (
+            f"org {quoted_name(org)} names no tenant, so a revocation there would refuse no token"
+        )
     try:
         if org in cell.configured_orgs_here() or await identity_index.holds_registry_rows(org):
-            return ""
-        if settings.cell and await tenancy.is_held(org, unread_raises=True):
             return ""
     except LoomServerError:
         raise

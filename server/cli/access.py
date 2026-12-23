@@ -694,7 +694,7 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
         # durable record: in the org a subject is revoked in, an end user's in their
         # org, and one that names no org (a jti, SCIM's) the deployment's ('-').
         audit_org = end_user_org or org or "-"
-        if org and (problem := await subject_revocation.unknown_org(org, token_id)):
+        if org and (problem := await subject_revocation.unknown_org_refusal(org, token_id)):
             print(f"  ✗ {problem}", file=sys.stderr)
             return 2
         counts: dict[str, int] = {}

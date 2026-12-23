@@ -1106,15 +1106,15 @@ _REVOKER_PREFIXES = ("admin:", "process:", "human:")
 _REVOKER_BOT_PARAMS = {"by_re": f"^(?:{'|'.join(_REVOKER_PREFIXES)})?sa:([^:]+)"}
 
 
-def _org_key(key: str) -> tuple[str, str, str, str] | None:
-    """The kind, org, `/` and subject of a key `_ORG_KINDS` names, else None. The org of a
+def _org_key(key: str) -> tuple[str, str, str] | None:
+    """The kind, org and subject of a key `_ORG_KINDS` names, else None. The org of a
     revocation in one org is read back as `in_org_key` encoded it."""
     for prefix, kind in _ORG_KINDS:
         if key.startswith(prefix):
-            org, slash, subject = key.removeprefix(prefix).partition("/")
+            org, _, subject = key.removeprefix(prefix).partition("/")
             if prefix.endswith(IN_ORG_PREFIX):
                 org = unquote(org)
-            return kind, org, slash, subject
+            return kind, org, subject
     return None
 
 
@@ -1122,8 +1122,9 @@ def _key_org(key: str) -> str | None:
     """`_NAMED_ORG` of a stored key, for the rows Postgres holds under its authority; an org
     SCIM token's revocation names its org as an org admin removal does."""
     if (parts := _org_key(key)) is not None:
-        _, org, slash, _ = parts
-        return org if slash and org else None
+        _, org, _ = parts
+        # No prefix holds a `/`, so a key with none has no org to read.
+        return org if org and "/" in key else None
     return org_of_end_user_revocation(key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX))
 
 
@@ -1276,7 +1277,7 @@ def _listed(r: dict[str, Any]) -> dict[str, Any]:
     of a key that names one."""
     key = str(r["jti"])
     if (parts := _org_key(key)) is not None:
-        kind, org, _, subject = parts
+        kind, org, subject = parts
         return {**r, "jti": subject, "kind": kind, "org": org}
     kind = "revocation"
     if key.startswith(CUTOFF_PREFIX):

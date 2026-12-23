@@ -956,6 +956,7 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
                 "reason": "",
                 "id": first,
                 "email": first,
+                "org": "o",
                 "namespace": "",
                 "owner_email": "",
                 "active": 1,
@@ -3843,6 +3844,36 @@ async def test_a_handle_revoked_in_the_target_org_alone_is_refused_there_under_c
         "SCIM token: no token for it would sign in there"
     ]
     assert reads == [[in_org_key("acme", "erin"), in_org_key("beta", "erin")]]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_an_address_revoked_in_its_org_alone_is_refused_there_under_clickhouse() -> None:
+    """Under ClickHouse alone the address of an account revoked in its org alone is refused in
+    that org, as its single sign-on refuses it there. Fails when a registry row read from
+    ClickHouse carries no org, so the address is refused nowhere, or when the same handle's
+    account in another org is refused."""
+    from server.cli import instance_export as exp
+
+    setup = [
+        ddl("namespaces"),
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, active) "
+        "VALUES ('acme', 'u-lee', 'u-lee', 'Lee@acme.io', true), "
+        "('beta', 'u-lee', 'u-lee', 'lee@beta.io', true)",
+        ddl("revoked_tokens"),
+        "INSERT INTO loom.revoked_tokens (jti, reason, expires_at) "
+        "VALUES ('\\0in_org:acme/u-lee', 'left', now() + 3600)",
+        ddl("scim_users"),
+    ]
+
+    class Local:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return run(setup, sql, params)
+
+    named = [(org, k) for org in ("acme", "beta") for k in ("u-lee", f"lee@{org}.io")]
+    assert await exp.revocations(Local(), named) == [
+        {"org": "acme", "subject": "lee@acme.io", "reason": "the contact of a revoked row"},
+        {"org": "acme", "subject": "u-lee", "reason": "left"},
+    ]
 
 
 async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
