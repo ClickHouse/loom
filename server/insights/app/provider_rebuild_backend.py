@@ -15,8 +15,8 @@ from server.insights.app.provider_rebuild_snapshot import snapshot_rebuild_manif
 from server.insights.domain.provider_rebuild import EMPTY_TWIN_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
 from server.insights.domain.provider_views import RebuildView
-from server.insights.store.provider_cache import verify_empty_twin
 from server.insights.store.provider_cleanup import cleanup_rebuild_copies
+from server.insights.store.provider_empty_twins import verify_empty_twin
 from server.insights.store.provider_index import reset_derived_index
 from server.insights.store.provider_prefix import verify_staged_prefixes
 from server.insights.store.provider_prepared import prepare_live_table

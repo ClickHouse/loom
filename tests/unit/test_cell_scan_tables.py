@@ -34,6 +34,7 @@ _DATA_TABLES = frozenset(
         "loom.blob_uploads",
         "loom.governance_outbox",
         "loom.categories",
+        "loom.chunk_ivf",
         "loom.chunk_supersessions",
         "loom.chunk_term_freq",
         "loom.chunk_terms",

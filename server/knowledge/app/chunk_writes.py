@@ -19,11 +19,12 @@ at that migration, or once the namespace's copy has been started (its `copy/docu
 slot), a write that cannot confirm it refuses with a retryable 503 rather than leave a
 chunk out of the copy; a slot that cannot be read refuses the same way. A workers child
 writes no instance row and reads no replica list, so a process with no recent read of the
-list reads it itself, and that read serves its writes for one live window. It is kept
-here, not in the process's list (`instances.live_rows`): it opens no other gate of the
-process. The writes that find no list share one read of it, and a read that failed or
-found no live replica is not sent again for one heartbeat interval. A restore writes no
-copy row: the copy keeps the rows of retired versions.
+list reads it itself, at most once a heartbeat interval as a heartbeat does, and that
+read answers its writes until the next one. It is kept here, not in the process's list
+(`instances.live_rows`): it opens no other gate of the process. The writes that find no
+list share one read of it, and a read that failed or found no live replica keeps the
+gate closed until the next one. A restore writes no copy row: the copy keeps the rows of
+retired versions.
 
 An index row has the width the table's index is declared for. Where the serving model
 has another width, as on a plain deployment whose model was chosen at another width
@@ -79,8 +80,8 @@ _COPY_SLOT = methods.slot("copy", "documents")
 # on a write that cannot confirm it refuses instead of leaving a chunk out of the copy.
 _copy_seen_open = False
 # The read of the replica list that the writes finding none share, and the last one: when
-# it started (monotonic) and the live rows it found, none when it failed. Kept here, not
-# in the process's list (`instances.live_rows`), which every other gate reads.
+# it ended (monotonic) and the live rows it found, none when it failed. Kept here, not in
+# the process's list (`instances.live_rows`), which every other gate reads.
 _replica_reads: SingleFlight[None, None] = SingleFlight()
 _own_read: tuple[float, list[dict[str, Any]]] = (-math.inf, [])
 
@@ -96,9 +97,9 @@ async def _replicas_at_copy() -> bool:
     (`instances.every_live_replica_at`). A process whose heartbeat holds no read of the
     replica list inside the live window reads it here, for its writes alone: a workers
     child writes no instance row and reads none, and a server whose last heartbeat read
-    failed has none. A write joins the read in flight, and a read that failed or found no
-    live replica is not sent again for one heartbeat interval: until then the answer is
-    no."""
+    failed has none. A read answers for one heartbeat interval, as a heartbeat read does,
+    and a write joins the read in flight; after a read that failed or found no live
+    replica the answer is no until the next one."""
     live = instances.live_rows() or _own_rows()
     if not live and (
         _replica_reads.running(None) is not None
@@ -110,19 +111,20 @@ async def _replicas_at_copy() -> bool:
 
 
 def _own_rows() -> list[dict[str, Any]]:
-    """The live rows of this process's own read while it is inside the live window."""
-    started, rows = _own_read
-    return rows if time.monotonic() - started <= instances.live_window_s() else []
+    """The live rows of this process's own read for one heartbeat interval after it
+    ended: the next read is due then."""
+    ended, rows = _own_read
+    return rows if time.monotonic() - ended < settings.instance_heartbeat_seconds else []
 
 
 async def _read_replicas() -> None:
     global _own_read
-    started = time.monotonic()
-    _own_read = (started, [])
     try:
-        _own_read = (started, await instances.read_live(ch.get_client(), cache=False))
+        rows = await instances.read_live(ch.get_client(), cache=False)
     except Exception as e:  # noqa: BLE001 — an unread replica list keeps the gate closed
         log.warning("knowledge write: the replica list was not read: %s", error_summary(e))
+        rows = []
+    _own_read = (time.monotonic(), rows)
 
 
 async def _copy_on(scopes: Iterable[tuple[str, str]]) -> bool:

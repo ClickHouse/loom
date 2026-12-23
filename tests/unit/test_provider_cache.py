@@ -1,11 +1,12 @@
-"""Cache invalidation is destructive only to its exact private rebuild target."""
+"""Emptying the private twin of a table published empty (the cache, a vector copy) is
+destructive only to its exact private rebuild target."""
 
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
-from server.insights.store import provider_cache as cache
+from server.insights.store import provider_empty_twins as twins
 from server.insights.store.provider_staging import SourceSchema, StagingNames, completion_marker
 from server.insights.store.provider_target import target_marker
 
@@ -24,8 +25,8 @@ def plan(monkeypatch):
             "engine": "ReplacingMergeTree",
         }
     )
-    monkeypatch.setattr(cache, "_owned_snapshot", source)
-    monkeypatch.setattr(cache, "_target", staged)
+    monkeypatch.setattr(twins, "_owned_snapshot", source)
+    monkeypatch.setattr(twins, "_target", staged)
     client = AsyncMock()
     client.query_one.return_value = {"rows": 0}
     return (names, schema, snapshot, target, fingerprint), client, source, staged
@@ -40,9 +41,9 @@ async def test_invalidation_never_truncates_live_cache(plan, table):
     args = (names, *args[1:])
     source.return_value["comment"] = completion_marker(names, args[1])
     staged.return_value["comment"] = target_marker(names, args[2], args[4])
-    await cache.empty_staged_twin(*args, ch=client)
+    await twins.empty_staged_twin(*args, ch=client)
     client.execute.assert_awaited_once_with(f"TRUNCATE TABLE loom.{names.target} SYNC")
-    assert await cache.verify_empty_twin(*args, ch=client) == 0
+    assert await twins.verify_empty_twin(*args, ch=client) == 0
 
 
 @pytest.mark.asyncio
@@ -60,7 +61,7 @@ async def test_bad_ownership_never_truncates(plan, damage):
     else:
         staged.return_value["comment"] = "another job"
     with pytest.raises(ValueError):
-        await cache.empty_staged_twin(*args, ch=client)
+        await twins.empty_staged_twin(*args, ch=client)
     client.execute.assert_not_awaited()
 
 
@@ -70,5 +71,5 @@ async def test_verification_requires_a_confirmed_empty_target(plan, count):
     args, client, *_ = plan
     client.query_one.return_value = count
     with pytest.raises(ValueError, match="incomplete or unknown"):
-        await cache.verify_empty_twin(*args, ch=client)
+        await twins.verify_empty_twin(*args, ch=client)
     client.execute.assert_not_awaited()

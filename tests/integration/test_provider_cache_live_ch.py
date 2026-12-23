@@ -7,7 +7,7 @@ import pytest
 
 from server.core.repo_base import _default_client
 from server.insights.app.provider_rebuild_page import rebuild_snapshot_page
-from server.insights.store.provider_cache import verify_empty_twin
+from server.insights.store.provider_empty_twins import verify_empty_twin
 from server.insights.store.provider_staging import (
     StagingNames,
     discard_snapshot,

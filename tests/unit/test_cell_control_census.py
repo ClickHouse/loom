@@ -454,14 +454,14 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/insights/domain/provider_prepared_ddl.py": {
         ("prepared_ddl", "CREATE TABLE", "loom.{prepared}"): 1
     },
-    "server/insights/store/provider_cache.py": {
-        ("empty_staged_twin", "TRUNCATE TABLE", "loom.{names.target}"): 1
-    },
     # A provider rebuild's private copies, by journaled UUID after a publish and by the
     # job's id in name and comment when a failed change is discarded.
     "server/insights/store/provider_cleanup.py": {
         ("cleanup_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
         ("discard_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
+    },
+    "server/insights/store/provider_empty_twins.py": {
+        ("empty_staged_twin", "TRUNCATE TABLE", "loom.{names.target}"): 1
     },
     "server/insights/store/provider_participants.py": {("", "ALTER TABLE", "{TABLE}"): 1},
     "server/insights/store/provider_prefix.py": {

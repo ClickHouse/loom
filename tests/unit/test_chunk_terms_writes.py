@@ -130,10 +130,10 @@ async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_ch
     of their vectors, deletes the chunk rows before the term rows are read back as gone
     (a term row carries no writer, so one whose chunk row is gone is found by no erasure
     of the writer), deletes chunk rows alone after the count (the term rows of a chunk
-    written since would stay), does not wait for the term rows' delete it reads back,
-    waits for the second delete, names a scope wider than the org and namespace, or
-    computes the versions' ids inside a delete, which the oldest release Loom runs on
-    refuses."""
+    written since would stay), does not wait for the chunk rows' and copies' deletes or
+    the term rows' delete it reads back, waits for the second delete, names a scope wider
+    than the org and namespace, or computes the versions' ids inside a delete, which the
+    oldest release Loom runs on refuses."""
     ch = _Recorder()
     await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
     chunk_delete, copy_delete, term_rows, rows_left = (sql for sql, _, _ in ch.executed)
@@ -154,6 +154,8 @@ async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_ch
     assert rows_left == f"DELETE FROM {scope} {ids} {_NOT_WAITED}"
     of_versions = {"org": "o", **versions}
     assert [params for _, params, _ in ch.executed] == [of_versions, of_versions, bound, bound]
+    waited = {"lightweight_deletes_sync": 2}
+    assert [settings for _, _, settings in ch.executed[:2]] == [waited, waited]
 
     # A term row left: the chunk rows are not deleted.
     ch = _Recorder(term_rows=1)

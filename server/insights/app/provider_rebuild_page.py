@@ -10,7 +10,7 @@ from server.insights.app.provider_rebuild_runner import BatchCheckpoint
 from server.insights.app.provider_tracker_text import reconcile_tracker_page
 from server.insights.domain.provider_rebuild import EMPTY_TWIN_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest
-from server.insights.store.provider_cache import empty_staged_twin
+from server.insights.store.provider_empty_twins import empty_staged_twin
 from server.insights.store.provider_prefix import derive_staged_prefixes
 from server.insights.store.provider_staging import SourceSchema, StagingNames, snapshot_page
 from server.insights.store.provider_target import write_target_page

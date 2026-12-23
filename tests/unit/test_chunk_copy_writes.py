@@ -5,12 +5,13 @@ that makes a chunk live, once every live replica runs the copy's migration
 A defect these fail on: a chunk written before its copy row, a chunk or an index row
 written after its copy statement failed, a copy row written while a replica whose erasure
 has no step for the table may serve, a process without a heartbeat of its own (a workers
-child) that never writes copy rows, reads the replica list once for each write or opens
-the process's other gates with its read, a chunk left out of a copy that has started (or
-once this process saw the gate open) where the write should refuse, a refusal that wrote
-part of a batch, a failed copy whose log names one namespace of its batch, and a copy
-statement that takes a stub's row or another pick than the chunk copy's. CH-free;
-tests/unit/test_vector_copy_rows.py checks the rows a batch takes.
+child) that never writes copy rows, reads the replica list once for each write, answers
+from a read older than one heartbeat interval or opens the process's other gates with its
+read, a chunk left out of a copy that has started (or once this process saw the gate
+open) where the write should refuse, a refusal that wrote part of a batch, a failed copy
+whose log names one namespace of its batch, and a copy statement that takes a stub's row
+or another pick than the chunk copy's. CH-free; tests/unit/test_vector_copy_rows.py
+checks the rows a batch takes.
 """
 
 from __future__ import annotations
@@ -429,8 +430,8 @@ async def test_a_process_without_a_heartbeat_reads_the_replica_list(
 ) -> None:
     """A workers child writes no instance row and runs no heartbeat loop: its first write
     reads the replica list itself, and once every live replica runs the copy's migration
-    its copy rows go in. That read serves the next write inside the live window, and no
-    other gate of the process: the process's list stays unread."""
+    its copy rows go in. That read serves the next write inside one heartbeat interval,
+    and no other gate of the process: the process's list stays unread."""
     at = vector_copy.COPY_MIGRATION
     ch = install(_CH(replicas=[at, at + 1]))
     await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
@@ -502,6 +503,38 @@ async def test_a_failed_replica_read_is_sent_again_one_heartbeat_interval_later(
     await chunk_writes.insert_chunks([_chunk(idx=3)])  # type: ignore[list-item]
     assert ch.replica_reads() == 2
     assert ch.writes()[-2:] == [COPY, "loom.chunks"]
+
+
+async def test_a_replica_list_read_one_heartbeat_interval_ago_is_read_again(
+    install: Any, no_heartbeat: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that found live rows answers for one heartbeat interval, as a heartbeat read
+    does, not for the live window: the first write after it reads the list again. The gate
+    opens then once no replica is below the migration, and a write refuses then once one
+    below it serves again."""
+    at = vector_copy.COPY_MIGRATION
+    ch = install(_CH(replicas=[at, at - 1]))
+
+    def one_interval_later() -> None:
+        ended, rows = chunk_writes._own_read
+        monkeypatch.setattr(
+            chunk_writes, "_own_read", (ended - settings.instance_heartbeat_seconds, rows)
+        )
+
+    await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
+    ch.replicas = [at, at]
+    await chunk_writes.insert_chunks([_chunk(idx=1)])  # type: ignore[list-item]
+    one_interval_later()
+    await chunk_writes.insert_chunks([_chunk(idx=2)])  # type: ignore[list-item]
+    assert ch.replica_reads() == 2
+    assert ch.writes() == ["loom.chunks", "loom.chunks", COPY, "loom.chunks"]
+
+    ch.replicas = [at, at - 1]
+    one_interval_later()
+    with pytest.raises(BackendUnavailableError, match="vector copy"):
+        await chunk_writes.insert_chunks([_chunk(idx=3)])  # type: ignore[list-item]
+    assert ch.replica_reads() == 3
+    assert len(ch.writes()) == 4
 
 
 async def test_the_copy_slot_is_read_from_the_namespace_state(install: Any) -> None:
