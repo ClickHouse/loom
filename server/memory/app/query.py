@@ -517,13 +517,13 @@ async def _handle_memory_list(
 
 
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
-    """The memory.list op: `handle_memory_list`, with the code state of today's entries,
-    and its session and branch entries off the request's line marked as ended when they
-    are (`scope_ended.mark_ended`). Under `applies="ended"` every entry is: the filter
-    listed only those. Only the op does both: procedure.list lists through
-    `handle_memory_list` and serves neither. An entry of a list at another time keeps the
-    state it had then."""
-    out = await handle_memory_list(input, code_states=True)
+    """The memory.list op: `handle_memory_list`, with the code state of today's entries
+    (unless only their count is asked), and its session and branch entries off the
+    request's line marked as ended when they are (`scope_ended.mark_ended`). Under
+    `applies="ended"` every entry is: the filter listed only those. Only the op does both:
+    procedure.list lists through `handle_memory_list` and serves neither. An entry of a
+    list at another time keeps the state it had then."""
+    out = await handle_memory_list(input, code_states=not input.count_only)
     today = [e for e in out.entries if e.verdict is None]
     if input.applies == "ended":
         for e in today:

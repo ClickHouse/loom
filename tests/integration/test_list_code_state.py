@@ -123,6 +123,7 @@ async def _assert_the_reads_agree(
 
     link_reads.clear()
     await tagged("count_only", listed(count_only=True))
+    await tagged("count_only by score", listed(count_only=True, sort_by="score"))
     polled = await tagged("poll", listed(known_version=recent.namespace_version))
     page = await tagged("page", listed(prefix="untagged"))
     assert polled.unchanged and [e.memory_key for e in page.entries] == ["untagged"]

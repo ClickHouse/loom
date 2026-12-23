@@ -53,12 +53,15 @@ def memory_inputs(memory: dict[str, Any], cns: str) -> str:
     return inputs_hash(str(memory.get("sha") or ""), files, cns, str(memory.get("user_id") or ""))
 
 
-def current(org: str, memory: dict[str, Any], links: list[LinkRow]) -> list[LinkRow]:
+def current(
+    org: str, memory: dict[str, Any], links: list[LinkRow], *, cns: str | None = None
+) -> list[LinkRow]:
     """The links made from `memory` as it is now: one made for an older value, files,
     repository or user is about something else until relinking replaces it. A suggested
     correction is served only for the code it was judged against, and never on a memory a
-    person holds, whenever the hold landed."""
-    want = inputs_now(org, memory)
+    person holds, whenever the hold landed. `cns` is the memory's `code_namespace_for`, from
+    a caller that has asked for it."""
+    want = inputs_now(org, memory) if cns is None else memory_inputs(memory, cns)
     held = code_change.held(memory)
     return [
         a if a["suggestion"] and not held and _judged_here(a) else {**a, "suggestion": ""}

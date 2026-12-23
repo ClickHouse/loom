@@ -44,7 +44,8 @@ reader to check the code before acting on the memory.
 
 `known_version` on `memory.list` compares the memories, not their code: an `unchanged`
 answer reads no link. When the links cannot be read in time, the rows come without a state
-and `degraded` holds `memory.list: code_links_dropped`.
+and `degraded` holds `<op>: code_links_dropped`, for example
+`memory.list: code_links_dropped`.
 
 ## `memory.search`
 

@@ -30,6 +30,7 @@ from server.memory.app.code_link_reads import (
 )
 from server.memory.domain import code_change
 from server.memory.domain.code_change import CodeState
+from server.memory.domain.fact_scope import REPO_PREFIX
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
 from server.memory.store.rows import MemoryRow
@@ -77,31 +78,47 @@ async def page_states(
     after its other notes; the read then starts only with a free pool slot and is cut after
     `within_s`."""
     try:
-        with derived_once():  # each memory is asked for its trunk, and the gate for each link's
-            heads = [head_of(r) for r in rows] if code.code_namespaces() else []
-            heads = [h for h in heads if code_namespace_for(org, h["namespace"], h["tags"])]
-            if not heads:
+        with derived_once():  # each repository is asked for its trunk, and the gate for each link's
+            linkable = _linkable(org, rows) if code.code_namespaces() else []
+            if not linkable:
                 return {}
             if within_s is not None:
                 note_budget_shape(SHAPE)
                 if not pool_has_room(1):
                     raise TimeoutError("no free ClickHouse pool slot")
             async with asyncio.timeout(within_s):
-                return await _states(org, heads)
+                return await _states(org, linkable)
     except Exception as e:
         raise LinksUnread from e
 
 
-async def _states(org: str, heads: list[dict[str, Any]]) -> dict[str, CodeStateOut]:
+def _linkable(
+    org: str, rows: Sequence[MemoryRow | Mapping[str, Any]]
+) -> list[tuple[dict[str, Any], str]]:
+    """The head of each of `rows` that names an indexed repository, with its code namespace.
+    Finding one scans every configured entry and the rows of a page share a few
+    repositories, so each distinct (namespace, `repo:` tags) is asked once."""
+    heads = [head_of(r) for r in rows]
+    named = [
+        (h["namespace"], frozenset(t for t in h["tags"] if t.startswith(REPO_PREFIX)))
+        for h in heads
+    ]
+    cns_of = {(ns, tags): code_namespace_for(org, ns, list(tags)) for ns, tags in set(named)}
+    return [(h, cns_of[n]) for h, n in zip(heads, named, strict=True) if cns_of[n]]
+
+
+async def _states(org: str, linkable: list[tuple[dict[str, Any], str]]) -> dict[str, CodeStateOut]:
     stored: dict[str, list[LinkRow]] = defaultdict(list)
     with stops_when_cut():
-        for a in await store.for_memories(org, [h["mid"] for h in heads]):
+        for a in await store.for_memories(org, [h["mid"] for h, _ in linkable]):
             stored[a["memory_id"]].append(a)
     links = {
         h["mid"]: [
-            a for a in current(org, h, stored[h["mid"]]) if a["state"] in code_change.STATE_RANK
+            a
+            for a in current(org, h, stored[h["mid"]], cns=cns)
+            if a["state"] in code_change.STATE_RANK
         ]
-        for h in heads
+        for h, cns in linkable
         if h["mid"] in stored
     }
     seen = await readable_namespaces(org, {a["code_namespace"] for v in links.values() for a in v})

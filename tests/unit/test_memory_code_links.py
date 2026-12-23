@@ -7437,8 +7437,7 @@ async def test_memory_get_serves_a_links_lines_and_what_it_was_written_as(monkey
     monkeypatch.setattr(code_links.store, "for_memories", for_memories)
     monkeypatch.setattr(code_links.code, "code_namespaces", lambda: ["code-a"])
     monkeypatch.setattr(code_state, "readable_namespaces", readable)
-    for module in (code_state, code_link_reads):
-        monkeypatch.setattr(module, "code_namespace_for", lambda org, ns, tags: "code-a")
+    monkeypatch.setattr(code_state, "code_namespace_for", lambda org, ns, tags: "code-a")
     row = head | {"memory_id": head["mid"], "content_sha256": head["sha"]}
     (state,) = (await code_state.page_states("o", [row], within_s=None)).values()
     gone, moved = (code_link_reads.served_link(a) for a in state.links)

@@ -32,12 +32,11 @@ from server.observability.budget_shape import (
     note_budget_shape,
 )
 from server.settings import settings
-from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 
 _WHO = {"org": "o", "namespace": "n", "agent": "a"}
 _SHA = "a" * 64
 _COMMIT = "c0ffee" * 6 + "c0ff"
-_NAMESPACE_FOR = code_link_reads.code_namespace_for  # which `links` replaces
 
 
 def _mid(n: int) -> str:
@@ -110,8 +109,7 @@ def links(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     monkeypatch.setattr(code_state.store, "for_memories", for_memories)
     monkeypatch.setattr(code_state.code, "code_namespaces", lambda: ["code-a"])
     monkeypatch.setattr(code_state, "readable_namespaces", readable)
-    for module in (code_state, code_link_reads):
-        monkeypatch.setattr(module, "code_namespace_for", trunk)
+    monkeypatch.setattr(code_state, "code_namespace_for", trunk)
     token = budget_shape_var.set("")
     with degradations.scoped():
         yield seen
@@ -187,9 +185,9 @@ async def test_a_bounded_read_waits_for_no_pool_slot(links, monkeypatch) -> None
 
 
 @pytest.mark.asyncio
-async def test_a_page_derives_the_tag_of_each_repository_once(links, monkeypatch) -> None:
-    """Each row asks every entry for its tag, on the event loop, and a page holds up to
-    1,000 rows."""
+async def test_a_page_asks_for_each_of_its_repositories_once(links, monkeypatch) -> None:
+    """Finding a row's repository asks every entry for its tag, on the event loop, and a
+    page holds up to 1,000 rows."""
     names = ("a", "b", "c")
     owner = uuid4().hex  # no earlier test left these tags in the memo
     remotes = [f"https://github.com/{owner}/{x}.git" for x in names]
@@ -198,20 +196,35 @@ async def test_a_page_derives_the_tag_of_each_repository_once(links, monkeypatch
         for x, r in zip(names, remotes, strict=True)
     ]
     monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
-    for module in (code_state, code_link_reads):
-        monkeypatch.setattr(module, "code_namespace_for", _NAMESPACE_FOR)
-    tag, derived = remote.repo_tag(remotes[-1]), []
+    monkeypatch.setattr(code_state, "code_namespace_for", code_link_reads.code_namespace_for)
+    tags = {x: remote.repo_tag(r) for x, r in zip(names, remotes, strict=True)}
+    asked: list[list[str]] = []
+    derived: list[str] = []
+
+    def for_tags(org: str, of: list[str], _find: Any = code_state.code.namespace_for_tags) -> str:
+        asked.append(of)
+        return _find(org, of)
 
     def repo_tag(value: str, of: Any = remote.repo_tag) -> str:
         derived.append(value)
         return of(value)
 
+    monkeypatch.setattr(code_state.code, "namespace_for_tags", for_tags)
     monkeypatch.setattr(remote, "repo_tag", repo_tag)
-    made_from = code_link_reads.inputs_hash(_SHA, ["src/a.py"], "code-c", "-")
-    ids = range(1, 51)
-    links.rows = [_link(n, "fresh", code_namespace="code-c", inputs_hash=made_from) for n in ids]
-    states = await code_state.page_states("o", [_row(f"k{n}", n, tags=[tag]) for n in ids])
-    assert sorted(states) == [_mid(n) for n in ids]
+    repo_of = {n: "ac"[n % 2] for n in range(1, 51)}
+    links.rows = [
+        _link(
+            n,
+            "fresh",
+            code_namespace=f"code-{x}",
+            inputs_hash=code_link_reads.inputs_hash(_SHA, ["src/a.py"], f"code-{x}", "-"),
+        )
+        for n, x in repo_of.items()
+    ]
+    rows = [_row(f"k{n}", n, tags=[f"topic:{n}", tags[x]]) for n, x in repo_of.items()]
+    states = await code_state.page_states("o", rows)
+    assert sorted(states) == [_mid(n) for n in repo_of]
+    assert sorted(asked) == sorted([[tags["a"]], [tags["c"]]])
     assert derived == remotes
 
 
@@ -342,6 +355,7 @@ async def test_a_poll_a_count_and_a_procedure_list_read_no_link(links, stored) -
     polled = await _listed(known_version="7")
     assert polled.unchanged
     assert (await _listed(count_only=True)).total == 7
+    await _listed(count_only=True, sort_by="score")
     stored[0]["memory_type"] = "procedural"
     listed = await procedure.handle_procedure_list(ProcedureListInput(**_WHO))
     assert len(listed.procedures) == 2
@@ -350,15 +364,14 @@ async def test_a_poll_a_count_and_a_procedure_list_read_no_link(links, stored) -
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("op", ["memory.list", "score", "memory.bulk_get", "memory.get_by_id"])
-async def test_a_stalled_link_read_gives_the_answer_inside_its_shapes_budget(
+async def test_a_stalled_link_read_is_cut_and_the_answer_goes_out_without_it(
     links, stored, monkeypatch, op: str
 ) -> None:
     """The page goes out whole but for its code state, which `degraded` names."""
     monkeypatch.setattr(pg, "enabled", lambda: op == "memory.get_by_id")
     links.takes_s = 60.0
     name = "memory.list" if op == "score" else op
-    budget_s = OP_SHAPE_BUDGETS_P99_MS[name][code_state.SHAPE] / 1000
-    async with asyncio.timeout(budget_s):
+    async with asyncio.timeout(5):  # far from the bound and from the stall
         if op == "memory.bulk_get":
             entries = list((await _bulk()).results.values())
         elif op == "memory.get_by_id":
@@ -369,3 +382,13 @@ async def test_a_stalled_link_read_gives_the_answer_inside_its_shapes_budget(
     assert [_coded(e) for e in entries] == [{} for _ in entries] and entries
     assert degradations.current() == [f"{name}: code_links_dropped"]
     assert current_budget_shape() == code_state.SHAPE
+
+
+@pytest.mark.parametrize("op", ["memory.list", "memory.bulk_get", "memory.get_by_id"])
+def test_the_shape_prices_the_wait_on_top_of_what_it_follows(op: str) -> None:
+    """The links are read last: after the op's other reads, at their largest shape."""
+    # a page at another time ("past_time") reads no link
+    not_followed = {code_state.SHAPE, "past_time"}
+    shapes = OP_SHAPE_BUDGETS_P99_MS[op]
+    followed = [OP_BUDGETS_P99_MS[op], *(shapes[s] for s in shapes.keys() - not_followed)]
+    assert shapes[code_state.SHAPE] >= max(followed) + code_state.WITHIN_S * 1000
