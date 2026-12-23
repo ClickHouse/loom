@@ -2,12 +2,13 @@
 chunked run in server/core/mode_steps.py `run_split`): every live task is copied once with
 its lease, chunks are taken by the processes booting together and a stopped one goes on from
 its cursor, a duplicate key stays on the first task, a key past what Postgres indexes is
-copied blank, unstorable text is replaced or its inbox skipped, ended and escalated times come from the row, a question's `q_` columns from
-its brief, the retention and the unfinished erasures leave tasks out, a user's spellings
-are read from the registry head, which a page requires copied, and the finish truncates the
-lease KeeperMap and moves the task stamps past ClickHouse's before the pass, after which a
-boot reads nothing. The 16 chunks of a large inbox split random uuid4 ids in ClickHouse's
-own order (clickhouse-local)."""
+copied blank, unstorable text is replaced or its inbox skipped, ended and escalated times
+come from the row, a question's `q_` columns from its brief, the retention and the
+unfinished erasures leave tasks out, a user's spellings are read from the registry head,
+which a page requires copied, and the finish truncates the lease KeeperMap and moves the
+task stamps past ClickHouse's before the pass, after which a boot reads nothing. The 16
+chunks of a large inbox split random uuid4 ids in ClickHouse's own order
+(clickhouse-local)."""
 
 from __future__ import annotations
 

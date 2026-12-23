@@ -28,9 +28,9 @@ A question's `q_` columns are computed from its brief, as a create's are. Other 
 Postgres cannot store (a NUL, a lone surrogate) becomes U+FFFD, and such a task's key is
 blanked when its key or poster held it. A key is blanked too when the task's org, inbox,
 poster and key take more than Postgres indexes (`pg.unstorable_key`), as a create refuses
-them; a task whose org, inbox and poster alone take that much fails the copy. Once every
-chunk has passed, the finish truncates
-the KeeperMap and moves `loom.task_seq` above every version and event seq ClickHouse holds,
+them; a task whose org, inbox and poster alone take that much can fail the copy, past
+Postgres's own index entry limit. Once every chunk has passed, the finish truncates the
+KeeperMap and moves `loom.task_seq` above every version and event seq ClickHouse holds,
 before the step's pass is recorded.
 """
 
