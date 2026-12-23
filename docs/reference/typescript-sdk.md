@@ -175,8 +175,9 @@ server; on the stock stack's fake providers it abstains or returns a stub.
 `onBehalfOf` (sent as `X-Loom-On-Behalf-Of`; the server honours it only when
 the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `audience` (who will read every
 answer, sent as `X-Loom-Audience` on every op call and the assistant's chat, `LOOM_AUDIENCE`
-when left out and none when blank; the account and upload routes, which answer no content and
-refuse it, are sent none; a content answer that does not echo it rejects with
+when left out and none when blank; the account and upload routes and the evidence pack, which
+answer no content and refuse it, are sent none, nor is MCP, whose tool calls take it as an
+argument; a content answer that does not echo it rejects with
 `NotAppliedError`, see
 [reading for an audience](../guides/audience-scoped-retrieval.md#clients-that-carry-the-audience)),
 `headers`, `logger`, `logLevel`, and injectable

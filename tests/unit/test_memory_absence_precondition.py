@@ -74,6 +74,7 @@ def observed(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         return None
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
     monkeypatch.setattr(write, "naive_utc_now", lambda: _NOW)
     return reads
 
@@ -120,6 +121,7 @@ async def test_a_stale_hash_over_a_high_head_is_refused_without_its_hash(
         return row
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
     w = _state()
     w.input.if_match_sha256 = "0" * 64
     with pytest.raises(HTTPException) as exc:

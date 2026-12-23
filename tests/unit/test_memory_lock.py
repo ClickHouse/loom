@@ -172,6 +172,7 @@ def _stub_repo(monkeypatch: pytest.MonkeyPatch, row: MemoryRow | None) -> _CH:
         return row
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _get_by_key)
     monkeypatch.setattr("server.memory.store.get_by_id", _get_by_id)
     monkeypatch.setattr("server.memory.store.namespaces_of_id", one_holder)
     return ch

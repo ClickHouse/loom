@@ -1533,14 +1533,14 @@ than its flags. This build enforces all four flags:
   request, is still served.
 - `grants_only`: before anything is read or provisioned for the call, the bot's content
   read is refused in the words of a namespace that does not exist, with no reason, join
-  hint or next step that would tell the two apart; `grants.list`, `grants.create` and
-  `grants.revoke` are served, and every other op, the person erasure's preview, request
-  and export included, and any route outside the op endpoint, 403 `grants_only`. Two
-  routes stay open to it: `/v1/whoami`, which describes the token alone, and
-  `/v1/health`, which gives it the view a caller without a token gets. The bot grants and
-  revokes for persons only (an account under any spelling, or `user:<id>`), never above
-  `grants_only_max_role`, and never takes or writes over a grant wider than that: the
-  live row is checked again under the grant's claim.
+  hint or next step that would tell the two apart; `grants.list`, `grants.resolve`,
+  `grants.create` and `grants.revoke` are served, and every other op, the person erasure's
+  preview, request and export included, and any route outside the op endpoint, 403
+  `grants_only`. Two routes stay open to it: `/v1/whoami`, which describes the token
+  alone, and `/v1/health`, which gives it the view a caller without a token gets. The bot
+  grants and revokes for persons only (an account under any spelling, or `user:<id>`),
+  never above `grants_only_max_role`, and never takes or writes over a grant wider than
+  that: the live row is checked again under the grant's claim.
 - `acting_for: strict`: a trusted caller acting for a person (`X-Loom-On-Behalf-Of`) reads
   and writes as a token that person delegated, bounded by the bot's own roles: each call
   needs the bot's role and the person's live grant there, so a revoked grant ends it at
@@ -2149,6 +2149,25 @@ namespace list names what the gate admits, and `grants.list`, its member count a
   does: a cached map stands in only while it is younger than
   `jwt_revocation_max_stale_seconds` and no watermark move has superseded it, and the
   uncached read answers no grant. A missing alias row admits less, never more.
+
+**What the grant reads tell.** `grants.resolve`, which needs the admin role on the
+namespace, answers for up to 500 spellings a call which listed member each email or
+verified alias folds onto, so a namespace admin learns that an address is a member's
+verified email or verified alias, and a `null` for a member's own verified email tells them
+that a second active account in the org verifies it or that the member's account is
+deactivated. Each answer writes an audit row with the number of spellings asked and an
+HMAC-SHA-256 of each distinct spelling, lower-cased, bound to the org and the namespace and
+keyed by the root secret (`server.observability.audit.keyed`, which the SCIM audit rows use
+too), never a spelling and nothing of the answer
+(`server.identity.app.grants.resolve_spelling_hmac`). A viewer reads the row, and no count
+of spellings answered tells them whether one is a member's. Without the secret a reader
+confirms a guessed address only by making the server hash it under the same scope: an
+admin of the namespace can, by calling `grants.resolve` there and reading their own row,
+but that admin can already ask the question. An admin of another namespace gets other
+values from their own calls, so the same address asked on two namespaces gives two values.
+A rotated root secret parts rows written before it from rows written after. `grants.list`,
+open to a viewer, shows a member's alias address in `also` when a grant row is stored
+under it.
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential

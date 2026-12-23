@@ -362,6 +362,8 @@ async def alias_holders(
     for person, address in found:
         handle = kept.get((person, address))
         if handle is not None and not is_public(handle):
+            # An address has one holder: the claim check, under the org's alias lease,
+            # refuses an address another person holds (`alias_rows.judge`).
             held.setdefault(address, handle)
     return held
 

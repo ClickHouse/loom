@@ -491,7 +491,7 @@ Fields for every `grants` op: [operations/grants.md](operations/grants.md).
 | [`grants.list`](operations/grants.md#grantslist) | List active grants on a namespace — who has access, at which role. | viewer | read | yes |  |
 | [`grants.list_invites`](operations/grants.md#grantslist_invites) | List a namespace's open invitations. | admin | idempotent | no |  |
 | [`grants.pending_for_me`](operations/grants.md#grantspending_for_me) | The pending requests the caller can decide, newest first. | viewer | read | no |  |
-| [`grants.resolve`](operations/grants.md#grantsresolve) | For each spelling of a person, the live grant on the namespace it folds onto. | admin | idempotent, no replay | no |  |
+| [`grants.resolve`](operations/grants.md#grantsresolve) | For each spelling of a person, the live grant on the namespace it folds onto. | admin | idempotent, no replay | no | yes |
 | [`grants.revoke`](operations/grants.md#grantsrevoke) | Remove a subject's grant on a namespace. | admin | idempotent | no | yes |
 | [`grants.share_agent`](operations/grants.md#grantsshare_agent) | Let another agent of the caller's trust read, or write, the caller's own namespace. | writer | idempotent | no | yes |
 | [`grants.unshare_agent`](operations/grants.md#grantsunshare_agent) | Take back what the caller lent another agent of its trust. | writer | idempotent | no | yes |

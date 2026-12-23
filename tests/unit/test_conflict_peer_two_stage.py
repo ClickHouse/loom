@@ -68,7 +68,8 @@ class _TwoStageCH:
         if "loom.memory_embeddings FINAL" in sql and "JOIN" not in sql:
             read = self.vectors if "scope = 'private'" in sql else self.vectors + self.shared
             return [
-                {"agent": a, "user_id": "-", "session_id": "-", "memory_key": k, "dist": d}
+                {"namespace": "n", "agent": a, "user_id": "-", "session_id": "-"}
+                | {"memory_key": k, "dist": d}
                 for a, k, d in sorted(read, key=lambda v: v[2])[: int(params["k"])]
             ]
         if "{ids:Array(Tuple" in sql:
@@ -78,6 +79,7 @@ class _TwoStageCH:
                     "memory_key": k,
                     "value": f"v {k}",
                     "pinned": False,
+                    "namespace": n,
                     "agent": a,
                     "user_id": u,
                     "session_id": s,
@@ -85,7 +87,7 @@ class _TwoStageCH:
                     "valid_at": None,
                     "scope_tags": [],
                 }
-                for (a, u, s, k) in params["ids"]
+                for (n, a, u, s, k) in params["ids"]
                 if a != SHARED_AGENT and k in self.live
             ]
         raise AssertionError(f"unexpected statement: {sql[:80]}")
@@ -97,6 +99,7 @@ def _pinned_row(key: str) -> dict[str, Any]:
         "memory_key": key,
         "value": f"v {key}",
         "pinned": 1,
+        "namespace": "n",
         "agent": "a",
         "user_id": "-",
         "session_id": "-",
@@ -152,14 +155,14 @@ def test_promoted_copies_near_the_write_leave_the_candidates_to_private_rows(
     alive = [(f"live{i:02d}", 0.2 + i * 0.001) for i in range(4)]
     ch = _TwoStageCH(alive, {k for k, _ in alive}, shared=copies)
     assert [r["memory_key"] for r in _run(ch)] == [k for k, _ in alive]
-    assert all(a == "a" for a, *_ in ch.calls[1][1]["ids"])
+    assert all(a == "a" for _n, a, *_ in ch.calls[1][1]["ids"])
 
 
 def test_a_candidate_past_max_dist_ends_the_search() -> None:
     ch = _TwoStageCH([("x", 0.1), ("y", 0.5)] + [(f"z{i}", 0.6) for i in range(40)], {"x"})
     assert [r["memory_key"] for r in _run(ch)] == ["x"]
     assert len(_stage_a(ch)) == 1
-    assert ch.calls[1][1]["ids"] == [("a", "-", "-", "x")], "stage B reads the ones inside"
+    assert ch.calls[1][1]["ids"] == [("n", "a", "-", "-", "x")], "stage B reads the ones inside"
 
 
 def _gate(monkeypatch: pytest.MonkeyPatch, ch: _TwoStageCH, user_id: str = "-") -> Any:

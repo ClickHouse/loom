@@ -162,7 +162,11 @@ admits it to the removed namespace now (`authz.row_reach`) at the incarnation th
 names. For each target with lapsed entries the caller does not hold, the condition adds
 `NOT hasAny(reach_removed, [...])`; with none, it is the plain filter (`namespace = ...`
 for one namespace, `namespace IN [...]` for several, every name but the reserved ones for
-an org-wide read), so a read in an org with no removal entry tests no label column.
+an org-wide read), so a read in an org with no removal entry tests no label column. One
+read selects a label column all the same: the rows a hypothesis's status is derived from
+(`reads.kind_heads`, `kind_heads_for_write`) carry their `reach_removed`, since whether an
+experiment counts for a row compares the entries both carry (`record_kinds.assesses`), so
+the status is the same whoever reads it.
 
 `namespace_labels.request_scope`, the loader boot installs, computes this once per request
 and set of namespaces from one cached read per org of `label_removals` (the grant cache
@@ -198,9 +202,87 @@ a shadow row; a member reads a labelled row by naming its namespace. A result ke
 later requests, such as a repository's document listing, is kept and served only while
 the request reads the plain filter (`LabelScope.plain`), so one reader's rows never serve
 another. A count kept once per namespace for all its readers, such as the document sets of
-a catalogue card, counts only rows that carry no entry. Write paths read every row, so
-each rewrite carries the row's label columns; so do a write's draft limits and its check
-that a row every reader of the namespace reads cites no one user's document.
+a catalogue card, counts only rows that carry no entry. A write that rewrites rows it
+already holds, or that refuses or scrubs by rows a plain read found, reads every row, so
+each rewrite carries the row's label columns and no refusal is skipped; so do a write's
+draft limits and its check that a row every reader of the namespace reads cites no one
+user's document.
+
+A keyed or by-id memory read without a time field takes the condition the same way.
+`get_by_key` and `get_by_id` name the namespaces alone (`key_sql`) in the `PREWHERE` and
+the whole condition in the `WHERE` after `FINAL`; a fetch by exact `(memory_id, version)`
+after a locate names the namespaces alone, since the located versions already passed the
+condition. A read that resolves versions with `argMax` tests the condition in its
+`HAVING`, and selects the newest version's label columns under their own names only while
+the condition reads them (`LabelScope.reads_labels`), so a scope with nothing to leave out
+renders no label column. A statement kept as text marks the whole condition `/*label*/`,
+the names alone `/*key*/` and those label columns `/*newest_label*/`, and
+`server.memory.store.sql.with_label` renders them.
+
+A history, and the version chain `memory.backlinks` lists, reads each version under the
+condition, so a hidden version is absent from it. A read at another time (`as_of` or
+`known_as_of`, as `memory.get`, `memory.get_by_id` and `memory.list` take them) reads the
+version history (`server.memory.store.past_time`) under the plain namespace filter, so it
+serves a version that the same read with no time field answers as missing.
+
+A Postgres head read puts `where_pg` beside its other terms, the search reads of the heads
+(`live_versions`, `chunk_heads`, `parent_heads`, `duplicate_status`, `usage_rows`)
+included; a read that loads heads by id or by key and filters them in Python
+(`heads_by_ids`, the conflict check's peer heads) applies `admits` to each head.
+`live_heads` judges the heads of the namespaces it is given under their scope: in the
+`WHERE` of the Postgres heads, and with `admits` after ClickHouse resolves each key's head
+in the namespaces `key_sql` names. Read for every namespace, as an id's holders are, it
+leaves out every shadow's head, since an org-wide read serves no shadow row. It reads the
+other heads' label columns and judges each by its own namespace's scope only while the
+request's org-wide scope leaves rows out; otherwise that one scope keeps them all, so a
+caller with nothing to leave out in its org sends no label column and loads no other
+scope.
+
+The conflict check, the dedupe reads and the pinned-peer statement take the condition
+too, so a write is judged only against the rows its caller may read, and a hidden row
+reads as absent to the request; a dedupe read of the rows a search pooled, or of the ids
+they name, scopes each namespace by its target. A `memory.bulk_set` entry folds into a
+keeper of its bytes only when the caller may read the keeper's newest version
+(`bulk_set._bulk_identity_dupes`, and `admits` on the Postgres keepers' heads), and only
+into a row of the batch's own namespace, where the entry is reinforced. A write by key that
+first lists the key's live rows (`memory.update`, `memory.amend`,
+`memory.apply_everywhere`) lists them under the condition, as its read by id does, so a
+hidden row makes no key ambiguous. `memory.conflicts` and `memory.proposals` name no
+conflicting peer the caller may not read, not even by its id, under any read scope
+(`conflicts.ids_in_scope`), and `memory.conflicts` says that one was left out
+(`conflict_with_hidden`); `memory.dedup_list` names no canonical the caller may not read.
+
+A write that goes above a key's head, or whose refusals guard live data, reads the head
+with `get_by_key_for_write`, which leaves no row out. `memory.set` and its pin land above
+a head their caller cannot read under either authority, as `memory.bulk_set` does: the new
+version keeps the head's memory_id and label columns. Such a head restates no value, in a
+set or in a batch entry, so its lock refuses every value, the head's own included, and its
+pin every write that does not pin. A refusal over it (`label_scope.hides`) names none of
+its lock's reason, locker or expiry, nor its author or kind. Its pin's refusal, and the
+423 of a lock that lets a value through, name the head's id, which the write that lands
+above the head answers too; a lock that refuses every value lets no write land, so its 423
+names no id. A set's `if_match_sha256` holds over such a head for no hash, `absent`
+included: the 409 says that no precondition holds over a row the caller cannot read, and
+its empty `current_sha256` is no hash to retry with.
+
+The chunks of a long value carry the new version's label columns, and the set's check
+that the key's head still serves them reads every row. A redaction refuses the live
+version and honours a lock whatever its caller may read, and its 423 over a hidden head
+names no lock details; a consolidation never writes its summary over a live row it did not
+merge. A write reads the ids it holds and rewrites with `heads_by_ids_for_write`: so do
+a proposal's accept, which reads the peers its `conflict_with` names
+(`capture_review.peer_heads`), the restatement probe of the rows a write retired, and a
+decision review's status, edge and projection writes. An accept therefore lands
+`conflicted` beside a live peer, and supersedes or flags it, whoever decides; the
+proposals listing counts such a peer in `replaces_total` and `flagged_total` and names
+only those its caller may read.
+
+A hypothesis's status is the namespace's, so its recompute reads every row at its keys and
+at its experiments' keys (`kind_heads_for_write`), and the status a write sets does not
+depend on what its caller may read. An experiment counts for a hypothesis row only when it
+carries no removal entry the row does not (`record_kinds.assesses`), so every reader of the
+row can read the experiment its status names, and the write answers only the status of
+rows its caller may read.
 
 A memory search computes the scope of each namespace it reads once
 (`retrieval.label.labelled`, held as `SearchQuery.label`), and every leg renders that one

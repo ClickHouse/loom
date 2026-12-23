@@ -17,7 +17,7 @@ from server.core.ch import sequential_reads_active
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.label_scope import LabelScope
-from server.core.naming import named
+from server.core.naming import is_shadow, named, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.tag_sql import TagFilter, tag_where
@@ -60,10 +60,12 @@ from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
+    NEWEST_LABEL,
     PINNED_KEYS_CAP,
     SERVED_VALUE,
     _is_full_row,
     read_your_writes_enabled,
+    with_label,
 )
 from server.observability import degradations
 
@@ -88,12 +90,14 @@ _LOCATE_COLUMNS = "memory_id, version, agent, user_id, session_id, memory_key"
 
 
 # The strong bulk read's fetch — the whole row by its exact (memory_id,
-# version), without FINAL, for a caller that writes from it.
+# version), without FINAL, for a caller that writes from it. The namespace names alone
+# (`/*key*/`): the versions passed the whole condition when they were located, and a
+# fetch without FINAL holds no resolved version to test.
 _BULK_FETCH_WHOLE_SQL = (
     _MEMORY_FINAL_PROJECTION.replace("FROM loom.memory FINAL", "FROM loom.memory")
     + """
         WHERE org = {org:String}
-          AND namespace = {ns:String}
+          AND /*key*/
           AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
         LIMIT 1 BY memory_id, version"""
 )
@@ -161,7 +165,66 @@ async def get_by_key(
 
     `scope`: the request's read scope (`identity.domain.read_scope`); a
     write path that reads the row it replaces passes `WHOLE_NAMESPACE`.
+
+    A head the request's label scope leaves out reads as None. A write that goes above
+    the key's head, or refuses or scrubs by it, calls `get_by_key_for_write`.
     """
+    return await _get_by_key(
+        identity,
+        memory_key,
+        for_write=False,
+        scope=scope,
+        ch=ch,
+        include_tombstoned=include_tombstoned,
+        include_usage_totals=include_usage_totals,
+        fresh=fresh,
+        strong=strong,
+        include_expired=include_expired,
+    )
+
+
+async def get_by_key_for_write(
+    identity: Identity,
+    memory_key: str,
+    *,
+    scope: ReadFilters = WHOLE_NAMESPACE,
+    ch: _CHClient | None = None,
+    include_tombstoned: bool = False,
+    fresh: bool = False,
+    strong: bool = False,
+) -> MemoryRow | None:
+    """The head `get_by_key` reads inside `scope`, none left out by the request's label
+    scope: a write that goes above the key's head (`memory.set`), or whose refusals guard
+    live data (a redaction's live version and lock, the key a summary may take), must see
+    the head whatever its caller may read, so it keeps the head's memory_id and label
+    columns and answers to its lock and pin. A read that serves the row calls
+    `get_by_key`."""
+    return await _get_by_key(
+        identity,
+        memory_key,
+        for_write=True,
+        scope=scope,
+        ch=ch,
+        include_tombstoned=include_tombstoned,
+        fresh=fresh,
+        strong=strong,
+    )
+
+
+async def _get_by_key(
+    identity: Identity,
+    memory_key: str,
+    *,
+    for_write: bool,
+    scope: ReadFilters,
+    ch: _CHClient | None,
+    include_tombstoned: bool,
+    fresh: bool,
+    strong: bool,
+    include_usage_totals: bool = False,
+    include_expired: bool = True,
+) -> MemoryRow | None:
+    """`get_by_key`'s read; `for_write` leaves out no row (`get_by_key_for_write`)."""
     ch = ch or _default_client()
     if pg.enabled():
         head = await pg_memory.head_by_key(
@@ -174,6 +237,7 @@ async def get_by_key(
                 memory_key,
             ),
             scope=scope,
+            for_write=for_write,
             include_tombstoned=include_tombstoned,
             include_expired=include_expired,
         )
@@ -181,12 +245,15 @@ async def get_by_key(
             return None
         hydrated = _hydrate(head)
         return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
-    tomb_clause = "" if include_tombstoned else "AND tombstoned_at IS NULL"
+    if for_write:
+        label = label_scope.every_row(identity.namespace)
+    else:
+        label = await label_scope.scope(identity.org, [identity.namespace])
+    tomb_clause = "" if include_tombstoned else " AND tombstoned_at IS NULL"
     if not include_expired:
         tomb_clause += " AND (expires_at IS NULL OR expires_at > now())"
     params: dict[str, Any] = {
         "org": identity.org,
-        "ns": identity.namespace,
         "agent": identity.agent,
         "uid": identity.user_id,
         "sid": identity.session_id,
@@ -215,9 +282,9 @@ async def get_by_key(
     # part before the FINAL merge, so only the granules that hold the key
     # read their remaining ~60 columns. Sort-key columns are identical across
     # a row's versions, so the filter cannot drop a newer version or
-    # resurrect an older one; `tombstoned_at` and `expires_at` are not key
-    # columns and stay in WHERE, after the merge.
-    where_clause = f"WHERE {tomb_clause[4:]}" if tomb_clause.startswith("AND ") else ""
+    # resurrect an older one: the namespace names alone go there. The label
+    # condition, `tombstoned_at` and `expires_at` are not key columns and
+    # stay in WHERE, after the merge, so a hidden head hides its key.
     # A point read's cost is the value column of the granule that holds the
     # row, whatever the statement shape (the same row read with or without
     # FINAL, located first or not, costs one granule); the table's granule is
@@ -226,10 +293,10 @@ async def get_by_key(
         ch,
         f"""{_MEMORY_FINAL_PROJECTION}
         PREWHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {label_scope.key_sql(label, params)}
           AND memory_key = {{key:String}}
           {identity_clause}
-        {where_clause}
+        WHERE {label_scope.namespaces_sql(label, params)}{tomb_clause}
         {order_clause}
         LIMIT 1
         """,
@@ -244,32 +311,45 @@ async def get_by_key(
 
 
 # Each id's newest version, without FINAL: memory_id is found by its bloom-filter skip
-# index, which FINAL re-expands to every granule of the key range.
+# index, which FINAL re-expands to every granule of the key range. The namespace names
+# (`/*key*/`) prune before the versions are resolved; the label condition (`/*label*/`)
+# is tested after, on the newest version's label columns while it reads them.
 _STATUSES_SQL = """
         SELECT toString(memory_id) AS id,
                argMax(status, version) AS status,
                argMax(superseded_by, version) AS superseded_by,
                -- argMax skips NULLs: take it over the flag, or a restored row reads deleted.
-               argMax(tombstoned_at IS NOT NULL, version) AS deleted
+               argMax(tombstoned_at IS NOT NULL, version) AS deleted/*newest_label*/
         FROM loom.memory
-        PREWHERE org = {org:String} AND namespace = {ns:String}
-        WHERE memory_id IN {ids:Array(UUID)}%s
-        GROUP BY memory_id
+        PREWHERE org = {org:String} AND /*key*/
+        WHERE memory_id IN {ids:Array(UUID)}/*scope*/
+        GROUP BY namespace, memory_id
+        HAVING /*label*/
         SETTINGS select_sequential_consistency = 1
         """
+
+
+def _newest_by_ids_sql(
+    sql: str, label: LabelScope, scope: ReadFilters, params: dict[str, Any]
+) -> str:
+    """`sql`, a read of each id's newest version, with its namespace names, read scope,
+    label condition and the label columns it tests bound in `params` (`with_label`)."""
+    return with_label(sql, label, params).replace("/*scope*/", scope_and(scope, params))
 
 
 async def statuses_by_ids(
     org: str, namespace: str, ids: list[str], *, scope: ReadFilters, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """[{memory_id, status, superseded_by}] for the ids among `ids` the namespace holds
-    inside `scope`, read strongly; a tombstoned row's status is `deleted`. An id whose
+    inside `scope`, read strongly; a tombstoned row's status is `deleted`, and an id whose
+    newest version the request's label scope leaves out is absent. An id whose
     row a write of the same key replaced under another id (two first writes of a key
     racing each mint one) drops out once the table's parts merge, as a read by id
     answers found=false."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": ids}
-    sql = _STATUSES_SQL % scope_and(scope, params)
+    params: dict[str, Any] = {"org": org, "ids": ids}
+    label = await label_scope.scope(org, [namespace])
+    sql = _newest_by_ids_sql(_STATUSES_SQL, label, scope, params)
     return [
         {
             "memory_id": str(r["id"]),
@@ -286,11 +366,13 @@ _LIVE_VERSIONS_SQL = """
         SELECT toString(memory_id) AS id,
                max(version) AS newest,
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
-               argMax(sensitivity = 'high' AND ifNull(expires_at <= now(), 0), version) AS lapsed
+               argMax(sensitivity = 'high' AND ifNull(expires_at <= now(), 0), version)
+                   AS lapsed/*newest_label*/
         FROM loom.memory
-        PREWHERE org = {org:String} AND namespace = {ns:String}
-        WHERE memory_id IN {ids:Array(UUID)}%s
-        GROUP BY memory_id
+        PREWHERE org = {org:String} AND /*key*/
+        WHERE memory_id IN {ids:Array(UUID)}/*scope*/
+        GROUP BY namespace, memory_id
+        HAVING /*label*/
         SETTINGS select_sequential_consistency = 1
         """
 
@@ -299,14 +381,16 @@ async def versions_by_ids(
     org: str, namespace: str, ids: list[str], *, scope: ReadFilters, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """The newest version of each id among `ids` whose row the namespace holds live
-    inside `scope`, read strongly: a tombstoned id, one outside the scope and a `high`
-    row past its retention are absent, as a read by id finds none of them. Each mode
-    reads the store `get_by_id` reads, so a version compares with one read by id."""
+    inside `scope`, read strongly: a tombstoned id, one outside the scope or the request's
+    label scope and a `high` row past its retention are absent, as a read by id finds none
+    of them. Each mode reads the store `get_by_id` reads, so a version compares with one
+    read by id."""
     if pg.enabled():
         return await pg_memory.live_versions_by_ids(org, namespace, ids, scope=scope)
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": ids}
-    sql = _LIVE_VERSIONS_SQL % scope_and(scope, params)
+    params: dict[str, Any] = {"org": org, "ids": ids}
+    label = await label_scope.scope(org, [namespace])
+    sql = _newest_by_ids_sql(_LIVE_VERSIONS_SQL, label, scope, params)
     return {
         str(r["id"]): int(r["newest"])
         for r in await query_all_sliced(ch, sql, params, "ids")
@@ -389,26 +473,34 @@ async def derived_sources(
     return out
 
 
-# One row for each key whose newest row carries one of the ids. Judged per key: a
-# namespace restored into itself under another agent holds an id under two keys, one
-# deleted leaves the other live, and a restore over a key replaces its id without a
-# delete. An alias named as its column would shadow the column the expression reads, and
-# argMax skips a null argument, so the nullable time is read through a tuple. The answer
-# is bounded by the ids asked and the keys that hold them.
-_LIVE_HEADS_SQL = """
+def _live_heads_sql(label: LabelScope, params: dict[str, Any]) -> str:
+    """One row for each key whose newest row carries one of the ids, in `label`'s names
+    (`key_sql`), or in every namespace of the org for an org-wide `label`, each with the
+    newest version's label columns while `label`'s condition reads them: an org-wide
+    scope reads them while it leaves out rows of some namespace, and each head is then
+    judged by its own namespace's scope (`_readable`).
+
+    Judged per key: a namespace restored into itself under another agent holds an id
+    under two keys, one deleted leaves the other live, and a restore over a key replaces
+    its id without a delete. An alias named as its column would shadow the column the
+    expression reads, and argMax skips a null argument, so the nullable time is read
+    through a tuple; the label columns keep their names, since no other expression reads
+    them. The answer is bounded by the ids asked and the keys that hold them."""
+    names = "" if label.targets is None else " AND " + label_scope.key_sql(label, params)
+    columns = NEWEST_LABEL if label.reads_labels else ""
+    return f"""
         SELECT namespace,
                toString(argMax(memory_id, version)) AS id,
                argMax(tuple(tombstoned_at), version).1 AS deleted_at,
                toString(argMax(status, version)) AS head_status,
-               argMax(redacted_at IS NOT NULL, version) AS redacted
+               argMax(redacted_at IS NOT NULL, version) AS redacted{columns}
         FROM loom.memory
-        WHERE org = {org:String}
+        WHERE org = {{org:String}}
           AND (namespace, agent, user_id, session_id, memory_key) IN (
               SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory
-              WHERE org = {org:String} AND memory_id IN {ids:Array(UUID)}
-                AND (empty({namespaces:Array(String)}) OR namespace IN {namespaces:Array(String)}))
+              WHERE org = {{org:String}} AND memory_id IN {{ids:Array(UUID)}}{names})
         GROUP BY namespace, agent, user_id, session_id, memory_key
-        HAVING argMax(memory_id, version) IN {ids:Array(UUID)}
+        HAVING argMax(memory_id, version) IN {{ids:Array(UUID)}}
         ORDER BY namespace, id
         """
 
@@ -423,10 +515,17 @@ async def live_heads(
 ) -> list[IdHead]:
     """The head of each key of `org` whose newest row carries one of `ids`, deleted,
     rejected and redacted heads included: a namespace that holds an id under two keys
-    answers two. `namespaces`: only heads in these; None reads every namespace of `org`,
-    an empty list none. An id that is no UUID holds no head. `strong`: read with
-    sequential consistency. More than `LIVE_HEADS_IDS_MAX` ids is a ValueError. On
-    ClickHouse the namespaces go a form field a statement."""
+    answers two. An id that is no UUID holds no head. `strong`: read with sequential
+    consistency. More than `LIVE_HEADS_IDS_MAX` ids is a ValueError.
+
+    A head the request's label scope leaves out is absent:
+    - `namespaces` given: the heads in these and their readable shadows, the same names
+      under either authority, judged by the request's scope of them; an empty list reads
+      none. On ClickHouse the namespaces go a form field a statement, and each head is
+      judged after its version is resolved (`label_scope.admits`).
+    - None: the heads of every namespace of `org` but the shadows, under the request's
+      org-wide scope. While that scope leaves rows out, the heads carry their label
+      columns and each is judged by its own namespace's scope (`_readable`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
     wanted: set[str] = set()
@@ -435,32 +534,48 @@ async def live_heads(
             wanted.add(str(UUID(memory_id)))
         except ValueError:
             continue
-    if not wanted:
+    if not wanted or (namespaces is not None and not namespaces):
         return []
+    label = await label_scope.scope(org, namespaces)
     if pg.enabled():
-        return await pg_memory.live_heads(org, sorted(wanted), namespaces)
-    if namespaces is not None and not namespaces:
-        return []
+        heads = await pg_memory.live_heads(org, sorted(wanted), label)
+        return heads if label.targets is not None else await _readable(org, heads, label)
     ch = ch or _default_client()
     sequential = strong and read_your_writes_enabled()
-    sql = _LIVE_HEADS_SQL + (_SEQUENTIAL if sequential else "")
-    params: dict[str, Any] = {"org": org, "ids": sorted(wanted), "namespaces": []}
-    if namespaces is None:
+    params: dict[str, Any] = {"org": org, "ids": sorted(wanted)}
+    sql = _live_heads_sql(label, params) + (_SEQUENTIAL if sequential else "")
+    if label.targets is None:
         rows = await ch.query_all(sql, params=params)
     else:
-        # Sorted, so the slices' rows join in the statement's own order.
-        params["namespaces"] = sorted(set(namespaces))
-        rows = await query_all_sliced(ch, sql, params, "namespaces")
-    return [
+        rows = await query_all_sliced(ch, sql, params, label_scope.names_param())
+    heads = [
         IdHead(
             namespace=str(r["namespace"]),
             memory_id=str(r["id"]),
             tombstoned_at=r["deleted_at"],
             status=str(r["head_status"]),
             redacted=bool(r["redacted"]),
+            reach_removed=tuple(r.get("reach_removed") or ()),
+            label_set_id=int(r.get("label_set_id") or 0),
         )
         for r in rows
     ]
+    if label.targets is None:
+        return await _readable(org, heads, label)
+    return [h for h in heads if label_scope.admits(h, label)]
+
+
+async def _readable(org: str, heads: list[IdHead], label: LabelScope) -> list[IdHead]:
+    """The heads the request may read under the org-wide `label` they were read under.
+    An org-wide read serves no shadow row, so a shadow's head is left out whatever its
+    label set. While `label` leaves rows out, each other head is judged by its namespace's
+    label scope (`label_scope.admits`), as a read by id of that namespace judges its row;
+    otherwise the heads carry no label column and that one scope keeps them all."""
+    heads = [h for h in heads if not is_shadow(h.namespace)]
+    if not label.reads_labels:
+        return heads
+    scopes = {ns: await label_scope.scope(org, [ns]) for ns in {h.namespace for h in heads}}
+    return [h for h in heads if label_scope.admits(h, scopes[h.namespace])]
 
 
 async def namespaces_of_id(
@@ -472,7 +587,7 @@ async def namespaces_of_id(
     `strong`: read with sequential consistency at once, for a write that acts on the
     answer."""
     if pg.enabled():
-        return await pg_memory.namespaces_of_id(org, memory_id)
+        return _live_namespaces(await live_heads(org, [memory_id], strong=strong))
     live = _live_namespaces(await live_heads(org, [memory_id], strong=strong, ch=ch))
     if not live and not strong and _reads_a_miss_again():
         live = _live_namespaces(await live_heads(org, [memory_id], strong=True, ch=ch))
@@ -522,9 +637,10 @@ async def get_by_id(
             return None
         hydrated = _hydrate(head)
         return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
-    params: dict[str, Any] = {"mid": memory_id, "org": org, "in_ns": namespace}
-    org_pred = "AND org = {org:String} AND namespace = {in_ns:String}"
-    org_pred += scope_and(scope, params)
+    params: dict[str, Any] = {"mid": memory_id, "org": org}
+    label = await label_scope.scope(org, [namespace])
+    names = label_scope.key_sql(label, params)  # the namespace names alone
+    org_pred = f"AND org = {{org:String}} AND {names}" + scope_and(scope, params)
     # Discover the row's created_at and memory_key without FINAL, then read by them.
     # loom.memory is sorted by (org, namespace, agent, user_id, session_id, memory_key);
     # memory_id is not in the sort key and is found by its bloom-filter skip index, but
@@ -549,16 +665,20 @@ async def get_by_id(
     if key is None:
         return None
     # The sort-key columns go in PREWHERE (per part, before the FINAL merge), the read
-    # scope's among them: phase 2 picks the newest of the id's rows on the key, in scope
-    # as phase 1 was. created_at, memory_id and the tombstone are not key columns and
-    # stay in WHERE.
+    # scope's and the namespace names among them: phase 2 picks the newest of the id's
+    # rows on the key, in scope as phase 1 was. The label condition, created_at,
+    # memory_id and the tombstone are not key columns and stay in WHERE.
     prewhere = [
         "org = {org:String}",
-        "namespace = {in_ns:String}",
+        names,
         "memory_key = {k:String}",
         *scope_where(scope, params),
     ]
-    where = ["created_at = {ca:DateTime}", "memory_id = {mid:UUID}"]
+    where = [
+        label_scope.namespaces_sql(label, params),
+        "created_at = {ca:DateTime}",
+        "memory_id = {mid:UUID}",
+    ]
     if not include_tombstoned:
         where.append("tombstoned_at IS NULL")
     params = {**params, "ca": key["created_at"], "k": str(key["memory_key"])}
@@ -599,11 +719,31 @@ async def heads_by_ids(
     ch: _CHClient | None = None,
     strong: bool = False,
 ) -> dict[str, MemoryRow]:
+    """`heads_by_ids_for_write`, less the heads the namespace's label scope leaves out
+    (`label_scope.admits`)."""
+    heads = await heads_by_ids_for_write(org, namespace, memory_ids, ch=ch, strong=strong)
+    label = await label_scope.scope(org, [namespace])
+    return {given: head for given, head in heads.items() if label_scope.admits(head, label)}
+
+
+async def heads_by_ids_for_write(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+    strong: bool = False,
+) -> dict[str, MemoryRow]:
     """`get_by_id` over the whole namespace for many ids: each live id's head, keyed by each
     spelling of the id given. An id that is not a UUID, deleted, or no longer the head of
-    its key is absent. On ClickHouse, a statement per slice of ids locates their keys and
-    one per slice of keys reads those keys' heads under FINAL, instead of two per id.
-    `strong` reads both with sequential consistency, as `get_by_id(strong=True)` does."""
+    its key is absent. `strong` reads with sequential consistency, as
+    `get_by_id(strong=True)` does.
+
+    No head is left out by the request's label scope: a write path rewrites every head it
+    names, each carrying its label columns into the version written. A read that serves
+    rows calls `heads_by_ids`. On ClickHouse, a statement per slice of ids locates their
+    keys and one per slice of keys reads those keys' heads under FINAL, instead of two per
+    id."""
     canonical: dict[str, str] = {}  # each spelling given -> the id
     for mid in map(str, memory_ids):
         try:
@@ -1038,9 +1178,9 @@ KIND_HEAD_TEXT_CHARS = 400
 _KIND_HEADS_SQL = """
 SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
        memory_type, tags, actor, created_at, version, toString(sensitivity) AS sensitivity,
-       substringUTF8(value, 1, {chars:UInt32}) AS head_value
+       substringUTF8(value, 1, {chars:UInt32}) AS head_value, reach_removed
 FROM loom.memory FINAL
-WHERE org = {org:String} AND namespace = {ns:String}
+WHERE org = {org:String} AND /*label*/
   AND memory_key IN {keys:Array(String)}
   AND tombstoned_at IS NULL
   AND status IN {statuses:Array(String)}/*current*//*scope*/
@@ -1079,6 +1219,7 @@ def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
         sensitivity=str(r["sensitivity"] or ""),
         # A value cut mid-escape is no JSON: claim_text keeps its raw text.
         text=claim_text(str(r["head_value"]))[:KIND_HEAD_TEXT_CHARS],
+        reach_removed=tuple(r.get("reach_removed") or ()),
     )
 
 
@@ -1093,13 +1234,65 @@ async def kind_heads(
     ch: _CHClient | None = None,
 ) -> list[record_kinds.KindHead]:
     """The live, served rows at `keys` inside `scope`, of every identity, with their type,
-    tags, writer, creation time and the first 400 characters of their value. With `held`,
-    every row there that holds its value instead (`VALUE_STATUSES`: a duplicate or a
-    proposal too), expired or past its validity or not, as a worklist ranking lists them.
+    tags, writer, creation time, removal entries and the first 400 characters of their
+    value. With `held`, every row there that holds its value instead (`VALUE_STATUSES`: a
+    duplicate or a proposal too), expired or past its validity or not, as a worklist
+    ranking lists them.
     At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of
-    the identity `first` names leads its key, so the cut never drops it.
+    the identity `first` names leads its key, so the cut never drops it. A row the
+    namespace's label scope leaves out is not read; a write that derives what it sets from
+    the rows it reads calls `kind_heads_for_write`.
     Under the Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered
     the same way. A caller that writes after reading wraps it in `sequential_reads()`."""
+    return await _kind_heads(
+        org,
+        namespace,
+        keys,
+        label=await label_scope.scope(org, [namespace]),
+        scope=scope,
+        held=held,
+        first=first,
+        ch=ch,
+    )
+
+
+async def kind_heads_for_write(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    first: tuple[str, str, str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[record_kinds.KindHead]:
+    """The rows `kind_heads` reads over the whole namespace, none left out by the
+    request's label scope: a hypothesis's status is the namespace's, so its recompute
+    (`kind_status`) reads every row it sets and every experiment that may assess it,
+    whoever asked, and counts an experiment for a row by the removal entries both carry
+    (`record_kinds.assesses`). A read that serves rows calls `kind_heads`."""
+    return await _kind_heads(
+        org,
+        namespace,
+        keys,
+        label=label_scope.every_row(namespace),
+        scope=WHOLE_NAMESPACE,
+        held=False,
+        first=first,
+        ch=ch,
+    )
+
+
+async def _kind_heads(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    label: LabelScope,
+    scope: ReadFilters,
+    held: bool,
+    first: tuple[str, str, str] | None,
+    ch: _CHClient | None,
+) -> list[record_kinds.KindHead]:
+    """`kind_heads`' read under `label`."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return []
@@ -1112,7 +1305,9 @@ async def kind_heads(
             (
                 {**r, "head_value": str(r["value"])[:chars]}
                 for r in await pg_memory.live_key_heads(org, namespace, wanted, scope=scope)
-                if r.get("status") in statuses and (held or _current(r, now))
+                if r.get("status") in statuses
+                and (held or _current(r, now))
+                and label_scope.admits(r, label)
             ),
             key=lambda r: (r["memory_key"], identity(r) != first, identity(r)),
         )
@@ -1124,7 +1319,6 @@ async def kind_heads(
     else:
         params: dict[str, Any] = {
             "org": org,
-            "ns": namespace,
             "keys": wanted,
             "statuses": sorted(statuses),
             "chars": chars,
@@ -1133,7 +1327,8 @@ async def kind_heads(
             **({"first": first} if first else {}),
         }
         sql = (
-            _KIND_HEADS_SQL.replace("/*current*/", "" if held else _CURRENT_SQL)
+            with_label(_KIND_HEADS_SQL, label, params)
+            .replace("/*current*/", "" if held else _CURRENT_SQL)
             .replace("/*scope*/", scope_and(scope, params))
             .replace("/*first*/", _FIRST_SQL if first else "")
         )
@@ -1215,17 +1410,24 @@ async def served_heads_holding(
     identity of the namespace holds, and of each key of `said` a row that stores no hash
     (`content_sha256` '' or the column's '0', read as ''), one row each (the namespace's
     own row first): its key, stored hash, `agent`, `memory_id` and `version`, with no
-    value. ClickHouse's rows under either authority."""
+    value, inside the namespace's label scope. ClickHouse's rows under either authority."""
     pairs = sorted(set(said))
     if not pairs:
         return []
     keys = sorted({key for key, _ in pairs})
+    params: dict[str, Any] = {
+        "org": org,
+        "keys": keys,
+        "pairs": pairs,
+        "n": len(pairs) + len(keys),
+    }
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT memory_key, if(content_sha256 IN ('', '0'), '', toString(content_sha256)) AS sha,
                agent, memory_id, version
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {in_label}
           AND memory_key IN {{keys:Array(String)}}
           AND ((memory_key, content_sha256) IN {{pairs:Array(Tuple(String, String))}}
                OR content_sha256 IN ('', '0'))
@@ -1234,13 +1436,7 @@ async def served_heads_holding(
         LIMIT 1 BY memory_key, sha
         LIMIT {{n:UInt32}}
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "keys": keys,
-            "pairs": pairs,
-            "n": len(pairs) + len(keys),
-        },
+        params=params,
     )
     for r in rows:
         r["content_sha256"] = hash_text(r.pop("sha"))
@@ -1306,13 +1502,14 @@ async def whole_rows(
     if all(_is_full_row(h) for h in heads):
         return {str(h["memory_id"]): _hydrate(h) for h in heads}
     ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "pairs": [(str(h["memory_id"]), int(h["version"])) for h in heads],
+    }
+    label = await label_scope.scope(org, [namespace])
     fetched = await ch.query_all(
-        _BULK_FETCH_WHOLE_SQL + f"\n        {_SEQUENTIAL}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "pairs": [(str(h["memory_id"]), int(h["version"])) for h in heads],
-        },
+        with_label(_BULK_FETCH_WHOLE_SQL, label, params) + f"\n        {_SEQUENTIAL}",
+        params=params,
     )
     return {str(r["memory_id"]): _hydrate(r) for r in fetched}
 
@@ -1327,13 +1524,17 @@ async def actors_by_key(
     """The live rows under each (namespace, memory_key), read inside `scope`, as
     `{agent, user_id, session_id, actor}`: one entry per row, so a caller labels a recalled
     item with the writer of the row it came from, not every writer of the key. Rows with
-    no recorded actor are left out."""
+    no recorded actor are left out, and so are the rows the label scope leaves out."""
     if not keys:
         return {}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "keys": sorted({(str(n), str(k)) for n, k in keys})}
+    in_label = await label_scope.where(
+        params, org=org, targets=sorted({target_of(str(n)) for n, _ in keys})
+    )
     where = [
         "org = {org:String}",
+        in_label,
         "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}",
         "tombstoned_at IS NULL",
         "actor != ''",
@@ -1445,12 +1646,14 @@ async def get_many_by_keys(
         )
         return _hydrate_bulk(list(heads.values()), max_value_chars)
     ch = ch or _default_client()
+    label = await label_scope.scope(identity.org, [identity.namespace])
     # Locate the heads (key columns only) under
     # FINAL, then fetch the rows by their exact (memory_id, version) without
     # FINAL — 19 MB → about 1 MB for twenty keys on a namespace of 5 KB values.
     body, params = _keys_locate(
         identity,
         memory_keys,
+        label=label,
         scope=scope,
         strong=strong,
         exclude_high_sensitivity=exclude_high_sensitivity,
@@ -1470,9 +1673,8 @@ async def get_many_by_keys(
 
     async def fetch(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
         pairs = [(str(r["memory_id"]), int(r["version"])) for r in heads]
-        return await ch.query_all(
-            fetch_sql, params={"org": identity.org, "ns": identity.namespace, "pairs": pairs}
-        )
+        fetch_params: dict[str, Any] = {"org": identity.org, "pairs": pairs}
+        return await ch.query_all(with_label(fetch_sql, label, fetch_params), params=fetch_params)
 
     async def relocate(keys: list[str]) -> list[dict[str, Any]]:
         # The locate itself, for the keys the fetch left out, sequentially consistent as
@@ -1509,6 +1711,7 @@ async def head_versions_by_keys(
     body, params = _keys_locate(
         identity,
         memory_keys,
+        label=await label_scope.scope(identity.org, [identity.namespace]),
         scope=scope,
         strong=False,
         exclude_high_sensitivity=exclude_high_sensitivity,
@@ -1521,22 +1724,20 @@ def _keys_locate(
     identity: Identity,
     memory_keys: list[str],
     *,
+    label: LabelScope,
     scope: ReadFilters,
     strong: bool,
     exclude_high_sensitivity: bool,
     columns: str,
 ) -> tuple[str, dict[str, Any]]:
     """The statement that locates the head `get_many_by_keys` answers for each of
-    `memory_keys`, selecting `columns`, and its parameters. Every read that must pick the
-    row that read serves builds from it, so the two cannot pick apart."""
+    `memory_keys` under `label` (a head it leaves out answers no key), selecting
+    `columns`, and its parameters. Every read that must pick the row that read serves
+    builds from it, so the two cannot pick apart."""
     # agent="*" is the documented wildcard — fan out across agents (mirrors
     # search_sql.py); procedure.match relies on it. The "-" sentinel stays a
     # literal match (it's a real stored agent value, not a wildcard).
-    params: dict[str, Any] = {
-        "org": identity.org,
-        "ns": identity.namespace,
-        "keys": memory_keys,
-    }
+    params: dict[str, Any] = {"org": identity.org, "keys": memory_keys}
     agent_clause = ""
     wildcard_agent = identity.agent == "*"
     if not wildcard_agent:
@@ -1583,7 +1784,7 @@ def _keys_locate(
         SELECT {columns}
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {label_scope.namespaces_sql(label, params)}
           AND memory_key IN {{keys:Array(String)}}
           AND tombstoned_at IS NULL
           {agent_clause}
@@ -1647,7 +1848,8 @@ def _hydrate_bulk(rows: list[dict[str, Any]], max_value_chars: int | None) -> li
 # not unique in a namespace: the same key lives under several identities, and
 # one write can stamp one version on rows of several identities
 # (apply_entities_batch). memory_id names one identity's key, so a pair names
-# one write and `LIMIT 1 BY` only guards an insert that was retried.
+# one write and `LIMIT 1 BY` only guards an insert that was retried. The namespace
+# names alone (`/*key*/`), as `_BULK_FETCH_WHOLE_SQL` takes them.
 _BULK_FETCH_SQL = """
         SELECT
             memory_id,
@@ -1662,7 +1864,7 @@ _BULK_FETCH_SQL = """
             lock_mode, lock_reason, lock_until, locked_by, locked_at
         FROM loom.memory
         WHERE org = {org:String}
-          AND namespace = {ns:String}
+          AND /*key*/
           AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
         LIMIT 1 BY memory_id, version
     """
@@ -2593,9 +2795,10 @@ async def live_revisions(
     """The live heads of the rows named by `memory_ids` or by full identity
     (agent, user_id, session_id, memory_key), with the identifiers a citation needs
     (memory_id, version, status, content hash) and no content, inside the caller's read
-    `scope`. The hash is the one memory.get serves (`_served_hashes`), for a row whose
-    value is at most `hash_max_bytes`. A high-sensitivity row gets none: a short secret's
-    hash can be guessed, and these reports are unaudited reads, so it is left out as
+    `scope` and the namespace's label scope. The hash is the one memory.get serves
+    (`_served_hashes`), for a row whose value is at most `hash_max_bytes`. A
+    high-sensitivity row gets none: a short secret's hash can be guessed, and these
+    reports are unaudited reads, so it is left out as
     memory.list leaves it out. `hash_withheld` says which rule left a hash out: 'high',
     'size', or '' for a row that is hashed. Under Postgres a row is cited only while it
     is its key's live head at the version read, in the same redaction state, so a delete,
@@ -2604,7 +2807,8 @@ async def live_revisions(
         return []
     ch = ch or _default_client()
     # Each id and identity names one row.
-    params: dict[str, Any] = {"org": org, "ns": namespace, "cap": len(memory_ids) + len(identities)}
+    params: dict[str, Any] = {"org": org, "cap": len(memory_ids) + len(identities)}
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     # A branch is sent only for a list that names a row. Beside an `IN` over an empty
     # list, a server that does not fold it away cannot prune the other branch by the
     # sorting key or the memory_id index, and reads the whole namespace.
@@ -2626,7 +2830,7 @@ async def live_revisions(
                redacted_at IS NOT NULL AS redacted,
                agent, user_id, session_id, memory_type, source_class, updated_at, status
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+        WHERE org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL
           AND ({" OR ".join(named)})
           {scope_and(scope, params)}
         LIMIT {{cap:UInt32}}
@@ -2711,17 +2915,19 @@ async def _served_hashes(
             for r in revisions
         }
     keys = [_row_key(r) for r in revisions]
+    params: dict[str, Any] = {"org": org, "keys": keys, "cap": len(keys), "max": max_bytes}
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key, version, {SERVED_VALUE} AS value
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+        WHERE org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL
           AND (agent, user_id, session_id, memory_key)
               IN {{keys:Array(Tuple(String, String, String, String))}}
           AND value_len <= {{max:UInt32}}
         LIMIT {{cap:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "keys": keys, "cap": len(keys), "max": max_bytes},
+        params=params,
     )
     # Decoded as memory.get decodes it: a string value is stored raw, not as JSON.
     return {_revision_key(r): served_content_sha256(parse_memory_value(r["value"])) for r in rows}
