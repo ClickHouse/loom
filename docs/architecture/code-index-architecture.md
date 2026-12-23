@@ -1007,20 +1007,30 @@ raises `FACTS_VERSION` too. A larger version than a build's own counts as read, 
 builds that serve side by side do not rewrite each other's rows
 ([rolling upgrades](rolling-upgrades.md), rule 718).
 
+An entry another Loom instance indexes has no registration facts: a shipped index does not
+carry them, and this deployment has no mirror to read them from.
+`LOOM_CODE_REGISTRATION_FACTS=false` stops the writes, the reads and the fill step.
+
 #### Registrations in an answer
 
-`code.symbol`, for the first definition it serves, and `code.callers`, for its first five
-seeds, list the `table`, `on` and `list_add` rows that name the function as
-`registrations`, each with a sentence and its place. A row of a file that does not define
-the function names it without its scope. The functions of the row's language family with
-that name are counted (`.vue`, `.svelte` and `.astro` files count as JavaScript): when the
-row can be of several, the sentence says how many and the row is used for nothing else. A
-file's own method is not certain either while another file has a function of the name, which
-the file may import. C and C++ functions of several files that share a qualified name and
-parameters are one row of `code_symbols`, so they count as one. The certain registrations
-come first, and before the others those in the function's own file. Registrations are in no
-count, so fan-in, impact, test selection and risk are what they are without them
+`code.symbol`, for the first definition it serves, and `code.callers`, for the first five
+functions of its name, list the `table`, `on` and `list_add` rows that name the function as
+`registrations`, each with a sentence and its place. In an answer about several functions
+the sentence starts with the one that is registered. The certain registrations come first,
+and before the others those in the function's own file. Registrations are in no count, so
+fan-in, impact, test selection and risk are what they are without them
 (`tests/unit/test_registrations_count_nowhere.py`).
+
+A row names a function that its file defines in full, and any other by its bare name. So
+does a row for a method that a class of the file inherits, also from a class of the same
+file. A bare name can be each function of the row's language family that has it, those of the
+row's own file included. When there are several, the sentence says how many (`several` for
+more than 20 definitions of the name) and the row is used for nothing else. `.vue`,
+`.svelte` and `.astro` files count as JavaScript, and a file without an extension as Python.
+C and C++ functions of several files that share a qualified name and parameters are one row
+of `code_symbols`, so they count as one. Only the functions of the repository are counted: a
+name that a file imports from a library, or that a C file takes from one, is given to the
+repository's function of that name when there is exactly one.
 
 `server/code/app/registrations.py` also has the rules that lead from a registration to the
 calls that can reach the function through it, and, for an event, back from the call that
@@ -1058,17 +1068,11 @@ A function of a pair that is not served has its registrations alone. A change of
 these rules needs a new sample.
 
 A function without a registration costs one statement, by the bloom filter on `symbol`; one
-with registrations two to four: the rows at its keys, and the two of a lookup by name when
-another file registers it. `code.callers` sends them beside its walk. All of them have
+with registrations at most four: the rows at its keys, and the definitions of its name when
+a row has the bare name. `code.callers` sends them beside its walk. All of them have
 0.25 s together, and a read that fails or takes longer leaves the block out of the answer
 (`registrations_unread`). In a file whose text the request sends, the facts are those of
-that text, unless they cannot be read from it: then the rows of the index stay. An entry
-whose index is shipped has no facts: none are read for it, nor with `code_registration_facts`
-off.
-
-An entry another Loom instance indexes has no registration facts: a shipped index does not
-carry them, and this deployment has no mirror to read them from.
-`LOOM_CODE_REGISTRATION_FACTS=false` stops the writes, the reads and the fill step.
+that text, unless they cannot be read from it: then the rows of the index stay.
 
 ### Embeddings and vector tables
 

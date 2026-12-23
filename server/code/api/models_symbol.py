@@ -739,9 +739,10 @@ class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     # Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}.
     # The true size of the radius when `truncated` says the rows are a page.
     by_hop_counts: dict[int, int] = Field(default_factory=dict)
-    # Declined call sites as ranked candidates, on request only (`include_ambiguous`).
-    # None (and absent from the wire) otherwise. Never merged into `edges`; its own
-    # `epistemic` is always lower_bound while the edges block keeps its own label above.
+    # Calls that may reach the seed (callers) or that it may make (callees), ranked: those
+    # the resolver declined and those through an event or a signal. None (and absent from the
+    # wire) with `include_ambiguous: false`. Never merged into `edges`; its own `epistemic`
+    # is always lower_bound while the edges block keeps its own label above.
     candidate_sites: CodeCandidateSitesWire | None = None
     # code.callers: where the seeds are put in a table, an event emitter or a list, at most
     # 20: what calls through those can call them, so a seed without an edge is not dead code.

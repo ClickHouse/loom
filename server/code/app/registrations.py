@@ -18,12 +18,12 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.code.api.models_symbol import RegistrationWire
-from server.code.domain.anchor import language
+from server.code.domain.anchor import extension, language
 from server.code.domain.extract.registrations import Registration
 from server.code.domain.index.overlay_merge import bare, norm
 from server.code.domain.index.repos import externally_indexed, repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path
-from server.code.store.index.symbols import FUNCTION_KINDS, NAME_ROWS
+from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.ch import pool_has_room, stops_when_cut
 from server.observability import degradations
 from server.settings import settings
@@ -91,9 +91,7 @@ class _Facts:
         self, names: Collection[str], roles: Collection[str], paths: Collection[str]
     ) -> list[Row]:
         """The rows of `roles` that name one of `names`; those of `paths` are read first."""
-        rows = await self._repo.registrations_of(
-            *self._scope, sorted(names), sorted(roles), sorted(paths)
-        )
+        rows = await self._repo.registrations_of(*self._scope, sorted(names), roles, sorted(paths))
         return self._now(rows, lambda f: f.symbol in names and f.role in roles)
 
     async def load(self, keys: Iterable[str]) -> None:
@@ -241,8 +239,10 @@ def _links(doors: list[_Door], *, up: bool) -> tuple[list[dict[str, Any]], set[s
 
 
 def family(path: str) -> str:
-    """The language family of a file whose registrations are read, else ''."""
-    return FAMILIES.get(language(path), "")
+    """The language family of a file whose registrations are read, else ''. A name without an
+    extension does not say the language: of such files only the Python scripts (`#!`) are
+    read, and the functions of a shell script named so count as Python's too."""
+    return FAMILIES.get(language(path) or ("" if extension(path) else "python"), "")
 
 
 class _Seed(NamedTuple):
@@ -256,52 +256,40 @@ class _Seed(NamedTuple):
         return f"{self.path}::{self.name}" if family(self.path) == "c" else self.name
 
 
-def _meant(row: Row, functions: set[_Seed], seeds: set[_Seed]) -> set[_Seed]:
-    """Those of `functions`, which all have the bare name in `row`, that it may register."""
-    here = {f for f in functions if f.path == row["path"]}
-    if family(row["path"]) == "c":
-        # the only function of the name in a file is `stated` there: this is another file's
-        return functions - here if len(here) == 1 else functions
-    # In a script it is an imported function, or a method that a class of the file inherits.
-    # So a seed of the file itself is not certain while another file has the name.
-    return functions if all(s.path == row["path"] for s in seeds) else functions - here
-
-
 async def _registered(
     facts: _Facts,
     seeds: list[_Seed],
-    namesakes: Callable[[str, str], Awaitable[set[_Seed] | None]],
-) -> tuple[list[Row], list[tuple[Row, str]]]:
-    """(the rows that register one of `seeds`; those that register one of several functions
-    of its name, each with how many). A row names a function of its file as `_Seed.stated`,
-    any other by its bare name, which only the functions of its language family share."""
-    own: list[Row] = []
-    unsure: list[tuple[Row, str]] = []
-    stated = {(s.path, s.stated) for s in seeds}
+    namesakes: Callable[[set[str]], Awaitable[Mapping[str, set[_Seed]]]],
+) -> tuple[list[tuple[Row, _Seed]], list[tuple[Row, str]]]:
+    """(the rows that register one of `seeds`, each with it; those that register one of
+    several functions of its name, each with how many). A row names a function of its file
+    as `_Seed.stated`. A bare name can be any function of its language family that has it,
+    one of the same file too, which a class there can inherit. Only the functions of the
+    repository are counted: a name that a file takes from a library is given to the
+    repository's function of that name when there is exactly one."""
+    own: list[tuple[Row, _Seed]] = []
+    named: list[tuple[Row, tuple[str, str]]] = []
+    stated = {(s.path, s.stated): s for s in seeds}
     by_name: defaultdict[tuple[str, str], set[_Seed]] = defaultdict(set)
     for s in seeds:
         by_name[bare(s.name), family(s.path)].add(s)
-    functions: dict[tuple[str, str], set[_Seed] | None] = {}
     names = {name for _, name in stated} | {name for name, _ in by_name}
     for row in await facts.of(names, _REGISTERED, {s.path for s in seeds}):
-        if (row["path"], row["symbol"]) in stated:
-            own.append(row)
-            continue
-        at = (row["symbol"], family(row["path"]))
-        if at not in by_name:
-            continue
-        if at not in functions:
-            functions[at] = await namesakes(*at)
-        if (known := functions[at]) is None:
+        if seed := stated.get((row["path"], row["symbol"])):
+            own.append((row, seed))
+        elif (at := (row["symbol"], family(row["path"]))) in by_name:
+            named.append((row, at))
+    known = await namesakes({name for _, (name, _) in named}) if named else {}
+    unsure: list[tuple[Row, str]] = []
+    for row, (name, of) in named:
+        if name not in known:
             unsure.append((row, "several"))
             continue
-        meant = _meant(row, known | by_name[at], by_name[at])
-        if meant.isdisjoint(by_name[at]):
-            continue
-        if len(meant) > 1:
-            unsure.append((row, str(len(meant))))
+        meant = by_name[name, of] | {f for f in known[name] if family(f.path) == of}
+        if len(meant) == 1:
+            own.append((row, meant.pop()))
         else:
-            own.append(row)
+            unsure.append((row, str(len(meant))))
     return own, unsure
 
 
@@ -327,8 +315,12 @@ def _where(row: Row, facts: _Facts) -> str:
     return f"registered in `{container}` (position {position} of `struct {struct}`)"
 
 
-def _wire(row: Row, facts: _Facts, namesakes: str) -> RegistrationWire:
+def _wire(row: Row, facts: _Facts, *, function: str = "", namesakes: str = "") -> RegistrationWire:
+    """`function`: the one it registers, in an answer about several; `namesakes`: how many
+    functions it can be."""
     text = f"{_where(row, facts)} at `{row['path']}:{row['line']}`"
+    if function:
+        text = f"`{function}` {text}"
     if namesakes:
         text += f" (one of {namesakes} functions named `{row['symbol']}`)"
     return RegistrationWire(
@@ -347,16 +339,14 @@ async def seed_registrations(
     ns: str,
     seeds: Sequence[Row],
     *,
-    asked: str,
     up: bool = True,
     sent: Sent = MappingProxyType({}),
     defined: Iterable[Any] = (),
     linked: Collection[tuple[str, str]] = LINKED,
 ) -> SeedRegistrations:
-    """Where the functions among the first `SEEDS` of `seeds` are registered, and the
-    candidate sites of the `linked` pairs: the calls that may reach them, or with `up` off
-    what handles the events they send, which gives no registrations. `asked` is the name the
-    request looked `seeds` up by, '' for an id; `defined` are the symbols of the files in
+    """Where the first `SEEDS` functions of `seeds` are registered, and the candidate sites
+    of the `linked` pairs: the calls that may reach them, or with `up` off what handles the
+    events they send, which gives no registrations. `defined` are the symbols of the files in
     `sent`. Without a registration it costs one statement; a failed or slow read leaves the
     block out of the answer."""
     from server.code.app.symbol.resolve import definition_key
@@ -365,29 +355,29 @@ async def seed_registrations(
         kinds = [r for r in rows if str(r.get("kind") or "function") in SEED_KINDS]
         return [_Seed(norm(definition_key(dict(r))), str(r["path"])) for r in kinds]
 
-    wanted = [s for s in functions(seeds)[:SEEDS] if family(s.path)]
+    # the overloads of a function are one here
+    wanted = list(dict.fromkeys(s for s in functions(seeds) if family(s.path)))[:SEEDS]
     paths = {s.path for s in wanted}
     families = {family(p) for p in paths}
     linked = {(f, reason) for f, reason in linked if f in families}
     if not wanted or not (up or linked) or not settings.code_registration_facts:
         return SeedRegistrations()
 
-    async def namesakes(name: str, of: str) -> set[_Seed] | None:
-        """The functions of the family `of` with this bare name; None when the read stopped
-        before it had them all."""
-        rows, limit = seeds, NAME_ROWS
-        if asked != name:
-            limit = _NAMED
-            rows = await repo.symbols_by_name(org, ns, name, limit=limit)
-        if len(rows) >= limit:
-            return None
-        indexed = [s for s in functions(rows) if s.path not in sent]
-        edited = [
-            _Seed(norm(s.qualified_name), s.path)
-            for s in defined
-            if s.name == name and s.kind in SEED_KINDS and s.path in sent
-        ]
-        return {s for s in (*indexed, *edited) if family(s.path) == of}
+    async def namesakes(names: set[str]) -> dict[str, set[_Seed]]:
+        """The functions of each bare name, but for a name of which the read stopped before
+        it had them all."""
+        read: dict[str, list[Row]] = {name: [] for name in names}
+        for r in await repo.symbols_named(org, ns, sorted(names), qualified=[], per_name=_NAMED):
+            read[r["name"]].append(r)
+        edited = [s for s in defined if s.name in names and s.kind in SEED_KINDS and s.path in sent]
+        return {
+            name: {
+                *(f for f in functions(rows) if f.path not in sent),
+                *(_Seed(norm(s.qualified_name), s.path) for s in edited if s.name == name),
+            }
+            for name, rows in read.items()
+            if len(rows) < _NAMED
+        }
 
     try:
         if externally_indexed(repo_for_namespace(org, ns)):
@@ -397,22 +387,36 @@ async def seed_registrations(
         with stops_when_cut():
             async with asyncio.timeout(BOUND_S):
                 facts = _Facts(repo, org, ns, sent)
+                certain: list[tuple[Row, _Seed]] = []
                 unsure: list[tuple[Row, str]] = []
                 if up:
-                    own, unsure = await _registered(facts, wanted, namesakes)
+                    certain, unsure = await _registered(facts, wanted, namesakes)
+                    own = [r for r, _ in certain]
                 else:
                     calls = await facts.of({s.name for s in wanted}, ("emit",), paths)
                     own = [r for r in calls if (r["symbol"], r["path"]) in wanted]
-                listed = [*((r, "") for r in own), *unsure] if up else []
-                await facts.load(r["key"] for r, _ in listed if "#" in r["key"] and _in_struct(r))
+                listed = [r for r, _ in (*certain, *unsure)]
+                await facts.load(r["key"] for r in listed if "#" in r["key"] and _in_struct(r))
                 links = [r for r in own if (family(r["path"]), _reason(r)) in linked]
                 doors = await (_calls_of if up else _handlers)(links, facts)
     except Exception as e:  # noqa: BLE001 — a side read never fails the answer
         degradations.partial("code_index", "registrations_unread", e)
         return SeedRegistrations()
-    # what is certain first, then what the seeds' own files say
-    listed.sort(key=lambda t: (bool(t[1]), t[0]["path"] not in paths, t[0]["path"], t[0]["line"]))
-    texts = {w.text: w for w in (_wire(r, facts, n) for r, n in listed)}
+
+    def place(found: tuple[Row, Any]) -> tuple[bool, str, int]:
+        """What the seeds' own files say comes first."""
+        row = found[0]
+        return row["path"] not in paths, row["path"], row["line"]
+
+    several = len(wanted) > 1
+    wires = [
+        *(
+            _wire(r, facts, function=s.stated if several else "")
+            for r, s in sorted(certain, key=place)
+        ),
+        *(_wire(r, facts, namesakes=n) for r, n in sorted(unsure, key=place)),
+    ]
+    texts = {w.text: w for w in wires}
     sites, common = _links(doors, up=up)
     return SeedRegistrations(
         facts=tuple(texts.values())[:FACTS_MAX],

@@ -441,7 +441,11 @@ async def test_a_function_only_an_event_reaches_says_where_it_is_registered(inte
     assert off.registrations == out.registrations and off.candidate_sites is None
 
 
-async def test_the_registrations_are_read_beside_the_walk(intel) -> None:
+async def test_the_registrations_are_read_beside_the_walk(
+    intel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    traces: list[dict[str, Any]] = []
+    monkeypatch.setattr(intel, "schedule_code_trace", lambda **kw: traces.append(kw))
     repo, asked = _event_repo(), asyncio.Event()
     edges_for_symbols, registrations_of = repo.edges_for_symbols, repo.registrations_of
 
@@ -455,6 +459,7 @@ async def test_the_registrations_are_read_beside_the_walk(intel) -> None:
 
     repo.edges_for_symbols, repo.registrations_of = edges, registered  # type: ignore[method-assign]
     assert (await _callers(intel, repo, name="app.jobs::on_paid")).registrations
+    assert "registrations" in traces[0]["stage_ms"], "a slow read is named in the trace"
 
 
 async def test_a_call_that_shares_the_event_is_listed_once_and_not_beside_its_edge(intel) -> None:

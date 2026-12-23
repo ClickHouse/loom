@@ -472,7 +472,7 @@ What does this symbol call — forward call edges (depth&lt;=3), tier-marked lik
 | `epistemic` | `str` | Epistemic envelope. |
 | `causes` | `list[str]` | Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`. |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
-| `candidate_sites` | `CodeCandidateSitesWire \| None` | Declined call sites as ranked candidates, on request only (`include_ambiguous`). |
+| `candidate_sites` | `CodeCandidateSitesWire \| None` | Calls that may reach the seed (callers) or that it may make (callees), ranked: those the resolver declined and those through an event or a signal. |
 | `registrations` | `list[RegistrationWire]` | code.callers: where the seeds are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so a seed without an edge is not dead code. |
 | `registrations_more` | `int` | code.callers: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
 | `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
@@ -544,7 +544,7 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 | `epistemic` | `str` | Epistemic envelope. |
 | `causes` | `list[str]` | Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`. |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
-| `candidate_sites` | `CodeCandidateSitesWire \| None` | Declined call sites as ranked candidates, on request only (`include_ambiguous`). |
+| `candidate_sites` | `CodeCandidateSitesWire \| None` | Calls that may reach the seed (callers) or that it may make (callees), ranked: those the resolver declined and those through an event or a signal. |
 | `registrations` | `list[RegistrationWire]` | code.callers: where the seeds are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so a seed without an edge is not dead code. |
 | `registrations_more` | `int` | code.callers: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
 | `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |

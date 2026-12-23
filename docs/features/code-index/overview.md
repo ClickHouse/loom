@@ -656,7 +656,8 @@ generated from the same schemas.
   function pointers.
 - **A function without a caller can still be called.** One that only a table, an event or a
   list holds has no edge. `registrations` on `code.symbol` and `code.callers` says where it
-  is registered, and `candidate_sites` which calls may reach it
+  is registered, and, for an event or a signal in JavaScript, TypeScript and Python,
+  `candidate_sites` says which calls may reach it
   ([structure and change](operations.md#structure-and-change)).
 - **Enclosing unit.** Grep hits carry `scope`, `scope_start_line`, `scope_end_line`;
   search hits carry `symbol`, `start_line`, `end_line`.

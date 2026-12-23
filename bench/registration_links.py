@@ -79,6 +79,7 @@ class Checkout:
         for s in parsed.symbols:
             if s.kind in served.SEED_KINDS:
                 self._functions[s.name][s.id] = {
+                    "name": s.name,
                     "qualified_name": s.qualified_name,
                     "path": path,
                     "start_line": s.start_line,
@@ -100,8 +101,10 @@ class Checkout:
                 rows.append(r)
         return rows
 
-    async def symbols_by_name(self, _org: str, _ns: str, name: str, *, limit: int) -> list[Json]:
-        return list(self._functions[name].values())[:limit]
+    async def symbols_named(
+        self, _org: str, _ns: str, names: list[str], *, qualified: list[str], per_name: int
+    ) -> list[Json]:
+        return [f for name in names for f in list(self._functions[name].values())[:per_name]]
 
     def registered(self) -> Iterator[Json]:
         """The functions whose name some registration has."""
@@ -112,7 +115,7 @@ class Checkout:
         pairs = {(f, r) for f in served.FAMILIES.values() for r in served.REASONS}
         rows = []
         for f in self.registered():
-            found = await served.seed_registrations(self, "-", "-", [f], asked="", linked=pairs)  # type: ignore[arg-type]
+            found = await served.seed_registrations(self, "-", "-", [f], linked=pairs)  # type: ignore[arg-type]
             rows += [
                 {
                     "repository": self.name,

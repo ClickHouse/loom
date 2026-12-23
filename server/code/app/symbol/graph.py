@@ -174,16 +174,14 @@ async def _hop(
     # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
     reads: tuple[Coroutine[Any, Any, Any], ...] = (
         graph_walk(repo, org, ns, input, direction=direction, seeds=seeds, overlay=overlay),
-        seed_registrations(
+        _spanned_registrations(
             repo,
             org,
             ns,
-            seeds if registered else (),
-            asked=input.name,
-            up=direction == "callers",
-            sent=overlay.registrations if overlay is not None else {},
-            defined=overlay.symbols if overlay is not None else (),
-            linked=LINKED if widen else (),
+            seeds if registered else [],
+            direction=direction,
+            overlay=overlay,
+            linked=LINKED if widen else frozenset(),
         ),
     )
     walk: GraphWalk
@@ -494,6 +492,30 @@ async def _base_dispatch(
         "(virtual dispatch binds call sites to the base)"
     )
     return dispatch, dispatch_rows, list(dict.fromkeys([*seed_ids, *extra])), note
+
+
+async def _spanned_registrations(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    seeds: list[dict[str, Any]],
+    *,
+    direction: str,
+    overlay: Any,
+    linked: frozenset[tuple[str, str]],
+) -> SeedRegistrations:
+    """Where the seeds are registered and the calls through that, under their own span."""
+    with code_span(f"{direction}.registrations", seeds=len(seeds)):
+        return await seed_registrations(
+            repo,
+            org,
+            ns,
+            seeds,
+            up=direction == "callers",
+            sent=overlay.registrations if overlay is not None else {},
+            defined=overlay.symbols if overlay is not None else (),
+            linked=linked,
+        )
 
 
 async def _spanned_candidates(

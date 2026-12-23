@@ -69,11 +69,12 @@ class _Repo:
         self.reads.append("at")
         return [r for r in self.rows if r["key"] in keys]
 
-    async def symbols_by_name(
-        self, org: str, ns: str, name: str, *, limit: int
+    async def symbols_named(
+        self, org: str, ns: str, names: list[str], *, qualified: list[str], per_name: int
     ) -> list[dict[str, Any]]:
         self.reads.append("names")
-        return [s for s in self.symbols if s["name"] == name][:limit]
+        found = ([s for s in self.symbols if s["name"] == n] for n in names)
+        return [s for rows in found for s in rows[:per_name]]
 
     def seed(self, name: str) -> dict[str, Any]:
         """The first definition whose qualified name ends in `name`."""
@@ -86,8 +87,12 @@ def _own_index(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _of(repo: _Repo, name: str, **options: Any) -> SeedRegistrations:
-    options = {"asked": "", "linked": EVERY_PAIR, **options}
-    return await seed_registrations(repo, "o", "n", [repo.seed(name)], **options)  # type: ignore[arg-type]
+    return await _of_seeds(repo, [repo.seed(name)], **options)
+
+
+async def _of_seeds(repo: _Repo, seeds: list[dict[str, Any]], **options: Any) -> SeedRegistrations:
+    options = {"linked": EVERY_PAIR, **options}
+    return await seed_registrations(repo, "o", "n", seeds, **options)  # type: ignore[arg-type]
 
 
 def _texts(found: SeedRegistrations) -> list[str]:
@@ -313,20 +318,31 @@ async def test_a_name_of_several_functions_says_so_and_links_nothing() -> None:
     }
     repo = _Repo(files)
     seeds = [s for s in repo.symbols if s["name"] == "init"]
-    found = await seed_registrations(repo, "o", "n", seeds[:1], asked="", linked=EVERY_PAIR)  # type: ignore[arg-type]
+    found = await _of_seeds(repo, seeds[:1])
     assert _texts(found) == [
         "registered in `one` (field `proc` of `struct command`) at `t.c:1` "
         "(one of 3 functions named `init`)"
     ], "`z.c` registers its own function"
     assert not found.sure and not found.sites
-    repo.reads.clear()
-    again = await seed_registrations(repo, "o", "n", seeds, asked="init", linked=EVERY_PAIR)  # type: ignore[arg-type]
-    assert "names" not in repo.reads, "a lookup by the name counted its functions"
+    again = await _of_seeds(repo, seeds)
     assert [f.path for f in again.facts] == ["z.c", "t.c"], "what is certain comes first"
 
     repo.symbols += [{**seeds[0], "path": f"more/{i}.c"} for i in range(20)]
-    found = await _of(repo, "init")
+    # a lookup by name can give fewer definitions than there are
+    found = await _of_seeds(repo, seeds[:2])
     assert _texts(found)[0].endswith("(one of several functions named `init`)")
+
+
+async def test_an_answer_about_several_functions_says_which_is_registered() -> None:
+    a = "namespace A { int parse(int n) { return n; } int parse(char c) { return c; } }\n"
+    b = "namespace B { int parse(int n) { return n; } }\nstruct command ops = { .proc = B::parse };\n"
+    repo = _Repo({"a.h": COMMAND, "a.cpp": a, "b.cpp": b})
+    text = "registered in `ops` (field `proc` of `struct command`) at `b.cpp:2`"
+    assert _texts(await _of(repo, "B::parse")) == [text]
+    one, _, other = seeds = [s for s in repo.symbols if s["name"] == "parse"]
+    assert _texts(await _of_seeds(repo, seeds)) == [f"`b.cpp::B::parse` {text}"]
+    overloads = [one] * served.SEEDS
+    assert _texts(await _of_seeds(repo, [*overloads, other])) == [f"`b.cpp::B::parse` {text}"]
 
 
 async def test_a_static_function_is_not_registered_where_another_file_registers_its_own() -> None:
@@ -334,11 +350,10 @@ async def test_a_static_function_is_not_registered_where_another_file_registers_
     repo = _Repo({"a.h": COMMAND, "x.c": own % "x", "y.c": own % "y"})
     seed = repo.seed("getCommand")
     assert seed["path"] == "y.c", "the index has one row for both"
-    for asked in ("", "getCommand"):
-        found = await _of(repo, "getCommand", asked=asked, linked=())
-        assert _texts(found) == [
-            "registered in `table_y` (field `proc` of `struct command`) at `y.c:2`"
-        ]
+    found = await _of(repo, "getCommand", linked=())
+    assert _texts(found) == [
+        "registered in `table_y` (field `proc` of `struct command`) at `y.c:2`"
+    ]
     assert repo.first == ["y.c"], "the read starts with the function's own file"
 
 
@@ -363,29 +378,54 @@ async def test_a_name_belongs_to_the_functions_of_its_language() -> None:
     assert await _of(repo, "app.mail::notify") == SeedRegistrations()
 
 
-ROUTER = """import { bus } from "./bus";
+IMPORTED = """import { bus } from "./bus";
 import { handle } from "./handlers";
 export class Router { handle(e) {} }
 bus.on("order.created", handle);
 """
-
-
-async def test_an_imported_function_is_not_taken_for_a_method_of_the_file() -> None:
-    files = {"src/bus.js": BUS, "src/checkout.js": CHECKOUT, "src/a.js": ROUTER}
-    repo = _Repo({**files, "src/handlers.js": "export function handle(e) {}\n"})
-    text = "handles `'order.created'` on `bus` at `src/a.js:4`"
-    found = await _of(repo, "Router::handle")
-    assert _texts(found) == [f"{text} (one of 2 functions named `handle`)"]
-    assert not found.sure and not found.sites
-    found = await _of(repo, "src.handlers::handle")
-    assert _texts(found) == [text] and found.sure and found.sites
-
-    inherited = """import { bus } from "./bus";
+INHERITED = """import { bus } from "./bus";
 class Base { handle(e) {} }
 class Orders extends Base { start() { bus.on("order.created", this.handle); } }
 """
-    found = await _of(_Repo({**files, "src/a.js": inherited}), "Base::handle")
-    assert found.sure and found.sites, "no other file has a function of the name"
+DERIVED = """struct Base { int run(int n) { return n; } };
+struct Derived : Base {};
+struct command one = { .proc = &Derived::run };
+"""
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "own", "other"),
+    [
+        ("src/a.js", IMPORTED, "Router::handle", "src.handlers::handle"),
+        ("src/a.js", INHERITED, "Base::handle", "src.handlers::handle"),
+        ("src/a.cpp", DERIVED, "Base::run", "other::run"),
+    ],
+)
+async def test_a_name_of_the_file_and_of_another_is_certain_for_neither(
+    path: str, source: str, own: str, other: str
+) -> None:
+    """The row of an imported function and that of an inherited one are the same."""
+    here = {"src/bus.js": BUS, "src/checkout.js": CHECKOUT, "a.h": COMMAND, path: source}
+    elsewhere = {
+        "src/handlers.js": "export function handle(e) {}\n",
+        "src/run.cpp": "namespace other { int run(int n) { return n; } }\n",
+    }
+    repo, name = _Repo({**here, **elsewhere}), own.partition("::")[2]
+    for function in (own, other):
+        found = await _of(repo, function)
+        [text] = _texts(found)
+        assert text.endswith(f"(one of 2 functions named `{name}`)"), function
+        assert not found.sure and not found.sites
+    found = await _of(_Repo(here), own)
+    assert found.sure and not _texts(found)[0].endswith(")"), "no other file has the name"
+
+
+async def test_a_script_without_an_extension_registers_and_is_registered() -> None:
+    script = "#!/usr/bin/env python3\nfrom app.bus import bus\nfrom app.jobs import work\n"
+    script += "def stop(e):\n    pass\nbus.on('stop', stop)\nbus.on('work', work)\n"
+    repo = _Repo({"bin/worker": script, "app/jobs.py": "def work(e):\n    pass\n"})
+    assert _texts(await _of(repo, "stop")) == ["handles `'stop'` on `bus` at `bin/worker:6`"]
+    assert _texts(await _of(repo, "work")) == ["handles `'work'` on `bus` at `bin/worker:7`"]
 
 
 async def test_a_handler_of_a_component_script_is_registered() -> None:
