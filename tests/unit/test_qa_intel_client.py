@@ -506,8 +506,7 @@ async def test_a_close_that_never_returns_is_given_up(built, monkeypatch) -> Non
 @pytest.mark.asyncio
 async def test_a_read_that_waited_on_a_dropped_slot_is_given_no_client(built, monkeypatch) -> None:
     """Fails when the slot a registry read drops keeps its client: a read that waited on
-    the slot's lock while the client was built would be handed a client whose close is
-    already scheduled, or schedule a second close of it."""
+    the slot's lock while the client was built would schedule a second close of it."""
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
     resolves(monkeypatch, lambda host: ["3.16.142.177"])
     registry_sources.reset_for_tests([_registered("gone")])

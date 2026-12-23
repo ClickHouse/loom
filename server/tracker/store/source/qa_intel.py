@@ -180,6 +180,8 @@ async def _close(client: Any) -> None:
     try:
         async with asyncio.timeout(_socket_wait_s()):
             await client.close()
+    except TimeoutError:
+        log.warning("qa_intel: a client's close was given up at its socket timeout")
     except Exception:  # noqa: BLE001 — a failed close still drops the client
         pass
 
