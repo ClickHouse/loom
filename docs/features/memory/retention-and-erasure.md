@@ -765,11 +765,14 @@ flowchart TD
   Beside a legal hold a user erasure keeps only the originals a stored version of a held
   document names, with the user's upload records of them, and waits at each held
   document that names an original the user has an upload record of, whoever wrote it.
-  The release deletes the user's upload record
-  of each original a released document names, unless a document still held or another
-  document the user wrote names it, and the bytes where no other writer's document names
-  them; a record of an original no stored version names at the release stays until the
-  original is swept or the erasure is requested again. Under the Postgres authority the upload records are rows of
+  The release deletes the user's upload record of each original a released document
+  names, unless a document still held or another document the user wrote names it, and
+  the bytes where no live document, unexpired upload or open job of another writer names
+  them. A record the release keeps, since a document that came under a hold after the
+  erasure names its original or no stored version of the released documents names it,
+  stays until the originals sweep deletes the original with its upload records or the
+  user's erasure is requested again. Under the Postgres authority the upload records are
+  rows of
   `loom.document_uploaders`, which a user erasure deletes in `pg_document_catalog.delete`,
   beside a hold with the bytes and catalog row of each original that step finds erasable.
   Originals kept in an S3-compatible bucket (`LOOM_DOCUMENT_OBJECT_STORE=s3`) go before
