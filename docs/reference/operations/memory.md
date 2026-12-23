@@ -110,7 +110,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `entries` | `list[_AppendBatchEntry]` | required |  |
+| `entries` | `list[_AppendBatchEntry]` | required | The occurrences to append, each a fresh key with its value. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -592,14 +592,17 @@ What agents ask a person to change on the namespace's pinned and protected memor
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `fresh` | `bool` | `False` | Read with sequential consistency, so a list asked right after a decision shows it on whichever replica answers (the dashboard sends it then); default false. |
 | `limit` | `int` | `20` | At most this many cards returned; default 20. |
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before; "" (the default) reads the first page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `cards` | `list[ChangeRequestCard]` |  |
 | `total` | `int` | The cards waiting whose memory the caller may read. |
 | `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
@@ -854,7 +857,7 @@ Write a live copy of a memory into another namespace now, with no review.
 | `to_namespace` | `str` | required | Target namespace. |
 | `target_key` | `str \| None` | `None` | Destination memory_key. |
 | `target_agent` | `str` | `'-'` | Attribution in the target; '-' reads as namespace-owned. |
-| `rationale` | `str` | `''` | Human-readable reason; the audit row keeps only its SHA-256 and length. |
+| `rationale` | `str` | `''` | Human-readable reason; the audit and ledger rows keep only its length. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -877,7 +880,7 @@ Cross-namespace promotion with provenance.
 | `to_namespace` | `str` | required | The namespace the copy is written into, in the same org; the caller needs ADMIN on it. |
 | `target_key` | `str \| None` | `None` | Override the destination memory_key. |
 | `target_agent` | `str` | `'-'` | Agent identity to attribute the target row to. |
-| `rationale` | `str` | `''` | Human-readable reason; the audit row keeps only its SHA-256 and length. |
+| `rationale` | `str` | `''` | Human-readable reason; the audit and ledger rows keep only its length. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1337,7 +1340,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `path` | `str` | The path matched, normalised to repo-relative form. |
-| `total` | `int` | Number of `hits` returned (after the `top_k` cut, with the taken-up rows). |
+| `total` | `int` | Number of `hits` returned (after the `top_k` cut, with the taken-up rows and the private notes). |
 | `hits` | `list[_MemoryForFileHit]` | Matching rows: `constraint`-tagged first, then pinned, then by confidence, then newest; a row the conflict check linked to an older one of its namespace is placed above it (two typed decisions keep their order). |
 | `rendered` | `str` | Prompt-ready block: decisions and constraints whole, the other rows (a refuted or set-aside decision or constraint among them) cut at token_budget; a row the caller wrote in another of their namespaces on one capped line, in the room the… |
 | `tokens_estimate` | `int` | Size of `rendered` at 4 chars per token; 0 when it is empty. |
@@ -1394,6 +1397,8 @@ WHAT: Fetch one memory by exact `memory_key`.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `private` | `bool` | True on a person's private note: that person, the agents that use their token and their organisation's admins can read it, and the team it is about cannot. |
+| `private_to` | `str` | The team's namespace the private note is about. |
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
@@ -1415,6 +1420,8 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
 | `found` | `bool` | False when no live, unexpired row of this user holds the key. |
 | `next` | `str` | On a miss of a get that named no user, the user_id the key is live under and how to read it; left out of the response when empty. |
+| `searched` | `str` | On `found: false`, one sentence that says where the read looked: the namespace asked and, for a caller who can have any, their private notes. |
+| `namespace` | `str` | The caller's own namespace, on a private note of theirs that answers for a key the namespace asked holds no row of; left out of any other answer. |
 | `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `unchanged` | `bool` | True when `if_version` matched the live row: version below, no body. |
 | `memory_id` | `str` | Stable row id, surfaced so a key-recalled row can record an outcome without a second lookup. |
@@ -1992,6 +1999,7 @@ List memory keys under this identity, optionally filtered.
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page of a list at another time. |
 | `tags` | `list[str]` | *(computed)* | Only rows carrying any one of these tags, in any case; empty = no tag filter. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
+| `private_to` | `str` | `''` | Only the private notes about this team's namespace. |
 | `contains` | `str \| None` | `None` | Only rows whose value or key holds this text, any case (a high row by its key only) — the keyword filter of a browse page's search box, which must find every row that names a word (a ranked search returns its top k and misses the rest). |
 | `marker` | `str` | `''` | Only the memory whose id starts with this marker's 12 hex digits ("loom:&lt;12>.&lt;8>", the marker an instruction-file line or a rules PR carries), in this namespace. |
 | `instruction_state` | `Literal['', 'present', 'declined']` | `''` | Only memories a repository's instruction file carries (`present`, a kept line included) or whose line a review declined (`declined`, an undone decline left out). '' = no filter. |
@@ -2012,12 +2020,15 @@ List memory keys under this identity, optionally filtered.
 | `total` | `int` | Total rows matching this scope (ignores `limit`), so callers can show "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. |
 | `today` | `int` | Of `total`, how many were created since UTC midnight today — the true "today" count (not the truncated page count the day-group headers show). |
 | `namespace_version` | `str` | The namespace's newest memory version (any agent, any status — every write moves it). |
-| `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults. |
+| `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults, but a first page still carries the private notes below. |
 | `hidden` | `int` | When a `prefix` listing is empty, how many rows under the prefix it left out as `duplicate`/`superseded`, and the flag that serves them. 0 / "" otherwise. |
 | `hidden_hint` | `str` | A sentence naming those hidden rows and the flag that lists them; '' otherwise. |
 | `coverage` | `Coverage \| None` | What a list at another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `next_cursor` | `str \| None` | On a list at another time, the position after this page: send it as `cursor` with the same time fields and filters. |
-| `degraded` | `list[str]` | The parts of the answer that could not be read, as "&lt;op>: &lt;what is missing>": `memory.list: code_links_dropped` when no entry could carry its `code_state`. |
+| `degraded` | `list[str]` | The parts of the answer that could not be read, as "&lt;op>: &lt;what is missing>": `memory.list: code_links_dropped` when no entry could carry its `code_state`, `memory.list: private_notes_unread` when some private notes are missing. |
+| `private_entries` | `list[_MemoryListEntry]` | On a first page, an `unchanged` one included, the caller's own private notes about this namespace that pass the list's filters (its `agent` aside), in the list's own order and at most 50, each with `private: true`. |
+| `private_total` | `int` | How many of those notes there are; the one private field of a `count_only` answer. |
+| `private_namespace` | `str` | The caller's own namespace, which holds them. |
 
 ## `memory.lock`
 
@@ -2839,6 +2850,8 @@ Search the namespace's memories.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `results` | `list[_MemorySearchHit]` | The served hits in rank order, with the rows of `kinds_first` ahead on the first page; empty when nothing passed the noise floor. |
 | `taken_up_results` | `list[_MemorySearchHit]` | `namespace_scope: taken_up` only: up to three hits of the namespaces the caller took up, highest similarity first, each with its `namespace` and `author`. |
+| `private_results` | `list[_MemorySearchHit]` | Up to three of the caller's own private notes about the namespace, highest similarity first, each with `private: true`, its `namespace` (the caller's own) and `author`. |
+| `searched` | `str` | When no list above holds a hit, one sentence that says where the search looked: the namespaces, the caller's private notes if they can have any, and what it did not search in time. |
 | `coverage` | `Coverage \| None` | What the answer covers and may leave out: the memory leg, partly searched with the readable namespaces a limit left unread, and one sentence. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
 | `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: &lt;step>] (type) excerpt")… |
@@ -3496,7 +3509,7 @@ Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes dur
 | `tags` | `list[str] \| None` | `None` | Replace the row's tags (lowercased); None keeps them, [] clears them. |
 | `concepts` | `list[str] \| None` | `None` | Replace the row's code concepts (symbol, library and error names); None keeps them. |
 | `confidence` | `float \| None` | `None` | New confidence for the written version (None = keep the row's). |
-| `reason` | `str` | `''` | Why the fact changed — lands in the audit row (audit=True), not on the memory. |
+| `reason` | `str` | `''` | Why the fact changed. |
 | `if_match_sha256` | `str` | `''` | Content hash the live row must still carry, else 409 PRECONDITION_FAILED; '' skips the check. |
 | `char_limit` | `int \| None` | `None` | Char cap on the new value (422 on exceed); None = no cap on the new version, so pass the row's cap back to keep it. |
 | `revive` | `bool` | `False` | Allow updating an expired row (else 409 EXPIRED); the update clears its expiry. |

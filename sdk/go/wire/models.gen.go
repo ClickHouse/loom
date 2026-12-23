@@ -1466,11 +1466,13 @@ type ChangeRequestDecideOutput struct {
 
 // ChangeRequestsInput is a model used by Loom operations.
 type ChangeRequestsInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Fresh     *bool   `json:"fresh,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
-	Cursor    *string `json:"cursor,omitempty"`
+	Audience       Optional[string] `json:"audience,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Fresh          *bool            `json:"fresh,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Cursor         *string          `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // ChangeRequestsOutput is a model used by Loom operations.
@@ -1479,6 +1481,7 @@ type ChangeRequestsOutput struct {
 	DidYouMean  *map[string]string   `json:"did_you_mean,omitempty"`
 	Mirrored    *bool                `json:"mirrored,omitempty"`
 	Degraded    *[]string            `json:"degraded,omitempty"`
+	Audience    Optional[string]     `json:"audience,omitempty"`
 	Cards       *[]ChangeRequestCard `json:"cards,omitempty"`
 	Total       *int64               `json:"total,omitempty"`
 	NextCursor  *string              `json:"next_cursor,omitempty"`
@@ -2320,6 +2323,8 @@ type CodeCallersOutput struct {
 	Causes              *[]string                        `json:"causes,omitempty"`
 	ByHopCounts         *map[string]int64                `json:"by_hop_counts,omitempty"`
 	CandidateSites      Optional[CodeCandidateSitesWire] `json:"candidate_sites,omitempty"`
+	Registrations       *[]RegistrationWire              `json:"registrations,omitempty"`
+	RegistrationsMore   *int64                           `json:"registrations_more,omitempty"`
 	CrossRepo           Optional[CrossRepoBlock]         `json:"cross_repo,omitempty"`
 	TraceRunID          *string                          `json:"trace_run_id,omitempty"`
 }
@@ -4780,6 +4785,8 @@ type CodeSymbolOutput struct {
 	LessonsLeftOut      *int64                                   `json:"lessons_left_out,omitempty"`
 	Ambiguous           *bool                                    `json:"ambiguous,omitempty"`
 	Hierarchy           *map[string][]map[string]json.RawMessage `json:"hierarchy,omitempty"`
+	Registrations       *[]RegistrationWire                      `json:"registrations,omitempty"`
+	RegistrationsMore   *int64                                   `json:"registrations_more,omitempty"`
 	Candidates          *[]map[string]json.RawMessage            `json:"candidates,omitempty"`
 	TokensReturned      *int64                                   `json:"tokens_returned,omitempty"`
 	TraceRunID          *string                                  `json:"trace_run_id,omitempty"`
@@ -16918,6 +16925,8 @@ type MemoryFindingRef struct {
 
 // MemoryForFileHit is a model used by Loom operations.
 type MemoryForFileHit struct {
+	Private          *bool                    `json:"private,omitempty"`
+	PrivateTo        *string                  `json:"private_to,omitempty"`
 	KindState        Optional[KindState]      `json:"kind_state,omitempty"`
 	Origin           Optional[string]         `json:"origin,omitempty"`
 	Confirmation     Optional[Confirmation]   `json:"confirmation,omitempty"`
@@ -17131,6 +17140,8 @@ type MemoryGetOutput struct {
 	Mirrored                *bool                       `json:"mirrored,omitempty"`
 	Degraded                *[]string                   `json:"degraded,omitempty"`
 	Audience                Optional[string]            `json:"audience,omitempty"`
+	Private                 *bool                       `json:"private,omitempty"`
+	PrivateTo               *string                     `json:"private_to,omitempty"`
 	KindState               Optional[KindState]         `json:"kind_state,omitempty"`
 	Origin                  Optional[string]            `json:"origin,omitempty"`
 	Confirmation            Optional[Confirmation]      `json:"confirmation,omitempty"`
@@ -17152,6 +17163,8 @@ type MemoryGetOutput struct {
 	Withheld                Optional[string]            `json:"withheld,omitempty"`
 	Found                   *bool                       `json:"found,omitempty"`
 	Next                    *string                     `json:"next,omitempty"`
+	Searched                *string                     `json:"searched,omitempty"`
+	Namespace               *string                     `json:"namespace,omitempty"`
 	Coverage                Optional[Coverage]          `json:"coverage,omitempty"`
 	Unchanged               *bool                       `json:"unchanged,omitempty"`
 	MemoryID                *string                     `json:"memory_id,omitempty"`
@@ -17689,6 +17702,8 @@ type MemoryLinkOutput struct {
 
 // MemoryListEntry is a model used by Loom operations.
 type MemoryListEntry struct {
+	Private         *bool                    `json:"private,omitempty"`
+	PrivateTo       *string                  `json:"private_to,omitempty"`
 	KindState       Optional[KindState]      `json:"kind_state,omitempty"`
 	Origin          Optional[string]         `json:"origin,omitempty"`
 	Confirmation    Optional[Confirmation]   `json:"confirmation,omitempty"`
@@ -17779,6 +17794,7 @@ type MemoryListInput struct {
 	Cursor            Optional[string]           `json:"cursor,omitempty"`
 	Tags              *[]string                  `json:"tags,omitempty"`
 	TagsEvery         *bool                      `json:"tags_every,omitempty"`
+	PrivateTo         *string                    `json:"private_to,omitempty"`
 	Contains          Optional[string]           `json:"contains,omitempty"`
 	Marker            *string                    `json:"marker,omitempty"`
 	InstructionState  *string                    `json:"instruction_state,omitempty"`
@@ -17809,6 +17825,9 @@ type MemoryListOutput struct {
 	HiddenHint       *string            `json:"hidden_hint,omitempty"`
 	Coverage         Optional[Coverage] `json:"coverage,omitempty"`
 	NextCursor       Optional[string]   `json:"next_cursor,omitempty"`
+	PrivateEntries   *[]MemoryListEntry `json:"private_entries,omitempty"`
+	PrivateTotal     *int64             `json:"private_total,omitempty"`
+	PrivateNamespace *string            `json:"private_namespace,omitempty"`
 }
 
 // MemoryLockInput is the request to memory.lock.
@@ -18661,6 +18680,8 @@ type MemorySchemaSummary struct {
 
 // MemorySearchHit is a model used by Loom operations.
 type MemorySearchHit struct {
+	Private            *bool                    `json:"private,omitempty"`
+	PrivateTo          *string                  `json:"private_to,omitempty"`
 	KindState          Optional[KindState]      `json:"kind_state,omitempty"`
 	Origin             Optional[string]         `json:"origin,omitempty"`
 	Confirmation       Optional[Confirmation]   `json:"confirmation,omitempty"`
@@ -18839,6 +18860,8 @@ type MemorySearchOutput struct {
 	Audience                  Optional[string]                     `json:"audience,omitempty"`
 	Results                   []MemorySearchHit                    `json:"results"`
 	TakenUpResults            *[]MemorySearchHit                   `json:"taken_up_results,omitempty"`
+	PrivateResults            *[]MemorySearchHit                   `json:"private_results,omitempty"`
+	Searched                  *string                              `json:"searched,omitempty"`
 	Coverage                  Optional[Coverage]                   `json:"coverage,omitempty"`
 	CodeNote                  *string                              `json:"code_note,omitempty"`
 	ReaderBlock               *string                              `json:"reader_block,omitempty"`
@@ -19781,6 +19804,8 @@ type ModelCodeRepoRemoveOutput struct {
 // ModelMemoryGetOutput is a model used by Loom operations.
 type ModelMemoryGetOutput struct {
 	Audience                Optional[string]            `json:"audience,omitempty"`
+	Private                 *bool                       `json:"private,omitempty"`
+	PrivateTo               *string                     `json:"private_to,omitempty"`
 	KindState               Optional[KindState]         `json:"kind_state,omitempty"`
 	Origin                  Optional[string]            `json:"origin,omitempty"`
 	Confirmation            Optional[Confirmation]      `json:"confirmation,omitempty"`
@@ -19802,6 +19827,8 @@ type ModelMemoryGetOutput struct {
 	Withheld                Optional[string]            `json:"withheld,omitempty"`
 	Found                   *bool                       `json:"found,omitempty"`
 	Next                    *string                     `json:"next,omitempty"`
+	Searched                *string                     `json:"searched,omitempty"`
+	Namespace               *string                     `json:"namespace,omitempty"`
 	Coverage                Optional[Coverage]          `json:"coverage,omitempty"`
 	Unchanged               *bool                       `json:"unchanged,omitempty"`
 	MemoryID                *string                     `json:"memory_id,omitempty"`
@@ -23823,6 +23850,16 @@ type RefusedFact struct {
 	Verdict   string `json:"verdict"`
 }
 
+// RegistrationWire is a model used by Loom operations.
+type RegistrationWire struct {
+	Text      string  `json:"text"`
+	Role      string  `json:"role"`
+	Key       string  `json:"key"`
+	Container *string `json:"container,omitempty"`
+	Path      string  `json:"path"`
+	Line      int64   `json:"line"`
+}
+
 // RelatedEntity is a model used by Loom operations.
 type RelatedEntity struct {
 	Entity  string `json:"entity"`
@@ -25417,6 +25454,7 @@ type SearchOutput struct {
 	NamespacesUnreadCount Optional[int64]                      `json:"namespaces_unread_count,omitempty"`
 	Tracker               Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
 	Live                  Optional[LiveSearchResults]          `json:"live,omitempty"`
+	Searched              *string                              `json:"searched,omitempty"`
 	Applied               *[]Applied                           `json:"applied,omitempty"`
 	AbstainCode           Optional[string]                     `json:"abstain_code,omitempty"`
 	SetChanged            Optional[bool]                       `json:"set_changed,omitempty"`

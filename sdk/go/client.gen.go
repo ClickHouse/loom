@@ -5444,6 +5444,9 @@ type ReferenceRule = wire.ReferenceRule
 // RefusedFact is a model used by Loom operations.
 type RefusedFact = wire.RefusedFact
 
+// RegistrationWire is a model used by Loom operations.
+type RegistrationWire = wire.RegistrationWire
+
 // RelatedEntity is a model used by Loom operations.
 type RelatedEntity = wire.RelatedEntity
 
@@ -15877,8 +15880,8 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}, {"audience", "audience"}},
 	"knowledge.update_metadata":              {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}, {"audience", "audience"}},
 	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}, {"audience", "audience"}},
-	"knowledge.vector_search_set":            {{"scope", ""}, {"vector_class", ""}, {"audience", "audience"}},
-	"knowledge.vector_search_status":         {{"vector_class", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"knowledge.vector_search_set":            {{"scope", ""}, {"vector_class", ""}},
+	"knowledge.vector_search_status":         {{"vector_class", ""}, {"reply_offset", ""}},
 	"memory.export_evidence":                 {{"own", "own"}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.demonstrate":                     {{"page", ""}, {"audience", "audience"}},
 	"memory.for_file":                        {{"include_documents", ""}, {"reply_offset", ""}, {"audience", "audience"}},

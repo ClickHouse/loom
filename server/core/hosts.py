@@ -327,7 +327,8 @@ def egress_check(host: str, *, component: str = "", live_org: str = "") -> str:
 async def egress_hook(request: httpx.Request) -> None:
     """An httpx request hook: `EgressRefused` for a request `egress_check` refuses, before
     any byte is sent. A pinned send (the `sni_hostname` extension) is not checked again:
-    `vet_host` checked its name before the address was pinned."""
+    `vet_host_addresses` (or `vet_host`, which calls it) checked its name before the address
+    was pinned."""
     if request.extensions.get("sni_hostname"):
         return
     refused = egress_check(request.url.raw_host.decode("ascii"))

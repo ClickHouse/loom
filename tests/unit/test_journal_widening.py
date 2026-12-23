@@ -47,6 +47,7 @@ from tests.fixtures.governance import (
     MemoryJournalStore,
     genesis_pending,
     journal_env,
+    outbox_lacks,
     outbox_row,
 )
 
@@ -1000,7 +1001,7 @@ def test_a_governed_write_inside_the_configuration_scope_carries_its_generation(
     )
     assert (inside.actor, inside.config_generation) == ("config:code_repos", "3")
     assert (outside.actor, outside.config_generation) == ("ada@example.com", "")
-    assert governance_journal._row(inside, 0)["config_generation"] == "3"
+    assert governance_journal._row(inside)["config_generation"] == "3"
 
 
 def test_a_change_the_configuration_made_is_reported_as_made_again_with_no_event(
@@ -1057,12 +1058,7 @@ def test_a_restored_outbox_row_of_a_widening_change_is_listed(
     record does."""
     old = _ns_head()
     [row] = _records(NS, old, {**old, "visibility": "public"}, T0 + timedelta(minutes=1))
-
-    async def missing(st: Any, *, in_pg: bool, ch: Any) -> list[dict[str, Any]]:
-        return [row]
-
-    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
-    monkeypatch.setattr(journal_replay, "_missing_rows", missing)
+    outbox_lacks(monkeypatch, [row])
     _Store(monkeypatch, (NS, old))
     run = _run(_journal(ring, []), apply=False)
     assert asyncio.run(run.prepare("clickhouse")) == 0
@@ -1070,6 +1066,28 @@ def test_a_restored_outbox_row_of_a_widening_change_is_listed(
     asyncio.run(run.read_widening_heads("clickhouse", ch=None))
     assert asyncio.run(run.replay("clickhouse", apply=False, ch=None)) == 0
     assert [(w.record_id, w.seq) for w in run.report.widening] == [(row["record_id"], 0)]
+
+
+def test_a_widening_change_the_outbox_holds_two_rows_of_is_listed_with_one_event(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each outbox row is taken as a change of its own: a widening record whose
+    id the ClickHouse outbox holds two rows of was listed twice, and an apply wrote its
+    event twice under one request id. It is listed once, with one event."""
+    old = _ns_head()
+    [row] = _records(NS, old, {**old, "visibility": "public"}, T0 + timedelta(minutes=1))
+    outbox_lacks(monkeypatch, [row, {**row, "committed_at": T0 + timedelta(minutes=2)}])
+    store = _Store(monkeypatch, (NS, old))
+    run = _run(_journal(ring, []))
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    assert asyncio.run(run.drain(apply=True, ch=None)) == 0
+    assert run.report.drained == {"namespaces": 1}
+    asyncio.run(run.read_widening_heads("clickhouse", ch=None))
+    assert asyncio.run(run.replay("clickhouse", apply=True, ch=None)) == 0
+    assert [(w.record_id, w.event) for w in run.report.widening] == [(row["record_id"], "written")]
+    assert run.report.widening_by_kind == {"namespaces": 1}
+    restore = journal_widening.restore_id("clickhouse", run.points)
+    assert [e["request_id"] for e in store.events] == [f"{restore}:{row['record_id']}:0"]
 
 
 @pytest.mark.parametrize(
@@ -1086,12 +1104,7 @@ def test_a_widening_record_of_a_kind_this_build_does_not_know_refuses(
     from the outbox, it refuses the run (exit 2) before anything is appended, read or
     written."""
     row = {**outbox_row(T0 + timedelta(minutes=1), kind="ledger.entry"), "effect": "widening"}
-
-    async def missing(st: Any, *, in_pg: bool, ch: Any) -> list[dict[str, Any]]:
-        return [row]
-
-    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
-    monkeypatch.setattr(journal_replay, "_missing_rows", missing)
+    outbox_lacks(monkeypatch, [row])
     store = _Store(monkeypatch)
     st = _journal(ring, [row] if source == "journal" else [])
     run = _run(st)
@@ -1381,6 +1394,51 @@ def test_a_restore_to_before_a_change_of_store_reads_the_store_the_journal_follo
     ]
     assert len(store.events) == 2
     assert f"previous store: {previous}" in restore_report.render_text(run.report)
+
+
+@pytest.mark.parametrize("again_in", ["journal", "outbox"])
+def test_the_evidence_of_the_store_the_journal_followed_is_read_once(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, again_in: str
+) -> None:
+    """The evidence records of the store the journal followed, which a build that named no
+    store before its own wrote (its genesis names none), are read and counted, each kind
+    in the report and its text, and the receipt opened from there. A checkpoint the
+    drainer appended again to the new store is counted once, as is one the outbox still
+    holds, which the new store has not taken yet. Fails on the outbox when its row is
+    counted a second time and appended: the run read the checkpoint from that store."""
+    at = T0 + timedelta(minutes=2)
+    checkpoint = outbox_row(at, body={"window_start": 1, "note": ""}, kind="audit.checkpoint")
+    receipt = outbox_row(at, body={"erasure_id": "e-9"}, kind="erasure.receipt")
+    before = [
+        checkpoint,
+        outbox_row(at, body={"export_id": "x-1"}, kind="compliance.export"),
+        outbox_row(at, body={"run_id": "r-1", "points": []}, kind="restore.reconciled"),
+        receipt,
+    ]
+    outbox_lacks(monkeypatch, [checkpoint] if again_in == "outbox" else [])
+    after = [checkpoint] if again_in == "journal" else []
+    st, _ = _changed_store(ring, monkeypatch, before, after)
+    run = _run(st)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    head = asyncio.run(st.head())
+    assert asyncio.run(run.drain(apply=True, ch=None)) == 0
+    assert run.report.drained == {} and asyncio.run(st.head()) == head
+    assert run.report.evidence == {
+        "audit.checkpoint": 1,
+        "compliance.export": 1,
+        "erasure.receipt": 1,
+        "restore.reconciled": 1,
+    }
+    assert [(r.record_id, r.source) for r in run.records] == [
+        (receipt["record_id"], "previous journal")
+    ]
+    lines = restore_report.render_text(run.report).splitlines()
+    assert [line for line in lines if line.startswith("  evidence records read:")] == [
+        "  evidence records read: audit.checkpoint 1",
+        "  evidence records read: compliance.export 1",
+        "  evidence records read: erasure.receipt 1",
+        "  evidence records read: restore.reconciled 1",
+    ]
 
 
 @pytest.mark.parametrize("previous", ["postgres", "bucket"])

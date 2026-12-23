@@ -7,23 +7,35 @@ than duplicating.
 
 from __future__ import annotations
 
+import operator
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
 from server.core.datetimes import fits_datetime_column
 from server.core.naming import SENTINEL, named
 from server.memory.domain.conflicts import pinned_peer_text
 from server.memory.domain.excerpt import readable_json
+from server.memory.domain.fact_scope import private_to
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
 from server.memory.domain.past_time import StartBasis, Verdict
+from server.memory.domain.sensitivity import holds_high_text
+from server.operations.base import LedgerWithheld
 
 # Open string at the wire so operators can register custom taxonomies via
 # tag_registry. Core four (semantic/procedural/preference = searchable+embedded,
 # episodic = session-scoped) remain a runtime convention the handlers key off.
 MemoryType = str
+
+
+# Text a write keeps out of its listings or refuses when it reads as high (`reads_high`):
+# a conversation turn, a transcript, a correction's reason. A text written into a memory
+# value is `LEDGER_WITHHELD` instead: a held row's tier carries over to a write that
+# restates it, and a refused write restates it too.
+HIGH_TEXT = LedgerWithheld(holds_high_text)
 
 
 def version_number(v: int | str) -> int:
@@ -291,6 +303,30 @@ def without_unscoped_fields(data: dict[str, Any]) -> dict[str, Any]:
         if data.get(name, default) == default:
             data.pop(name, None)
     return data
+
+
+class PrivateNoteOptional(BaseModel):
+    """What a served row says of itself when it is a person's private note; both fields are
+    left out of the answer for any other row."""
+
+    # True on a person's private note: that person, the agents that use their token and
+    # their organisation's admins can read it, and the team it is about cannot.
+    private: bool = Field(default=False, exclude_if=operator.not_)
+    # The team's namespace the private note is about.
+    private_to: str = Field(default="", exclude_if=operator.not_)
+
+    def mark_private(self, tags: Iterable[str]) -> None:
+        """Set both from the row's stored `tags`."""
+        self.private_to = private_to(tags)
+        self.private = bool(self.private_to)
+
+
+class HoldsPrivateNotes(BaseModel):
+    """An answer that can carry the caller's private notes beside the team's rows."""
+
+    # The answer as the team's rows alone make it, set when it carries more: what a ledger
+    # row filed in the team counts (`private_notes.team_part`). Never on the wire.
+    _team_part: Any = PrivateAttr(default=None)
 
 
 def without_past_time_fields(data: dict[str, Any], *extra: str) -> dict[str, Any]:

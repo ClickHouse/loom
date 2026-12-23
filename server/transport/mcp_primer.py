@@ -20,6 +20,7 @@ import uuid
 from typing import Any
 
 from server.auth import bot_flags
+from server.auth.context import set_current_auth
 from server.auth.fanout import knowledge_search_reads_collections
 from server.auth.jwt import AuthorizationClaims
 from server.code.app.call_identity import code_call_identity
@@ -145,6 +146,7 @@ async def _read_resource(
     uri = params.get("uri")
     if uri != _LOOM_PRIMER_RESOURCE_URI:
         return _err(req_id, INVALID_PARAMS, f"Unknown resource: {quoted_name(uri)}")
+    set_current_auth(auth)  # the render reads as the caller, and draws its quota
     primer = await _loom_primer_text(auth, toolset=toolset, schema_profile=schema_profile)
     return _ok(
         req_id,
@@ -223,7 +225,10 @@ async def _render_primer_and_emit(
     line for it. Shared by the `loom` prompt and the loom_activate tool so
     picker- and tool-driven activations record identically in cost/audit."""
     request_id = str(uuid.uuid4())
-    begin_call()  # a batch's earlier entry leaves nothing on this row
+    # A batch's earlier entry leaves nothing on this row, which names the caller's token,
+    # sent alone or in a batch; the render's reads draw its quota.
+    begin_call()
+    set_current_auth(auth)
     bind_request(op_name, request_id)
     started = request_work.request_began()
     defaults = await _caller_defaults(auth, client_name)
@@ -272,7 +277,9 @@ async def _get_prompt(
         return _err(req_id, INVALID_PARAMS, f"Unknown prompt: {quoted_name(name)}")
 
     if assistant_connection(toolset):
-        # The assistant's primer inlines no profile: rendering it is no profile read.
+        # The assistant's primer inlines no profile: rendering it is no profile read. It
+        # still reads the caller's defaults, as the caller and under its quota.
+        set_current_auth(auth)
         primer = await _loom_primer_text(auth, toolset=toolset)
     else:
         primer = await _render_primer_and_emit(
@@ -726,8 +733,8 @@ async def _code_connection(
         or not any(op.name.startswith("code.") for op in listed_ops(toolset))
     ):
         return "", ""
-    # A message sent alone has no work bag, and without one what the caller reads is
-    # looked up twice.
+    # A `server/discover` sent alone has no work bag (an `initialize` begins its call
+    # first), and without one what the caller reads is looked up twice.
     work = request_work.current() or request_work.RequestWork()
     try:
         with request_work.bind(work), stops_when_cut():
@@ -1017,8 +1024,8 @@ async def _mentor_line(
         from server.identity.domain.read_scope import resolve_read_filters
         from server.insights.app import mentor as _mentor
 
-        # The handshake binds no request, so the token alone answers. A token whose
-        # scope does not resolve raises here and gets no line.
+        # No read scope is bound for the handshake, so the token alone answers. A token
+        # whose scope does not resolve raises here and gets no line.
         token_scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
         if token_scope.narrowed:
             return ""

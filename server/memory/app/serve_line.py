@@ -192,34 +192,37 @@ def person_label(org: str, tags: Sequence[str], actor: str) -> str:
 
 
 def mark_hits(org: str, hits: Sequence[_MemorySearchHit], line: ServeLine) -> None:
-    """Set the scope label each scoped search hit of `org` prints (`fact_scope_label`), on
-    `line`. The transports print hits as dicts, so the label is computed here, where the
-    line is known. Reads nothing: the label is judged on the stored tags `fact_scope` came
-    from (`_scope_tags`), never the wire `tags`, and another person's row is named by the
-    writer its head read gave (`_row_actor`, `_owner_label`), reading `(applies to one
-    person)` when no head was read."""
+    """Set the scope label each scoped or private search hit of `org` prints
+    (`fact_scope_label`), on `line`. The transports print hits as dicts, so the label is
+    computed here, where the line is known. Reads nothing: the label is judged on the stored
+    tags `fact_scope` came from (`_scope_tags`), never the wire `tags`, and another person's
+    row is named by the writer its head read gave (`_row_actor`, `_owner_label`), reading
+    `(applies to one person)` when no head was read."""
     for hit in hits:
         tags = hit._scope_tags
-        if hit.fact_scope == "everywhere" or tags is None:
+        if tags is None:
             continue
+        label = ""
         if hit.fact_scope == "person":
-            hit.fact_scope_label = _owner_label(org, tags, hit._row_actor or "", line.person)
-            continue
-        session = hit._row_identity[2] if hit._row_identity else hit.session_id
-        hit.fact_scope_label = served_label.scope_label(
-            hit.fact_scope,
-            here=fact_scope.in_line(tags, session, line),
-            branch=hit.fact_branch,
-            written=served_label.written_day(parse_iso_dt(hit.created_at)),
-        )
+            label = _owner_label(org, tags, hit._row_actor or "", line.person)
+        elif hit.fact_scope != "everywhere":
+            session = hit._row_identity[2] if hit._row_identity else hit.session_id
+            label = served_label.scope_label(
+                hit.fact_scope,
+                here=fact_scope.in_line(tags, session, line),
+                branch=hit.fact_branch,
+                written=served_label.written_day(parse_iso_dt(hit.created_at)),
+            )
+        hit.fact_scope_label = served_label.note_label(label, private=hit.private)
 
 
 def line_scope_label(tags: Sequence[str]) -> str:
     """The scope label a line of an automatic surface prints for a row with `tags`. An
     automatic surface serves only rows on the request's line, so a session row is this
-    session's and a person row the caller's."""
+    session's and a person row the caller's; a private note's label ends in `private`."""
     scope, branch = fact_scope.wire_of(tags)
-    return served_label.scope_label(scope, here=True, branch=branch, owner_is_caller=True)
+    label = served_label.scope_label(scope, here=True, branch=branch, owner_is_caller=True)
+    return served_label.note_label(label, private=bool(fact_scope.private_to(tags)))
 
 
 def printed_scope_label(hit: Any) -> str:
