@@ -667,11 +667,11 @@ nothing, so a dry run sent to a replica that does not know it is never run for r
 
 ## Run reads
 
-Migration 357 creates `loom.run_reads`, a run's record of the namespaces it read
+Migration 358 creates `loom.run_reads`, a run's record of the namespaces it read
 ([run reads](../features/runs.md#run-reads-and-parent-runs)), and adds the
 `companion_writer` and `declares_derivation` bot columns; Postgres migration 152 adds their
 Postgres twins. Nothing is recorded, and no read is refused, until every live replica runs
-migration 357: an older replica's erasure has no step for the table. From then on, a bot
+migration 358: an older replica's erasure has no step for the table. From then on, a bot
 that can write is served only reads whose record was stored. Should an older build serve
 again, such a bot's reads answer 503 `OVERLOADED`, reason `rollout_incomplete`, until the
 rollout finishes. `bots.create` refuses `companion_writer` and `declares_derivation` the

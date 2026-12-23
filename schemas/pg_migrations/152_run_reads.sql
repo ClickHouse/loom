@@ -1,4 +1,4 @@
--- The Postgres half of schemas/migrations/357_run_reads.sql under the Postgres memory
+-- The Postgres half of schemas/migrations/358_run_reads.sql under the Postgres memory
 -- authority: which namespaces each run read, keyed as its ClickHouse twin, so a repeated
 -- reply's insert stores nothing (ON CONFLICT DO NOTHING). Text columns sort as ClickHouse
 -- compares bytes (COLLATE "C"). `pg_retention_sweep` deletes the rows past `expires_at`;

@@ -32,11 +32,11 @@ from server.core import naming, readiness
 # (schemas/migrations/332_label_state.sql). A default label is written only once every live
 # build reads it: this build answers a namespace that has one as missing.
 LABEL_READER_MIGRATION: Final = 332
-# The migration that records which namespaces each run read (schemas/migrations/357_run_reads.sql),
+# The migration that records which namespaces each run read (schemas/migrations/358_run_reads.sql),
 # and the label-write gate: reads are recorded, and a write is labelled from them, only once
 # every live build runs it. Every build at or above it reads every labelled table through
 # this module.
-LABEL_MIGRATION: Final = 357
+LABEL_MIGRATION: Final = 358
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
