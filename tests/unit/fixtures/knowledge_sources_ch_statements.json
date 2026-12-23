@@ -179,7 +179,7 @@
  "coverage_sources_in": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject, if(credential_mode = 'worker', config_json, '') AS config_json FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active ORDER BY namespace, name LIMIT {limit:UInt32}",
+   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject, if(credential_mode = 'worker', config_json, '') AS config_json, if(JSONExtractRaw(options_json, 'paused') = 'true', '{\"paused\":true}', '') AS options_json FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active ORDER BY namespace, name LIMIT {limit:UInt32}",
    "",
    {
     "limit": 5,

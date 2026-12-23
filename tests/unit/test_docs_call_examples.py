@@ -60,10 +60,13 @@ def body(line: str) -> tuple[str, dict[str, Any]]:
 CASES = [line for page in PAGES for line in examples(page)]
 
 
-def test_the_pages_hold_the_links_example() -> None:
+def test_the_pages_hold_the_links_examples() -> None:
     assert (
         "loom call knowledge.get source_uri=<uri> links.relations=fixes links.direction=out"
         in CASES
+    )
+    assert 'loom call search.query query="rotate the signing key" expand.links.authority=all' in (
+        CASES
     )
 
 

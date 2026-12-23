@@ -1978,6 +1978,7 @@ jobs:
           tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
+          tests/integration/test_hold_columns.py
           tests/integration/test_decision_review.py
           tests/integration/test_review_queue.py
           tests/integration/test_consolidation_run_ids.py
@@ -2023,6 +2024,7 @@ jobs:
           tests/integration/test_pg_head_readers.py
           tests/integration/test_pg_key_rows_left.py
           tests/integration/test_memory_code_links_pg.py
+          tests/integration/test_list_code_state.py
           tests/integration/test_memory_code_link_cursors_pg.py
           tests/integration/test_code_link_view_drop_pg.py
           tests/integration/test_pg_content_keys.py
@@ -2076,6 +2078,7 @@ jobs:
           tests/integration/test_cache_generations_pg.py
           tests/integration/test_pg_mirrors_pg.py
           tests/integration/test_namespaces_head_pg.py
+          tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py

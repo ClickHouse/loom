@@ -185,6 +185,11 @@ SLACK_NAME_RULES_MIGRATION = 352
 # options: a source stores one only once every live process runs it, since an older
 # build rewrites a native row's options from the keys it knows and would drop it.
 RECHECK_AGE_MIGRATION = 356
+# The migration whose build first keeps a native source's pause (PAUSED) in its options and
+# honours it: a source is paused only once every live process runs it, since an older
+# build syncs a paused source and rewrites a native row's options from the keys it knows,
+# which would drop the pause.
+SOURCE_PAUSE_MIGRATION = 365
 # The migration whose build first holds a Slack channel's documents back from mining until
 # its members were told that a model reads them (`slack.mining_hold`). A source's mining
 # is turned on only once every live process runs it: an older build's mining leg would
@@ -410,6 +415,18 @@ class KnowledgeSource:
     # administrator; 0 is off. Stored under RECHECK_AFTER_S in a native row's options
     # only when set.
     recheck_after_s: int = 0
+    # Whether a namespace administrator paused the source's sync (`paused_option`): Loom
+    # starts no turn, probe, backfill or live read of it. A turn already running, a pass
+    # that read the registry before the pause, an act that names the source (an item
+    # update's or rotation's probe, `check`, `push_configure`) and a speaker erasure's
+    # preview, which looks up a person's chat member ids with a Slack source's token,
+    # still call its upstream. Its copies follow their clocks meanwhile: a mirrored
+    # source's are withheld once its last listing is older than
+    # `knowledge_source_acl_stale_seconds`, and a namespace source's follow its card's
+    # `deletion_lag_action` once its last complete listing passes the deletion bound.
+    # Stored under PAUSED in a native row's options only when on; a worker row keeps its
+    # own pause in its registration or assignment, and reads False here.
+    paused: bool = False
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -1650,6 +1667,20 @@ def recheck_after(options: Mapping[str, Any]) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
+# The key of a native source's stored options that pauses its sync; written only as true,
+# and only once every live process honours it (SOURCE_PAUSE_MIGRATION).
+PAUSED = "paused"
+# A row's stored options as a read's coverage reduces them, when they pause the source:
+# its pause alone, the form `paused_option` reads.
+PAUSED_ONLY = json.dumps({PAUSED: True}, separators=(",", ":"))
+
+
+def paused_option(options: Mapping[str, Any]) -> bool:
+    """Whether a native row's stored options pause its sync: true alone does, so options
+    that do not read pause nothing."""
+    return options.get(PAUSED) is True
+
+
 def takes_recheck(src: KnowledgeSource) -> bool:
     """Whether `src` takes a recheck age: a source the sync writes into its namespace's
     mirror, whose copies are read per item (`mirror_synced`), through a shared or
@@ -2121,6 +2152,7 @@ __all__ = [
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
     "PASSED_STATUSES",
+    "PAUSED",
     "POLICY_COLLECTION_WIDE",
     "POLICY_CURRENT_TEAM_ACCESS",
     "POLICY_NOT_STATED",
@@ -2147,6 +2179,7 @@ __all__ = [
     "SLACK_NAME_RULES_MIGRATION",
     "SLACK_PRIVATE_MIGRATION",
     "SLACK_SOURCE_MIGRATION",
+    "SOURCE_PAUSE_MIGRATION",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
     "SYNC_STATE_CONSUMER",
@@ -2207,6 +2240,7 @@ __all__ = [
     "parse_include",
     "parse_items",
     "parse_reads_as",
+    "paused_option",
     "private_access",
     "private_slack",
     "prompt_not_before",

@@ -631,6 +631,11 @@ part does not list them; a call that sends them is served.
 ([sections](../features/unified-search.md#sections-the-deadline-and-coverage)). No
 listing names it; a call that sends it is served.
 
+`expand: {"links": {}}` adds each document hit's readable links under `linked`, ranked
+as without it ([linked items](../features/unified-search.md#linked-items)). A toolset
+with a `coding` or `tasks` part does not list it, and `context` alone hides it
+([`loom_search` on `context`](#loom_search-on-context)); a call that sends it is served.
+
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
 names what was not searched,
@@ -862,6 +867,7 @@ does.
 | `include_per_item`    | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.   |
 | `recheck_permissions` | hidden | Recheck live the caller's access to this many top per-item document hits.                         |
 | `audience`            | hidden | Who will read the answer; serves only what both you and they may read.                            |
+| `expand`              | hidden | `links` adds each document hit's readable links under `linked`; the ranking holds.                |
 
 #### `loom_fetch` on `context`
 

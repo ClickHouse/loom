@@ -132,7 +132,10 @@ def test_the_listing_shows_the_fixed_sets_in_order(monkeypatch: pytest.MonkeyPat
 @pytest.mark.parametrize(
     ("op_name", "arguments"),
     [
-        ("search.query", {"query": "q", "dedupe": False, "literal": "auto"}),
+        (
+            "search.query",
+            {"query": "q", "dedupe": False, "literal": "auto", "expand": {"links": {}}},
+        ),
         ("knowledge.get", {"source_uri": "doc.md", "include_superseded": True}),
         (
             "live.query",

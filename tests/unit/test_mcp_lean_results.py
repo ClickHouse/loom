@@ -1089,6 +1089,31 @@ def test_a_projected_list_entry_sends_no_stage_for_a_decided_row() -> None:
     assert lean(payload)["entries"] == [{"memory_key": "ci_cache", "value": "Pin exact versions"}]
 
 
+@pytest.mark.parametrize("state", ["fresh", "moved", "changed", "unresolved", "missing"])
+def test_lean_keeps_a_list_entrys_code_state(state: str) -> None:
+    """The state says whether to check the code before acting on the memory, `fresh` too:
+    a memory with no linked code carries none."""
+    from server.memory.api.models_crud import MemoryListOutput, _MemoryListEntry
+
+    code = {"code_state": state, "changed_since": "c0ffee" if state == "changed" else ""}
+    linked, plain = (
+        _MemoryListEntry(
+            memory_key=key,
+            memory_type="semantic",
+            confidence=1.0,
+            version=1,
+            created_at=datetime(2026, 9, 1),
+            value="`fetch_rows` returns three",
+            **fields,
+        )
+        for key, fields in (("linked", code), ("plain", {}))
+    )
+    payload = MemoryListOutput(entries=[linked, plain], truncated=False).model_dump(mode="json")
+    first, second = lean(payload)["entries"]
+    assert {k: first[k] for k in code if k in first} == {k: v for k, v in code.items() if v}
+    assert not code.keys() & second.keys()
+
+
 def _kinds_with_text(answer: dict[str, Any]) -> list[str]:
     """The kinds of a worklist answer whose row carries any of the kind's text: why it
     waits, the op and role that settle it, the role that lists it."""

@@ -10,6 +10,7 @@ transport raises `NotAppliedError` for it.
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
@@ -39,6 +40,12 @@ _NARROWED_LEG_STATES = frozenset({"skipped", "partial"})
 
 # The open scopes, innermost last: a ContextVar, so each task and each thread holds its own.
 _SCOPES: ContextVar[tuple[AudienceScope, ...]] = ContextVar("loom_audience", default=())
+
+
+def configured_audience(given: str | None) -> str:
+    """The audience a client is built with: `given`, else `LOOM_AUDIENCE` when `given`
+    is None; '' for none."""
+    return (os.environ.get("LOOM_AUDIENCE", "") if given is None else given).strip()
 
 
 def scoped_audience(transport: object) -> str:

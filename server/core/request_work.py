@@ -184,6 +184,11 @@ class RequestWork:
     answer_facts: dict[str, str] = field(default_factory=dict)
     # What the handler adds to its call's audit row beyond its answer (`note_audit`).
     audit_notes: dict[str, Any] = field(default_factory=dict, repr=False)
+    # Unique to this bag, the request or worker pass it was bound for, as the key of state
+    # only its own calls share (`share_key`). It equals only itself, and no other object can
+    # be it while a key holds it. Not an init field: no caller can pass another bag's key,
+    # and a copy (`dataclasses.replace`) gets its own.
+    share_key: object = field(default_factory=object, init=False, compare=False, repr=False)
 
     def mark(self, name: str) -> float:
         now = time.perf_counter()
@@ -279,6 +284,13 @@ def bind(bag: RequestWork) -> Iterator[None]:
 
 def current() -> RequestWork | None:
     return None if codes_only() else _current.get()
+
+
+def share_key() -> object | None:
+    """The key unique to the bag bound to this context (`RequestWork.share_key`), read also
+    under private work, where `current` hides the bag; None where none is bound."""
+    bag = _current.get()
+    return bag.share_key if bag is not None else None
 
 
 def age_s() -> float:

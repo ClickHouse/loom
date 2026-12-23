@@ -491,7 +491,28 @@ whatever its checkpoint names: a step that runs again beside a hold placed since
 run skips a document, and the step writes its `waiting` row. A replay after a restore
 (`loom reconcile`) runs the same steps beside the holds `loom.legal_holds` has then,
 which the reconcile has first brought up to date ([a restore](#a-restore)).
-After a ClickHouse restore it runs the step `erasure_hold_waits.record` last, and its
+After a ClickHouse restore the replay also reads, at each of those steps but the one of
+the index and at its
+record, the heads of its scope that Postgres holds and its erasure covered
+(`steps_held.covered_heads`), by the head's own times and whatever holds are active: for
+a user's scope the heads the user wrote, last committed up to the second the erasure
+completed in or with a text written up to it, and for a namespace's scope or a list's
+the namespaces' heads last committed up to that second, or first committed up to it with
+a text written up to it. It reads them in an org whose record of the holds has a hold
+placed up to that second and not released more than a second before the erasure was
+requested, of any namespace, and reads none in an org with
+no such hold. The read runs on a Postgres session of its own, with no statement timeout.
+Each such head is a held document of the replay, whose restored rows and
+originals stay: the namespace of the head is read as a held namespace, and of its
+originals only those the erasable documents name go.
+The record writes its `waiting` row with the holds that cover it, none
+when no hold does. Where ClickHouse stores the head's version, restored or published
+again by the reconcile, the release leg erases the document on its first pass that finds
+no active hold on it. A head whose text was written after that second is none of them.
+A head of the scope committed after the erasure's last count of its heads and up to the end
+of the second it completed in, in an org with such a hold, is one of them: it gets its
+`waiting` row, and the release leg erases it.
+After a ClickHouse restore the replay runs the step `erasure_hold_waits.record` last, and its
 completed row names the step. Every head committed since the restore point is owed to
 ClickHouse again by then, so of the held heads a delivery still owes the step takes
 those the erasure covered, read from the head's own times. For any scope that is a head

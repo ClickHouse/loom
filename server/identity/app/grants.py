@@ -455,11 +455,13 @@ RESOLVE_AUDIT_LABEL = b"grants-resolve-audit"
 
 def resolve_spelling_hmac(org: str, namespace: str, spelling: str) -> str:
     """The keyed hash a grants.resolve audit row holds `spelling` as: `audit.keyed` of the
-    compact JSON `[org, namespace, spelling]`, the spelling lower-cased. The scope is in
-    the hashed value because only an admin of that namespace can make the server hash a
-    chosen spelling there, and that admin can already ask the question; an admin of
-    another namespace, who reads this one's rows as a viewer, gets other values from
-    their own calls."""
+    compact JSON `[org, namespace, spelling]`, the org and the namespace as the gate read
+    them, case kept, the spelling lower-cased. The scope is in the hashed value because
+    only an admin of that namespace can make the server hash a chosen spelling there.
+    That admin, matching the values of guesses in their own row, tells which of the
+    spellings they guess were asked about there, by whom and when, and each call that
+    tests guesses writes a row of its own; an admin of another namespace, who reads this
+    one's rows as a viewer, gets other values from their own calls."""
     scoped = json.dumps(
         [org, namespace, spelling.lower()], separators=(",", ":"), ensure_ascii=False
     )
@@ -744,7 +746,6 @@ async def audit_stored_row(
     write lands, so the log shows whose grant went. `unconfirmed`: its insert
     raised, and it may not have landed."""
     from server.core.logging_config import request_id_var
-    from server.observability import audit
 
     auth = current_auth()
     taken = {"namespace": namespace, "subject": subject, "named": named}
@@ -1046,7 +1047,6 @@ async def revoke_subject(org: str, subject: str, *, actor: str, erasure: bool = 
     is its own transaction, with its own generation and policy bump (the lock
     every memory commit of the org waits on) and notice. Returns how many."""
     from server.core.errors import BackendUnavailableError
-    from server.observability import audit
 
     revoked = 0
     attempted = False  # a write that landed but whose reply was lost still announces

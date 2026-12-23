@@ -40,7 +40,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration import _in_process, _knowledge_reports, _live_targets
+from tests.integration import _in_process, _knowledge_reports, _linked_items, _live_targets
 from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
@@ -18811,3 +18811,259 @@ def test_a_bots_unmapped_answers_keep_to_the_readers_view(
     assert label(lead, {}) is False
     assert label(operator, {"org": org}) is False
     assert label(granted, {"org": org}) is True
+
+
+def test_expanded_links_show_nothing_of_a_namespace_the_reader_cannot_read(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A reader of `pub` alone who searches with `expand.links` gets `p`'s link to `q` and
+    nothing of `restricted`: not `r`, which `p` links to, nor `s`, which states a link from
+    `q` to `p`, in `linked`, in a `linked_cut` (a limit of one would cut a hidden second
+    link) or anywhere else in the answer; the expansion leg counts only the hits it
+    expanded, and the hits rank as without `expand`, on both search ops. Positive control:
+    a reader of both namespaces gets all three links through the same expansion."""
+    w = _linked_items.linked_world(control_plane_url, mint_test_token, ch_client)
+    reader = w.reader(mint_test_token, w.pub)
+    both = w.reader(mint_test_token, w.pub, w.restricted)
+    body = {
+        "org": w.org,
+        "namespace": w.pub,
+        "query": w.word,
+        "namespace_scope": "this",
+        "coverage": "full",
+    }
+
+    def hits(answer: dict[str, Any]) -> list[dict[str, Any]]:
+        return answer["results"] if "results" in answer else answer["knowledge"]["results"]
+
+    for op in ("knowledge.search", "search.query"):
+        plain = _linked_items.post(control_plane_url, reader, op, body)
+        expand = {"links": {"limit": 1}}
+        answer = _linked_items.post(control_plane_url, reader, op, {**body, "expand": expand})
+        text = json.dumps(answer)
+        for outside in (w.restricted, w.r, w.s):
+            assert outside not in text, (op, outside, text[:2000])
+        assert [h["source_uri"] for h in hits(answer)] == [h["source_uri"] for h in hits(plain)]
+        p = _linked_items.hit_of(hits(answer), w.p)
+        assert _linked_items.linked_to(p) == [w.q] and "linked_cut" not in p, (op, p)
+        [leg] = [leg for leg in answer["coverage"]["legs"] if leg["leg"] == "links_expand"]
+        assert leg["hits"] == sum(1 for h in hits(answer) if h.get("linked")), (op, leg)
+
+        control = _linked_items.post(control_plane_url, both, op, {**body, "expand": {"links": {}}})
+        seen = _linked_items.linked_to(_linked_items.hit_of(hits(control), w.p))
+        assert sorted(seen) == sorted([w.q, w.q, w.r]), (op, seen)
+
+
+async def test_expanded_links_show_nothing_of_a_copy_or_shadow_the_reader_cannot_read(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """`p` links to `q` and to a mirrored copy whose access list admits its owner alone,
+    and the copy states a link to `p`; the namespace's derived shadow holds an item at
+    `p`'s address that states a link from `p` to a third address. A viewer the list
+    leaves out who searches with `expand.links` gets `p` with its link to `q` alone:
+    nothing of the copy or of the shadow's item, in `linked`, in `linked_cut` or anywhere
+    else in the answer, the leg counting only the hits it expanded, on both search ops.
+    Positive control: the owner the list admits gets the copy among `p`'s linked items
+    through the same expansion, on a server that requires auth."""
+    from server.core.naming import shadow_of
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, tag = unique_org("leak-linked-copy"), uuid.uuid4().hex[:6]
+    ns, shadow = f"team-{tag}", shadow_of(f"team-{tag}")
+    word, nonce = f"wrenfield{tag}", _canary()
+    p, q, held = f"docs/p-{tag}.md", f"docs/q-{tag}.md", f"docs/held-{tag}.md"
+    admin = mint_test_token(
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin", "admin", "writer"],
+        subject="ana@example.com",
+        is_service_account=False,
+    )
+    for uri, text in (
+        (p, f"The {word} runbook rotates the signing key each quarter."),
+        (q, "The checklist names who approves a key rotation."),
+    ):
+        body = {"org": org, "namespace": ns, "source_uri": uri, "title": uri, "content": text}
+        _linked_items.post(control_plane_url, admin, "knowledge.add", body)
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, ns, f"{nonce} minutes of the harbour board", AccessList(owner="source-owner")
+        )
+        await _mirrored_copy.document(org, shadow, p, f"{nonce} derived notes", title=nonce)
+    _linked_items.insert_links(
+        ch_client,
+        org,
+        [
+            (ns, p, p, q),
+            (ns, p, p, copy.public_uri),
+            (copy.mirror, copy.uri, copy.public_uri, p),
+            (shadow, p, p, held),
+        ],
+    )
+    outsider = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="outsider")
+    owner = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["viewer"],
+        subject="source-owner",
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    body = {"org": org, "namespace": ns, "query": word, "namespace_scope": "this"}
+    body |= {"coverage": "full", "expand": {"links": {}}}
+
+    def hits(answer: dict[str, Any]) -> list[dict[str, Any]]:
+        return answer["results"] if "results" in answer else answer["knowledge"]["results"]
+
+    for op in ("knowledge.search", "search.query"):
+        answer = _linked_items.post(control_plane_url, outsider, op, body)
+        text = json.dumps(answer)
+        for outside in (copy.public_uri, copy.mirror, shadow, held, nonce):
+            assert outside not in text, (op, outside, text[:2000])
+        served = _linked_items.hit_of(hits(answer), p)
+        assert _linked_items.linked_to(served) == [q] and "linked_cut" not in served, (op, served)
+        [leg] = [leg for leg in answer["coverage"]["legs"] if leg["leg"] == "links_expand"]
+        assert leg["hits"] == sum(1 for h in hits(answer) if h.get("linked")), (op, leg)
+
+        control = _linked_items.post(control_plane_url, owner, op, body)
+        seen = _linked_items.linked_to(_linked_items.hit_of(hits(control), p))
+        assert q in seen and copy.public_uri in seen and held not in seen, (op, seen)
+
+
+# ---- a memory's code state, from a repository not everyone who reads the memory reads ----
+
+
+def test_a_code_state_from_an_unreadable_repository_is_silent(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Two people read a memory whose code changed in a restricted repository, and one of
+    them reads the repository. Every read by key, by id and by list tells that one, and
+    answers the other as for the memory beside it that has no link: no code state, no
+    commit, no repository and no note of something left out."""
+    from server.code.app.index import repo_registry
+    from server.code.domain.index.remote import repo_tag
+    from server.core.ch import get_client
+    from server.memory.app.code_link_reads import memory_inputs
+    from server.memory.store import code_links
+
+    tag = uuid.uuid4().hex[:8]
+    org, ns, code_ns = unique_org("leak-code-state"), f"agent-{tag}", f"code-secret-{tag}"
+    name, commit = f"acme/secret-{tag}", uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+
+    async def register() -> None:
+        restricted = {"classification": "restricted", "join_policy": "closed"}
+        await repo_registry.insert_entry(
+            org=org,
+            namespace=code_ns,
+            repo=name,
+            branch="main",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="leakage-suite",
+            **restricted,
+        )
+        namespace = {
+            "org": org,
+            "namespace": code_ns,
+            "owner_email": "leakage-suite",
+            "description": "",
+            "active": True,
+            "kind": "code",
+            "visibility": "private",
+            "created_at": now,
+            "updated_at": now,
+            **restricted,
+        }
+        await register_rows(get_client(), [namespace])
+        grant = {
+            "org": org,
+            "namespace": code_ns,
+            "subject": "both@example.com",
+            "role": "viewer",
+            "granted_at": now,
+            "granted_by": "leakage-suite",
+            "revoked_at": None,
+            "version": 1,
+            "status": "active",
+        }
+        await grant_rows(get_client(), [grant])
+
+    _in_process.run(register)
+    registry_change_adopted(time.monotonic())
+
+    def person(subject: str, namespaces: list[str]) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=["writer"],
+            subject=subject,
+            is_service_account=False,
+        )
+
+    both, memory_only = person("both@example.com", [ns, code_ns]), person("one@example.com", [ns])
+    who = {"org": org, "namespace": ns, "agent": "a"}
+    ids: dict[str, str] = {}
+    for key in ("linked", "beside"):
+        body = {**who, "memory_key": key, "value": "`rotate` takes one key"}
+        body["tags"] = [repo_tag(repo_registry.remote_for(name))]
+        wrote = _post(control_plane_url, memory_only, "memory.set", body)
+        assert wrote.status_code == 200, wrote.text[:300]
+        ids[key] = wrote.json()["memory_id"]
+
+    async def link() -> None:
+        (head,) = await code_links.memory_heads(org, [ids["linked"]])
+        made_from = {c: head[c] for c in ("org", "namespace", "agent", "user_id", "memory_key")}
+        await code_links.insert(
+            [
+                code_links.link_row(
+                    **made_from,
+                    memory_id=ids["linked"],
+                    code_namespace=code_ns,
+                    path="src/vault.py",
+                    qualified_name="vault::rotate",
+                    state="changed",
+                    changed_since=commit,
+                    inputs_hash=memory_inputs(head, code_ns),
+                )
+            ]
+        )
+
+    _in_process.run(link)
+
+    def answers(token: str) -> tuple[str, dict[str, dict[str, Any]]]:
+        """What each read says of the two memories' code, by read and key, and the texts."""
+        texts: list[str] = []
+
+        def read(op: str, body: dict[str, Any]) -> dict[str, Any]:
+            r = past_rate_limit_sync(lambda: _post(control_plane_url, token, op, body))
+            assert r.status_code == 200, (op, r.text[:300])
+            texts.append(r.text)
+            assert "degraded" not in r.json(), (op, r.text[:300])
+            return r.json()
+
+        rows: dict[str, dict[str, Any]] = {}
+        for order in ("recency", "score"):
+            listed = read("memory.list", {**who, "sort_by": order})["entries"]
+            rows[order] = {e["memory_key"]: e for e in listed}
+        rows["bulk"] = read("memory.bulk_get", {**who, "memory_keys": list(ids)})["results"]
+        rows["get"] = {k: read("memory.get", {**who, "memory_key": k}) for k in ids}
+        rows["by_id"] = {
+            k: read("memory.get_by_id", {"org": org, "memory_id": i}) for k, i in ids.items()
+        }
+        code = ("code_state", "changed_since", "code")
+        return "\n".join(texts), {
+            name: {k: {f: row[f] for f in code if row.get(f)} for k, row in found.items()}
+            for name, found in rows.items()
+        }
+
+    _, told = answers(both)
+    for name, found in told.items():
+        assert found["linked"]["code_state"] == "changed", name
+        assert found["linked"]["changed_since"] == commit and found["beside"] == {}, name
+    text, silent = answers(memory_only)
+    assert silent == {name: {"linked": {}, "beside": {}} for name in told}
+    assert code_ns not in text and commit not in text and "vault" not in text

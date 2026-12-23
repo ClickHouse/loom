@@ -25,7 +25,6 @@ export type {
   AssistantTurn,
   AssistantUsage,
 } from "./assistant.js";
-export { ASSISTANT_ROUTE } from "./assistant.js";
 export {
   askerNote,
   chooseAudience,
@@ -132,5 +131,5 @@ export { AgentTools, LOOM_TOOL_SPECS, toolDefinitions } from "./tools.js";
 export type { ListedSchema, ToolCallOptions, ToolsetToolsOptions } from "./toolset-tools.js";
 export { ToolsetTools } from "./toolset-tools.js";
 export type { CallOptions, CallResult, FetchLike, RateState, TransportOptions } from "./transport.js";
-export { randomId, Transport } from "./transport.js";
+export { ASSISTANT_ROUTE, randomId, Transport } from "./transport.js";
 export { SDK_IDENT, SDK_NAME, SDK_VERSION } from "./version.js";

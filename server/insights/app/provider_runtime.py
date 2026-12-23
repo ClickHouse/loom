@@ -114,7 +114,7 @@ def apply_environment_configuration() -> None:
     _follow_llm_configuration(environment["llm_provider"])
     install_provider_keys({})
     llm_client.reset()
-    embedder.reset()
+    embedder.reset(keep_local=True)
 
 
 def setup_embedder(setup: ProviderSetupInput) -> embedder.SavedEmbedder:
@@ -201,7 +201,7 @@ def apply_configuration(setup: ProviderSetupInput) -> None:
         {provider: secret.get_secret_value() for provider, secret in setup.keys.items()}
     )
     llm_client.reset()
-    embedder.reset()
+    embedder.reset(keep_local=True)
 
 
 def committed_setup(active: dict[str, Any]) -> ProviderSetupInput | None:

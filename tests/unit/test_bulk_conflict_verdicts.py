@@ -354,7 +354,8 @@ def test_a_restated_merge_or_rejection_is_listed_with_its_verdict() -> None:
         state = _stored()
         _entry(state, "k", "id1", "s1")
         assert _bulk_skip_gate(NS(memory_key="k"), "s1", state, None)
-        plan = _apply_verdicts(state, [], {0: NS(verdict=verdict, existing_memory_id="M")})
+        verdicts = {0: NS(verdict=verdict, existing_memory_id="M", peers=[])}
+        plan = _apply_verdicts(state, [], verdicts)
         assert [r.conflict_verdict for r in state.results] == [verdict] * 2
         listed = plan.merged if verdict == "merge" else plan.rejected_pinned
         assert listed == ["k", "k"] and state.skipped_unchanged == 0

@@ -358,15 +358,15 @@ async def _grant_spellings(org: str, subject: str, gate: CachedGate | None) -> l
 
 
 async def _person_spellings(org: str, subject: str, gate: CachedGate | None) -> list[str]:
-    """`subject`'s spellings whose grants the gate counts (`authz.grant_role_for`): the
-    accounts' ties, then the others its grant map holds, the verified aliases that tie the
-    person among them. The map is read through `gate`, whose checks then reuse it, or
-    directly with auth off."""
-    from server.auth.aliases import subject_aliases
+    """`subject`'s spellings whose grants the gate counts, as `authz.grant_role_for` takes
+    them (`authz.gate_spellings`): the accounts' ties, then the others its grant map holds,
+    the verified aliases that tie the person among them. The map is read through `gate`,
+    whose checks then reuse it, or directly with auth off."""
+    from server.auth.authz import gate_spellings
     from server.core import grant_cache
 
     found = await (gate.grants(subject) if gate else grant_cache.grant_map(org, subject))
-    return list(dict.fromkeys([*await subject_aliases(org, subject), *found.held]))
+    return await gate_spellings(org, subject, found)
 
 
 def _granted_from(maps: Iterable[GrantMap]) -> set[str]:

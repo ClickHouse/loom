@@ -760,9 +760,11 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     retirement reads what of its source already waits, and the repository document leg the
     version of the holds. An erasure's document steps and
     its census read the held namespaces of their scope, its status and list the
-    documents it skipped, and a hold's reads the erasures waiting on it. The unit fakes
-    hold no hold, so each read finds none unless a test is marked `legal_holds` and
-    answers it. No `monkeypatch`, as above."""
+    documents it skipped, and a hold's reads the erasures waiting on it. A replay after
+    a ClickHouse restore also reads the heads of its scope that its erasure covered
+    (`steps_held.covered_heads`). The unit fakes
+    hold no hold and no such head, so each read finds none unless a test is marked
+    `legal_holds` and answers it. No `monkeypatch`, as above."""
     from server.erasure.store import hold_waits, steps_held
     from server.knowledge.app import document_removals
     from server.knowledge.store import legal_holds
@@ -784,6 +786,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     waiting_before = document_removals.deferred_uris
     erasure_before = (
         steps_held.scope_holders,
+        steps_held.covered_heads,
         hold_waits.hold_counts,
         hold_waits.waiting_versions,
     )
@@ -817,6 +820,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         legal_holds.holds_versions = _no_counts  # type: ignore[assignment]
         document_removals.deferred_uris = _empty_set  # type: ignore[assignment]
         steps_held.scope_holders = _no_holders  # type: ignore[assignment]
+        steps_held.covered_heads = _none  # type: ignore[assignment]
         hold_waits.hold_counts = _none  # type: ignore[assignment]
         hold_waits.waiting_versions = _no_counts  # type: ignore[assignment]
     yield
@@ -825,6 +829,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     document_removals.deferred_uris = waiting_before
     (
         steps_held.scope_holders,
+        steps_held.covered_heads,
         hold_waits.hold_counts,
         hold_waits.waiting_versions,
     ) = erasure_before
@@ -1019,6 +1024,24 @@ def _no_review_rules(request: pytest.FixtureRequest) -> Iterator[None]:
         documents.holds_protected,
         documents.protections,
     ) = before
+
+
+@pytest.fixture(autouse=True)
+def _no_pinned_holders(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A memory write that does not pin reads the pinned row that holds its key and scope
+    under any identity (`conflict_candidates.pinned_key_holders`). The unit fakes hold none,
+    unless a test is marked `pinned_holders`. No `monkeypatch`, as `_no_page_documents`."""
+    from server.memory.store import conflict_candidates
+
+    before = conflict_candidates.pinned_key_holders
+    if not request.node.get_closest_marker("pinned_holders"):
+
+        async def _none(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+            return {}
+
+        conflict_candidates.pinned_key_holders = _none  # type: ignore[assignment]
+    yield
+    conflict_candidates.pinned_key_holders = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -1449,7 +1472,8 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
 # bucket's, the blacklist matchers', the PR overlay's parses, the mail's sends, the export
-# reader's steps) outlive every test by design.
+# reader's steps, a local embedder's loads and a budgeted or large one's inferences)
+# outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
@@ -1459,6 +1483,8 @@ _SHARED_THREAD_PREFIXES = (
     "loom-rename-parse",
     "loom-rename-pass",
     "loom-mail",
+    "loom-embed-inference",
+    "loom-embed-load",
 )
 _THREAD_JOIN_SECONDS = 2.0
 

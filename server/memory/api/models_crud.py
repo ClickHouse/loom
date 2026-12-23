@@ -168,8 +168,34 @@ class CodeLink(BaseModel):
     was_symbol: Annotated[str, CONTENT] = ""
 
 
+class CodeStateOptional(BaseModel):
+    """The code state of a served memory. A model that lists this base calls
+    `without_unset_code_state` in its serializer."""
+
+    # The state of the code this memory is linked to, as last indexed: the worst of its
+    # links in repositories the caller may read. `known_version` compares the memories, not
+    # their code. Left out for a memory with no such link.
+    code_state: CodeState | Literal[""] = ""
+    # The first indexed commit at which that code was changed, not found again or gone.
+    # Left out for code in another state, and when no commit is known.
+    changed_since: str = ""
+
+
+def without_unset_code_state(data: dict[str, Any]) -> dict[str, Any]:
+    """`data` without the `CodeStateOptional` fields that are empty."""
+    for name in CodeStateOptional.model_fields:
+        if not data.get(name):
+            data.pop(name, None)
+    return data
+
+
 class MemoryGetOutput(
-    ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional, AudienceEcho
+    ProjectedRow,
+    PastTimeItem,
+    CodeStateOptional,
+    DecisionTrustOptional,
+    KindStateOptional,
+    AudienceEcho,
 ):
     # `_projection` (a ProjectedRow) is the requested field
     # whitelist (plus `found` / `unchanged`, and `resolved_from` and `next` when set), or None =
@@ -202,6 +228,7 @@ class MemoryGetOutput(
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
         without_unscoped_fields(data)
+        without_unset_code_state(data)
         # The verdict and its item fields only on an answer for another time; the
         # coverage on the answer itself, not on an entry of a bulk read.
         if self.verdict is None:
@@ -1119,8 +1146,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Whitelist of entry field names; every entry carries only those plus `memory_key`,
-    # `sensitivity`, `said_by`, `stage`, `instruction_refs` and the scope fields. Empty =
-    # every field. See MemoryGetInput.fields.
+    # `sensitivity`, `said_by`, `stage`, `instruction_refs`, the scope fields and the code
+    # state. Empty = every field. See MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
@@ -1132,7 +1159,9 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     known_version: int | str | None = None
 
 
-class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
+class _MemoryListEntry(
+    ProjectedRow, PastTimeItem, CodeStateOptional, DecisionTrustOptional, KindStateOptional
+):
     # See MemoryGetOutput._projection; `memory_key` always rides.
     @model_serializer(mode="wrap")
     def _omit_past_time_fields_and_project(
@@ -1147,6 +1176,7 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSt
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
         without_unscoped_fields(data)
+        without_unset_code_state(data)
         without_unset_trust(data, self)
         return _project_fields(data, self._projection)
 
@@ -1284,6 +1314,10 @@ class MemoryListOutput(AudienceEcho):
     # On a list at another time, the position after this page: send it as `cursor` with
     # the same time fields and filters. Set exactly when `truncated` is true.
     next_cursor: str | None = None
+    # The parts of the answer that could not be read, as "<op>: <what is missing>":
+    # `memory.list: code_links_dropped` when no entry could carry its `code_state`. Left
+    # out when the answer is whole.
+    degraded: list[str] = Field(default_factory=list)
 
 
 # ============================================================
@@ -1336,7 +1370,9 @@ class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
     include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
-class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional, AudienceEcho):
+class MemoryGetByIdOutput(
+    PastTimeItem, CodeStateOptional, DecisionTrustOptional, KindStateOptional, AudienceEcho
+):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -1349,6 +1385,7 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
             data.pop("upstream_changes_more", None)
         if self.use_guidance is None:
             data.pop("use_guidance", None)
+        without_unset_code_state(data)
         return without_unset_trust(data, self)
 
     # False when no live row carries this id in the org, the caller cannot read its

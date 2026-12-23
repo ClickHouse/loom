@@ -44,7 +44,6 @@
  */
 
 import { checkBaseUrl } from "./address.js";
-import { ASSISTANT_ROUTE } from "./assistant.js";
 import {
   AuthError,
   BackendUnavailable,
@@ -216,6 +215,9 @@ const REQUEST_OWNED: ReadonlySet<string> = new Set([
 function dropAudience(headers: Record<string, string>): void {
   for (const name of Object.keys(headers)) if (name.toLowerCase() === AUDIENCE_KEY) delete headers[name];
 }
+
+/** The assistant's chat route: OpenAI's chat request, answered by the Loom assistant. */
+export const ASSISTANT_ROUTE = "/v1/assistant/chat/completions";
 
 /**
  * Whether `path`, its query aside, is a route outside the op endpoint that reads

@@ -5,6 +5,7 @@ calls a server up, and how it stops."""
 from __future__ import annotations
 
 import argparse
+import ast
 import io
 import itertools
 import json
@@ -23,6 +24,7 @@ from unittest.mock import Mock
 import pytest
 
 from server.cli import lite
+from server.core.paths import REPO_ROOT
 from server.settings import Settings
 
 _PIDS = itertools.count(5000)
@@ -197,7 +199,7 @@ def test_lite_starts_the_server_and_its_extractor_on_loopback(
     assert (key.stat().st_mode & 0o777, data.stat().st_mode & 0o777) == (0o600, 0o700)
     # The extractor on loopback with this start's token, and nothing else of this
     # environment: a parser it runs can read it. Its children may not read the data.
-    assert extractor.argv[-2:] == ["-m", "loom_extractor"]
+    assert extractor.argv[-3:] == ["-P", "-m", "loom_extractor"]
     host, token = extractor.env["LOOM_EXTRACTOR_HOST"], extractor.env["LOOM_EXTRACTOR_TOKEN"]
     url = f"http://{host}:{extractor.env['LOOM_EXTRACTOR_PORT']}"
     assert host == "127.0.0.1" and server.env["LOOM_DOCUMENT_EXTRACTOR_URL"] == url
@@ -951,7 +953,7 @@ def test_the_local_model_is_fetched_before_the_server_only_when_missing(
         local_embedding_model_dir=str(tmp_path),
     )
     assert lite._fetch_model(settings, {})
-    assert fetched[0][-2:] == ["fetch", "bge-small"]
+    assert fetched[0][1:] == ["-P", "-m", "server.embedding.local_models", "fetch", "bge-small"]
     where = tmp_path / "bge-small" / PINNED["bge-small"].revision
     where.mkdir(parents=True)
     for name in PINNED["bge-small"].files:
@@ -1142,7 +1144,7 @@ def test_the_restore_cleanup_migrates_then_cleans_under_lites_settings_and_key(
         ["restore-cleanup", "--apply" if apply else "--dry-run"],
     ]
     for argv, env in ran:
-        assert argv[:3] == [lite.sys.executable, "-m", "server.cli"]
+        assert argv[:4] == [lite.sys.executable, "-P", "-m", "server.cli"]
         assert env["LOOM_STORAGE"] == "chdb" and env["LOOM_CHDB_PATH"] == str(data)
         assert env["LOOM_ENV_FILE"] == str(data / lite.SETTINGS_FILE)
         assert env["LOOM_JWT_SECRET"] == key
@@ -1239,6 +1241,61 @@ def test_the_directory_lock_is_exclusive_until_close(tmp_path: Path) -> None:
             os.close(held)
 
 
+def test_a_child_runs_no_module_of_the_directory_it_starts_in(tmp_path: Path) -> None:
+    """A real child, started in a directory that holds a module of the name it is told
+    to run. Started plainly the interpreter runs that file; `_child` does not find it."""
+    marker = tmp_path / "imported"
+    probe = "from pathlib import Path\nPath(__file__).with_name('imported').touch()\n"
+    (tmp_path / "launch_directory_probe.py").write_text(probe)
+    plain = [sys.executable, "-m", "launch_directory_probe"]
+    subprocess.run(plain, cwd=tmp_path, check=True, timeout=120)
+    marker.unlink()  # the probe works: the launch directory is what `-P` leaves out
+    pipe = subprocess.PIPE
+    with lite._child(
+        "launch_directory_probe", [], dict(os.environ), cwd=tmp_path, stdout=pipe, stderr=pipe
+    ) as child:
+        try:
+            _, err = child.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            child.kill()  # leaving the block waits for the child with no bound
+            raise
+    assert child.returncode != 0 and b"launch_directory_probe" in err
+    assert not marker.exists()
+
+
+def _module_launches() -> list[tuple[str, list[str | None]]]:
+    """`file:line` and the elements before "-m" (None for one that is no string) of each
+    list literal that starts with `sys.executable` and holds "-m", in the packages a
+    release ships: a child started by module. Only a file that names `sys.executable`
+    can hold one, so the others are not parsed."""
+    found = []
+    for package in ("server", "lite", "extractor", "source_worker"):
+        for path in sorted((REPO_ROOT / package).rglob("*.py")):
+            rel = path.relative_to(REPO_ROOT)
+            text = path.read_text(encoding="utf-8")
+            if "tests" in rel.parts or "sys.executable" not in text:
+                continue
+            for node in ast.walk(ast.parse(text, str(path))):
+                if not isinstance(node, ast.List) or not node.elts:
+                    continue
+                if ast.unparse(node.elts[0]) != "sys.executable":
+                    continue
+                words = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
+                if "-m" in words:
+                    found.append((f"{rel.as_posix()}:{node.lineno}", words[: words.index("-m")]))
+    return found
+
+
+def test_every_child_started_by_module_leaves_its_launch_directory_off_the_module_path() -> None:
+    """`python -m` puts the directory it starts in first on the module path, so a file
+    there is imported in place of an installed module of the same name. `-P` or `-I`
+    before `-m` leaves that directory off."""
+    launches = _module_launches()
+    assert launches, "the census read no `[sys.executable, ..., '-m', ...]` list"
+    unsafe = [where for where, flags in launches if not {"-P", "-I"} & set(flags)]
+    assert not unsafe, "put -P before -m in:\n" + "\n".join(unsafe)
+
+
 def test_a_windows_start_waits_for_the_interpreter_and_drains_by_pipe(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1251,7 +1308,8 @@ def test_a_windows_start_waits_for_the_interpreter_and_drains_by_pipe(
     monkeypatch.setattr(lite.subprocess, "Popen", start)
     assert lite._child("server.cli", ["serve"], {}) is server
     assert start.call_args.kwargs["stdin"] == subprocess.PIPE
-    assert start.call_args.args[0][-3:] == ["server.cli._lite_child", "server.cli", "serve"]
+    argv = start.call_args.args[0]
+    assert argv[1:] == ["-P", "-m", "server.cli._lite_child", "server.cli", "serve"]
     (tmp_path / "lite.pid").write_text("502")
     replies = iter([{"instance": "host:501"}, {"instance": "host:502"}, None])
     monkeypatch.setattr(lite, "_running", lambda url: next(replies))

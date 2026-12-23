@@ -743,7 +743,7 @@ async def _set_reads(
             lambda sql, _p: [] if "hasAny(reach_removed" in sql else [head],
         )
         monkeypatch.setattr(memory_reads, "_default_client", lambda: ch)
-    _config, read = await write._set_fetch_existing(_set_input())
+    _config, read, _holder = await write._set_fetch_existing(_set_input(), None)
     (sql,) = sent or [statement.sql for statement in ch.calls]
     return read, sql
 

@@ -364,6 +364,43 @@ def test_an_installation_that_could_write_is_refused_naming_each_permission(
     assert world.store.rows == {}
 
 
+@pytest.mark.parametrize(
+    "level",
+    ["Write marker", "<b>marker</b>", "marker\nwrite", "marker" * 3, ["marker"], {"marker": 7}],
+    ids=["upper_case_and_space", "markup", "line_break", "eighteen_letters", "list", "object"],
+)
+def test_a_probe_s_refusal_holds_nothing_of_a_level_of_another_shape(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], draw_scope: Any, level: Any
+) -> None:
+    """Fails when the probe's refusal, its message or its `detail`, holds any of a level
+    the installation's answer states in another shape."""
+    hub.permissions |= {"contents": level}
+    with pytest.raises(source_probes.CredentialRefused) as refused:
+        asyncio.run(source_probes.probe("github", {}, credential(key[0]), items=[_repo(API)]))
+    named = ["contents:unrecognised_level"]
+    assert refused.value.detail == {"reason": "permission_refused", "permissions": named}
+    assert str(refused.value).endswith("and nothing more: contents:unrecognised_level")
+    assert "marker" not in str(refused.value)
+
+
+def test_an_add_and_a_check_name_a_level_of_another_shape_by_its_fixed_word(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add(key)))
+    hub.permissions |= {"contents": "Write <b>marker</b>"}
+    checked = asyncio.run(
+        app.handle_knowledge_source_check(
+            KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="issues")
+        )
+    )
+    assert not checked.reachable
+    assert checked.summary.endswith("and nothing more: contents:unrecognised_level")
+    refused = _refusal(app.handle_knowledge_source_add(_add(key, name="issues-again")))
+    assert (refused["code"], refused["reason"]) == ("CREDENTIAL_REFUSED", "permission_refused")
+    assert refused["permissions"] == ["contents:unrecognised_level"]
+    assert "marker" not in checked.summary and "marker" not in json.dumps(refused)
+
+
 def test_an_installation_github_does_not_know_is_a_refused_credential(
     world: _World, hub: FakeGitHub, key: tuple[str, Any]
 ) -> None:
