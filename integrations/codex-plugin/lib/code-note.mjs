@@ -21,8 +21,7 @@ export const SOURCE_EXTENSIONS = new Set(
   ).split(" "),
 );
 
-/** The ops that answer with a list of callers or callees. */
-export const LIST_OPS = new Set(["code.callers", "code.callees", "code.impact"]);
+const LIST_OPS = new Set(["code.callers", "code.callees", "code.impact"]);
 
 export const CANNOT_COMPARE =
   "Loom cannot compare this checkout with the indexed commit, so lines in its code answers may be older than your files.";
@@ -42,6 +41,10 @@ export function answerCommit(root, short, entry, deadline) {
   return gitBefore(deadline, ["rev-parse", "--verify", "-q", `${short}^{commit}`], root) || "";
 }
 
+/** Whether an answer gives a list of callers or callees, an empty one too: a summary leaves
+ *  the list out, and an ambiguous name is not walked. */
+export const givesList = (op, input, body) => LIST_OPS.has(op) && !input.summary_only && !body.ambiguous;
+
 /** The bare name a list op was asked about: its `name`, or, for a `path:line` or an id,
  *  the definition the walk started from; "" when it was asked about a diff. */
 export function askedName(input, body) {
@@ -49,14 +52,17 @@ export function askedName(input, body) {
   return names.find((name) => /^[\p{L}_$~][\p{L}\p{N}_$]*$/u.test(name)) ?? "";
 }
 
-/** How each file that differs from the indexed commit differs, by path: `edit`, `new`,
- *  `deleted` for one not on disk, or `since` for one only commits changed. `state` is localChanges',
- *  `entries` worktreeEntries'. */
-export function changedFiles(root, state, entries) {
+/** How each file of `wanted` that differs from the indexed commit differs, by path: `edit`,
+ *  `new`, `deleted` for one not on disk, or `since` for one only commits changed. `state`
+ *  is localChanges', `entries` worktreeEntries'. Each costs a look at the disk, and a
+ *  checkout may differ in thousands of files no answer names. */
+export function changedFiles(root, state, entries, wanted) {
   const word = (p, there) => (fs.existsSync(path.join(root, p)) ? there : "deleted");
   return new Map([
-    ...state.committed.map((p) => [p, word(p, "since")]),
-    ...entries.map(({ path: p, xy }) => [p, word(p, /[?A]/.test(xy) ? "new" : "edit")]),
+    ...state.committed.filter((p) => wanted.has(p)).map((p) => [p, word(p, "since")]),
+    ...entries
+      .filter((e) => wanted.has(e.path))
+      .map(({ path: p, xy }) => [p, word(p, /[?A]/.test(xy) ? "new" : "edit")]),
   ]);
 }
 
@@ -86,15 +92,16 @@ function missingLine(files, { cut, name }) {
  * The note for one answer, "" for none, with the state to keep. `paths`: every file the
  * answer names; `changed`: changedFiles'; `mine`: the files that changed in this
  * checkout, where the others changed only in the indexed branch; `compared`: git could
- * tell what differs from the indexed commit; `name` and `cut`: what a list was asked
- * about, and whether it was cut; `prefixes`: the indexed ones. `state` is {seen, told}:
- * the word each file was last named with, and whether CANNOT_COMPARE was said.
+ * tell what differs from the indexed commit; `isList`: givesList's; `name` and `cut`:
+ * what a list was asked about, and whether it was cut; `prefixes`: the indexed ones.
+ * `state` is {seen, told}: the word each file was last named with, and whether
+ * CANNOT_COMPARE was said.
  *
  * A file named for the first time, or in another state than before, gets the full line,
  * a file named again the short one. The files a list lacks are named each time. A
  * deleted one is not among them: it holds no call.
  */
-export function driftNote({ op, paths, changed, mine, name, cut, compared = true, prefixes = [], state }) {
+export function driftNote({ paths, changed, mine, isList, name, cut, compared = true, prefixes = [], state }) {
   const lines = [];
   // A file that changed only in the indexed branch has no mark, or is not here at all.
   const theirs = (p) => (changed.get(p) === "deleted" ? " (not in your checkout)" : "");
@@ -111,7 +118,7 @@ export function driftNote({ op, paths, changed, mine, name, cut, compared = true
       seen.set(p, changed.get(p));
     }
   }
-  if (LIST_OPS.has(op)) {
+  if (isList) {
     const answered = new Set(paths);
     const missing = [...mine].filter(
       (p) =>
@@ -138,7 +145,8 @@ const seenKind = (sessionId) => path.basename(sessionStatePath("code-note", sess
 export const seenPath = (sessionId, agentId) => tmpStatePath(seenKind(sessionId), agentId);
 
 /** Forget the files named to every agent context of the session. */
-export function forgetSeen(sessionId, tmp = os.tmpdir()) {
+export function forgetSeen(sessionId) {
+  const tmp = os.tmpdir();
   const start = `loom-${seenKind(sessionId)}-`;
   for (const file of fs.readdirSync(tmp)) if (file.startsWith(start)) removeFile(path.join(tmp, file));
 }

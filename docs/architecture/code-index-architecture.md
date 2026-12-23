@@ -2719,7 +2719,9 @@ a base that only the server can compare counts when an earlier call left its lis
 cache, and is otherwise `unknown` with cause `not_asked`, which is not cached, so the next
 read still asks. The state's `mine` lists the files that changed on the checkout's side
 since the two histories parted (`git diff asOf...HEAD`, or the local diff from the shared
-base), so the hook calls those newer and the rest another version. It takes `asOf` from
+base), so the hook calls those newer and the rest another version. `mine` is null where git
+cannot tell the two apart, as in a shallow clone without the commit where they parted; the
+hook then says that it cannot compare the checkout. It takes `asOf` from
 the answer's `as_of.commit`. `code.symbol`, `code.callers`, `code.callees` and
 `code.impact` name no commit, so for them it is the repository entry's, and for up to ten
 minutes after the index moved on a line can name a file that no longer differs, or miss

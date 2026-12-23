@@ -2,8 +2,11 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { answerBody, codeOp, codeResponsePaths } from "../lib/code-answer.mjs";
-import { CANNOT_COMPARE, askedName, driftNote } from "../lib/code-note.mjs";
+import { CANNOT_COMPARE, askedName, changedFiles, driftNote, givesList } from "../lib/code-note.mjs";
 
 const FRESH = { seen: {}, told: false };
 
@@ -11,17 +14,17 @@ const FRESH = { seen: {}, told: false };
  *  and all of it changed here, unless `over` says otherwise. */
 const note = (paths, changed, over = {}) =>
   driftNote({
-    op: "code.symbol",
     paths,
     changed: new Map(Object.entries(changed)),
     mine: new Set(Object.keys(changed)),
+    isList: false,
     name: "",
     cut: false,
     state: FRESH,
     ...over,
   });
 const text = (...args) => note(...args).text;
-const callers = (over = {}) => ({ op: "code.callers", name: "refresh_token", ...over });
+const callers = (over = {}) => ({ isList: true, name: "refresh_token", ...over });
 
 test("the four lines, word for word", () => {
   const two = { "src/auth.py": "edit", "src/token.py": "edit" };
@@ -168,6 +171,28 @@ test("codeResponsePaths covers every code op response shape", () => {
   assert.deepEqual(codeResponsePaths({ evidence: [{ path: "v" }, { from: "x" }] }), ["v"]);
   assert.deepEqual(codeResponsePaths({ frames: [{ path: "f", resolved: true }, { frame: "u" }] }), ["f"]);
   assert.deepEqual(codeResponsePaths({ paths: ["h1", "h2"] }), ["h1", "h2"]);
+  assert.deepEqual(codeResponsePaths({ examples: [{ caller: "f", path: "x", line: 3, body: "f()" }] }), ["x"]);
+  assert.deepEqual(codeResponsePaths({ results: [], bundle: { files: at("b"), left_out: at("l") } }), ["b"]);
+  assert.deepEqual(codeResponsePaths({ matches: [], files: [{ path: "g", first_line: 2 }] }), ["g"]);
+  assert.deepEqual(codeResponsePaths({ uses: at("u") }), ["u"]);
+  assert.deepEqual(codeResponsePaths({ uses: { count: 1, top: at("u") } }), ["u"]);
+  assert.deepEqual(codeResponsePaths({ uses: { count_floor: 900, skipped: "hub" } }), []);
+  const lead = [
+    { path: "l", callers: { top: at("c") }, tested: { unread: "busy" } },
+    { path: "m", callers: {} },
+  ];
+  assert.deepEqual(codeResponsePaths({ lead }), ["l", "m", "c"]);
+  assert.deepEqual(codeResponsePaths({ read_sources: [{ path: "r", sites: at("s") }] }), ["r", "s"]);
+  const beside = {
+    candidates: at("n"),
+    hierarchy: { supertypes: at("up"), subtypes: at("down") },
+    documented_in: at("doc"),
+  };
+  assert.deepEqual(codeResponsePaths(beside), ["n", "up", "down", "doc"]);
+  assert.deepEqual(codeResponsePaths({ edit_targets: [beside] }), ["n", "up", "down", "doc"]);
+  assert.deepEqual(codeResponsePaths({ edges: [], candidates: ["Auth::refresh"] }), [], "names, not files");
+  assert.deepEqual(codeResponsePaths({ hops: at("hop") }), ["hop"]);
+  assert.deepEqual(codeResponsePaths({ symbol: { path: "def" } }), ["def"]);
   assert.deepEqual(codeResponsePaths({ context: "pack" }), []);
 });
 
@@ -184,12 +209,45 @@ test("codeOp and answerBody read a call as each host hands it over", () => {
   }
   for (const none of [
     { isError: true, structuredContent: body },
+    { is_error: true, structuredContent: body },
+    { error: "timed out", structuredContent: body },
     { content: [{ type: "text", text: "Not found" }] },
     "",
     null,
   ]) {
     assert.equal(answerBody(none), null, JSON.stringify(none));
   }
+});
+
+test("givesList: a computed list, empty or not, and no summary or refusal", () => {
+  assert.equal(givesList("code.callers", { name: "f" }, { edges: [] }), true);
+  assert.equal(givesList("code.impact", { name: "f" }, { impacted_symbols: [] }), true);
+  assert.equal(givesList("code.impact", { name: "f", summary_only: true }, { impacted_symbols: [] }), false);
+  assert.equal(givesList("code.callees", { name: "f" }, { edges: [], ambiguous: true }), false);
+  assert.equal(givesList("code.symbol", { name: "f" }, { definitions: [] }), false);
+});
+
+test("changedFiles reads the disk for the wanted files alone", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-note-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["a.py", "b.py", "c.py"]) fs.writeFileSync(path.join(dir, name), "");
+  const looked = t.mock.method(fs, "existsSync");
+  const entries = [
+    { path: "b.py", xy: " M" },
+    { path: "c.py", xy: "??" },
+    { path: "other.py", xy: "??" },
+  ];
+  const wanted = new Set(["a.py", "b.py", "c.py", "gone.py", "same.py"]);
+  assert.deepEqual(
+    Object.fromEntries(changedFiles(dir, { committed: ["a.py", "gone.py", "far.py"] }, entries, wanted)),
+    {
+      "a.py": "since",
+      "gone.py": "deleted",
+      "b.py": "edit",
+      "c.py": "new",
+    },
+  );
+  assert.equal(looked.mock.callCount(), 4);
 });
 
 test("askedName: the bare name asked for, or the first definition of the walk", () => {

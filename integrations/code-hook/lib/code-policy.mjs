@@ -363,8 +363,9 @@ async function changedPaths(entry, base, asOf, { deadline, now, post, offline, t
  * file runs with index_base_unknown, `cause` saying why) or `capped` (more
  * than `cap` files: base_diff_capped). `mine` are the files that changed on the
  * checkout's side since its history and asOf's parted; the rest of `committed`
- * changed only on the index's side. `ref` and `remoteSha` name the remote ref
- * the base came from.
+ * changed only on the index's side. It is null when git could not tell the two
+ * apart, as in a shallow clone without the commit where they parted. `ref` and
+ * `remoteSha` name the remote ref the base came from.
  *
  * Cached per (root, HEAD, asOf) in $TMPDIR: a day when built from commits
  * alone, ten minutes for a commit the server does not hold, a minute for a
@@ -416,9 +417,8 @@ export async function localChanges(root, entry, opts = {}) {
     const names = diffNames(deadline, root, asOf, "HEAD");
     if (names == null) return gitMs(deadline) ? done({ mode: "capped", cause: "git_failed" }, TRANSIENT_MS) : noTime();
     if (names.length > cap) return done({ mode: "capped", cause: "local_diff" }, DAY_MS);
-    // null too in a shallow clone that lacks the commit where the two parted.
     const mine = names.length ? diffNames(deadline, root, `${asOf}...HEAD`) : [];
-    return done({ mode: "local", committed: names.sort(), mine: mine ?? [] }, mine ? DAY_MS : TRANSIENT_MS);
+    return done({ mode: "local", committed: names.sort(), mine }, mine ? DAY_MS : TRANSIENT_MS);
   }
   // Case 2: behind the index, a shallow clone, an unfetched branch: a base both
   // sides hold, its local diff, and the server's diff from it to asOf.

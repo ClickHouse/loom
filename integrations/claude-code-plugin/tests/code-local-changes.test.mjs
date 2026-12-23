@@ -295,6 +295,19 @@ test("`mine` holds the files the checkout's side changed, not those only the ind
   assert.deepEqual([server.mode, server.committed, server.mine], ["server", ["a.py", "c.py"], ["a.py"]]);
 });
 
+test("`mine` is null in a shallow clone without the commit where the two sides parted", async (t) => {
+  const { dir } = repository(t);
+  const tmp = temp("loom-local-tmp-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  git(dir, "checkout", "-q", "-b", "feature");
+  commit(dir, { "a.py": `${BIG}# mine\n` });
+  git(dir, "checkout", "-q", "main");
+  const asOf = commit(dir, { "b.py": `${BIG}# theirs\n` });
+  const shallow = clone(t, dir, "--depth", "1", "--no-single-branch", "--branch", "feature");
+  const state = await localChanges(shallow, { asOf }, { tmp });
+  assert.deepEqual([state.mode, state.committed, state.mine], ["local", ["a.py", "b.py"], null]);
+});
+
 test("(6) a list the server caps, or a local diff over the cap, answers nothing in the checkout", async (t) => {
   const { dir, sha } = repository(t);
   const answers = {

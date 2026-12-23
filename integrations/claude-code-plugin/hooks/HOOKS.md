@@ -1503,10 +1503,13 @@ in.
   - after `loom_code_callers`, `loom_code_callees` and `loom_code_impact`, the
     changed source files under the indexed prefixes that the list does not
     name, each time: a call added in one of them is not in the index. A deleted
-    file is left out.
+    file is left out. An answer without a list gets no such line: a summary
+    (`summary_only`) or an ambiguous name.
   - once a session, that Loom cannot compare the checkout: git did not answer
-    in time, over 20,000 files differ, or the checkout does not hold the
-    indexed commit and no hook asked the server what changed.
+    in time, over 20,000 files differ, the checkout does not hold the indexed
+    commit and no hook asked the server what changed, or it lacks the commit
+    where the two parted (a shallow clone), so its own commits cannot be told
+    from the indexed branch's.
 
   The indexed commit is the one the answer names in `as_of`. An answer that
   names none (`loom_code_symbol`, `loom_code_callers`, `loom_code_callees`,
@@ -1514,7 +1517,13 @@ in.
   entry, which can be ten minutes old. An answer about another namespace, a
   pull request (`pr_number`), a chosen commit (`at_commit`) or several
   repositories gets no line, nor does one in a checkout that is not indexed or
-  has no commit. Git gets 2.4 s; after two answers in a row that it did not
+  has no commit. A call that names no namespace is about the repository of the
+  directory the session started in (`CLAUDE_PROJECT_DIR`), as the MCP
+  connection is, so it gets no line while the agent works in another one. File
+  names are read from an answer's rows: one that is a single text
+  (`loom_code_context_pack`, `loom_code_map`) gets no line, nor do a listing of
+  files (`loom_code_files`), which shows no line of them, and a rename plan,
+  which runs with the changed files left out. Git gets 2.4 s; after two answers in a row that it did not
   compare in time, the hook starts no git in the session for 10 minutes.
 
 - **loom-blast-radius.** After Edit/Write/MultiEdit in a loom-indexed repo,

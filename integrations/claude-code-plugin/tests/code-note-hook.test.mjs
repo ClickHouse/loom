@@ -63,10 +63,11 @@ async function session(t) {
   const { PATH, HOME } = process.env;
   const env = hostEnv({ PATH, HOME, TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: "t" });
   const entry = { indexed: true, org: "o", namespace: "code-x", repo: "x/y", branch: "main", prefixes: [] };
-  const index = (asOf) => {
-    seedCache(dir, tmp, { ...entry, ts: Date.now(), asOf });
+  const seed = (root, over) => {
+    seedCache(root, tmp, { ...entry, ts: Date.now(), asOf: sha, ...over });
     placeCache(tmp, url, "t");
   };
+  const index = (asOf) => seed(dir, { asOf });
   index(sha);
 
   async function run(event, payload, more = {}) {
@@ -86,7 +87,7 @@ async function session(t) {
     const added = await run("PostToolUse", { ...call, tool_response: { structuredContent: answer }, ...payload }, more);
     return added?.additionalContext ?? "";
   };
-  return { dir, tmp, env, entry, sha, index, ask, compact: () => run("PreCompact", {}) };
+  return { dir, tmp, env, entry, sha, seed, index, ask, compact: () => run("PreCompact", {}) };
 }
 
 test("an edited file gets the full line, then the short one, and the full one after a compaction", async (t) => {
@@ -111,6 +112,29 @@ test("a list of callers names the changed files it lacks", async (t) => {
     await ask([], over),
     `${NEWER("a.py (deleted)")}\nLoom: 2 files you changed are not in this list: b.py, new.py (new). Grep them for refresh before you rely on it.`,
   );
+});
+
+test("an answer that holds no list is said to lack nothing", async (t) => {
+  const { dir, ask } = await session(t);
+  write(dir, "b.py", "b = refresh()\n");
+  const lacks = /^Loom: 1 file you changed is not in this list: b\.py\./;
+  const callers = { tool: "callers", input: { name: "refresh" } };
+  assert.match(await ask([], { ...callers, body: { edges: [] } }), lacks);
+  assert.equal(await ask([], { ...callers, body: { edges: [], ambiguous: true } }), "");
+  const impact = (input) => ({ tool: "impact", input: { name: "refresh", ...input }, body: { impacted_symbols: [] } });
+  assert.match(await ask([], impact({})), lacks);
+  assert.equal(await ask([], impact({ summary_only: true })), "");
+});
+
+test("a file only an example, a caller or a grep by file names gets the line, one in a listing does not", async (t) => {
+  const { dir, ask } = await session(t);
+  write(dir, "a.py", "a = 2\n");
+  const row = { path: "a.py", line: 1 };
+  const only = (tool, body) => ask([], { tool, body, agent_id: tool });
+  assert.equal(await only("examples", { examples: [row] }), NEWER("a.py"));
+  assert.equal(await only("symbol", { lead: [{ path: "b.py", callers: { top: [row] } }] }), NEWER("a.py"));
+  assert.equal(await only("grep", { matches: [], files: [row] }), NEWER("a.py"));
+  assert.equal(await only("files", { files: [row] }), "");
 });
 
 test("compares with the answer's commit, not an older cached one", async (t) => {
@@ -143,6 +167,16 @@ test("an unknown commit gives the compare line once, beside the line for an unco
   assert.equal(await ask(["a.py"], { body }), NEWER("a.py"));
 });
 
+test("own commits git cannot tell from upstream ones give the compare line", async (t) => {
+  const { dir, ask } = await session(t);
+  // Two tips with no commit in common, as in a shallow clone of both branches.
+  git(dir, "checkout", "-q", "--orphan", "feature");
+  commit(dir, "a.py", "a = 2\n");
+  const other =
+    "Loom: the lines for a.py are from the indexed commit; you have another version. Go by your file, not these lines.";
+  assert.equal(await ask(["a.py"]), `${other}\n${CANNOT_COMPARE}`);
+});
+
 test("a git status that does not end gives the compare line once, and after two the next answer does not wait", {
   skip: process.platform === "win32",
 }, async (t) => {
@@ -166,6 +200,21 @@ test("a git status that does not end gives the compare line once, and after two 
   fs.writeFileSync(path.join(tmp, state), JSON.stringify({ ...kept(), pausedUntil: Date.now() - 1 }));
   assert.equal(await ask(["a.py"]), NEWER("a.py"));
   assert.deepEqual([kept().slow, kept().pausedUntil], [0, 0]);
+});
+
+test("a call without a namespace is about the repository the session started in", async (t) => {
+  const { dir, seed, ask } = await session(t);
+  write(dir, "a.py", "a = 2\n");
+  const start = temp(t, "loom-note-start-");
+  git(start, "init", "-q", "-b", "main");
+  const env = { CLAUDE_PROJECT_DIR: start };
+  assert.equal(await ask(["a.py"], { env }), "", "no lookup of it: nobody can tell");
+  // Its last lookup counts at any age: the connection keeps the namespace it was given.
+  seed(start, { namespace: "code-other", ts: 1 });
+  assert.equal(await ask(["a.py"], { env }), "");
+  assert.equal(await ask(["a.py"], { env, input: { name: "f", namespace: "code-x" } }), NEWER("a.py"));
+  seed(start, { ts: 1 });
+  assert.equal(await ask(["a.py"], { env }), "Loom: older lines: a.py.", "another checkout of the repository");
 });
 
 test("an answer about another repository, commit or pull request gets nothing", async (t) => {

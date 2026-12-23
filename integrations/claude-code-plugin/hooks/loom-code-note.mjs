@@ -14,12 +14,21 @@
 // Before a compaction it forgets which files it named, since the lines leave the context.
 // It runs off the record too: it sends nothing.
 
-import { LIST_OPS, answerCommit, askedName, changedFiles, driftNote, forgetSeen, seenPath } from "../lib/code-note.mjs";
+import {
+  answerCommit,
+  askedName,
+  changedFiles,
+  driftNote,
+  forgetSeen,
+  givesList,
+  seenPath,
+} from "../lib/code-note.mjs";
 import { answerBody, codeOp, codeResponsePaths } from "../lib/code-answer.mjs";
 import { localChanges, worktreeEntries } from "../lib/code-policy.mjs";
 import { gitToplevel, planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
 import { hintPayload } from "../lib/mentor-hint.mjs";
 import { readCache } from "../lib/repo-due.mjs";
+import { lastLookup, scopeKey } from "../lib/repo-scope.mjs";
 import { readJsonFile, readSessionState, writeJsonFile, writeSessionState } from "../lib/tmp-state.mjs";
 
 const EVENT = process.argv[2] || "";
@@ -31,6 +40,10 @@ const PAUSE_MS = 10 * 60 * 1000;
 // none is tried.
 const SESSION = "code-note-session";
 
+// Their answers list files and show no line of them; a rename plan runs with the
+// checkout's changed files left out of it.
+const NO_LINES = new Set(["code.files", "code.rename_plan"]);
+
 /** The checkout's root and repository entry when the answer is about its repository at
  *  the indexed commit; null when it is not, or that cannot be told. */
 function answeredCheckout(input, body, cwd) {
@@ -39,7 +52,12 @@ function answeredCheckout(input, body, cwd) {
   const root = gitToplevel(cwd);
   const entry = root ? readCache(root) : null;
   if (!entry?.indexed || !entry.namespace) return null;
-  return input.namespace && input.namespace !== entry.namespace ? null : { root, entry };
+  // A call that names no namespace is answered from the MCP connection's, which is that of
+  // the directory the session started in (bin/loom-mcp-headers.mjs), wherever the agent is
+  // now. Claude Code names that directory; Codex stays in it.
+  const start = process.env.CLAUDE_PROJECT_DIR;
+  const connection = start ? lastLookup(scopeKey(gitToplevel(start)))?.namespace : entry.namespace;
+  return (input.namespace || connection) === entry.namespace ? { root, entry } : null;
 }
 
 async function main() {
@@ -49,13 +67,14 @@ async function main() {
   const payload = await readStdinJson();
   if (EVENT === "PreCompact") return forgetSeen(payload.session_id);
   const op = codeOp(payload.tool_name);
-  const body = op ? answerBody(payload.tool_response) : null;
+  const body = op && !NO_LINES.has(op) ? answerBody(payload.tool_response) : null;
   if (!body) return undefined;
+  const input = payload.tool_input || {};
   const paths = codeResponsePaths(body, { max: Infinity });
-  if (!paths.length && !LIST_OPS.has(op)) return undefined;
+  const isList = givesList(op, input, body);
+  if (!paths.length && !isList) return undefined;
   const session = readSessionState(SESSION, payload.session_id);
   if (session.pausedUntil > Date.now()) return undefined;
-  const input = payload.tool_input || {};
   const checkout = answeredCheckout(input, body, payload.cwd || process.cwd());
   if (!checkout) return undefined;
 
@@ -65,15 +84,17 @@ async function main() {
   if (state.cause === "no_head") return undefined; // no commit to compare
   const entries = worktreeEntries(root, deadline);
   const slow = !entries || state.cause === "no_time" ? (session.slow || 0) + 1 : 0;
+  const mine = new Set([...(entries ?? []).map((e) => e.path), ...(state.mine ?? [])]);
+  const wanted = new Set(isList ? [...paths, ...mine] : paths);
   const seenFile = seenPath(payload.session_id, payload.agent_id);
   const note = driftNote({
-    op,
     paths,
-    changed: changedFiles(root, state, entries ?? []),
-    mine: new Set([...(entries ?? []).map((e) => e.path), ...state.mine]),
+    changed: changedFiles(root, state, entries ?? [], wanted),
+    mine,
+    isList,
     name: askedName(input, body),
     cut: body.truncated === true,
-    compared: Boolean(entries) && (state.mode === "local" || state.mode === "server"),
+    compared: Boolean(entries && state.mine) && (state.mode === "local" || state.mode === "server"),
     prefixes: entry.prefixes,
     state: { seen: readJsonFile(seenFile).seen ?? {}, told: session.told === true },
   });
