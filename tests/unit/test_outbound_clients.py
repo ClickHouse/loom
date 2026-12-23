@@ -5,15 +5,16 @@ commands under server/cli/ run on an operator's machine, not in a server process
   whose clients run `hosts.egress_hook` first, but for `own_address_client`, which sends
   only to the deployment's own public address. Nothing calls httpx's module-level helpers
   (`httpx.get`, `httpx.stream` and the rest), which send through a client of their own.
-- A pinned send (the `sni_hostname` extension), which the hook does not check again, is
-  made only where the same function vetted its host (`pinned_target` or `vet_host`). A live
-  engine's pinned send goes to the base URL of a target it was passed, under that target's
-  pin host. Only the engine's target maker makes a target, from the pin it was passed and a
-  base URL built on that pin's address, and no class extends the target class; the other
-  target builders pass their own pin on; and each function that builds a target took the
-  pin, once, from `registrations.pin` or `checklist.reach`, which vet its host
-  (`vet_host_addresses`), and returns on a refused pin before building it. No other module
-  reaches the engine's private names.
+- Outside a live engine, a pinned send (the `sni_hostname` extension), which the hook does
+  not check again, is made only where the same function vetted its host (`pinned_target` or
+  `vet_host`). A live engine's pinned send goes to the base URL of a target it was passed,
+  under that target's pin host. Only the engine's target maker makes a target, from the pin
+  it was passed and a base URL built on that pin's address, and no class extends the target
+  class; the other target builders pass their own pin on; each function that builds a
+  target took the pin, once, from `registrations.pin` or `checklist.reach`, which vet its
+  host (`vet_host_addresses`), and returns on a refused pin before building it; and the
+  builders, the target class and `Pinned` are only called, never passed as a value. No
+  other module reaches the engine's private names.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -342,7 +343,9 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     """In a live engine: each function that builds a target from a pin it did not take from
     a live vetter, takes it again, or builds before refusing it; a target made outside the
     target maker; a builder call outside any function; a pin made, or a pin's host or
-    address or a target's pin or base replaced; and a class that extends the target class."""
+    address or a target's pin or base replaced; a class that extends the target class; and a
+    builder, the target class or `Pinned` passed as a value, which the checks above would not
+    follow."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     faults = []
     in_functions = set()
@@ -388,7 +391,31 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
             for b in node.bases
         ):
             faults.append(f"line {node.lineno} extends {target_class}")
+    called = {id(c.func) for c in ast.walk(tree) if isinstance(c, ast.Call)}
+    typed = _annotation_nodes(tree)
+    for node in sorted(
+        (n for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)),
+        key=lambda n: n.lineno,
+    ):
+        if node.id in {target_class, "Pinned", *builders} and id(node) not in called | typed:
+            faults.append(f"line {node.lineno} passes {node.id} as a value")
     return faults
+
+
+def _annotation_nodes(tree: ast.Module) -> set[int]:
+    """The ids of the nodes inside an annotation or a class's bases."""
+    roots: list[ast.expr | None] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            a = node.args
+            params = (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
+            roots += [p.annotation for p in params if p is not None]
+            roots.append(node.returns)
+        elif isinstance(node, ast.AnnAssign):
+            roots.append(node.annotation)
+        elif isinstance(node, ast.ClassDef):
+            roots += node.bases
+    return {id(sub) for root in roots if root is not None for sub in ast.walk(root)}
 
 
 def _fields(tree: ast.Module, cls: str) -> list[str]:
@@ -438,7 +465,7 @@ def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
         found.add(fname)
         pins = _params(fn, "Pinned")
         if len(pins) != 1:
-            faults.append(f"{fname} takes no one Pinned pin")
+            faults.append(f"{fname} does not take exactly one Pinned parameter")
             continue
         pin = pins[0]
         if _bindings(fn, pin) > 1:
@@ -567,7 +594,8 @@ def test_the_private_reach_check_finds_a_planted_importer() -> None:
 # instead of the pinned address, or through a class other than the target's; a target built
 # from an unvetted pin, behind a test that refuses nothing, before its refusal, from a pin
 # taken again or shadowed, made outside its maker, or at module level; a pin made, or a
-# target's pin and base swapped, named or forwarded; and a class extending the target's.
+# target's pin and base swapped, named or forwarded; a class extending the target's; and a
+# builder and the target class passed to `functools.partial`.
 _PLANTED_ENGINE = """
 async def by_header(client, target: _Target):
     await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
@@ -630,6 +658,14 @@ def _with(t, **changes):
 
 class _Sub(_Target):
     pass
+
+async def partial_build(row, opts, secret):
+    pin = await registrations.pin(row)
+    make = functools.partial(_row_target, row, opts)
+    return make(pin, secret)
+
+def partial_target(row, pin):
+    return functools.partial(_Target, f"https://{row.host}", {})(pin)
 """
 
 
@@ -652,6 +688,8 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "line 49 makes a pin or address no live vetter returned",
         "line 59 makes a pin or address no live vetter returned",
         "line 61 extends _Target",
+        "line 66 passes _row_target as a value",
+        "line 70 passes _Target as a value",
     ]
 
 
@@ -704,7 +742,7 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
         "no class _Target holds a base and a pin",
         "_target binds its pin again",
         "_target makes no _Target",
-        "_row_target takes no one Pinned pin",
+        "_row_target does not take exactly one Pinned parameter",
     ]
     assert _live_builder_faults(ast.parse(""), rule) == [
         "no class _Target holds a base and a pin",
