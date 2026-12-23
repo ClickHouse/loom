@@ -12,7 +12,7 @@ path's reads are keyed by owner and read no FINAL: the newest version of each ke
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from itertools import batched
 from typing import Any, Final, Literal, NamedTuple
@@ -671,7 +671,7 @@ async def mark_source_pending(
 # --- Reads of a links read ---------------------------------------------------------------
 
 END_ARMS_MAX: Final = 128  # not a setting: the per-key arms of one `end_rows` statement
-END_STATEMENTS_AT_ONCE: Final = 4  # not a setting: the `end_rows` statements run at once
+END_STATEMENTS_AT_ONCE: Final = 4  # not a setting: the statements one read runs at once
 ALIASES_READ_MAX: Final = 64  # not a setting: the alias addresses one item is linked by
 # A position in an end key's rows, column by column, as the primary index prunes it.
 _POSITION_COLUMNS: Final = (
@@ -691,6 +691,17 @@ _END_COLUMNS: Final = (
     "valid_to, asserted_at"
 )
 _ARM_ORDER: Final = "org, end_key, relation, direction, other_key, namespace, owner_uri, asserter"
+# A row live at `at`: FINAL keeps each assertion's newest version, so a link asserted
+# again after `at` reads from its new assertion and is absent at `at`.
+_LIVE_AT: Final = (
+    " AND asserted_at <= {at:DateTime64(3, 'UTC')}"
+    " AND (removed = 0 OR removed_at > {at:DateTime64(3, 'UTC')})"
+)
+# A link that holds at `valid_at`; the epoch is an open end.
+_HOLDS_AT: Final = (
+    " AND (valid_from = toDateTime64(0, 3, 'UTC') OR valid_from <= {valid_at:DateTime64(3, 'UTC')})"
+    " AND (valid_to = toDateTime64(0, 3, 'UTC') OR valid_to > {valid_at:DateTime64(3, 'UTC')})"
+)
 _DIRECTIONS: Final = ("", "out", "in")
 
 
@@ -755,12 +766,16 @@ async def end_rows(
     terms: AuthorityTerms,
     after: Mapping[int, LinkPosition | RowPosition],
     per_end: int,
+    at: datetime | None = None,
+    valid_at: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> list[EndRow]:
     """The live rows at each of `keys`, at most `per_end` per key in the key's order past
     its position in `after` (a key absent from it reads from its start), of links that
     owner namespaces in `owners` assert: the stored `(relation, direction)` `pairs`, or
     every relation in `direction` with no pairs; under `terms`, the one authority rule.
+    With `at`, the rows live then instead: asserted by then and not retracted by then,
+    each assertion's newest version tested; with `valid_at`, only links that hold then.
     One `UNION ALL` arm per key, so each key's read stops at its own `LIMIT`, and
     END_ARMS_MAX arms a statement, END_STATEMENTS_AT_ONCE statements at once."""
     if not keys or not owners:
@@ -771,7 +786,15 @@ async def end_rows(
         "per_end": per_end,
         **terms.params,
     }
-    filters = " AND namespace IN {owners:Array(String)} AND removed = 0"
+    filters = " AND namespace IN {owners:Array(String)}"
+    if at is None:
+        filters += " AND removed = 0"
+    else:
+        params["at"] = at
+        filters += _LIVE_AT
+    if valid_at is not None:
+        params["valid_at"] = valid_at
+        filters += _HOLDS_AT
     if pairs:
         params["pairs"] = [tuple(p) for p in pairs]  # a tuple binds as a Tuple
         filters += " AND (relation, toString(direction)) IN {pairs:Array(Tuple(String, String))}"
@@ -797,12 +820,22 @@ async def end_rows(
     return [_end_row(r) for page in pages for r in page]
 
 
+async def _each_part[T](
+    read: Callable[[list[T]], Awaitable[list[dict[str, Any]]]], parts: Iterable[list[T]]
+) -> list[dict[str, Any]]:
+    """The rows of `read` over each of `parts`, each of which one form field carries (a
+    hop binds every node it reached, past what one field holds), END_STATEMENTS_AT_ONCE
+    at once."""
+    pages = await bounded_gather(END_STATEMENTS_AT_ONCE, (read(part) for part in parts))
+    return [r for page in pages for r in page]
+
+
 async def alias_rows(
     org: str, keys: Sequence[int], owners: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The live aliases at each of `keys` that owner namespaces in `owners` assert, each
     with the item that asserts it (`owner_uri`, '' for a source's own mapping): a keyed
-    read per form field's worth of keys, END_STATEMENTS_AT_ONCE at once."""
+    read per form field's worth of keys (`_each_part`)."""
     if not keys or not owners:
         return []
     client = ch or _default_client()
@@ -816,10 +849,7 @@ async def alias_rows(
             params={"org": org, "keys": part, "owners": list(owners)},
         )
 
-    pages = await bounded_gather(
-        END_STATEMENTS_AT_ONCE, (read(part) for part in ch_params.chunks(list(keys)))
-    )
-    return [r for page in pages for r in page]
+    return await _each_part(read, ch_params.chunks(list(keys)))
 
 
 async def owned_alias_addresses(
@@ -832,8 +862,8 @@ async def owned_alias_addresses(
     name it by: the aliases it asserts whose canonical address is one of its names, its
     own addresses (one it asserts for another item names that item), the first
     ALIASES_READ_MAX of each item in key order, so every read takes the same ones: a
-    key-prefix read of the owner-keyed copy per form field's worth of items,
-    END_STATEMENTS_AT_ONCE at once."""
+    key-prefix read of the owner-keyed copy per form field's worth of items, each item's
+    names in one (`_each_part`)."""
     client = ch or _default_client()
 
     async def read(part: list[tuple[str, str]]) -> list[dict[str, Any]]:
@@ -860,11 +890,9 @@ async def owned_alias_addresses(
         return ch_params.rendered_width(owner), named
 
     parts = ch_params.chunks_multi(sorted(owners), widths=widths)
-    pages = await bounded_gather(END_STATEMENTS_AT_ONCE, (read(part) for part in parts))
     out: dict[tuple[str, str], list[str]] = {}
-    for page in pages:
-        for r in page:
-            out.setdefault((str(r["namespace"]), str(r["owner_uri"])), []).append(
-                str(r["alias_address"])
-            )
+    for r in await _each_part(read, parts):
+        out.setdefault((str(r["namespace"]), str(r["owner_uri"])), []).append(
+            str(r["alias_address"])
+        )
     return out

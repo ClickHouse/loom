@@ -148,6 +148,11 @@ class RequestWork:
     # live hits (`reply_budget.ledger_cut`), "" when the reply was not cut (`note_reply`).
     reply_chars: int | None = None
     reply_cut: str = ""
+    # The op whose reply carries less of its answer, and each list it carries less of, as
+    # (first, end, held): the answer's items the reply carries any of and all it held
+    # (`note_reply_carried`, `narrow_reply_carried`); empty when it carries all of it.
+    reply_carried_op: str = ""
+    reply_carried: dict[str, tuple[int, int, int]] = field(default_factory=dict)
     # Milliseconds the gates waited on what the op's budget does not price (the comment
     # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
     # (`budgets.judged_budget_ms`).
@@ -535,6 +540,41 @@ def note_reply(chars: int | None, cut: str = "") -> None:
     bag = _current.get()
     if bag is not None:
         bag.reply_chars, bag.reply_cut = chars, cut
+
+
+def note_reply_carried(op_name: str, carried: Mapping[str, tuple[int, int, int]]) -> None:
+    """Note the lists of `op_name`'s answer that the call's reply carries less of, each as
+    (first, end, held), for its ledger row: those the transport shortened before the fit
+    (MCP's `code.search` places)."""
+    bag = _current.get()
+    if bag is not None:
+        bag.reply_carried_op, bag.reply_carried = op_name, dict(carried)
+
+
+def narrow_reply_carried(op_name: str, carried: Mapping[str, tuple[int, int, int]]) -> None:
+    """Narrow what `note_reply_carried` noted of `op_name`'s answer by the fit's spans of
+    the items the reply carries any of (`reply_budget.Fitted.carried`, never the receipts'
+    `Fitted.kept`): a span of a list the transport shortened first counts within the items
+    that cut left, and a span of any other list is noted as it is."""
+    bag = _current.get()
+    if bag is None:
+        return
+    prior = bag.reply_carried if bag.reply_carried_op == op_name else {}
+    noted = dict(prior)
+    for path, (first, end, held) in carried.items():
+        if (cut := prior.get(path)) is not None:
+            first, end, held = cut[0] + first, cut[0] + end, cut[2]
+        noted[path] = (first, end, held)
+    bag.reply_carried_op, bag.reply_carried = op_name, noted
+
+
+def reply_carried(op_name: str) -> dict[str, tuple[int, int, int]]:
+    """The lists of `op_name`'s answer that the call's reply carried less of, each as
+    (first, end, held); empty for a reply that carried all of it, or a row of another op."""
+    bag = _current.get()
+    if bag is None or bag.reply_carried_op != op_name:
+        return {}
+    return bag.reply_carried
 
 
 def count_once(name: str) -> bool:

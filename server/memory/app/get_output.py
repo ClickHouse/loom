@@ -99,6 +99,7 @@ def row_output(
         content_sha256=sha,
         tags=tags,
         entities=public_entities(row.entities),
+        files=list(row.files),
         recall_count=row.recall_count,
         last_recalled_at=row.last_recalled_at,
         verified_by=row.verified_by,

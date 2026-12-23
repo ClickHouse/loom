@@ -168,6 +168,12 @@ in ClickHouse as before.
    is the folder cursor of a `knowledge.list` with `delimiter`, a list N-1 answers by time,
    and the cursor of a `knowledge.source.list_org` page that sends `states` or `kinds`,
    which N binds to the filters and N-1 refuses, since it binds without them (rule 12).
+   So are the continuations of a `knowledge.get` with `links`
+   ([links](links.md#rolling-upgrade)): each build refuses the other's cursor of a read
+   that sent `links.as_of` as made for other filters, since only a walking build's digest
+   counts `as_of`, and a build that reads links at depth 1 alone refuses with a 422 a
+   cursor past hop 1 and a `cap` cut's `next` that keeps `links`. Each refusal names what
+   to send instead, and the read started again is served by either build.
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
    that pass. The `knowledge_source_retire` resume cursor carries the copy age scan's
@@ -16517,7 +16523,51 @@ in ClickHouse as before.
      gate checks both refusals and the withdrawal once N-1 has stopped
      (`delete_version_withdrawal_across`).
 
-717. **A run again of an abandoned erasure reads the steps its ledger row records**
+717. **A call's result count, exception class, bot and mark in the analyst's event views**
+     (no migration): N's two event views add `returned_items`, `error_class`, `bot` and
+     `mirror_marked` ([the event columns](assistant.md#the-analysis-op)), and N's ledger
+     adds `out_served_n` to the `args` of a call of a list read
+     `event_args.SERVED_LISTS` names: how many items its reply carried, whatever it
+     abstained on. The views compute the columns from the `args`, `success`,
+     `slo_class`, `bot` and `mirror_marked` of a row. N-1 writes no `out_served_n`, so
+     such a read N-1 recorded reads `returned_items` NULL, its `knowledge.get` of
+     several documents reads 1 or 0 from `out_found`, and those rows stay for the
+     ledger's retention; every other column reads a row N-1 wrote as one N wrote. The
+     views' text changes, so the analyst entity version is 13, and N-1, at version 12,
+     never puts its own views back over N's (rule 108). Until the first N process has
+     written the entities, a statement that names one of the four columns fails on every
+     replica (422, ClickHouse's `UNKNOWN_IDENTIFIER`), and after it both builds run it;
+     N-1's `insights.catalog` lists the views without them until that replica is
+     upgraded. After a rollback the entities stay at version 13: N-1's probe checks its
+     key canary and leaves the views to the newer version.
+     `tests/unit/test_analysis_boundary.py` pins the version to the digest of the views,
+     `tests/unit/test_analysis_event_views.py` checks the columns on N's views,
+     `tests/unit/test_ledger_served_items.py` checks the count of a cut reply, of its
+     pages, of an MCP `code.search`'s places, of an HTTP `knowledge.search`'s live hits
+     and of an HTTP `memory.search`'s taken-up hits, and the mixed-version gate checks
+     that the stored entities are at N's version while both builds answer
+     `insights.query`.
+
+718. **Registration facts** (`loom.code_registrations`, `369_code_registrations.sql`): N-1
+     neither reads nor writes the table (rule 1). A file N-1 indexes keeps the facts of
+     its earlier content, and one it deletes or renames keeps them at a path that is gone.
+     The `file` row of a path names the blob its facts were read from, so a reader takes a
+     path's rows only when that blob is the one in `code_files`. N's ingest pass looks
+     once in 24 hours for files whose `file` row names another blob and reads them again,
+     and tombstones the rows of paths without a live `code_files` row that are older than
+     an hour. So a rollback needs no step, and after the next upgrade the rows are right
+     within a day. `facts_version` states the rules a file was read under, 0 when its
+     facts could not be read: a build takes its own version or a higher one as read, and
+     reads a lower one again. When N and N-1 both write the table and N raised the
+     version, N-1 leaves N's rows alone, a file N-1 indexes gets N-1's version, and
+     N's next look reads it again. An erasure or a repository retire that N-1 runs purges
+     the table too: `code_index.purge` reads the code tables from `system.columns` at run
+     time. `tests/unit/test_registrations_ingest.py` checks the version rule,
+     `tests/unit/test_code_tombstone_file.py` the delete step and
+     `tests/integration/test_code_registrations_live_ch.py` the look; the mixed-version
+     gate does not check this rule.
+
+719. **A run again of an abandoned erasure reads the steps its ledger row records**
      (`loom erasure-re-verify --resume`; no migration, no stored form): under the
      Postgres authority N's run writes the erasure's record, reads the steps the
      Postgres ledger row records, and runs each step with a Postgres side that the row

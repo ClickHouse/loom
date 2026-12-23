@@ -250,7 +250,6 @@
           "stage": {
             "description": "`undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided.",
             "enum": [
-              "",
               "decided",
               "undecided"
             ],
@@ -259,7 +258,6 @@
           "only_for": {
             "description": "Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without.",
             "enum": [
-              "",
               "session",
               "branch"
             ],
@@ -297,7 +295,6 @@
           },
           "on_expire": {
             "enum": [
-              "",
               "tombstone",
               "demote",
               "anonymize"
@@ -323,7 +320,6 @@
           },
           "sensitivity": {
             "enum": [
-              "",
               "low",
               "medium",
               "high"
@@ -384,7 +380,7 @@
                 "type": "string"
               },
               "namespace": {
-                "description": "The namespace that holds the document: a knowledge hit's `namespace`; empty means the request's",
+                "description": "The namespace that holds the document: a knowledge hit's `namespace`; leave it out for the request's",
                 "maxLength": 128,
                 "type": "string"
               },
@@ -565,7 +561,6 @@
           "recipe": {
             "type": "string",
             "enum": [
-              "",
               "fast",
               "balanced",
               "quality",
