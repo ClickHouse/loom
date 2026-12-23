@@ -185,9 +185,9 @@ def _receipt_deletes(extra: dict[str, str] | None = None) -> dict[str, bool]:
     holds one, built from one, imported, or re-exported (`from M import C` read as M's C).
     A function deletes when its literals, or a module constant it names, hold a DELETE
     statement or a bare "DELETE" command, or when it calls a function that deletes, found
-    by adding callers until a pass adds none. Not traced: a method reached through `self`
-    or `cls`, and a table list held as a class attribute; no receipt delete is written
-    that way."""
+    by adding callers until a pass adds none. Not traced: a call to a method (through
+    `self`, `cls`, the class or an instance), a function passed as a value, a relative
+    import, and a table list or statement held as a class attribute."""
     extra = extra or {}
     modules: dict[str, _Module | None] = {}
 
@@ -267,9 +267,10 @@ def test_every_receipt_delete_names_a_marker_writer() -> None:
     """Every function of `server/` that names a receipt table and deletes, as
     `_receipt_deletes` traces them, names a marker writer (`mark_erased`, or the `mark` a
     store delete takes), or is a site `MARKED_SITES` or `OTHER_DELETES` names, so a new or
-    changed receipt delete cannot skip the markers. A method reached through `self` or
-    `cls`, or a table list held as a class attribute, is not traced; the verifier still
-    reports a receipt deleted with no marker."""
+    changed receipt delete cannot skip the markers. Not traced: a call to a method
+    (through `self`, `cls`, the class or an instance), a function passed as a value, a
+    relative import, and a table list or statement held as a class attribute; the verifier
+    still reports a receipt deleted with no marker."""
     found = _receipt_deletes()
     unmarked = {name for name, marks in found.items() if not marks}
     assert unmarked == set(MARKED_SITES) | set(OTHER_DELETES)
@@ -282,7 +283,7 @@ def test_every_receipt_delete_names_a_marker_writer() -> None:
 
 
 @pytest.mark.parametrize(
-    ("module", "source", "site"),
+    ("module", "source", "sites"),
     [
         # the purge's receipt delete before it took a marker writer
         (
@@ -294,14 +295,14 @@ def test_every_receipt_delete_names_a_marker_writer() -> None:
             "        await ch.execute(\n"
             "            f'DELETE FROM {table} WHERE org = {{org:String}}'\n"
             "            ' AND source_id = {source_id:String}', {})\n",
-            "delete_for_source",
+            ("delete_for_source",),
         ),
         (
             "server.knowledge.app.purge",
             "from server.memory.store import read_receipts as store\n"
             "async def purge(ch):\n"
             "    await ch.execute(f'DELETE FROM {store.PRIVATE_TABLE} WHERE org = 1')\n",
-            "purge",
+            ("purge",),
         ),
         (
             "server.erasure.store.steps",
@@ -313,7 +314,7 @@ def test_every_receipt_delete_names_a_marker_writer() -> None:
             "        for table in _TABLES:\n"
             "            await run_mutation(\n"
             "                table, mutation='DELETE', where='org = 1', params={}, ch=ch)\n",
-            "Step.run",
+            ("Step.run",),
         ),
         # a delete helper whose literals hold no statement, through the one it calls
         (
@@ -323,7 +324,7 @@ def test_every_receipt_delete_names_a_marker_writer() -> None:
             "async def step(ch):\n"
             "    for table in audit_chain.RECEIPT_TABLES:\n"
             "        await mutations.delete_counted(ch, table, 'org = 1', {})\n",
-            "step",
+            ("step",),
         ),
         # a wrapper of the bare command, under a table set another module builds
         (
@@ -336,7 +337,7 @@ def test_every_receipt_delete_names_a_marker_writer() -> None:
             "async def compact(ch):\n"
             "    for table in TABLES:\n"
             "        await _drop(table, ch)\n",
-            "compact",
+            ("compact",),
         ),
         # a statement, and a bare command, held in module constants
         (
@@ -349,7 +350,7 @@ def test_every_receipt_delete_names_a_marker_writer() -> None:
             "async def purge_private(ch):\n"
             "    await run_mutation(\n"
             "        'loom.read_receipts_private', mutation=_KIND, where='1', params={})\n",
-            "purge purge_private",
+            ("purge", "purge_private"),
         ),
         # a table set re-exported by a module that imports it
         (
@@ -359,16 +360,16 @@ def test_every_receipt_delete_names_a_marker_writer() -> None:
             "async def step(ch):\n"
             "    for table in steps_ledgers.RECEIPT_TABLES:\n"
             "        await delete_counted(ch, table, 'org = 1', {})\n",
-            "step",
+            ("step",),
         ),
     ],
 )
 def test_the_scan_finds_a_receipt_delete_with_no_marker(
-    module: str, source: str, site: str
+    module: str, source: str, sites: tuple[str, ...]
 ) -> None:
-    """`site` names the functions of the sample, space-separated, that delete receipts
-    with no marker writer; the sample is read with what it reaches, not all of `server/`."""
-    assert _receipt_deletes({module: source}) == {f"{module}.{q}": False for q in site.split()}
+    """`sites` names the functions of the sample that delete receipts with no marker
+    writer; the sample is read with what it reaches, not all of `server/`."""
+    assert _receipt_deletes({module: source}) == {f"{module}.{q}": False for q in sites}
 
 
 def test_a_store_receipt_delete_runs_the_marker_writer_it_requires_first() -> None:
