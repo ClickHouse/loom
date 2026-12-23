@@ -71,7 +71,7 @@ class World:
         async def registry_bots(info: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             return [self.bots[r["name"]] for r in rows]
 
-        async def last_active(org: str) -> dict[str, datetime]:
+        async def last_active_by_subject(org: str) -> dict[str, datetime]:
             self.activity_reads.append(org)
             return {s: at for (o, s), at in self.active.items() if o == org}
 
@@ -79,7 +79,7 @@ class World:
         monkeypatch.setattr(sections, "in_scope", in_scope)
         monkeypatch.setattr(sections.machines, "listed", listed)
         monkeypatch.setattr(sections.account_admin, "registry_bots", registry_bots)
-        monkeypatch.setattr(sections.admin_users, "last_active", last_active)
+        monkeypatch.setattr(sections.admin_users, "last_active_by_subject", last_active_by_subject)
         return self
 
 

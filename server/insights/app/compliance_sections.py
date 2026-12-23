@@ -43,6 +43,7 @@ from server.core.errors import BackendUnavailableError
 from server.core.provider_keys import RERANK_KEY_NAMES, rerank_key
 from server.embedding import gemini
 from server.erasure.app import as_caller as erasures
+from server.erasure.app import ledger_reads
 from server.identity.app import account_admin, admin_users
 from server.identity.app.restricted_access import note_restricted_access
 from server.insights.api.models_reads import ReceiptRow
@@ -121,11 +122,13 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
         f"erasures.{name}": fields - ERASURE_DROPPED
         for name, fields in erasures.NESTED_FIELDS.items()
     },
-    # `grants.list`'s rows, each with its namespace and the person's last activity.
+    # `grants.list`'s rows, each with its namespace and the person's last activity under
+    # any of the spellings the row folds (`also`).
     "grants": frozenset(
         {
             "namespace",
             "subject",
+            "also",
             "role",
             "status",
             "pending_role",
@@ -561,8 +564,9 @@ def cache_scope_for_pack() -> None:
 
 async def in_scope(org: str) -> list[str]:
     """The namespaces `org` holds rows in that the caller's org-wide reads admit, as
-    `audit.list` admits them, sorted: the one list every per-namespace section walks, read
-    once a pack (`cache_scope_for_pack`)."""
+    `audit.list` admits them, sorted: the one list every per-namespace section walks. It is
+    read once a pack only after `compliance.plan_window` has run in this context
+    (`cache_scope_for_pack`); before that, and outside a pack, each call reads it again."""
     scopes = _pack_scopes.get()
     return await _read_scope(org) if scopes is None else await scopes.of(org)
 
@@ -576,7 +580,7 @@ async def _read_scope(org: str) -> list[str]:
     (scope, cut), unverified = await fail_closed.noting_unverified(read)
     if cut or unverified:
         raise BackendUnavailableError(SCOPE_UNREAD.format(org=org))
-    return await admitted(scope, await erasures.org_namespaces(org))
+    return await admitted(scope, await ledger_reads.org_namespaces(org))
 
 
 async def answer(name: str, org: str, namespace: str | None, **args: Any) -> dict[str, Any] | None:
@@ -681,10 +685,11 @@ def _json_time(at: datetime | None) -> str | None:
 
 class _Grants(_Listing):
     """`grants.list` on each namespace in scope, its pages in the read's order, each row
-    with its namespace and the person's `last_active` as `admin.users` lists it, read for
-    every person of the org in one statement before the first namespace
-    (`admin_users.last_active`). The estimate reads the scope the walk reads, then is
-    `admin.users`' count of users times its first page's grants per user."""
+    with its namespace and the person's `last_active`: the latest that `admin.users` lists
+    for the row's subject and the other spellings it folds (`also`), read for every
+    subject of the org in one statement before the first namespace
+    (`admin_users.last_active_by_subject`). The estimate reads the scope the walk reads,
+    then is `admin.users`' count of users times its first page's grants per user."""
 
     name = "grants"
 
@@ -707,18 +712,16 @@ class _Grants(_Listing):
             async with aclosing(_paged("grants.list", org, ns, "rows")) as listed:
                 return [[{**r, "namespace": ns} for r in page] async for page in listed]
 
+        def latest(row: Mapping[str, Any]) -> str | None:
+            spellings = (row["subject"], *row.get("also", ()))
+            return _json_time(max((active[s] for s in spellings if s in active), default=None))
+
         namespaces = await in_scope(org)
-        last_active = await admin_users.last_active(org) if namespaces else {}
+        active = await admin_users.last_active_by_subject(org) if namespaces else {}
         async for read in _by_namespace(namespaces, grants):
             for pages in read:
                 for page in pages:
-                    yield [
-                        project(
-                            "grants",
-                            {**r, "last_active": _json_time(last_active.get(r["subject"]))},
-                        )
-                        for r in page
-                    ]
+                    yield [project("grants", {**r, "last_active": latest(r)}) for r in page]
 
 
 class _Bots(_Listing):

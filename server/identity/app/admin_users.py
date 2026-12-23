@@ -230,24 +230,29 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
     )
 
 
+async def _activity(
+    ch: CHClient, org: str, actors: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """Each actor's last audit event in `org`, of `actors` alone when given, from
+    audit_log.actor (the JWT principal), not agent_events.user_id (the end user the agent
+    acts for, not the subject). An event records the bare subject or, as a memory write
+    does, its `human:` or `process:` actor."""
+    named = "" if actors is None else " AND actor IN {actors:Array(String)}"
+    return await ch.query_all(
+        "SELECT actor, max(ts) AS last_active FROM loom.audit_log"
+        " WHERE org = {org:String}" + named + " GROUP BY actor",
+        params={"org": org} if actors is None else {"org": org, "actors": actors},
+    )
+
+
 async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str, Any], set[str]]:
-    """Each subject's last audit event, from audit_log.actor (the JWT principal), not
-    agent_events.user_id (the end user the agent acts for, not the subject). An event
-    records the bare subject or, as a memory write does, its `human:` or `process:` actor.
+    """Each subject's last audit event (`_activity`) under either form its actor takes.
     Also the subjects with a `human:` row: a person's token made it."""
     actors = [
         *subjects,
         *(trust.actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
     ]
-    rows = await ch.query_all(
-        """
-        SELECT actor, max(ts) AS last_active
-        FROM loom.audit_log
-        WHERE org = {org:String} AND actor IN {actors:Array(String)}
-        GROUP BY actor
-        """,
-        params={"org": org, "actors": actors},
-    )
+    rows = await _activity(ch, org, actors)
     known = set(subjects)
     last: dict[str, Any] = {}
     people: set[str] = set()
@@ -261,22 +266,13 @@ async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str
     return last, people
 
 
-async def last_active(org: str) -> dict[str, datetime]:
-    """Each subject's last audit event in `org`, the `last_active` `admin.users` lists it
-    with (`_last_active`), for every subject at once: one statement over the org's audit
-    rows, whatever number of people a reader then looks up. A subject with none is left
-    out."""
-    rows = await get_client().query_all(
-        """
-        SELECT actor, max(ts) AS last_active
-        FROM loom.audit_log
-        WHERE org = {org:String}
-        GROUP BY actor
-        """,
-        params={"org": org},
-    )
+async def last_active_by_subject(org: str) -> dict[str, datetime]:
+    """Every subject's last audit event in `org`, the `last_active` `admin.users` lists for
+    the subjects of a page (`_last_active`), in one statement over the org's audit rows
+    (`_activity` of every actor), whatever number of people a reader then looks up. A
+    subject with none is left out."""
     last: dict[str, datetime] = {}
-    for r in rows:
+    for r in await _activity(get_client(), org):
         # The subject of a `human:` or `process:` actor, else the bare subject some events
         # write (a pipeline's own actor, which names no subject, is kept as it is).
         subj = trust.subject_of(str(r["actor"])) or str(r["actor"])

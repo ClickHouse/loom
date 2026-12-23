@@ -312,6 +312,34 @@ async def test_grants_read_the_orgs_activity_once_whatever_namespaces_hold_them(
     assert world.activity_reads == ["acme"]
 
 
+async def test_a_folded_persons_activity_is_the_latest_under_any_of_their_spellings(
+    monkeypatch,
+) -> None:
+    """A person the listing folds is one row naming their other spellings in `also`, and
+    their last activity is the latest under any of them, a folded one alone included."""
+    world = World().install(monkeypatch)
+    world.namespaces["acme"] = ["team"]
+    world.serve(
+        "grants.list",
+        "acme",
+        "team",
+        {
+            "rows": [
+                {"subject": "ana", "also": ["ana@example.com"], "role": "writer"},
+                {"subject": "bo", "also": ["bo@example.com"], "role": "viewer"},
+            ]
+        },
+    )
+    world.active[("acme", "ana@example.com")] = datetime(2026, 1, 20, 8, tzinfo=UTC)
+    world.active[("acme", "bo")] = datetime(2026, 1, 18, 8, tzinfo=UTC)
+    world.active[("acme", "bo@example.com")] = datetime(2026, 1, 19, 8, tzinfo=UTC)
+    rows = [r for p in await section_pages("grants") for r in p]
+    assert [(r["subject"], r["also"], r["last_active"]) for r in rows] == [
+        ("ana", ["ana@example.com"], "2026-01-20T08:00:00Z"),
+        ("bo", ["bo@example.com"], "2026-01-19T08:00:00Z"),
+    ]
+
+
 async def test_bots_list_the_registry_then_each_consent(monkeypatch) -> None:
     world = World().install(monkeypatch)
     world.registry = [{"name": "b1", "org": "acme"}, {"name": "x9", "org": "globex"}]
