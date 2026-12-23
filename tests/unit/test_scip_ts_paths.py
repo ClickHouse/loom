@@ -635,8 +635,9 @@ def test_a_pattern_target_with_a_leading_slash_reads_inside_its_package(
     `/types/*`: the rewrite reads the target inside the package, as the compiler reads
     `.//dist/a.js` as `dist/a.js`, and the move check reads every file and directory
     inside it too, the `typesVersions` path among them, which the compiler reads on the
-    host: it rebuilds more, never less. Beside the package it reads the package's own
-    path as a file alone, `lib.ts`, which the compiler tries through a link."""
+    host: it rebuilds more, never less. Outside it, it reads the package's own path as a
+    file alone, at a path in node_modules it is given, `lib.ts` for the package's own
+    directory, which the compiler tries through a link, and with none given nothing."""
     rewrite = _load("scip_ts_paths")
     lib = tmp_path / "lib"
     (lib / "dist").mkdir(parents=True)
@@ -651,9 +652,10 @@ def test_a_pattern_target_with_a_leading_slash_reads_inside_its_package(
     assert [path for path in read.asked if lib not in (path, *path.parents)] == []
     files, roots = rewrite.resolution_candidates(lib, data, rewrite._ON_DISK)
     assert files and roots
+    assert all(lib in (path, *path.parents) for path in [*files, *roots])
+    files, _roots = rewrite.resolution_candidates(lib, data, rewrite._ON_DISK, reached_at=[lib])
     beside = [Path(f"{lib}{ext}") for ext in rewrite.RESOLVED_EXTS]
     assert [path for path in files if lib not in (path, *path.parents)] == beside
-    assert all(lib in (path, *path.parents) for path in roots)
 
 
 def test_a_pattern_s_star_takes_no_entry_named_its_prefix_alone(tmp_path: Path) -> None:

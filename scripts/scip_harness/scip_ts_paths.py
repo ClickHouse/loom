@@ -35,7 +35,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Callable, Collection, Container, Iterable, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, Protocol
 
@@ -401,52 +401,42 @@ def _own_paths(
     pkg_dir: Path,
     data: dict[str, Any],
     keys: Container[str] | None,
-    reached_at: Collection[Path] = (),
+    reached_at: Iterable[Path] = (),
 ) -> list[Path]:
-    """The package's own path as a file, for `.`, and that path joined with the subpath of
-    each other entry of `keys` (`export_entries`, each without), a pattern's aside, as a
-    file and then as a directory: through a link in node_modules the compiler tries them
-    before the package's fields, a module suffix after the name, where it reads no
-    `exports` (tsc 5.9.3). For `.` it does so under Node10, and where the package has no
-    `exports` under `bundler`, and under `node16` and `nodenext` from a file of CommonJS
-    format, at each path in node_modules the package is reached at (`reached_at`), as it
-    adds the extension to that path as text and follows the links on the way:
-    `node_modules/@x/lib.ts`, which through a scope directory linked to `packages/` is
-    `packages/lib.ts`, beside `lib/`, or beside a link `packages/lib` that leads to the
-    package elsewhere, and `packages/ui.ts` for `@x/ui` in `packages/ui-kit/` that a link
-    `packages/ui` leads to. With no such path given the package's directory stands for
-    one, `lib.ts` beside `lib/`. It strips a known extension from the name first,
-    `chart.ts` before `chart.js.ts` for `chart.js/`, and reads the text after another
-    name's last dot as an extension, whose declaration it tries (`_declaration`),
-    `lib.d.v2.ts` for `lib.v2/`, and with a module suffix joined to the name as text
-    (`_suffixed` in `scip_ts_projects.py`) it takes `lib.native.ts` under `.native` and
-    `lib/native.ts` under `/native`. For a subpath, which only an entry of `exports`
-    names, it does so under Node10, which reads none: `feature.ts`, then
-    `feature/index.ts`, for `./feature`, and `feature.ts` and `feature.js.ts`, then
-    `feature.js/index.ts`, for `./feature.js`, and for a subpath of an extension neither
-    TypeScript's nor JavaScript's its declaration and the file itself too
-    (`_declaration`), `styles.d.css.ts` for `./styles.css` and `data.json` for
-    `./data.json`, or the same forms of the path a `typesVersions` pattern that matches
-    the subpath sends it to, which it reads instead; both count."""
+    """The package's own path as a file (`as_file`), for `.`, at each path in node_modules
+    of `reached_at`: `node_modules/@x/lib.ts` for `node_modules/@x/lib`, which through a
+    scope directory linked to `packages/` is `packages/lib.ts`. For each other entry of
+    `keys` (`export_entries`, each without), a pattern's aside, the package's path joined
+    with its subpath, as a file and then as a directory, `feature.ts`, then
+    `feature/index.ts`, for `./feature`, and for a subpath of another extension the file
+    itself, `data.json` for `./data.json`, or the same forms of the path a `typesVersions`
+    pattern that matches the subpath sends it to, which it reads instead; both count.
+    Through a link in node_modules the compiler tries them before the package's fields, a
+    module suffix after the name, where it reads no `exports` (tsc 5.9.3): for `.` under
+    Node10, and where the package has no `exports` under `bundler`, and under `node16` and
+    `nodenext` from a file of CommonJS format, and for a subpath, which only an entry of
+    `exports` names, under Node10, which reads none."""
     files: list[Path] = []
     if keys is None or "." in keys:
-        for at in reached_at or [pkg_dir]:
-            files += _as_file(at.parent, at.name)
+        for at in reached_at:
+            files += as_file(at.parent, at.name)
     for key, _target in export_entries(data):
         if key == "." or "*" in key or (keys is not None and key not in keys):
             continue
         for rel in _redirected(key, data):
-            files += _as_file(pkg_dir, rel)
+            files += as_file(pkg_dir, rel)
             files += [pkg_dir / rel / f"index{ext}" for ext in RESOLVED_EXTS]
             if _declaration(rel):
                 files.append(pkg_dir / rel)
     return files
 
 
-def _as_file(parent: Path, rel: str) -> list[Path]:
+def as_file(parent: Path, rel: str) -> list[Path]:
     """The files the compiler tries for the path `rel` in `parent` as a file: less a known
     extension, then whole, with each extension it adds, and for a path of an extension
-    neither TypeScript's nor JavaScript's its declaration (`_declaration`)."""
+    neither TypeScript's nor JavaScript's its declaration (`_declaration`): `chart.ts`,
+    then `chart.js.ts`, for `chart.js`, and `lib.d.v2.ts` for `lib.v2`, as it reads the
+    text after the last dot as an extension (tsc 5.9.3)."""
     names = dict.fromkeys((_MODULE_EXT.sub("", rel), rel))
     files = [parent / f"{name}{ext}" for name in names for ext in RESOLVED_EXTS]
     if declaration := _declaration(rel):
@@ -472,7 +462,7 @@ def resolution_candidates(
     *,
     roots: bool = True,
     own_path: bool = True,
-    reached_at: Collection[Path] = (),
+    reached_at: Iterable[Path] = (),
 ) -> tuple[list[Path], list[Path]]:
     """The files the compiler can resolve an import of an entry of the package whose
     `package.json`, in `pkg_dir`, holds `data`, to with no `paths` alias, whatever the
@@ -497,10 +487,10 @@ def resolution_candidates(
     another form moves the alias it writes instead (`_source_for`). Without `keys`, the
     forms the rewrite maps a target to count as well: more than the compiler takes
     through a link, so a window rebuilds more, never less. Where `own_path`, the
-    package's own path counts too, alone, at each path in node_modules the package is
-    reached at (`reached_at`, its directory where none is given), and joined with each
-    entry's subpath (`_own_paths`), which the compiler tries through a link where it reads
-    no `exports`, the configs' resolution unknown here, so under each, `exports` or not."""
+    package's own path counts too, alone, at each path in node_modules of `reached_at`,
+    and joined with each entry's subpath (`_own_paths`), which the compiler tries through
+    a link where it reads no `exports`, the configs' resolution unknown here, so under
+    each, `exports` or not."""
     named = [
         leaf
         for key, target in export_entries(data)

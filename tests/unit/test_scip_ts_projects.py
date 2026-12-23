@@ -5822,6 +5822,56 @@ def test_an_import_through_a_scope_link_reads_the_package_s_path_as_a_file_besid
     assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])
+@pytest.mark.parametrize("unknown", [False, True], ids=["node10", "suffixes-unknown"])
+@pytest.mark.parametrize("holds", [False, True], ids=["no-entry", "other-entry"])
+def test_an_import_reads_the_package_s_path_as_a_file_in_a_nearer_node_modules_without_it(
+    tmp_path: Path, holds: bool, unknown: bool, deletes: bool
+) -> None:
+    """`node_modules/@x/lib` leads to `@x/lib` in `packages/lib`, which holds `index.ts`,
+    and `packages/app/node_modules/@x` is a link to `vendor`, which holds no `lib`, or a
+    `lib/` that is no package. `app`'s `src/use.ts` imports `@x/lib` under Node10, or under
+    a config that extends `@s/settings/base`, under `[".native", ""]` the check cannot
+    read. The compiler tries `@x/lib` as a file, the suffix and the extension after it as
+    text, in each `node_modules` on its way up, whether that one leads the name to the
+    package or not, so through the nearer link it tries `vendor/lib.ts`, or
+    `vendor/lib.native.ts`, before the package's directory: the import takes that file at
+    one end and `packages/lib/index.ts` at the other, where the window adds it or deletes
+    it (tsc 5.9.3), which moves the import."""
+    (tmp_path / "node_modules/@x").mkdir(parents=True)
+    (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    (tmp_path / "packages/app/node_modules").mkdir(parents=True)
+    (tmp_path / "packages/app/node_modules/@x").symlink_to("../../../vendor")
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    if unknown:
+        _ranged_settings(tmp_path, [".native", ""], scope="@s")
+        config = {"extends": "@s/settings/base", "include": ["src"]}
+    else:
+        options = {"module": "CommonJS", "moduleResolution": "Node10"}
+        config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    _write(tmp_path, "vendor/lib/notes.txt" if holds else "vendor/notes.txt", "notes\n")
+    changed = f"vendor/lib{'.native' if unknown else ''}.ts"
+    if deletes:
+        _write(tmp_path, changed, "export const f = 2;\n")
+    base = _commit(tmp_path, "base")
+    if deletes:
+        (tmp_path / changed).unlink()
+    else:
+        _write(tmp_path, changed, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    added, deleted = ([], [changed]) if deletes else ([changed], [])
+    moved = _MOD.sources_moved_for(tmp_path, base, added, deleted, ["packages/app"], paths=False)
+    assert moved == (True, frozenset())
+    listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
+    out = _run("has-config", tmp_path, changed, "--base", base, "packages/app", listed_as=listed_as)
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("window", ["added", "deleted", "relinked"])
 @pytest.mark.parametrize("own", [False, True], ids=["other", "own"])
 @pytest.mark.parametrize(

@@ -1244,20 +1244,22 @@ memory the workers process has. The full index of such a tree takes about an hou
   beside `src/index.js` among them, and for a target of another extension the declaration
   the compiler tries for it, `src/index.d.css.ts` for `src/index.css` and
   `src/data.d.json.ts` for `src/data.json`, the package's own path as a file, at its path
-  in node_modules read through the links on the way, which the compiler tries before its
-  directory, a suffix after it (`lib.ts` beside a package in `lib/` that a scope directory
-  linked to `packages/` reaches, or beside a link `packages/lib` that leads to it
-  elsewhere, `chart.ts` then `chart.js.ts` for `chart.js/`, `lib.d.v2.ts` for `lib.v2/`,
-  `lib.native.ts` under `.native`, `lib/native.ts` under `/native`; under Node10, and
-  where the package has no `exports` under `bundler`, and under `node16` and `nodenext`
-  from a file of CommonJS format), that path joined with each subpath an entry of
-  `exports` names, as a file and then as a directory, which Node10, reading no `exports`,
-  tries (`feature.ts`, then `feature/index.ts`, for `./feature`; for a subpath of another
-  extension the subpath as written and its declaration, `styles.css` and `styles.d.css.ts`
-  for `./styles.css`, `data.json` and `data.d.json.ts` for `./data.json`), both counted
-  under every resolution, or any module below the source root a pattern target's entries
-  lie in. A link the window changes at such a root or on the way to it counts whether
-  either end shows a directory there: for `./*` exported through `./current/*.js`, then
+  in each `node_modules` on the way up, whether that one leads the name to the package or
+  not, read through the links on the way, which the compiler tries before its directory, a
+  suffix after it (`lib.ts` beside a package in `lib/` that a scope directory linked to
+  `packages/` reaches, or beside a link `packages/lib` that leads to it elsewhere,
+  `vendor/lib.ts` where a nearer `node_modules/@x` is a link to `vendor/`, `chart.ts` then
+  `chart.js.ts` for `chart.js/`, `lib.d.v2.ts` for `lib.v2/`, `lib.native.ts` under
+  `.native`, `lib/native.ts` under `/native`; under Node10, and where the package has no
+  `exports` under `bundler`, and under `node16` and `nodenext` from a file of CommonJS
+  format), that path joined with each subpath an entry of `exports` names, as a file and
+  then as a directory, which Node10, reading no `exports`, tries (`feature.ts`, then
+  `feature/index.ts`, for `./feature`; for a subpath of another extension the subpath as
+  written and its declaration, `styles.css` and `styles.d.css.ts` for `./styles.css`,
+  `data.json` and `data.d.json.ts` for `./data.json`), both counted under every
+  resolution, or any module below the source root a pattern target's entries lie in. A
+  link the window changes at such a root or on the way to it counts whether either end
+  shows a directory there: for `./*` exported through `./current/*.js`, then
   `./fallback/*.js`, a window that deletes the link `current` or leads it nowhere moves
   the import to `fallback/`, though neither end lists `current/` as a directory. A subpath
   import of a package with no `exports` names no entry, and one a pattern entry takes
