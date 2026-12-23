@@ -2569,27 +2569,25 @@ def _named_moved(
     extension counts too, as the compiler puts a suffix between the two (`_suffixed`), and
     an entry whose file name is all extension, or `.` before one, as for a `main` `.`,
     which names the package's own directory, takes any module of its directory. Where a
-    link leads back to the package (`linked`), any module below it counts too, and a
-    link the window changes below it or on the way to it: through the link the compiler
-    tries the package's own path as a file before its directory, a suffix after it, so
-    `/native` takes `native.ts` in the package and `/x/native` `x/native.ts`, whatever
-    its fields name."""
+    link leads back to the package (`linked`), the package counts as one a config of
+    unknown suffixes takes (`_resolution_moved`): any module below it, or below a
+    directory a link in it leads to, and a link the window changes below it or on the way
+    to it. Through the link the compiler tries the package's own path as a file before its
+    directory, a suffix after it, so `/native` takes `native.ts` in the package and
+    `/x/native` `x/native.ts`, whatever its fields name."""
     tried, emitted, by_link = how
     at_base, touched, relinked = window
     # a config whose options are unknown may read no `exports`, as Node10 through a link
     entries = _named_entries(rewrite, package, by_link or tried is None)
     suffixes = {package[1]: {"", *(tried or ())}}
-    if _resolution_moved(root, rewrite, entries, at_base, touched, relinked, suffixes, set()):
+    unknown = {package[1]} if linked and tried is None else set()
+    if _resolution_moved(root, rewrite, entries, at_base, touched, relinked, suffixes, unknown):
         return True
     if emitted and _emitted_moved(root, rewrite, entries, touched, tried):
         return True
     if tried is not None:
         return False
     stems: set[str] = set()
-    if linked:
-        if relinked and _reads_through(root, relinked, [package[1]]):
-            return True
-        stems |= {_prefix(n) for n in _reported_names(package[1], root, root)}
     for (_name, pkg_dir, data), keys in entries:
         # not the package's own path as a file, which the compiler tries through a link
         # alone, where any module below the package counts (`linked`)
@@ -3074,8 +3072,11 @@ def _resolution_moved(
     that takes the package (`suffixes`, `_suffixed`), is one the base lacks or holds and
     the checkout does not, or a link the window changes lies on the way to it; or the
     window adds or deletes a module below such a directory, or below a package a config
-    whose suffixes are unknown takes (`unknown`). The rewrite's one target per
-    export (`package_sources`) leaves out the others a consumer can take."""
+    whose suffixes are unknown takes (`unknown`), or below a directory a link in one of
+    those leads to (`_linked_below`), walked only where the window adds or deletes a
+    module and none of them is the checkout's root, which holds every module. The
+    rewrite's one target per export (`package_sources`) leaves out the others a consumer
+    can take."""
     files: list[Path] = []
     roots: list[Path] = []
     for (_name, pkg_dir, data), keys in packages:
@@ -3086,9 +3087,10 @@ def _resolution_moved(
         return True
     if any(path.is_file() != at_base.is_file(path) for path in files):
         return True
-    names = {name for path in roots for name in _reported_names(path, root, root)}
-    names |= _linked_below(root, roots)
     modules = [p for p in touched if p.endswith(rewrite.RESOLVED_EXTS)]
+    names = {name for path in roots for name in _reported_names(path, root, root)}
+    if modules and "." not in names:
+        names |= _linked_below(root, roots)
     return any(p.startswith(_prefix(n)) for p in modules for n in names)
 
 

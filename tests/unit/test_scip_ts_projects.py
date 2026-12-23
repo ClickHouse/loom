@@ -5458,6 +5458,38 @@ def test_an_import_through_a_link_back_takes_any_module_of_the_package_under_suf
     assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.parametrize("linked", [False, True], ids=["unlinked", "linked-back"])
+def test_an_import_through_a_link_back_takes_a_module_a_link_in_the_package_leads_out_to(
+    tmp_path: Path, linked: bool
+) -> None:
+    """`@x/lib` lies in `packages/lib`, names no entry, and holds a tracked directory link
+    `x` to `ext/`, outside it, which holds `other.ts`. Its config extends
+    `@x/settings/base`, under `["/x/native", ""]` the check cannot read. Where a
+    `node_modules/@x/lib` leads back to the package, the compiler tries the package's own
+    path as a file through it, each suffix after it, so `src/use.ts`'s import of `@x/lib`
+    takes no file at the base and, through `x`, the `ext/native.ts` the window adds at the
+    head (tsc 5.9.3): the window moves the import of the package's project, as it does
+    for a module it adds below the package. With no link back the import takes no file at
+    either end, and the window moves nothing."""
+    _ranged_settings(tmp_path, ["/x/native", ""])
+    if linked:
+        (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    config = {"extends": "@x/settings/base", "include": ["src"]}
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/lib/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    _write(tmp_path, "ext/other.ts", "export const g = 1;\n")
+    (tmp_path / "packages/lib/x").symlink_to("../../ext")
+    base = _commit(tmp_path, "base")
+    added = "ext/native.ts"
+    _write(tmp_path, added, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [added], [], ["packages/lib"], paths=False)
+    assert moved == (False, frozenset({"packages/lib"} if linked else ()))
+    out = _run("has-config", tmp_path, added, "--base", base, "packages/lib")
+    assert out.returncode == (0 if linked else 1), out.stderr
+
+
 @pytest.mark.parametrize("importer", [False, True], ids=["unlinked", "importer"])
 def test_an_import_of_a_package_under_suffixes_unknown_reads_its_path_as_a_file_by_a_link(
     tmp_path: Path, importer: bool

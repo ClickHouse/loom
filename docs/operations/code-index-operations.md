@@ -1217,8 +1217,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   from the directory of the config that sets them (any package, where a config of the
   chain cannot be read), reaches it so, under its own suffixes (under unknown ones, any
   module whose name begins with an entry's name, and where a link leads back to the
-  package any module below it, as the compiler tries the package's own path through
-  the link as a file, a suffix after it), by each target as written, and where
+  package any module below it or below a directory a link in it leads to, as the
+  compiler tries the package's own path through the link as a file, a suffix after it),
+  by each target as written, and where
   the config lies in the package and sets `outDir` or `declarationDir`, which the
   compiler reads an output path below as its source below the root of the sources, by any
   module of the package with the target's file name, and any module of it for a pattern
