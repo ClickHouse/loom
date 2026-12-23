@@ -592,14 +592,17 @@ What agents ask a person to change on the namespace's pinned and protected memor
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `fresh` | `bool` | `False` | Read with sequential consistency, so a list asked right after a decision shows it on whichever replica answers (the dashboard sends it then); default false. |
 | `limit` | `int` | `20` | At most this many cards returned; default 20. |
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before; "" (the default) reads the first page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `cards` | `list[ChangeRequestCard]` |  |
 | `total` | `int` | The cards waiting whose memory the caller may read. |
 | `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |

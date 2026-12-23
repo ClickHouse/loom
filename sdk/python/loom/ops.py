@@ -31962,24 +31962,29 @@ class MemoryChangeRequestDecideOutput(TypedDict, total=False):
 class MemoryChangeRequestsInput(TypedDict, total=False):
     "What agents ask a person to change on the namespace's pinned and protected memories:"
 
+    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryChangeRequestsBody(TypedDict, total=False):
     "What agents ask a person to change on the namespace's pinned and protected memories:"
 
+    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryChangeRequestsOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     cards: NotRequired[list["ChangeRequestCard"]]
     total: NotRequired[int]
     next_cursor: NotRequired[str]
