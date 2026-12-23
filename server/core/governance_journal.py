@@ -1571,7 +1571,7 @@ def _changes(
                 by.setdefault(place, []).extend(_entries(record_key(table, row), fields))  # type: ignore[arg-type]
     out: dict[Effect, list[Change]] = {"restrictive": [], "widening": []}
     change_id = request_id_var.get() or uuid.uuid4().hex
-    actor, generation = _configured.get() or (actor, "")
+    recorded_actor, generation = _configured.get() or (actor, "")
     for (effect, filed, org, namespace), entries in by.items():
         for body in paged("rows", entries):
             digest = hashlib.sha256(dumps(body).encode()).hexdigest()
@@ -1585,7 +1585,7 @@ def _changes(
                     filed,
                     body,
                     change_id=change_id,
-                    actor=actor,
+                    actor=recorded_actor,
                     config_generation=generation,
                     record_id=str(uuid.uuid5(OUTBOX_NS, widening_id))
                     if effect == "widening"

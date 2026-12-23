@@ -9,6 +9,7 @@ that holds an object claiming another's records, fails each pass."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -20,12 +21,15 @@ from server.core import audit_keys, leases, pg, replica_shape
 from server.core import governance_journal as journal
 from server.core import governance_journal_store as journal_store
 from server.core.governance_fields import OUTBOX_MIGRATION
+from server.core.governance_journal_store import Pending
 from server.core.store import governance_outbox as outbox
 from server.workers import governance_journal_drainer as drainer
 from server.workers import pass_context
 from tests.fixtures.governance import (
     AuditKeyRing,
+    JournalPg,
     MemoryJournalStore,
+    genesis_pending,
     journal_env,
     outbox_row,
 )
@@ -214,6 +218,7 @@ def test_the_genesis_waits_for_the_fleet_and_takes_the_outbox_clock(
     assert body["coverage_start"] == "2026-03-01T09:58:00.000000Z"
     assert body["outbox_migration"] == OUTBOX_MIGRATION
     assert body["current_kid"] == "ak-1"
+    assert body["previous_store"] is None  # no other store this deployment can open
 
 
 def test_rows_land_once_in_commit_order_across_passes(env: Env) -> None:
@@ -425,6 +430,42 @@ def test_a_key_made_before_the_genesis_that_signs_later_gets_its_rotation(env: E
     assert len(rotations) == 1
     assert journal_store.control_body(rotations[0])["kid"] == "ak-2"
     assert asyncio.run(env.st.key_history()).current_kid() == "ak-2"
+
+
+def test_a_genesis_after_a_change_of_store_names_the_previous_store_and_its_head(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the journal of a store configured in place of another starts with no link
+    to that store's chain: a restore to a point before the change could then read none of
+    the changes journalled before it. While that store does not answer, no genesis is
+    appended, since it is appended once."""
+    db = JournalPg()
+    db.install(monkeypatch)
+    before = journal_store.PostgresStore(read_only=True)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(
+        journal_store, "open_store", lambda kind=None, **_: before if kind == "postgres" else env.st
+    )
+    asyncio.run(journal_store.PostgresStore().append([genesis_pending(env.ring, store="postgres")]))
+    asyncio.run(
+        journal_store.PostgresStore().append([Pending.from_row(outbox_row(datetime.now(UTC)))])
+    )
+    db.down = True
+    assert env.run()["store_failed"] == 1
+    assert env.st.objects == {}
+    assert "the previous journal store (postgres journal) was not read" in (
+        drainer.state().store_error
+    )
+
+    db.down = False
+    env.run()
+    head = asyncio.run(before.head())
+    assert head is not None
+    assert journal_store.control_body(env.records()[0])["previous_store"] == {
+        "store": "postgres",
+        "seq": 2,
+        "record_hash": base64.b64encode(head.record_hash).decode(),
+    }
 
 
 def test_an_audit_key_with_no_private_part_is_named_and_stops_no_later_pass(env: Env) -> None:

@@ -331,7 +331,8 @@ async def restored_namespaces(records: Iterable[Opened], *, ch: Any) -> set[tupl
         if r.doc.get("filed_on") == "namespace" and r.namespace:
             wanted[r.org].add(r.namespace)
     found: set[tuple[str, str]] = set()
-    # A decision read: an event filed on a namespace it misses is filed on the deployment.
+    # A decision read: an event of a namespace it misses is filed on its org, naming neither
+    # the namespace nor the row.
     with decision_reads():
         for org, names in wanted.items():
             registered = await namespaces_repo.classifications(org, sorted(names), ch=ch)
@@ -355,8 +356,9 @@ async def report_widening(
 ) -> int:
     """Each widening change from the governance replay start the restored store lacks, in
     the report and, with `apply`, as its audit event, but one the deployment's configuration
-    made, which it makes again (`_configured`): how many failed. `heads` (`read_heads`) is
-    None when their read failed or never ran, which fails a run with a change to list."""
+    made, which it makes again (`_set_aside_configuration_changes`): how many failed.
+    `heads` (`read_heads`) is None when their read failed or never ran, which fails a run
+    with a change to list."""
     records = [
         r
         for r in sorted(run.widening, key=lambda r: (r.committed_at, r.seq))
@@ -370,7 +372,7 @@ async def report_widening(
         try:
             until = restored_until(run.points, "governance")
             lacking = _lacking(records, heads, _edits(run.records), restored=restored, until=until)
-            lacking = _configured(run, lacking)
+            lacking = _set_aside_configuration_changes(run, lacking)
             if not lacking:
                 return 0
             restore = restore_id(run.report.restored, run.points)
@@ -416,19 +418,14 @@ def _lacking(
     return out
 
 
-def configured(record: Opened) -> str:
-    """The configuration generation a change the deployment's configuration made carries
-    (`governance_journal.configuration`), '' for any other change."""
-    return str(record.doc.get("config_generation") or "")
-
-
-def _configured(run: JournalRun, lacking: _Lacking) -> _Lacking:
-    """`lacking` but the changes the deployment's configuration made: the configuration
-    writes each again at its next start, so the report lists it as re-applied from
-    configuration, with no event and nothing to redo."""
+def _set_aside_configuration_changes(run: JournalRun, lacking: _Lacking) -> _Lacking:
+    """`lacking` but the changes the deployment's configuration made, whose records carry
+    its generation (`governance_journal.configuration`): the configuration writes each
+    again at its next start, so the report lists it as re-applied from configuration, with
+    no event and nothing to redo."""
     out: _Lacking = []
     for record, rows in lacking:
-        if not (generation := configured(record)):
+        if not (generation := str(record.doc.get("config_generation") or "")):
             out.append((record, rows))
             continue
         table = f"loom.{record.kind}"
@@ -573,13 +570,20 @@ def _count_directory(
 # -- coverage ---------------------------------------------------------------------------------
 
 
-async def coverage(run: JournalRun, st: journal_store.JournalStore) -> None:
+def coverage(run: JournalRun, records: Iterable[journal_store.StoredRecord]) -> None:
     """The window of each governed field that joined the journal after its table group's
     replay start: until every replica ran the build that journals it, a change of it was in
-    no record, and the recovery target is not met."""
-    for record in await st.coverage():
+    no record, and the recovery target is not met. `records` are the coverage records of
+    the journal's stores: a store configured in place of another records each migration
+    again when it starts, so a migration's first record says when its fields joined."""
+    first: dict[Any, tuple[datetime, dict[str, Any]]] = {}
+    for record in records:
         body = journal_store.control_body(record)
         fleet_at = journal_store.parse_time(str(body.get("fleet_at")))
+        since = body.get("since")
+        if since not in first or fleet_at < first[since][0]:
+            first[since] = (fleet_at, body)
+    for fleet_at, body in first.values():
         late = [
             (replay_start(run.points, group_of(str(table))), f"{table}.{name or 'row'}")
             for table, name in body.get("fields") or ()

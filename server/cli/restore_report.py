@@ -24,7 +24,9 @@ from server.core.backup_groups import Group
 from server.core.governance_fields import NO_CONTROL
 
 Status = Literal["would apply", "applied", "held", "skipped", "re-issue", "failed"]
-Source = Literal["journal", "outbox"]
+# Where a record was read: the journal's store, the store it followed before a change of
+# store, or an outbox row the journal lacked.
+Source = Literal["journal", "previous journal", "outbox"]
 # What became of the outbox rows the journal lacked: appended to it; append interrupted, the
 # journal store failing during the append, which may have left some of them in it; to
 # append, in a dry run; or not appended (`--journal-read-only`, or a journal with no
@@ -56,13 +58,16 @@ class ChainOut(_Out):
 
 class JournalOut(_Out):
     kind: Literal["bucket", "postgres", ""]
+    # The journal's genesis's, or that of the store it followed when the run read it.
     coverage_start: str = ""
+    # The store the journal followed before a change of store, when the run read it.
+    previous_store: Literal["bucket", "postgres", ""] = ""
     last_record_seq: int = 0
     last_record_committed_at: datetime | None = None
 
 
 class RecordOut(_Out):
-    seq: int  # 0 for an outbox row the journal lacks
+    seq: int  # in the store `source` names; 0 for an outbox row the journal lacks
     record_id: str
     kind: str
     org: str
@@ -90,7 +95,7 @@ class NotReapplied(_Out):
     restore_id: str
     record_id: str
     entry: int  # the row's place in its record
-    seq: int  # 0 for an outbox row the journal lacked
+    seq: int  # in the store that holds the record; 0 for an outbox row the journal lacked
     kind: str
     change_id: str
     committed_at: datetime
@@ -114,11 +119,12 @@ class NotReapplied(_Out):
         """Its audit event's subject: the row but where the event is filed and what became
         of it. One filed on its org because the restore lacks its namespace says so and
         names neither that namespace nor the row's key, which the org's admins may not
-        read."""
+        read, nor its change id: a request id may name the namespace (the configuration's
+        own writes name their entry's)."""
         out = self.model_dump(mode="json", exclude={"filed", "event", "namespace_missing"})
         out["namespace_missing"] = bool(self.namespace_missing)
         if self.namespace_missing:
-            out["ids"] = {}
+            out["ids"], out["change_id"] = {}, ""
         return out
 
 
@@ -183,6 +189,7 @@ class RestoreReport(_Out):
     margin_s: float
     journal: JournalOut
     chain: ChainOut | None = None
+    previous_chain: ChainOut | None = None  # of the store the journal followed, when read
     recovery_target_met: bool = True
     recovery_target_reasons: list[str] = []
     drained: dict[str, int] = {}  # kind -> outbox rows the journal lacked
@@ -237,13 +244,17 @@ def render_text(report: RestoreReport) -> str:
             f"  changes committed after {at.isoformat()} are not in the journal: if the "
             "journal store was unreachable before the failure, re-issue them from the checklist"
         )
-    if (chain := report.chain) is not None:
+    if journal.previous_store:
+        lines.append(f"  previous store: {journal.previous_store}")
+    for name, chain in (("previous chain", report.previous_chain), ("chain", report.chain)):
+        if chain is None:
+            continue
         shown = f" ({chain.shown_by})" if chain.shown_by else ""
         verdict = (
             "verified" if chain.ok else f"fails at seq {chain.broken_seq}{shown}: {chain.reason}"
         )
         lines.append(
-            f"  chain ({chain.store}): records {chain.verified_from} to {chain.verified_to}, "
+            f"  {name} ({chain.store}): records {chain.verified_from} to {chain.verified_to}, "
             f"{verdict}"
         )
     for kind, n in sorted(report.drained.items()):

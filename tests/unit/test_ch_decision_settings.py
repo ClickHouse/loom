@@ -1404,8 +1404,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         datetime(2026, 1, 1),
         ch=c,
     ),
-    # A restore files a lost widening change's event on the deployment when this read does
-    # not find its namespace.
+    # A restore files a lost widening change's event on its org, naming no namespace, when
+    # this read does not find its namespace.
     "restore widening namespaces": lambda c: journal_widening.restored_namespaces(
         [
             Opened(

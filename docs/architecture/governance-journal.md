@@ -483,8 +483,10 @@ reordered or altered note breaks the chain at that seq. The record is the outbox
 body parsed. Three control kinds hold no person data:
 
 - `genesis`, record 1: the coverage start (the outbox store's clock when every live
-  replica runs the outbox migration), the store, the failure domain, and every audit key
-  with the one that signs from here on;
+  replica runs the outbox migration), the store, the failure domain, every audit key with
+  the one that signs from here on, and the store the deployment journalled to before
+  (`previous_store`: its kind, last seq and that record's hash), when the deployment can
+  open the other store and it holds a journal;
 - `coverage`: a migration that brought governed fields, appended once every live replica
   runs it, with the fields it covers;
 - `rotation`: a new audit key from the record it is appended at, signed by the key it
@@ -520,8 +522,9 @@ appended in.
 `governance_journal_drainer` runs every 5 seconds in the workers process, under the
 cluster lease `governance_journal_drain`, so one process appends at a time. A pass:
 
-1. with no genesis yet, waits until every live replica runs the outbox migration, then
-   appends it;
+1. with no genesis yet, waits until every live replica runs the outbox migration, reads
+   the head of the other store when one holds a journal (a pass whose read fails appends
+   no genesis), then appends it;
 2. appends a rotation when the active audit key is new, and a coverage record for each
    governed-field migration every replica now runs;
 3. reads the outbox in `(committed_at, record_id)` order from its watermark, the latest
@@ -629,7 +632,11 @@ else makes them again in the restored store. An evidence record
 ([evidence records](#evidence-records)) changes nothing and is never made again. Governed
 writes run before every removal, so holds and revocations are in force first. A genesis
 whose coverage start is after the earliest replay start, or no genesis, leaves the
-recovery target not met: a change in between is in no record.
+recovery target not met: a change in between is in no record. When the genesis names the
+store the journal followed before a change of store, that store is opened read-only and
+verified from its own anchor through the record the genesis names, its records are taken
+before the journal's own, each record once, and the journal's coverage starts at that
+store's genesis.
 
 A governed write's record holds the row's key and each restrictive field's committed value,
 not the row's version. `governance_replay` (`server/core/governance_replay.py`) therefore

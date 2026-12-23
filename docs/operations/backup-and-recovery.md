@@ -1506,9 +1506,12 @@ Before anything is applied the reconcile:
    (`overwritten`), whatever its current version says. A note that does not verify, or a
    record whose month data key was destroyed, stops the run (exit 4) and names the record
    and the fault, with the bucket object or the head row that shows a fault of the store. A
-   store that cannot be read stops it (exit 2). A journal whose genesis records a coverage
-   start after the earliest replay start, or that holds no genesis, leaves the recovery
-   target not met: a change made in between is in no record;
+   store that cannot be read stops it (exit 2). When the genesis records a coverage start
+   after the earliest replay start and names the store the deployment journalled to
+   before, that store's chain is verified and opened the same way first
+   ([below](#the-re-issue-checklist)). A journal whose coverage starts after the earliest
+   replay start, or that holds no genesis, leaves the recovery target not met: a change
+   made in between is in no record;
 2. reads the outbox, whether or not its store was restored, for the records the journal
    does not hold: in a restored outbox, a change committed before the point that the
    drainer had not appended yet; in one that was not, a change it had not appended when the
@@ -1595,7 +1598,8 @@ run that ends with exit 1, 2 or 4 leaves it not met too, and its report says why
 file readable by its owner alone; the reconcile refuses, before it connects, when either
 exists or the directory is missing or not writable. Without it the text prints at the end.
 It holds each group's point and replay start, the journal's coverage start and last record,
-the range verified, the outbox rows the journal lacked and whether they were appended
+the range verified (and that of the store the journal followed, when the run read it), the
+outbox rows the journal lacked and whether they were appended
 (`appended`; `append interrupted` when the journal store failed during the append, which
 may have left some of them in the journal; `to append` in a dry run; or `not appended` with
 `--journal-read-only` or a journal with no genesis yet), every restrictive record selected
@@ -1625,10 +1629,21 @@ A window in which a change may be in no record is in the report's `uncovered` li
 with its start, end and step: before the journal's coverage start, while no journal store
 was configured or the journal was the restored Postgres one, and for a governed field that
 joined the journal after its group's replay start, until every replica ran the build that
-journals it. Each leaves the recovery target not met. A journal store configured in place
-of another starts a journal of its own, whose coverage starts at its genesis: the
-reconcile reads the configured store alone, so a restore to a point before the change
-names the window before that genesis.
+journals it. Each leaves the recovery target not met.
+
+A journal store configured in place of another (`LOOM_GOVERNANCE_JOURNAL_STORE`, or the
+document bucket moved to S3) starts a journal of its own. Its genesis names the store the
+deployment journalled to before, when this deployment can still open it and it holds a
+journal, with that journal's last record and its hash; while that store does not answer,
+the drainer appends no genesis and the outbox keeps every row. A restore to a point before
+the change opens that store read-only and verifies its chain from its own anchor through
+the record the genesis names: a store that does not answer stops the run (exit 2), and a
+chain that ends before that record or holds another one there stops it (exit 4, the
+report's `previous_chain`). Its records are made again or listed before the journal's own
+(source `previous journal`), a record the drainer appended again to the new store after
+the change is taken once, and the journal's coverage starts at that store's genesis
+(`journal.previous_store` names it). When that store is the restored Postgres, which took
+its journal back too, the window before the change of store is not covered.
 
 An applied run records its outcome as the last restore of the store it reconciled, one row
 for each store, so the run for one store of a restore of both keeps the other's outcome.
@@ -1668,9 +1683,10 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   a deployment's event (a revocation lifted, a rate limit, budget or setting raised), as
   for every event filed on the deployment: the report of each run of the restore lists it
   for the operator who ran it. A change filed on a namespace the restore lacks is filed on
-  its org instead, with `namespace_missing` true and no key in `ids`: that namespace's
-  readers went with it, and the org's admins may not read the namespace or what it holds.
-  The report names the namespace and the key for the operator. A sign-in link's event is
+  its org instead, with `namespace_missing` true, no key in `ids` and an empty `change_id`
+  (a request id may name the namespace): that namespace's readers went with it, and the
+  org's admins may not read the namespace or what it holds. The report names the
+  namespace, the key and the change for the operator. A sign-in link's event is
   filed on its org and names its account's namespace, as the link's own `auth.sso_linked`
   event does.
 - Its subject names ids: the row's key without the org and namespace it is filed on, the
