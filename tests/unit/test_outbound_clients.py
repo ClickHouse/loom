@@ -10,10 +10,11 @@ commands under server/cli/ run on an operator's machine, not in a server process
   `vet_host`). A live engine's pinned send is a client call whose URL argument begins with
   the base URL of a target it was passed, under that target's pin host. Only the engine's
   target maker makes a target, from the pin it was passed and a base URL built on that pin's
-  address. The target class and `Pinned` are frozen dataclasses with slots, the target
-  class holds only its fields, and no class extends either; the other target builders pass
-  their own pin on; each function that builds a target took the pin, once, from
-  `registrations.pin` or `checklist.reach`, which vet its host (`vet_host_addresses`), and
+  address. The target class and `Pinned` are plain frozen dataclasses with slots (one
+  decorator, no base or metaclass), the target class holds only its fields, and no class
+  extends either; the other target builders pass their own pin on; each function that
+  builds a target took the pin, once, from `registrations.pin` or `checklist.reach`, which
+  vet its host (`vet_host_addresses`), and
   returns on a refused pin before building it. Those two modules are the ones imported from
   `server.live.app`, and bound nowhere else. No pin is made, no `replace` changes a pin's
   host or address or a target's pin or base, no call calls another call's result or holds a
@@ -552,8 +553,10 @@ def _annotation_nodes(tree: ast.Module) -> set[int]:
 
 
 def _class_named(tree: ast.Module, name: str) -> ast.ClassDef | None:
-    """The module-level class `name`, the first of that name; None when there is none."""
-    return next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name), None)
+    """The module-level class `name`, the last of that name, which the module binds; None
+    when there is none."""
+    classes = (n for n in reversed(tree.body) if isinstance(n, ast.ClassDef) and n.name == name)
+    return next(classes, None)
 
 
 def _fields(cls: ast.ClassDef | None) -> list[str]:
@@ -585,23 +588,31 @@ def _value_of(fn: _Fn, e: ast.expr) -> ast.expr:
     return e
 
 
-def _frozen_with_slots(cls: ast.ClassDef) -> bool:
-    """Whether `cls` is decorated `@dataclass(frozen=True, slots=True)`, so no field of an
-    instance can be set or deleted, and it has no `__dict__` to write through."""
-    for d in cls.decorator_list:
-        if isinstance(d, ast.Call) and _call_name(d) == "dataclass":
-            on = {
-                k.arg
-                for k in d.keywords
-                if isinstance(k.value, ast.Constant) and k.value.value is True
-            }
-            if {"frozen", "slots"} <= on:
-                return True
-    return False
+def _frozen_with_slots(tree: ast.Module, cls: ast.ClassDef) -> bool:
+    """Whether `cls`, in `tree`, is a plain frozen dataclass with slots: decorated by
+    `@dataclass(frozen=True, slots=True)` alone, where `dataclass` is bound once, by
+    `from dataclasses import dataclass`, and with no base or metaclass that could add a way
+    to set a field. No field of an instance can then be set or deleted other than through a
+    special method, and it has no `__dict__` to write through."""
+    if cls.bases or cls.keywords or len(cls.decorator_list) != 1:
+        return False
+    d = cls.decorator_list[0]
+    if not (isinstance(d, ast.Call) and isinstance(d.func, ast.Name) and d.func.id == "dataclass"):
+        return False
+    on = {k.arg for k in d.keywords if isinstance(k.value, ast.Constant) and k.value.value is True}
+    imported = [
+        a
+        for stmt in tree.body
+        if isinstance(stmt, ast.ImportFrom) and stmt.module == "dataclasses" and not stmt.level
+        for a in stmt.names
+        if a.name == "dataclass" and a.asname is None
+    ]
+    sites = _binding_sites(tree, "dataclass")
+    return {"frozen", "slots"} <= on and len(sites) == 1 and any(sites[0] is a for a in imported)
 
 
 def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
-    """In a live engine: a target class without a base and a pin, that is not a frozen
+    """In a live engine: a target class without a base and a pin, that is not a plain frozen
     dataclass with slots (`_frozen_with_slots`), or that holds more than a docstring and its
     fields (a method could make or change a target); each target builder that is missing,
     takes no one `Pinned` pin, binds it again or passes another pin on; and the maker making
@@ -612,7 +623,7 @@ def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     shaped = {"base", "pin"} <= set(fields)
     faults = [] if shaped else [f"no class {target_class} holds a base and a pin"]
     if node is not None:
-        if not _frozen_with_slots(node):
+        if not _frozen_with_slots(tree, node):
             faults.append(
                 f"line {node.lineno}: class {target_class} is not a frozen dataclass with slots"
             )
@@ -698,7 +709,8 @@ def test_a_live_engine_builds_a_pinned_target_only_where_it_vetted_the_pin() -> 
             if isinstance(c, ast.Call)
         ), f"{name}: no function builds a pinned target"
     pinned = _class_named(modules[_PINNED_MODULE], "Pinned")
-    assert pinned is not None and _frozen_with_slots(pinned), _PINNED_MODULE
+    assert pinned is not None, _PINNED_MODULE
+    assert _frozen_with_slots(modules[_PINNED_MODULE], pinned), _PINNED_MODULE
 
 
 def test_no_other_module_reaches_into_a_live_engine() -> None:
@@ -1153,6 +1165,7 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
 # taken again; a target class that is not a frozen dataclass with slots, or holds more than
 # its docstring and fields; and a builder that takes no pin, or is missing.
 _PLANTED_BUILDERS = """
+from dataclasses import dataclass
 @dataclass(frozen=True, slots=True)
 class _Target:
     base: str
@@ -1209,12 +1222,12 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
     rule = _LIVE_PINNED["server/live/app/engines/promql.py"]
     planted = ast.parse(_PLANTED_BUILDERS)
     assert _live_builder_faults(planted, rule) == [
-        "line 12 makes a target with a pin other than _target's",
-        "line 13 makes a target on a base off its pin's address",
-        "line 16 passes on a pin other than _row_target's",
+        "line 13 makes a target with a pin other than _target's",
+        "line 14 makes a target on a base off its pin's address",
+        "line 17 passes on a pin other than _row_target's",
     ]
     assert _live_target_faults(planted, rule) == [
-        "line 16 makes a pin or address no live vetter returned"
+        "line 17 makes a pin or address no live vetter returned"
     ]
     assert _live_builder_faults(ast.parse(_PLANTED_RENAMED), rule) == [
         "no class _Target holds a base and a pin",
@@ -1270,6 +1283,33 @@ def test_binding_sites_counts_each_form_it_reads() -> None:
     assert sorted(getattr(n, "lineno", 0) for n in sites) == [
         2, 3, 5, 6, 7, 8, 9, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21
     ]  # fmt: skip
+
+
+# The plain frozen class `_frozen_with_slots` accepts, then each it must refuse: under
+# another decorator, with a `dataclass` imported from elsewhere, spelled through its module
+# or bound again, frozen without slots, with a base, with a metaclass, and declared again
+# below without the decorator, which is the class the module binds.
+_IMPORT = "from dataclasses import dataclass\n"
+_FROZEN = "@dataclass(frozen=True, slots=True)\n"
+_CLASS = "class C:\n    x: int\n"
+_FROZEN_CASES = [
+    (_IMPORT + _FROZEN + _CLASS, True),
+    (_IMPORT + "@wrap\n" + _FROZEN + _CLASS, False),
+    ("from attrs import dataclass\n" + _FROZEN + _CLASS, False),
+    ("import dataclasses\n@dataclasses.dataclass(frozen=True, slots=True)\n" + _CLASS, False),
+    (_IMPORT + "dataclass = wrap(dataclass)\n" + _FROZEN + _CLASS, False),
+    (_IMPORT + "@dataclass(frozen=True)\n" + _CLASS, False),
+    (_IMPORT + _FROZEN + "class C(Mixin):\n    x: int\n", False),
+    (_IMPORT + _FROZEN + "class C(metaclass=M):\n    x: int\n", False),
+    (_IMPORT + _FROZEN + _CLASS + _CLASS, False),
+]
+
+
+def test_the_frozen_check_accepts_only_the_plain_frozen_class() -> None:
+    for source, frozen in _FROZEN_CASES:
+        tree = ast.parse(source)
+        cls = _class_named(tree, "C")
+        assert cls is not None and _frozen_with_slots(tree, cls) is frozen, source
 
 
 def test_the_vetter_rule_finds_planted_vetter_faults() -> None:
