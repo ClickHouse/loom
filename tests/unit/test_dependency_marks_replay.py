@@ -1,21 +1,25 @@
-"""`bench/dependency_marks.py`: which note is written at which commit, the sample drawn from
-the marks, what its labels say, and one mark for a change whose file is renamed later, also
-where git no longer pairs the two files."""
+"""`bench/dependency_marks.py`: the notes drawn from commit messages, which note is written at
+which commit, the sample drawn from the marks, what its labels say, the published count, and one
+mark for a change whose file is renamed later, also where git no longer pairs the two files."""
 
 from __future__ import annotations
 
 import argparse
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from bench.dependency_marks import Replay, by_commit, sample, score
+from bench.dependency_marks import Replay, _parser, by_commit, notes, sample, score, stated
 from server.memory.app import code_state
 from server.memory.domain.code_change import DependencyChange
+from tests.unit.git_repo import git
 from tests.unit.test_anchor_follow_subject import _Repo
 
+_ROOT = Path(__file__).resolve().parents[2]
 _REMOTE = "https://github.com/acme/widgets.git"
 
 
@@ -72,12 +76,26 @@ def test_a_mark_without_a_label_or_left_out_is_refused() -> None:
         score(_labelled(True, True) | {"size": 50})
 
 
+def test_the_published_count_is_what_the_committed_labels_say() -> None:
+    labels = _ROOT / "bench/fixtures/dependency_marks_labels.json"
+    counted = score(json.loads(labels.read_text(encoding="utf-8")))
+    page = (_ROOT / "docs/benchmarks/results.md").read_text(encoding="utf-8")
+    section = page.split("\n### Changed dependencies of linked notes\n")[1].split("\n### ")[0]
+    rows = [[cell.strip() for cell in row.split("|")[1:-1]] for row in section.splitlines()]
+    published = {row[0]: row[1:] for row in rows if len(row) == 3}
+    everything = [str(counted["marks"]), str(counted["worth_a_look"])]
+    assert published["All"] == everything and not counted["passes"]
+    assert f"**{everything[1]} of {everything[0]}**" in section
+    for language, n in counted["languages"].items():
+        assert published[language.capitalize()] == [str(n["marks"]), str(n["worth_a_look"])]
+
+
 def test_a_note_is_written_at_the_last_commit_made_by_then() -> None:
     def note(key: str, updated: str | None, **over: Any) -> dict[str, Any]:
         said = {"created_at": "1970-01-01T00:00:05Z", "updated_at": updated}
         return {"memory_key": key, "status": "active", "user_id": "-"} | said | over
 
-    notes = [
+    written = [
         note("older than the history", None),
         note("no time zone", "1970-01-01T00:00:25"),
         note("at a commit", "1970-01-01T00:00:30Z"),
@@ -86,7 +104,7 @@ def test_a_note_is_written_at_the_last_commit_made_by_then() -> None:
         note("one person's", None, user_id="ana"),
     ]
     # the third commit carries an earlier time than the second
-    due = by_commit(notes, [10, 20, 15, 30])
+    due = by_commit(written, [10, 20, 15, 30])
     assert [[n["memory_key"] for n in some] for some in due] == [
         ["older than the history"],
         [],
@@ -139,3 +157,56 @@ async def test_a_mark_is_kept_once_with_its_diff_when_the_file_is_renamed(
     again = repo.commit({"src/rules.py": "from src.limits import price_limit\n"})
     await shown_at("src/limits.py", again)
     assert run.marks == before
+
+
+_MESSAGE = """Prices round once (#7)
+
+* `price_limit` rounds
+  the limit of find_rule
+* and nothing else
+
+* `price_limit` is a squashed title
+
+It is quicker on GitHub, and names nothing.
+
+    limit = price_limit(order)
+
+Fixes: `find_rule` of a closed order
+Signed-off-by: Ana <ana@example.com>
+"""
+
+
+def test_a_commit_message_gives_its_paragraphs() -> None:
+    assert stated(_MESSAGE) == [
+        "* `price_limit` rounds the limit of find_rule * and nothing else",
+        "It is quicker on GitHub, and names nothing.",
+    ]
+
+
+async def test_a_paragraph_that_names_code_its_commit_changed_is_a_note_about_those_files(
+    tmp_path, monkeypatch
+) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    code = "def price_limit(n):\n    return n > 1\n"
+    repo.commit(
+        {
+            "src/rules.py": code,
+            "src/other.py": "LIMIT = 1\n",
+            "docs/rules.py": code,
+            "src/tests/test_rules.py": code,
+        }
+    )
+    git(repo.root, "commit", "-q", "--amend", "-m", _MESSAGE)
+    sha = git(repo.root, "rev-parse", "HEAD").strip()
+    args = _parser().parse_args(
+        ["notes", "--git-dir", str(repo.root / ".git"), "--prefix", "src/", "--size", "1"]
+        + ["--out", "notes.json"]
+    )
+    (note,) = await notes(args)
+    assert (note["memory_key"], note["files"]) == (f"commit/{sha[:12]}/0", ["src/rules.py"])
+    # a replay writes it at its commit
+    made = int(git(repo.root, "show", "-s", "--format=%ct", sha))
+    assert by_commit([note], [made - 1, made]) == [[], [note]]
+    args.size = 2
+    with pytest.raises(SystemExit, match="1 paragraphs name code"):
+        await notes(args)

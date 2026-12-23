@@ -85,6 +85,53 @@ upstream adapter. It needs a running Loom, `LOOM_BASE_URL`, a code index of the 
 repository and the link worker. Nothing in the bench's protocol changes. This repository
 does not open that change.
 
+## Changed dependencies of linked notes
+
+`bench/dependency_marks.py` draws notes from a repository's commit messages, replays its
+history over them and collects the marks `memory.get` would have shown for a changed
+function, method or constant that a note's linked code calls or reads. A person or an agent
+then labels a seeded sample. It needs a migrated ClickHouse of its own, named in `.env`,
+and no server, model or key.
+
+The commands below are the run that produced the
+[measured result](./results.md#changed-dependencies-of-linked-notes): over
+golang/tools at `d0483fd67e762fc4b10453bf266a5980040e3439` and ClickHouse/loom at
+`749c0d0d2c6b6c9813ca587ddf606f1afdede9a1`, with the server code of
+`860a511b40ca243697e208599769ec5346eeb44e`.
+
+```bash
+export PYTHONPATH="$PWD" MARKS=/tmp/dependency-marks
+mkdir -p "$MARKS"
+git clone --bare https://github.com/golang/tools.git "$MARKS/tools.git"
+git clone --bare https://github.com/ClickHouse/loom.git "$MARKS/loom.git"
+marks() { # name, commit, remote, commits, notes, commits a step, a --prefix for each path
+  local name=$1 rev=$2 remote=$3 commits=$4 size=$5 every=$6
+  shift 6
+  .venv/bin/python bench/dependency_marks.py notes --git-dir "$MARKS/$name.git" \
+    --rev "$rev" --commits "$commits" "$@" --size "$size" --out "$MARKS/$name-notes.json"
+  .venv/bin/python bench/dependency_marks.py replay --env-file .env \
+    --git-dir "$MARKS/$name.git" --rev "$rev" --remote "$remote" "$@" \
+    --export "$MARKS/$name-notes.json" --run "$name-1" --commits "$commits" \
+    --every "$every" --out "$MARKS/$name.json"
+}
+marks tools d0483fd67e762fc4b10453bf266a5980040e3439 https://github.com/golang/tools.git \
+  2000 800 20 --prefix gopls/internal/ --prefix go/ --prefix internal/
+marks loom 749c0d0d2c6b6c9813ca587ddf606f1afdede9a1 https://github.com/ClickHouse/loom.git \
+  1000 1500 50 --prefix server/
+.venv/bin/python bench/dependency_marks.py sample "$MARKS/tools.json" "$MARKS/loom.json" \
+  --out "$MARKS/labels.json"
+```
+
+Each `worth_a_look` of the sample is then set to `true` or `false`, by the definition in
+`bench/dependency_marks.py --help`. The committed labels are that file with the reason for
+each label in `why`, and without each mark's `note` and `diff`, since no third-party text
+is committed: the first 12 characters of the note's commit and the number of its paragraph are in
+`memory_key`, and the change is in `commit`. Their count:
+
+```bash
+.venv/bin/python bench/dependency_marks.py score bench/fixtures/dependency_marks_labels.json
+```
+
 ## Scoped glossary retrieval
 
 The glossary experiment reads reviewed aliases in a single collection. Each link names a
@@ -2499,6 +2546,7 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/service_notes_typed.jsonl`                                       | 320 notes: the 240, half with an `untyped` clause, and 80 `cue_free`            | `local_relation_extraction.py --typed`                                  | Synthetic: generated from the harness's templates (`--write-fixture --typed`); fictional names            |
+| `bench/fixtures/dependency_marks_labels.json`                                    | 50 labelled marks (`worth_a_look`, `why`)                                       | `dependency_marks.py score`                                             | Commits, paths and symbols of two public repositories, labelled by an agent; no text of either            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
 | `bench/fixtures/served_status/`                                                  | 280 write steps, 46 labelled queries, 12 replay-only queries                    | `served_status_fixture.py`, `retrieval_recall.py`                       | Synthetic: fictional places; every status a search serves or hides                                        |
 | `bench/fixtures/agent_command/`                                                  | 1 request, 1 reply                                                              | `tests/unit/test_bench_agent_command.py`                                | Hand-written samples of the [agent command contract](#run-an-agent-as-a-command); made-up names           |
