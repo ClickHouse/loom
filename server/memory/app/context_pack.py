@@ -2116,8 +2116,9 @@ async def _pack_memories(st: _PackState) -> None:
     # set-expansion legs. A caller that wants those or the recipe's LLM legs calls
     # memory.search.
     search_input._llm_free = True
-    # Marks a pack's search: it drops the undecided hits and the private notes among its
-    # results before its verdict, and a taken-up hit off the line before it cuts those.
+    # Marks a pack's search: its legs leave the caller's private notes to `private_results`,
+    # and it drops the undecided hits before its verdict, and a taken-up hit off the line
+    # before it cuts those.
     search_input._serve_line = line = await current_serve_line(input.org, input.namespace)
     # A row of another repository leaves in each leg's statement, whatever its rank.
     search_input._repo_tags = repo_tags = current_request_repos()

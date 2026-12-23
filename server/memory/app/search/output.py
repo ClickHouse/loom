@@ -17,7 +17,6 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.app import private_notes
 from server.memory.app.search import date_window, pg_validation, private, taken_up, term_leg
 from server.memory.app.search.context import SearchContext, entities_for
 from server.memory.app.search.evidence import _decorate_hits
@@ -535,10 +534,8 @@ async def _select_served_hits(
 
     guided_hits = await attach_search_guidance(input, final_hits)
     if input._serve_line is not None:
-        # Before the verdict is settled and the copies beside the results are told: neither may
-        # rest on a row the pack's `memories` leave out, an idea or a private note that an
-        # `all_mine` search ranks.
-        guided_hits = private_notes.team_rows(guided_hits, input.namespace)
+        # Before the verdict is settled and the taken-up copies are told: neither may rest
+        # on an idea a pack does not print.
         drop_unsettled(guided_hits, input._repo_tags, surface="context_pack")
     return guided_hits, len(guided_hits) < len(final_hits)
 

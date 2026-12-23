@@ -126,16 +126,16 @@ async def test_a_pack_that_prints_a_note_served_from_the_home(
 @pytest.mark.parametrize(
     ("query", "note", "abstains"),
     [
-        # Its own fact: a restatement of the rule would be dropped from the ranking.
         pytest.param(RULE, "The payment retry limit is six attempts here", False, id="both match"),
+        pytest.param(NOTE, NOTE, False, id="the note says the rule and ranks above it"),
         pytest.param(LUNCH, LUNCH, True, id="the note alone matches"),
     ],
 )
 async def test_a_search_of_every_namespace_prints_a_note_in_its_section_alone(
     team: _Team, monkeypatch: pytest.MonkeyPatch, query: str, note: str, abstains: bool
 ) -> None:
-    """By a default scope of `all_mine` the pack's search ranks Ann's notes among its
-    results, one about another team too. The verdict of `memories` is on the team's rows."""
+    """By a default scope of `all_mine` the pack's search reads Ann's own namespace, which
+    holds a note about another team too. `memories` and its verdict are the team's rows'."""
     monkeypatch.setattr(settings, "memory_search_default_namespace_scope", "all_mine")
     await _rule(team)
     await _in_process.drain()
