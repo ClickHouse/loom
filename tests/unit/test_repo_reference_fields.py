@@ -162,6 +162,7 @@ TYPED_FIELDS = {
     "CodeCatchUpInput.repo",
     "CodeDraftDocInput.repo",
     "CodeDraftTargetsInput.repo",
+    "CodeRepoAddInput.repo_name",
     "CodeReposInput.repo",
     "CodeReposInput.repos",
     "CodeWhyInput.repo",

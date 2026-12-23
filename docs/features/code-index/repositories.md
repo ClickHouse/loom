@@ -106,7 +106,7 @@ chunks carry a vector; until then `code.search` answers lexically
 | Op                          | Role   | Does                                                                                                                                                                                     |
 | --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                |
-| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`, `indexer`                                          |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches` and a `repo_name`; access, filters, `scip_producer`, `access_token`, `indexer`                        |
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings |
 | `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`), a trunk's with its inheriting branches; or `inherits_trunk_access`                  |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                          |
@@ -370,6 +370,33 @@ namespace.
 `embed_exclude` is a field of the add as well. A branch added with `code.repo.add_branch`
 takes the index's `forge`, `depends_on` and tier fields unless the call names them; it
 takes no `org_readable` from the index.
+
+### A repository's name
+
+`repo` names the remote, and the entry's repository takes the name the remote gives
+(`owner/name`, `host/owner/name` on a host other than GitHub). `repo_name` stores the
+entry under a name of its own, as `repo` does for an operator's entry in
+`LOOM_CODE_REPOS_JSON`. The branches in `branches` take the same name, and a branch
+added with `code.repo.add_branch` joins the repository of the entry it is added from;
+that call takes no name.
+
+A new name starts a separate repository over the same remote. Use it only for a
+deliberately separate line, such as one embedded with other `embed_exclude` globs; to
+index another branch of a repository, add the branch to it.
+
+- The name decides the namespace's stem (`code-<last part of the name>`, unless `name`
+  gives one), which branches are the repository's, its trunk, whose namespace holds the
+  repository's documents and memory links (the first in branch order where it has no
+  `main` or `master`), and its maintainers group.
+- The remote still decides which branch is which: a branch of the remote is indexed
+  once per org, and adding it again under another name is refused with `REPO_EXISTS`.
+  The mirror is shared, the trunk whose readers a branch takes is chosen among all the
+  remote's entries, and the `repo:<id>` tag a checkout and the memories written from it
+  carry is the remote's: a memory with that tag goes to the trunk of the remote's
+  first-configured entry.
+- A repository added by path is named by its path and takes no `repo_name`; a name of
+  the form `local/<10 hex>/<name>` is refused (`BAD_REPO`), and so is one whose last part
+  gives no namespace stem when the call names no `name` (`BAD_NAMESPACE`).
 
 ### Changing a repository's settings
 

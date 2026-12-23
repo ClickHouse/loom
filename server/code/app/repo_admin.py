@@ -718,8 +718,9 @@ async def _add_extra_branches(
     by_path: bool,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """The other branches chosen at add time, each its own
-    index sharing the mirror. Refusals are per branch and never undo the
-    ones already registered."""
+    index sharing the mirror, stored under the name the first was (`_stored_repo`).
+    Refusals are per branch and never undo the ones already registered."""
+    stored = _stored_repo(input, repo, by_path=by_path)
     also: list[dict[str, str]] = []
     skipped: list[dict[str, str]] = []
     for raw in input.branches:
@@ -745,7 +746,7 @@ async def _add_extra_branches(
         except ValueError as e:
             skipped.append({"branch": branch, "reason": str(e)})
             continue
-        namespace = reg.namespace_for(repo, branch, input.name)
+        namespace = reg.namespace_for(stored, branch, input.name)
         if _indexed(input.org, repo, git_remote, branch):
             # The namespace that holds it may be restricted: it is not named.
             skipped.append({"branch": branch, "reason": "already indexed here"})
@@ -757,7 +758,7 @@ async def _add_extra_branches(
             out = await _register(
                 org=input.org,
                 namespace=namespace,
-                repo=repo,
+                repo=stored,
                 git_remote=git_remote,
                 provider=provider,
                 branch=branch,
@@ -864,6 +865,37 @@ def _remote_of(repo: str, hint: str = "") -> tuple[str, str, str]:
         raise ValidationError(f"{e}{hint}", code="BAD_REPO") from None
 
 
+def _stored_repo(input: CodeRepoAddInput, repo: str, *, by_path: bool = False) -> str:
+    """The name an add stores its entry under: `repo_name` where the call gives one, as an
+    operator's entry names its repository with `repo`, else `repo`, the name the remote
+    gives. The remote still decides which branch is which (`repo_key`): a branch indexed
+    under one name is not indexed again under another. `BAD_REPO` for a name an add by
+    path is given, since such an entry is its name (`_require_name_of_one_checkout`), and
+    for one of the form kept for those entries."""
+    from server.code.domain.index.remote import is_path_repo
+
+    name = input.repo_name.strip()
+    if not name:
+        return repo
+    if by_path:
+        raise ValidationError(
+            "a repository added by path is named by its path and takes no repo_name",
+            code="BAD_REPO",
+        )
+    if is_path_repo(name) or is_path_repo(repo_key(name, "")):
+        raise ValidationError(
+            "repo_name must not read as local/<10 hex>/<name>, the name of a repository "
+            "added by path",
+            code="BAD_REPO",
+        )
+    if not input.name and reg.namespace_for(name, "main") == "code":
+        raise ValidationError(
+            "repo_name gives no namespace stem; name the namespace with `name`",
+            code="BAD_NAMESPACE",
+        )
+    return name
+
+
 def _require_branch_name(branch: str) -> None:
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
@@ -948,7 +980,8 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     if explicit and input.name:
         raise ValidationError("give either name or index_namespace", code="BAD_NAMESPACE")
     await _require_branch_claim_fleet(input.name)
-    namespace = explicit or reg.namespace_for(repo, branch, input.name)
+    stored = _stored_repo(input, repo)
+    namespace = explicit or reg.namespace_for(stored, branch, input.name)
     if reason := _refused_name(namespace):
         raise ValidationError(f"index_namespace: {reason}", code="BAD_NAMESPACE")
     await _require_repo_room(input.org)
@@ -961,7 +994,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     return await _register(
         org=input.org,
         namespace=namespace,
-        repo=repo,
+        repo=stored,
         git_remote=git_remote,
         provider=provider,
         branch=branch,
@@ -999,6 +1032,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_branch_claim_fleet(input.name)
     token, proxy_identity = input.access_token, input.git_proxy_identity
     repo, git_remote, provider, by_path = await _named_remote(input.repo, token, proxy_identity)
+    stored = _stored_repo(input, repo, by_path=by_path)
     _require_reachable(git_remote)
     # Before any remote job: a full org spends none.
     await _require_repo_room(input.org)
@@ -1034,11 +1068,11 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         )
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
-    namespace = reg.namespace_for(repo, branch, input.name)
+    namespace = reg.namespace_for(stored, branch, input.name)
     await _require_unindexed(input.org, repo, git_remote, branch, by_path=by_path)
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
-            f"the namespace {namespace} that {repo} @ {branch} would get is taken in this org",
+            f"the namespace {namespace} that {stored} @ {branch} would get is taken in this org",
             code="REPO_EXISTS",
         )
     # Again after the remote calls, the last step before the register: another add of
@@ -1047,7 +1081,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     out = await _register(
         org=input.org,
         namespace=namespace,
-        repo=repo,
+        repo=stored,
         git_remote=git_remote,
         provider=provider,
         branch=branch,

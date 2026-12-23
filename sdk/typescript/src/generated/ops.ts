@@ -2915,6 +2915,8 @@ export interface CodeRepoAddInput {
   branch?: string;
   /** The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other, in place of the last segment of the repo */
   name?: string;
+  /** The repository's name, as an operator's entry names it with `repo`: what groups its branches, its trunk, its documents and its maintainers. A name other than th */
+  repo_name?: string;
   join_policy?: "open" | "approval";
   classification?: "standard" | "restricted";
   /** Token for a private HTTPS remote; stored encrypted, never returned. */

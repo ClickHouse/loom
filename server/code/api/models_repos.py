@@ -346,7 +346,9 @@ class CodeRepoAddInput(BaseModel):
     for the branch with the token given (or none, for a public repository) before
     anything is written. With `indexer: external` another Loom instance builds the index
     and ships it here: no remote is read, and the entry takes the namespace and indexing
-    fields of the indexer's own entry, so its shipments fit it."""
+    fields of the indexer's own entry, so its shipments fit it. `repo_name` stores the
+    entry under a name of its own, which starts a separate repository over the same
+    remote."""
 
     org: str
     repo: str = Field(..., description=_REPO_TO_ADD)
@@ -362,6 +364,18 @@ class CodeRepoAddInput(BaseModel):
             "`code-<name>-<branch>` for any other, in place of the last segment of the "
             "repository's path. Lowercase letters, digits and single hyphens between them, "
             "at most 56 characters. Default '': the repository's own name."
+        ),
+    )
+    repo_name: RepoReference = Field(
+        "",
+        max_length=256,
+        description=(
+            "The repository's name, as an operator's entry names it with `repo`: what groups "
+            "its branches, its trunk, its documents and its maintainers. A name other than "
+            "the remote's starts a separate repository over the same remote, with a trunk "
+            "and documents of its own; a branch indexed under either name is not indexed "
+            "again under the other. Default '': the name the remote gives (`owner/name`). "
+            "Not for a repository added by path, which is named by its path."
         ),
     )
     # `open`: any org member joins at once; `approval`: a maintainer approves each

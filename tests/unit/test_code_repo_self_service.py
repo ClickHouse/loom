@@ -3371,6 +3371,96 @@ def test_the_registry_read_names_the_stem_column() -> None:
     assert reg.row_to_config(_row()).name_stem == ""
 
 
+# --- a name for the repository ---------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_add_with_a_repo_name_stores_the_entry_under_that_name(plane) -> None:
+    """`repo_name` is the entry's `repo`, as an operator's entry names it; the namespace
+    takes its last part, and a branch chosen at the add follows it."""
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=ORG,
+            repo="acme/widgets",
+            branch="main",
+            repo_name="acme/widgets-lite",
+            branches=["dev"],
+        )
+    )
+    assert (out.repo, out.namespace) == ("acme/widgets-lite", "code-widgets-lite")
+    assert [a["namespace"] for a in out.also] == ["code-widgets-lite-dev"]
+    assert [r["repo"] for r in _page_rows(plane)] == ["acme/widgets-lite"] * 2
+    cfg = repos.repo_for_namespace(ORG, "code-widgets-lite")
+    assert cfg is not None and cfg.repo == "acme/widgets-lite"
+    assert cfg.git_remote == "https://github.com/acme/widgets.git"
+
+
+@pytest.mark.asyncio
+async def test_a_second_name_over_one_remote_is_a_repository_of_its_own(plane) -> None:
+    """The same remote under another name, on another branch, is another repository: its
+    branches are its own and its first branch is its trunk. The branch the first name
+    indexes is not indexed again under the second."""
+    from server.code.app.memory_links import trunk_namespace
+
+    first = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main")
+    )
+    plane.ch.heads[first.namespace] = "b" * 40
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace=first.namespace, branch="dev")
+    )
+    second = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="26.8", repo_name="acme/widgets-lite")
+    )
+    assert (second.repo, second.namespace) == ("acme/widgets-lite", "code-widgets-lite-26-8")
+    assert [c.namespace for c in repos.repo_members(ORG, "acme/widgets")] == [
+        "code-widgets",
+        "code-widgets-dev",
+    ]
+    assert [c.namespace for c in repos.repo_members(ORG, "acme/widgets-lite")] == [
+        "code-widgets-lite-26-8"
+    ]
+    assert trunk_namespace(ORG, "code-widgets-dev") == "code-widgets"
+    assert trunk_namespace(ORG, "code-widgets-lite-26-8") == "code-widgets-lite-26-8"
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(
+                org=ORG, repo="acme/widgets", branch="dev", repo_name="acme/widgets-lite"
+            )
+        )
+    assert ei.value.to_detail()["code"] == "REPO_EXISTS"
+    plane.ch.heads[second.namespace] = "c" * 40
+    joined = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace=second.namespace, branch="27.1")
+    )
+    assert (joined.repo, joined.namespace) == ("acme/widgets-lite", "code-widgets-lite-27-1")
+
+
+@pytest.mark.asyncio
+async def test_an_add_without_a_repo_name_stores_the_remotes_name(plane) -> None:
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", repo_name="  ")
+    )
+    assert (out.repo, out.namespace) == ("acme/widgets", "code-widgets")
+    assert _page_rows(plane)[0]["repo"] == "acme/widgets"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("repo_name", "code"),
+    [("local/0123456789/widgets", "BAD_REPO"), ("acme/--", "BAD_NAMESPACE")],
+)
+async def test_a_repo_name_of_the_path_form_or_with_no_stem_is_refused(
+    plane, repo_name: str, code: str
+) -> None:
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", repo_name=repo_name)
+        )
+    assert ei.value.to_detail()["code"] == code
+    assert _page_rows(plane) == []
+
+
 # --- the one user of a single-user server names a path -----------------------------------
 
 _HINT = (
