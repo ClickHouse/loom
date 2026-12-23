@@ -55,7 +55,8 @@ WINDOW_SPAN: Final = 2
 TOKEN_SPLIT: Final = re.compile(r"[-/._ ]+")
 # A longer stored name is filed under no key, so no new name joins it. Writes bound a
 # name (MAX_ENTITY_CHARS), but a map row can predate the bound, and the keys of such a
-# name can run to gigabytes: a file's `x` keys grow with the square of its length.
+# name can run to gigabytes: every `x` and `t` row of a file copies the whole name, so
+# its keys grow with the square of its length.
 # not a setting: the largest value of the UInt16 `clen` column
 MAX_CLEN: Final = 65535
 # The lengths a key that is no window matches.

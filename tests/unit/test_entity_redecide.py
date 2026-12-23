@@ -655,7 +655,7 @@ async def test_person_held_stars_are_left_out_of_variant_joins(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_variants_pass_over_heads_longer_than_the_keys_file(monkeypatch) -> None:
+async def test_variants_pass_over_heads_longer_than_max_clen(monkeypatch) -> None:
     spaced, underscored = " ".join(["northwind"] * 7_000), "_".join(["northwind"] * 7_000)
     assert len(spaced) > MAX_CLEN and compact_canonical(spaced) == compact_canonical(underscored)
     joins = {

@@ -25,8 +25,7 @@ from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.insert_encoding import encode_insert
 
-# A blob an older build stored as a name before names were bounded, in the shape a
-# deployment held: base64, whose `/` make it a file identifier.
+# A map name longer than any write allows: base64, whose `/` make it a file identifier.
 _BLOB = base64.b64encode(random.Random(7).randbytes(52_500)).decode()
 
 
