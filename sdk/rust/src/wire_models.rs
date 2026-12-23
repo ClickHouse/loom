@@ -3342,19 +3342,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "knowledge.vector_search_set",
-        &[
-            ("scope", ""),
-            ("vector_class", ""),
-            ("audience", "audience"),
-        ],
+        &[("scope", ""), ("vector_class", "")],
     ),
     (
         "knowledge.vector_search_status",
-        &[
-            ("vector_class", ""),
-            ("reply_offset", ""),
-            ("audience", "audience"),
-        ],
+        &[("vector_class", ""), ("reply_offset", "")],
     ),
     (
         "memory.export_evidence",

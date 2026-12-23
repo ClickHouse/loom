@@ -463,7 +463,8 @@ def emit_agent_event(
         from server.core import request_work
 
         # The items of the answer the reply carried (`request_work.reply_carried`): a cut
-        # reply's, a continued page's, or the places an MCP `code.search` reply lists.
+        # reply's, a continued page's, the places an MCP `code.search` reply lists, or the
+        # rows an assistant connection's `namespace.worklist` reply keeps.
         carried = request_work.reply_carried(op_name)
         projected_result = project_result(
             result, op_name=op_name, names=keep_result_names, carried=carried

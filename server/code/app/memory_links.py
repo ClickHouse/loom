@@ -800,8 +800,7 @@ async def path_commits(
     org: str, namespace: str, base: str, head: str, paths: Sequence[str]
 ) -> dict[str, list[gitrepo.CommitRef]]:
     """path -> the newest first-parent commits of `base..head` that changed it, newest
-    first (`base` '' reads `head`'s history); {} without a mirror or when git cannot
-    tell."""
+    first; {} without a mirror or when git cannot tell."""
     cfg = repo_for_namespace(org, namespace)
     if cfg is None or not head or not paths:
         return {}
