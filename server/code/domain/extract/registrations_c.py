@@ -28,6 +28,7 @@ from server.code.domain.extract.cpp_receivers import CppReceiverTyper, type_name
 from server.code.domain.extract.registrations import Registration
 from server.code.domain.extract.spans import last_span_at
 from server.code.domain.extract.treesitter import ParsedFile, _cpp_language, node_text
+from server.code.domain.index.overlay_merge import without_template_arguments
 
 _NODES = """
 (type_definition) @typedef
@@ -454,8 +455,9 @@ class _File:
 
     def _function(self, value: Any, local: bool) -> str:
         """The function a value names, through a cast, parentheses and `&`: its qualified
-        name when the file defines it, else its bare name; '' when it names none. `local`:
-        the value may be a local variable, so only a function of the file counts."""
+        name under the file's path when the file defines it, since another file can define
+        one of the same name, else its bare name; '' when it names none. `local`: the value
+        may be a local variable, so only a function of the file counts."""
         node = _uncast(value)
         if node is None or node.type not in ("identifier", "qualified_identifier"):
             return ""
@@ -467,7 +469,9 @@ class _File:
         if own is None:
             return "" if local or bare in self._data else bare
         named = {q for q in own if q == name or q.endswith(f"::{name}")}
-        return named.pop() if len(named) == 1 else bare
+        if len(named) != 1:
+            return bare
+        return f"{self._path}::{without_template_arguments(named.pop())}"
 
     # -- the calls ---------------------------------------------------------------------
 

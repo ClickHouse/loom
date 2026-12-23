@@ -2392,4 +2392,19 @@ describe("the details' sections by role", () => {
     expect(within(absent).queryByText(ADVICE_UNREAD)).toBeNull();
     expect(within(absent).queryByRole("region", { name: "Mode advice" })).toBeNull();
   });
+
+  // Fails when a running backfill is not in Coverage for every reader, or its Cancel is not
+  // in the administrator's Jobs.
+  it("a running backfill shows in Coverage, and its Cancel in the administrator's Jobs", async () => {
+    const derivation = { profile_version: 3, state: "backfill", done: 1200, total: 5000, unprocessed: {} };
+    open(ADMIN, { derivation });
+    const jobs = await screen.findByRole("region", { name: "Jobs" });
+    expect(within(jobs).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Coverage" })).toHaveTextContent("Re-deriving 1,200 / 5,000");
+    cleanup();
+    open(READER, { derivation: { profile_version: 3, state: "backfill", done: 0, total: 0 } });
+    const coverage = await screen.findByRole("region", { name: "Coverage" });
+    expect(coverage).toHaveTextContent("Backfill to profile version 3 under way");
+    expect(screen.queryByRole("region", { name: "Jobs" })).toBeNull();
+  });
 });

@@ -1329,6 +1329,15 @@ export interface CodeCandidateSiteWire {
   candidates?: number;
 }
 
+export interface RegistrationWire {
+  text: string;
+  role: string;
+  key: string;
+  container?: string;
+  path: string;
+  line: number;
+}
+
 export interface CrossRepoBlock {
   rows: CrossRepoRow[];
   per_member: Record<string, number>;
@@ -1376,6 +1385,8 @@ export interface CodeCallersOutput {
   causes?: string[];
   by_hop_counts?: Record<string, number>;
   candidate_sites?: CodeCandidateSitesWire | null;
+  registrations?: RegistrationWire[];
+  registrations_more?: number;
   cross_repo?: CrossRepoBlock | null;
   trace_run_id?: string;
 }
@@ -2183,6 +2194,8 @@ export interface CodeSymbolOutput {
   lessons_left_out?: number;
   ambiguous?: boolean;
   hierarchy?: Record<string, Array<Record<string, unknown>>>;
+  registrations?: RegistrationWire[];
+  registrations_more?: number;
   candidates?: Array<Record<string, unknown>>;
   tokens_returned?: number;
   trace_run_id?: string;
@@ -13130,6 +13143,16 @@ export interface SourceDecisions {
   frozen?: number;
 }
 
+export interface KnowledgeSourceDerivation {
+  profile_version?: number;
+  state?: "current" | "backfill" | "catch_up" | "cancelled";
+  done?: number;
+  total?: number;
+  unprocessed?: Record<string, number>;
+  started_at?: string;
+  finished_at?: string;
+}
+
 export interface KnowledgeSourceInspectOutput {
   audience?: string | null;
   name: string;
@@ -13246,6 +13269,8 @@ export interface KnowledgeSourceInspectOutput {
   profile?: SourceProfile | null;
   /** The stored link profile's version, 0 while none is stored; absent with `profile`. */
   profile_version?: number | null;
+  /** The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its don */
+  derivation?: KnowledgeSourceDerivation | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -13362,6 +13387,8 @@ export interface KnowledgeSourceEntry {
   withheld_n1?: number | null;
   /** Every reference extractor the source's profile runs, with its origin, version and counters since that version first ran; the counters read zero where the source */
   extractors?: SourceExtractor[];
+  /** The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its don */
+  derivation?: KnowledgeSourceDerivation | null;
 }
 
 export interface SourceExtractor {
@@ -13979,6 +14006,8 @@ export interface KnowledgeSourceUpdateInput {
   preview_sha256?: string;
   /** Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read pa */
   recheck_after_s?: number | null;
+  /** Cancel the re-derivation of the source's stored items that a profile apply started, or resume a cancelled one; a namespace admin's, sent with no other change. */
+  derivation?: "cancel" | "resume" | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -13999,6 +14028,7 @@ export interface ProfilePreview {
   totals?: Record<string, number>;
   rules?: Record<string, RuleChanges>;
   truncated?: boolean;
+  backfill?: PreviewBackfill | null;
 }
 
 export interface PreviewItem {
@@ -14050,6 +14080,11 @@ export interface RuleChanges {
   changed?: string[];
 }
 
+export interface PreviewBackfill {
+  items?: number;
+  classes?: string[];
+}
+
 export interface KnowledgeSourceUpdateOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
@@ -14098,6 +14133,8 @@ export interface KnowledgeSourceUpdateOutput {
   profile?: ProfileAnswer | null;
   /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
   preview?: ProfilePreview | null;
+  /** The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. */
+  derivation?: KnowledgeSourceDerivation | null;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
@@ -16378,6 +16415,8 @@ export interface MemoryAskInput {
 }
 
 export interface MemorySearchHit {
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -16709,6 +16748,8 @@ export interface MemoryBulkGetInput {
 
 export interface MemoryGetOutput {
   audience?: string | null;
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -16730,6 +16771,7 @@ export interface MemoryGetOutput {
   withheld?: "refused" | null;
   found: boolean;
   next?: string;
+  namespace?: string;
   coverage?: Coverage | null;
   unchanged?: boolean;
   memory_id?: string;
@@ -18009,6 +18051,8 @@ export interface MemoryForFileInput {
 }
 
 export interface MemoryForFileHit {
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -18947,6 +18991,7 @@ export interface MemoryListInput {
   cursor?: string | null;
   tags?: string[];
   tags_every?: boolean;
+  private_to?: string;
   contains?: string | null;
   marker?: string;
   instruction_state?: "" | "present" | "declined";
@@ -18960,6 +19005,8 @@ export interface MemoryListInput {
 }
 
 export interface MemoryListEntry {
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -19032,6 +19079,9 @@ export interface MemoryListOutput {
   coverage?: Coverage | null;
   next_cursor?: string | null;
   degraded?: string[];
+  private_entries?: MemoryListEntry[];
+  private_total?: number;
+  private_namespace?: string;
 }
 
 export interface MemoryLockInput {
@@ -19980,6 +20030,7 @@ export interface MemorySearchOutput {
   audience?: string | null;
   results: MemorySearchHit[];
   taken_up_results?: MemorySearchHit[];
+  private_results?: MemorySearchHit[];
   coverage?: Coverage | null;
   code_note?: string;
   reader_block?: string;
@@ -28463,8 +28514,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected", "audience": "audience"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": "", "audience": "audience"} },
-  { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false, appliedFields: {"scope": "", "vector_class": "", "audience": "audience"} },
-  { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"vector_class": "", "reply_offset": "", "audience": "audience"} },
+  { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false, appliedFields: {"scope": "", "vector_class": ""} },
+  { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"vector_class": "", "reply_offset": ""} },
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },

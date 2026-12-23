@@ -22,15 +22,15 @@ speaks of.
 Under an audience that narrows what the caller reads, the list is authorized on the
 caller's own grants, then cut to the namespaces the audience reads, and only those are
 searched. The rest are counted, not searched: their lexical candidates, at most `_POOL`
-each, on the lexemes each one's lexical leg would search (for a question past
-`code_search_query_max_tokens`, its rarest lexemes there), one statement for the
-namespaces that search the same lexemes, inside the fan-out's deadline. The count is a
-lower bound for a question of any length, since the vector leg's candidates are not
-counted. The reply's coverage marks the code leg partly read and carries the count as
-`withheld.audience`, left out when it is zero or was not counted. A count that fails or
-does not finish in time is named in `degraded` (`code_index: audience_uncounted`), so a
-reply with no count says whether the audience cost no lexical candidate or went
-uncounted. A count names no namespace, row or score.
+each, on the lexemes each one's lexical leg would search for the question alone (past
+`code_search_query_max_tokens` lexemes, its rarest lexemes there), one statement for the
+namespaces that search the same lexemes, inside the fan-out's deadline. The reply's
+coverage marks the code leg partly read and carries the count as `withheld.audience`,
+left out when it is zero or was not counted. docs/architecture/sharing.md ("Audiences
+and code") says when the count is a lower bound. A count that fails or does not finish
+in time is named in `degraded` (`code_index: audience_uncounted`), so a reply with no
+count says whether the count found none or went uncounted. A count names no namespace,
+row or score.
 
 The fan-out itself is not memoized and writes no trace row of its own: each
 per-namespace call goes through the ordinary handler and keeps its memo, its trace row
@@ -44,7 +44,7 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import nullcontext
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
@@ -56,6 +56,7 @@ from server.code.app.search_legs import resolve_deadline_ms
 from server.code.domain import deadline as code_deadline
 from server.code.domain.repo_groups import MAX_GROUP_MEMBERS
 from server.core import cut_deadline, request_work
+from server.core.background import gather_or_cancel
 from server.core.ch import stops_when_cut
 from server.core.listed_names import quoted_name, quoted_names
 from server.core.read_envelope import LegCoverage, present_coverage
@@ -87,6 +88,13 @@ async def bounded[T](slots: asyncio.Semaphore, make: Callable[[], Awaitable[T]])
     while it waits leaves no coroutine that was never awaited."""
     async with slots:
         return await make()
+
+
+async def _capped[T](makes: Iterable[Callable[[], Awaitable[T]]]) -> list[T]:
+    """`make()` of each, in order, `fanout_cap()` at once and each made only once its slot
+    is free (`bounded`); the first to fail cancels the rest (`gather_or_cancel`)."""
+    slots = asyncio.Semaphore(fanout_cap())
+    return await gather_or_cancel(*(bounded(slots, make) for make in makes))
 
 
 async def normalize(inp: CodeSearchInput) -> CodeSearchInput:
@@ -221,12 +229,11 @@ async def _count_withheld(
     org: str, inp: CodeSearchInput, withheld: list[str], timeout_ms: int
 ) -> int | None:
     """The lexical candidates of the `withheld` namespaces, at most `_POOL` each, counted
-    on the lexemes each namespace's lexical leg would search (`_leg_tokens`), with no
-    ranking. None when the count fails or does not finish inside `timeout_ms`, its
-    corpus-statistics reads included: the reply is then served with no count and names
-    `code_index: audience_uncounted` in `degraded`. The vector leg's candidates are not
-    counted, so for a question of any length the count is a lower bound on what the
-    audience lost."""
+    on the lexemes each one's lexical leg would search for the question alone
+    (`_leg_tokens`). None when the count, its corpus-statistics reads included, fails or
+    does not finish inside `timeout_ms`: the reply is then served with no count and names
+    `code_index: audience_uncounted` in `degraded`. When the count is a lower bound:
+    docs/architecture/sharing.md, "Audiences and code"."""
     from server.observability import degradations
 
     seconds = max(0.001, timeout_ms / 1000.0)
@@ -254,7 +261,6 @@ async def _lexical_candidates(
     from server.code.app.search.shared import _scope_of
     from server.code.app.search.state import _POOL
     from server.code.store.index import CodeRepo
-    from server.core.background import bounded_gather
 
     repo = CodeRepo()
     searched_by: dict[tuple[str, ...], list[str]] = {}
@@ -269,21 +275,19 @@ async def _lexical_candidates(
         "timeout_before_checking_execution_speed": 0,
         "timeout_overflow_mode": "throw",
     }
-    counts = await bounded_gather(
-        fanout_cap(),
-        (
-            repo.lexical_candidate_counts(
-                org,
-                names,
-                model,
-                list(tokens),
-                path_prefix=inp.path_prefix,
-                scope=scope,
-                cap=_POOL,
-                settings=limits,
-            )
-            for tokens, names in searched_by.items()
-        ),
+    counts = await _capped(
+        partial(
+            repo.lexical_candidate_counts,
+            org,
+            names,
+            model,
+            list(tokens),
+            path_prefix=inp.path_prefix,
+            scope=scope,
+            cap=_POOL,
+            settings=limits,
+        )
+        for tokens, names in searched_by.items()
     )
     return sum(n for found in counts for n in found.values())
 
@@ -291,24 +295,26 @@ async def _lexical_candidates(
 async def _leg_tokens(
     repo: CodeRepo, org: str, inp: CodeSearchInput, withheld: list[str]
 ) -> dict[str, list[str]]:
-    """The lexemes the lexical leg of each `withheld` namespace would search for `inp`,
-    planned on the text the search reads (`_search_text`). A question within
+    """The lexemes the lexical leg of each `withheld` namespace would search for the
+    question alone, planned on the text the search reads (`_search_text`): the identifiers
+    `expand` adds take a model call, which the count does not make. A question within
     `code_search_query_max_tokens` is searched by its lexemes as they come, which takes no
     read. A longer one is searched by its rarest lexemes in each namespace, which the leg
-    picks from that namespace's corpus statistics (`_lexical_terms`): one read of the
-    question's lexemes per namespace, none when the process holds them, `fanout_cap()` at
-    once. The identifiers `expand` would add take a model call and are left out."""
+    picks from that namespace's corpus statistics (`_lexical_terms`): one
+    `code_corpus_stats` call per namespace, `fanout_cap()` at once, for the lexemes the
+    process does not hold. That call is one keyed statement, or three for a namespace the
+    hourly snapshot lacks, one of them a `uniqExactMerge` over each lexeme asked (at most
+    512, the tokenizer's cap)."""
     from server.code.app.search.lexical import _lexical_terms
     from server.code.app.search.pipeline import _search_text
     from server.code.domain.index import query_trim
-    from server.core.background import bounded_gather
 
     text = _search_text(inp.query, inp.report, {})
     trim = query_trim.plan(text, [], settings.code_search_query_max_tokens, {})
     if not trim.active:
         return dict.fromkeys(withheld, trim.tokens)
-    picked = await bounded_gather(
-        fanout_cap(), (_lexical_terms(repo, org, ns, trim.tokens, {}, trim) for ns in withheld)
+    picked = await _capped(
+        partial(_lexical_terms, repo, org, ns, trim.tokens, {}, trim) for ns in withheld
     )
     return {ns: tokens for ns, (tokens, _idfs) in zip(withheld, picked, strict=True)}
 

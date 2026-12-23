@@ -2772,6 +2772,31 @@ def _budget_shape_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _hint_code_left_as_found() -> Iterator[None]:
+    """Start every test with no mentor hint code published, put back what was there, and
+    fail a test that leaves one published.
+
+    The transports' mentor helpers publish the code of the hint a call is told in the
+    context they run in (`ledger.set_hint_context`). A sync test that calls one, or sets
+    the code itself, publishes it in the main thread's context, which every later test
+    inherits: every ledger row a later test builds then carries it as `out_hint_code`.
+    Async tests and `asyncio.run` run in a copy of the context, so this sees only what
+    sync code left.
+    """
+    from server.observability.ledger import _hint_code_var
+
+    token = _hint_code_var.set("")
+    yield
+    left = _hint_code_var.get()
+    _hint_code_var.reset(token)
+    if left:
+        pytest.fail(
+            f"test left the mentor hint code {left!r} published: call the helper in a "
+            "copy of the context, or clear it with ledger.set_hint_context('')"
+        )
+
+
+@pytest.fixture(autouse=True)
 def _postgres_wiring_left_as_found() -> Iterator[None]:
     """Put back the registered security mirrors and ClickHouse statement guards after
     every test.

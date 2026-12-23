@@ -428,11 +428,13 @@ class _Counts:
 class _Corpus:
     """Each namespace's chunks as their lexeme sets. Answers the corpus-statistics read as
     `code_corpus_stats` does and the withheld count as `lexical_candidate_counts` does,
-    and records the tokens each namespace was counted on."""
+    and records the namespaces of each count statement and the tokens each namespace was
+    counted on."""
 
     def __init__(self, chunks: dict[str, list[frozenset[str]]]) -> None:
         self.chunks = chunks
         self.counted: dict[str, list[str]] = {}
+        self.statements: list[list[str]] = []
 
     async def stats(
         self, org: str, ns: str, tokens: list[str]
@@ -443,6 +445,7 @@ class _Corpus:
     async def counts(
         self, org: str, namespaces: list[str], model: str, tokens: list[str], **kw: Any
     ) -> dict[str, int]:
+        self.statements.append(list(namespaces))
         self.counted.update(dict.fromkeys(namespaces, tokens))
         return {
             ns: min(kw["cap"], sum(1 for c in self.chunks[ns] if c & set(tokens)))
@@ -532,6 +535,39 @@ def test_under_a_group_audience_only_what_it_reads_is_searched_and_the_rest_coun
 _LONG = "how does the server parse the quota limits that a tenant sets in its yaml config"
 
 
+def _long_question(monkeypatch: pytest.MonkeyPatch, *, report_prose: bool = False) -> _Corpus:
+    """Withheld `s`, `c` and `b` for a question past `code_search_query_max_tokens` (3
+    here): `c` holds what `s` holds, so the two search the same lexemes."""
+    from server.code.store.index import CodeRepo
+    from server.settings import settings
+
+    common = frozenset({"how", "does", "the", "server", "that", "its", "config"})
+    s_chunks = (
+        [common] * 150
+        + [frozenset({"parse"})]
+        + [frozenset({"quota"})] * 2
+        + [frozenset({"tenant"})] * 3
+    )
+    b_chunks = (
+        [common] * 300
+        + [frozenset({"quota"})]
+        + [frozenset({"tenant"})] * 2
+        + [frozenset({"yaml"})] * 4
+    )
+    corpus = _Corpus({"s": s_chunks, "c": list(s_chunks), "b": b_chunks})
+    _narrowed(monkeypatch, {"a"}, _Counts({}))
+    monkeypatch.setattr(CodeRepo, "lexical_candidate_counts", staticmethod(corpus.counts))
+    monkeypatch.setattr(CodeRepo, "code_corpus_stats", staticmethod(corpus.stats))
+    monkeypatch.setattr(settings, "code_corpus_stats_ttl_s", 0)
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 3)
+    monkeypatch.setattr(settings, "code_search_report_prose", report_prose)
+    return corpus
+
+
+def _long_inp(query: str = _LONG) -> CodeSearchInput:
+    return _inp(query=query, namespaces=["a", "s", "c", "b"])
+
+
 @pytest.mark.parametrize(
     ("query", "report_prose"),
     [
@@ -546,33 +582,15 @@ def test_a_long_question_is_counted_on_the_lexemes_each_withheld_lexical_leg_sea
     """Fails when the count reads a question longer than `code_search_query_max_tokens`
     by its first lexemes, or a report as sent where the search reads its prose: the
     lexical leg of each withheld namespace searches the rarest lexemes there of the text
-    the search reads, so such a count also holds every chunk with a common word."""
+    the search reads, so such a count also holds every chunk with a common word. Two
+    namespaces that search the same lexemes are counted in one statement."""
     from server.code.app.search.lexical import _lexical_terms
     from server.code.domain.index import query_trim
     from server.code.store.index import CodeRepo
-    from server.settings import settings
 
-    common = frozenset({"how", "does", "the", "server", "that", "its", "config"})
-    corpus = _Corpus(
-        {
-            "s": [common] * 150
-            + [frozenset({"parse"})]
-            + [frozenset({"quota"})] * 2
-            + [frozenset({"tenant"})] * 3,
-            "b": [common] * 300
-            + [frozenset({"quota"})]
-            + [frozenset({"tenant"})] * 2
-            + [frozenset({"yaml"})] * 4,
-        }
-    )
-    _narrowed(monkeypatch, {"a"}, _Counts({}))
-    monkeypatch.setattr(CodeRepo, "lexical_candidate_counts", staticmethod(corpus.counts))
-    monkeypatch.setattr(CodeRepo, "code_corpus_stats", staticmethod(corpus.stats))
-    monkeypatch.setattr(settings, "code_corpus_stats_ttl_s", 0)
-    monkeypatch.setattr(settings, "code_search_query_max_tokens", 3)
-    monkeypatch.setattr(settings, "code_search_report_prose", report_prose)
-    single = _Single({"a": _out("a", 2), "s": _out("s", 2), "b": _out("b", 2)})
-    out, _ = _fan_under(_GROUP_G, _inp(query=query, namespaces=["a", "s", "b"]), single)
+    corpus = _long_question(monkeypatch, report_prose=report_prose)
+    single = _Single({ns: _out(ns, 2) for ns in "ascb"})
+    out, _ = _fan_under(_GROUP_G, _long_inp(query), single)
 
     # the leg keeps the three rarest lexemes of each namespace; the first 32 are all 14
     plan = query_trim.plan(_LONG, [], 3, {})
@@ -581,11 +599,51 @@ def test_a_long_question_is_counted_on_the_lexemes_each_withheld_lexical_leg_sea
     async def leg(ns: str) -> list[str]:
         return (await _lexical_terms(CodeRepo(), "acme", ns, plan.tokens, {}, plan))[0]
 
-    rarest = {"s": ["parse", "quota", "tenant"], "b": ["quota", "tenant", "yaml"]}
+    rarest = {
+        "s": ["parse", "quota", "tenant"],
+        "c": ["parse", "quota", "tenant"],
+        "b": ["quota", "tenant", "yaml"],
+    }
     assert {ns: asyncio.run(leg(ns)) for ns in rarest} == rarest
     assert corpus.counted == rarest
-    # 1 + 2 + 3 chunks in `s` and 1 + 2 + 4 in `b`: the leg's candidates there
-    assert out.coverage is not None and out.coverage.withheld == {"audience": 13}
+    assert sorted(corpus.statements) == [["b"], ["s", "c"]]
+    # 1 + 2 + 3 chunks in `s` and in `c`, 1 + 2 + 4 in `b`: the legs' candidates there
+    assert out.coverage is not None and out.coverage.withheld == {"audience": 19}
+
+
+@pytest.mark.parametrize("failure", ["fails", "late"])
+def test_a_corpus_statistics_read_that_fails_or_runs_out_of_time_leaves_the_count_out(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Fails when a long question's count sends its statements without the rarest
+    lexemes, or leaves a statistics read that fails or does not finish inside the
+    fan-out's deadline out of `degraded`."""
+    from server.code.store.index import CodeRepo
+    from server.observability import degradations
+    from server.settings import settings
+
+    corpus = _long_question(monkeypatch)
+
+    async def stats(org: str, ns: str, tokens: list[str]) -> tuple[dict[str, int], int, float]:
+        if failure == "fails":
+            raise RuntimeError("stats failed")
+        await asyncio.sleep(2.0)
+        return await corpus.stats(org, ns, tokens)
+
+    async def run() -> tuple[CodeSearchOutput, list[str]]:
+        degradations.begin()
+        with reach.bound(reach.Reach(org="acme", audience=_GROUP_G)):
+            out = await fo.fan_out(_long_inp(), single)
+        return out, degradations.current()
+
+    monkeypatch.setattr(CodeRepo, "code_corpus_stats", staticmethod(stats))
+    monkeypatch.setattr(settings, "code_search_fanout_timeout_ms", 100)
+    single = _Single({"a": _out("a", 2)})
+    out, notes = asyncio.run(run())
+    noted = {"fails": "RuntimeError", "late": "TimeoutError"}[failure]
+    assert notes == [f"code_index: audience_uncounted ({noted})"]
+    assert corpus.statements == [] and len(out.results) == 2
+    assert out.coverage is not None and out.coverage.withheld == {}
 
 
 def test_a_count_that_fails_or_runs_out_of_time_leaves_the_read_served_and_says_so(

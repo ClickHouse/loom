@@ -350,17 +350,33 @@ request names or the deployment's default, on the caller's own grants: a namespa
 caller cannot read is still refused, and one the audience does not read is never refused
 for the audience, whatever its place in the list. The others are counted, not searched:
 the count holds their lexical candidates, at most the lexical leg's pool of each, on the
-lexemes the lexical leg of each would search. A question of more than
-`LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` lexemes is searched by its rarest lexemes in each
-namespace, picked from the corpus statistics the leg reads, so the count reads those
-statistics too and counts the namespaces that search the same lexemes in one statement.
-The answer's `coverage.withheld.audience` carries the count, a lower bound for a
-question of any length since the vector leg's candidates are not counted. The count
-reads the question without the identifiers `expand` proposes, which take a model call.
-The code leg is `partial` with reason `audience` either way, and `withheld.audience` is
-left out when the count finds none. A count that fails or does not finish inside the
-fan-out's deadline leaves the read served with no `withheld.audience` and names
-`code_index: audience_uncounted` in `degraded`.
+lexemes the lexical leg of each would search for the question alone: the identifiers
+`expand` proposes take a model call, which the count does not make. While
+`LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is above 0, a question of more than that many
+lexemes, counting those identifiers, is searched without the issue template's headings
+and by its rarest lexemes in each namespace, which the leg picks from that namespace's
+corpus statistics (`query_trim.select_rarest`). The count reads those statistics too, and
+counts the namespaces that search the same lexemes in one statement. The answer's
+`coverage.withheld.audience` carries the count.
+
+The count is a lower bound on what the search would have read in those namespaces in
+two cases. When the vector leg would fill its pool there, as the default hybrid search
+does over a namespace whose chunks are all embedded, that leg reads the 200 nearest
+chunks with no cut-off, and the count stops at 200. When the vector leg would read less
+(`legs="lexical"`, no embedder or a failed embedding, a namespace still embedding, a
+vector shortlist under 200), the count reads the lexemes the lexical leg would search,
+so that leg would read every chunk the count holds. With `expand`, this second case
+holds only while the leg does not trim, as the identifiers then only add to what it
+reads: a question that the leg trims with them can count higher, since the trim keeps
+identifiers first. Neither case covers a search answered before its legs run or with
+the legs narrowed: the symbol route can answer a symbol-shaped question alone or confine
+the legs to the identifier's chunks, and a `pattern` that matches more files than
+`LOOM_CODE_SEARCH_PATTERN_MAX_FILES` is refused.
+
+The code leg is `partial` with reason `audience` whether or not the count finds any, and
+`withheld.audience` is left out when it finds none. A count that fails or does not finish
+inside the fan-out's deadline leaves the read served with no `withheld.audience` and
+names `code_index: audience_uncounted` in `degraded`.
 
 Every replica narrows a read by its audience once every live process runs the build
 that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`

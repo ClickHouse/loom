@@ -234,11 +234,11 @@ the key kind in `kinds` looks the query's terms up as its keys, so `search.query
   every write that leaves the sync as the item's author: the sync's own write, and a
   write that sends a synced item's text again unchanged, such as `loom rechunk` or
   `knowledge.update_metadata` with `reindex=true`. A write that makes an agent, a
-  person or an uploader the author, with new text or a new original, keys nothing. An
-  item stored before a key output was added keeps its chunks as they are until one of
-  those writes: a sync pass writes an item again when its text changes upstream, not
-  for a profile change. Keys are not part of what is embedded, so a write that only
-  changes keys reuses every stored vector.
+  person or an uploader the author, with new text or a new original, keys nothing.
+  After an apply that changes a key output, the backfill writes again each stored item
+  whose chunks do not hold the keys the profile gives
+  ([apply, backfill and cancel](#apply-backfill-and-cancel)). Keys are not part of what
+  is embedded, so a write that only changes keys reuses every stored vector.
 
 ## Trust
 
@@ -285,16 +285,41 @@ does not check the stored extractors again, which passed when they were stored: 
 refused only for a field rule that takes an extractor's id, or for turning
 `person_edges` off while an extractor names people.
 
+The dry run also counts the stored items the apply's backfill would examine and names
+the profile classes whose digests change (`backfill`). A preview that changes no link,
+extractor or key output answers no items, and so does a preview of a
+[mirrored](../features/knowledge.md#who-reads-a-sources-copies) source, whose counts are
+not shown.
+
+## Apply, backfill and cancel
+
 Apply writes the profile and records the change in the audit log. A profile equal to the
-stored one writes nothing. Items take the change when they are derived again: at their
-next write, and, for a Google Drive, Notion or recording source that is not
-[mirrored](../features/knowledge.md#who-reads-a-sources-copies), at the sync turns that
-compare its stored copies, which derive unchanged copies again from their stored text, up
-to 2,000 a turn. An unchanged item of any other source, such as a Slack or a mirrored
-source, keeps its links until it is written again. Keys are written only by a write of
-an item that leaves the sync as its author, never by a derive from stored text, so a
-changed key output reaches an item at its next such write, and a change to an extractor
-whose outputs are all keys derives no stored copy again.
+stored one writes nothing. An apply that changes the profile starts a backfill: a
+background pass walks the source's stored items in address order and derives again,
+from the stored text and with no upstream fetch, each one derived under the old profile.
+An item whose key outputs change is written again through the sync's write path, with
+its stored vectors reused. The rewrite keeps the item's title and text, so a fact that
+cites the item is not listed under the worklist's `evidence_changed`; a definition taken
+from it is, as `source_changed`, since that rule lists a definition whose document was
+written after it, as after any other write of the same text. The answer names the
+backfill (`derivation`, state `backfill`, at the new profile version), and the source's
+list entry shows its progress: how many items it examined of how many, and the items it
+gave up on by reason (`unprocessed`, such as `too_large` for an item that no longer fits
+after a rewrite, or `checks_required` for one whose rewrite a required check suite
+holds; once the backfill ends, the items the hourly repair of failed derives gives up on
+are added). Items the sync writes meanwhile take the new profile at once, and the sync
+turns of a Google Drive, Notion or recording source that is not
+[mirrored](../features/knowledge.md#who-reads-a-sources-copies) also derive the
+unchanged copies they compare. A build that applies a new profile class, or a new
+version of an extractor Loom ships, starts the same walk as a catch-up.
+
+A namespace administrator cancels a running backfill and resumes a cancelled one. A
+cancel stops the backfill walk where it is; items the sync reads again still re-derive.
+Until a resume or a new apply, a cancel also holds the hourly repair of failed derives
+and any catch-up a new build would start. A resume continues from the item the walk
+stopped at and tries again the items the backfill gave up on, and an apply after a
+cancel starts a new backfill. `--derivation resume` restarts a cancelled backfill,
+while `--resume` resumes a paused source.
 
 A profile is written once every replica runs the link writers. Before that, an apply,
 and an add that stores a profile, are refused with `rollout_incomplete` (503,
@@ -314,8 +339,14 @@ by its id. **Container** holds one rule, and removing it clears the key. **Conte
 lists the extractors the stored profile runs, with what each matched, linked and dropped
 since its version first ran, and the items its scan read in part. **Dry run** sends only
 the keys you changed, and its preview marks each match in its context with its outcome
-and lists each item's **Keys**, with "+N more" past the 20 listed; **Apply** is enabled
-once a dry run of exactly those changes succeeded, and any edit asks for a new one.
+and lists each item's **Keys**, with "+N more" past the 20 listed, and says how many
+items the apply would re-derive; **Apply** is enabled once a dry run of exactly those
+changes succeeded, and any edit asks for a new one.
+
+While a backfill runs, the source's row in the list reads `Re-deriving 1,200 / 5,000`
+when no sync progress is shown, and **Coverage** in its details shows the backfill's
+state with the items it gave up on by reason. **Jobs**, for a namespace administrator,
+has **Cancel** while a backfill runs and **Resume** once it is cancelled.
 
 ## With the server CLI
 
@@ -329,18 +360,32 @@ loom knowledge source update --namespace eng --name tickets --profile-file profi
 ```
 
 Without `--apply` the update is a dry run and prints the preview, with one
-`key error_code:62 12-20` line for each key an item would get. `--json` prints the
-answer as JSON. The file is sent alone: an update that also changes items, tags or
-another setting, or that gives `--dry-run`, `--apply` or `--json` without the file, is
-refused before any call. `loom knowledge source add --profile-file` stores a profile
-with a new source; a refused profile stores no source. When the source is stored but its
-profile then fails to be (the rollout check reads closed again, the sources lease is
-busy, or a write fails), the add answers the source without `profile`, `degraded` names
-`profile_not_stored`, and the command exits 1 with the update that sets it.
-`loom knowledge source list` notes one line per extractor a source runs:
+`key error_code:62 12-20` line for each key an item would get and, when the answer
+counts any, a `backfill: 5,000 items` line for the stored items the apply would examine;
+the apply prints `backfill: started for profile version 3` when it starts one. `--json`
+prints the answer as JSON. The file is sent alone: an update that also changes items,
+tags or another setting, or that gives `--dry-run`, `--apply` or `--json` without the
+file, is refused before any call. `loom knowledge source add --profile-file` stores a
+profile with a new source; a refused profile stores no source. When the source is stored
+but its profile then fails to be (the rollout check reads closed again, the sources
+lease is busy, or a write fails), the add answers the source without `profile`,
+`degraded` names `profile_not_stored`, and the command exits 1 with the update that sets
+it. `loom knowledge source list` notes one line per extractor a source runs:
 `tickets: extractor default/closing_references@1: 40 matched, 38 linked, 2 dropped since
 this version first ran`, with `, 3 items read in part` before `since` when its scan of
-some items stopped short.
+some items stopped short, and one line for a source whose backfill is under way or
+cancelled: `tickets: derivation backfill v3, 1,200 / 5,000, unprocessed: too_large 2`.
+
+Cancel a running backfill, and resume it later, as a namespace administrator:
+
+```bash
+loom knowledge source update --namespace eng --name tickets --derivation cancel
+loom knowledge source update --namespace eng --name tickets --derivation resume
+```
+
+`--derivation` is given alone: with `--profile-file` or any other change it is refused
+before any call. A server that does not know the field changes nothing, and the command
+exits 1.
 
 ## Over HTTP
 

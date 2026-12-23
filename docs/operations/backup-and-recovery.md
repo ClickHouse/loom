@@ -1701,7 +1701,11 @@ Before anything is applied the reconcile:
 2. reads the outbox, whether or not its store was restored, for the records the journal
    does not hold: in a restored outbox, a change committed before the point that the
    drainer had not appended yet; in one that was not, a change it had not appended when the
-   workers stopped. A row of a kind this build does not know, restrictive or widening,
+   workers stopped. It takes each record once, from its first row: a ClickHouse outbox
+   keeps a row for each attempt at a record whose id every attempt shares, such as an
+   erasure's record written again or a checkpoint handed again. A record the run read from
+   the store the journal followed is read from there alone, and neither appended nor counted
+   again. A row of a kind this build does not know, restrictive or widening,
    stops the run before any is appended (exit 2). With `--apply` it appends them under the
    drainer's lease and verifies them; with `--journal-read-only`, as a restore drill runs,
    it appends nothing, and no step of the run leaves an outbox row, its
@@ -1905,15 +1909,17 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   org sees them: a directory group's members, a directory user's subjects and a service
   account's roles. A list of them longer than 300 characters names its first members and
   counts the rest. Any other set's members are counted (`2 removed`): a bot's, service
-  account's or consent's namespaces, a hold's targets, a repository's audience grants, a
-  repository group's members, a source group's members, keys and URIs. The report names
-  every member an event counts under `members` for the operator to put back, except keys,
-  URIs, label mappings and document digests, which are values. It names the change in
-  plain words (`label`), the dashboard control that makes it again (`control`, `—` where
-  none does) and how (`redo`). Audit log → Events prints it as "Not re-applied after a
-  restore", with how to redo it. A change whose restored row cannot be read by its key (a
-  Postgres head keyed apart from its record) has `checked` false, and both say "not
-  checked: confirm before redoing": the restored store may hold it.
+  account's or consent's namespaces, a bot's audience groups and companion writer, a
+  consent's audiences, a hold's targets, a repository's audience grants, a repository
+  group's members, a source group's members, a namespace's released aliases, a bot's keys,
+  return URIs and label mappings, a source's label mappings and a keep-out entry's document
+  digests. The report names every member an event counts under `members` for the operator
+  to put back, except keys, URIs, label mappings and document digests, which are values.
+  It names the change in plain words (`label`), the dashboard control that makes it again
+  (`control`, `—` where none does) and how (`redo`). Audit log → Events prints it as "Not
+  re-applied after a restore", with how to redo it. A change whose restored row cannot be
+  read by its key (a Postgres head keyed apart from its record) has `checked` false, and
+  both say "not checked: confirm before redoing": the restored store may hold it.
 - The widening part of a change that also restricted is `widening part`: a bot whose
   ceiling lost one namespace and gained another has its loss made again and its gain
   listed, and a collection moved to a parent some subjects reach less and others more is

@@ -133,7 +133,9 @@ caller's namespaces the search did not read (address one by name to search it), 
 `next_page` holds the handle a search sent with `paging=True` asked for: send it back as
 `page=` for the next slice. Under
 `namespace_scope="taken_up"` the hits of the taken-up namespaces are in the result's
-`taken_up_results`, apart from the list, each with its `namespace` and `author`. With the
+`taken_up_results`, apart from the list, each with its `namespace` and `author`. The
+caller's own [private notes](../architecture/security.md#private-notes) about the namespace
+are in `private_results` in the same way. With the
 stock stack's fake providers this runs end to end; `memory.ask` synthesizes an answer only
 with a real LLM provider configured.
 

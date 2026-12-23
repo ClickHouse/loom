@@ -30,73 +30,24 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from tests.integration import _in_process, _vector_index
-from tests.integration._eventually import eventually, overrides_adopted
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._eventually import overrides_adopted
+from tests.integration._vector_search import (
+    NS,
+    PLACES,
+    SUBJECTS,
+    Namespace,
+    corpus,
+    document_text,
+    whole_scope,
+)
 
 pytestmark = pytest.mark.oldest_clickhouse
 
-NS = "docs"
 MIN_CHUNKS = "knowledge_vector_index_min_chunks"
-SUBJECTS = ("otters", "herons", "badgers", "lynxes", "marmots", "ibises", "tapirs", "gannets")
-PLACES = ("north ridge", "salt marsh", "birch grove", "tidal flat", "chalk quarry")
-# A search may trust the state it read for one cache period.
-STATE_READ_S = vi.STATE_CACHE_SECONDS + 15.0
-
-
-def _text(subject: str, place: str) -> str:
-    """A document's text: its subject's five documents are the nearest to it by far."""
-    return f"{subject} {subject} {subject} {subject} at the {place}"
-
-
-def _documents() -> list[dict[str, str]]:
-    return [
-        {"source_uri": f"doc://{s}/{p.replace(' ', '-')}", "content": _text(s, p)}
-        for s in SUBJECTS
-        for p in PLACES
-    ]
-
-
-def _whole(status: dict[str, Any], cls: str = "documents") -> dict[str, Any]:
-    """The whole-namespace scope of a class in a status answer; {} when it lists none."""
-    (block,) = [c for c in status["classes"] if c["vector_class"] == cls]
-    return next((s for s in block["scopes"] if s["scope"] == ""), {})
 
 
 def _rows(answer: dict[str, Any]) -> set[tuple[str, int]]:
     return {(hit["source_uri"], hit["chunk_idx"]) for hit in answer["results"]}
-
-
-class _Namespace:
-    def __init__(self, http: httpx.AsyncClient, label: str, mint: Any) -> None:
-        self.http, self.org = http, unique_org(label)
-        admin = mint(org=self.org, namespaces=[NS], roles=["admin", "writer"], subject="ada")
-        self.headers = {"Authorization": f"Bearer {admin}"}
-
-    async def post(self, name: str, **body: Any) -> httpx.Response:
-        sent = {"org": self.org, "namespace": NS, **body}
-        return await past_rate_limit(
-            lambda: self.http.post(f"/v1/{name}", json=sent, headers=self.headers)
-        )
-
-    async def op(self, name: str, **body: Any) -> dict[str, Any]:
-        r = await self.post(name, **body)
-        assert r.status_code == 200, f"{name}: {r.status_code} {r.text[:300]}"
-        return r.json()
-
-    async def search(self, query: str, **over: Any) -> dict[str, Any]:
-        asked = {"search_mode": "semantic", "collapse_sections": False, "top_k": 5, **over}
-        return await self.op("knowledge.search", query=query, namespace_scope="this", **asked)
-
-    async def ranked_by(self, query: str, method: str) -> dict[str, Any]:
-        """The search, once the process that answers has read the namespace's state."""
-
-        async def answered() -> dict[str, Any] | None:
-            answer = await self.search(query)
-            return answer if answer["vector_methods"] == [method] else None
-
-        return await eventually(
-            answered, max_wait=STATE_READ_S, interval=1.0, description=f"a search by {method}"
-        )
 
 
 @pytest.fixture
@@ -156,16 +107,16 @@ async def _turned_off(org: str) -> str:
 async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     http: httpx.AsyncClient, mint_test_token: Any
 ) -> None:
-    ns = _Namespace(http, "vs-option", mint_test_token)
-    added = await ns.op("knowledge.bulk_add", entries=_documents())
+    ns = Namespace(http, "vs-option", mint_test_token)
+    added = await ns.op("knowledge.bulk_add", entries=corpus())
     chunks = len(SUBJECTS) * len(PLACES)
     assert len(added["written"]) == chunks, added
-    query = _text("herons", "salt marsh")
+    query = document_text("herons", "salt marsh")
     exact = await ns.search(query, brute_force=True)
     assert len(_rows(exact)) == 5
 
     before = await ns.op("knowledge.vector_search_status")
-    held = _whole(before)
+    held = whole_scope(before)
     assert (held["configured"], held["source"]) == ("hnsw", "default"), before
     assert held["serving"] in ("exact", "codes_first") and held["refused"] == {}, before
     assert held["rows"] == chunks and held["reason"] == "default_not_built", before
@@ -178,12 +129,13 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     assert dry["changed"] is False and dry["dry_run"]["method"] == "hnsw", dry
     assert dry["dry_run"]["memory_bytes"] > 0 and dry["dry_run"]["storage_bytes"] > 0, dry
     assert [c["vector_class"] for c in dry["classes"]] == ["documents"], dry
-    assert _whole(await ns.op("knowledge.vector_search_status"))["source"] == "default"
+    assert whole_scope(await ns.op("knowledge.vector_search_status"))["source"] == "default"
 
     switched = await ns.op("knowledge.vector_search_set", method="hnsw")
     assert switched["changed"] is True and switched["dry_run"]["method"] == "hnsw", switched
-    assert (_whole(switched)["configured"], _whole(switched)["source"]) == ("hnsw", "override")
-    assert _whole(switched)["serving"] == scan, switched
+    set_to = whole_scope(switched)
+    assert (set_to["configured"], set_to["source"]) == ("hnsw", "override"), switched
+    assert set_to["serving"] == scan, switched
     again = await ns.op("knowledge.vector_search_set", method="hnsw")
     assert again["changed"] is False, again
 
@@ -195,7 +147,7 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     assert through["vector_index_skipped"] == [] and "degraded" not in through
     assert _rows(through) == _rows(exact)
 
-    ready = _whole(await ns.op("knowledge.vector_search_status"))
+    ready = whole_scope(await ns.op("knowledge.vector_search_status"))
     assert (ready["configured"], ready["serving"], ready["phase"]) == ("hnsw", "hnsw", "ready")
     assert (ready["reason"], ready["detail"]) == ("", ""), ready
     assert ready["indexed_rows"] == chunks and ready["parts"] >= 1, ready
@@ -204,7 +156,7 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     back = await ns.op("knowledge.vector_search_set", method="brute_force")
     assert back["changed"] is True, back
     assert back["applied"] == [{"field": "method", "requested": "brute_force", "served": scan}]
-    assert (_whole(back)["configured"], _whole(back)["serving"]) == (scan, scan), back
+    assert (whole_scope(back)["configured"], whole_scope(back)["serving"]) == (scan, scan), back
     scanned = await ns.ranked_by(query, "brute_force")
     assert scanned["vector_index_skipped"] == [] and "degraded" not in scanned
     assert _rows(scanned) == _rows(exact)
@@ -214,14 +166,14 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     assert await _index_rows(ns.org) == 0
     after = await ns.search(query)
     assert after["vector_methods"] == ["brute_force"] and _rows(after) == _rows(exact)
-    off = _whole(await ns.op("knowledge.vector_search_status"))
+    off = whole_scope(await ns.op("knowledge.vector_search_status"))
     assert (off["configured"], off["serving"], off["phase"]) == (scan, scan, "ready"), off
 
 
 async def test_a_dry_run_below_the_minimum_warns_and_a_refusal_writes_nothing(
     http: httpx.AsyncClient, mint_test_token: Any
 ) -> None:
-    ns = _Namespace(http, "vs-refused", mint_test_token)
+    ns = Namespace(http, "vs-refused", mint_test_token)
     added = await ns.op("knowledge.add", source_uri="doc://one", content="one short note")
     assert added["embedding_model"]
 
@@ -246,7 +198,7 @@ async def test_a_dry_run_below_the_minimum_warns_and_a_refusal_writes_nothing(
     assert unknown.status_code == 422, unknown.text[:300]
 
     status = await ns.op("knowledge.vector_search_status")
-    assert _whole(status)["source"] == "default", status
+    assert whole_scope(status)["source"] == "default", status
     async with _in_process.stores():
         rows = await _vector_index.state_rows(ns.org)
     assert rows == []
