@@ -4382,11 +4382,14 @@ async def test_a_postgres_restore_lists_an_erasure_abandoned_since_the_point_and
 
     drill = await _two_erased_users(control_plane_url, mint_test_token)
     o, listed = drill.o, drill.ids["u2"]
+    # `attempts` at the budget, as an abandonment writes it: a recovery pass leaves the
+    # row to the operator.
     ch_client.command(
         "INSERT INTO loom.erasure_requests SELECT * REPLACE ('failed' AS status, "
         "concat({prefix:String}, '5) reached') AS failure_reason, "
         "arrayFilter(s -> s != 'verify.residue', steps_completed) AS steps_completed, "
-        "version + 1 AS version) FROM (SELECT * FROM loom.erasure_requests FINAL "
+        "toUInt16(5) AS attempts, version + 1 AS version) "
+        "FROM (SELECT * FROM loom.erasure_requests FINAL "
         "WHERE org = {o:String} AND id = {id:UUID})",
         parameters={"prefix": ABANDONED_REASON_PREFIX, "o": o.org, "id": listed},
         settings=_SEQUENTIAL,
