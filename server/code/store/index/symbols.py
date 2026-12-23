@@ -1391,12 +1391,12 @@ class SymbolsMixin(CodeRepoBase):
         definitions at `places`; with `members`, of those declared inside them in the same
         file too. The pairs are matched whole, never a name of one in the path of another,
         and a pair read by two statements (one asked for and declared inside another) lists
-        each id once, so the answer does not depend on which pairs share a statement. The
-        rows of a definition two files share an id for merge into one that names one of
-        them (the sort key holds no path), after which the other file's pair has no id
-        here. No liveness filter: an id holds the signature, and an unchanged caller's edge
-        names the id its callee had before a change of signature. Read a page at a time: a
-        class has an id for each signature its members ever had."""
+        each id once, so the answer does not depend on which pairs share a statement. Two
+        files' definitions under one id have one row, which names one of the files (the
+        sort key holds no path), so the other file's pair has no id here. No liveness
+        filter: an id holds the signature, and an unchanged caller's edge names the id its
+        callee had before a change of signature. Read a page at a time: a class has an id
+        for each signature its members ever had."""
         # The tuple IN prunes by the sort key's qualified_name and by the path skip index.
         # The OR that adds the members uses neither, and `path IN` gives the skip index back.
         asked = "(path, qualified_name) IN {places:Array(Tuple(String, String))}"

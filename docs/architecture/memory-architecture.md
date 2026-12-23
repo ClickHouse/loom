@@ -2098,7 +2098,8 @@ were last written at, `''` on a link they are not computed for.
   (a static function, one in an anonymous namespace, `main`) under one id, whose row in
   the index names one of the files. Code calls the one in its own file. A link to either
   takes the ids of its definition and what is declared inside it from the text of its own
-  file, and of the 200 call sites read for an id, those in the linked files come first. Go
+  file. The pass reads up to 200 call sites of an id for the links it computes together
+  (up to 100), those in the linked files first, so the linked files share those 200. Go
   qualifies a name by its package, not its file: two files of a package with no
   `//go:build` line that define one function with one signature (`open_linux.go` and
   `open_windows.go`) share an id, as do two `init` functions on the same line of two files

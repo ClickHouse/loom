@@ -444,17 +444,23 @@ async def test_the_calls_of_a_shared_id_are_read_from_the_linked_file_first(worl
     assert world.marks() == [("check", head)]
 
 
-async def test_a_short_budget_reads_the_files_of_some_c_links_and_resumes(world, monkeypatch):
-    """Fails when a pass reads the file of every C link it may compute whatever it may still
-    read: with four versions, the first pass reads all six at the head. The links are all
-    computed over the passes that follow."""
+async def test_a_short_budget_leaves_the_loop_room_and_each_c_link_reads_its_own_file(
+    world, monkeypatch
+):
+    """Fails when the files that give C links their own ids are read ahead of the loop that
+    computes the links: with eight versions, those reads leave room for one link where the
+    pass computes two, and the first pass reads the file of every link. Fails too when a
+    link takes its ids from the index alone: the rows of `parse` and `check`, which six
+    linked files share with `z.c`, name `z.c`, which no link is in, so no pass finds a
+    change."""
     files = [f"src/a{i}.c" for i in range(6)]
     mine = "static int check(char *s) { return 1; }\n"
     mine += "static int parse(char *s) { return check(s); }\n"
-    base = world.repo.commit(dict.fromkeys(files, mine))
-    for path in files:
+    base = world.repo.commit(dict.fromkeys([*files, "src/z.c"], mine))
+    for path in [*files, "src/z.c"]:
         await world.calls(base, (path, "parse"), (path, "check"))
-    changed = world.repo.commit(dict.fromkeys(files, mine.replace("return 1", "return 2")))
+    changed = mine.replace("return 1", "return 2")
+    changed = world.repo.commit(dict.fromkeys([*files, "src/z.c"], changed))
     await world.follow(changed)
     for path in files:
         await world.link(base, path, "parse", computed=False)
@@ -467,9 +473,10 @@ async def test_a_short_budget_reads_the_files_of_some_c_links_and_resumes(world,
         return await parsed(org, cns, commit, path, **kw)
 
     monkeypatch.setattr(memory_links, "parsed", counted)
-    world.versions = 4
+    world.versions = 8
     await world.follow(head)
-    assert 0 < len({path for commit, path in read if commit == head}) < len(files)
+    assert sum(a["deps_checked_commit"] == head for a in world.links) >= 2
+    assert len({path for commit, path in read if commit == head and path in files}) < 6
     passes = 1
     while world.mark != head:
         await world.follow(head)
