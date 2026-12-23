@@ -7,8 +7,10 @@ The key itself is `import_keys.import_key`.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 from typing import Any, Final, Literal
 
+from server.core.datetimes import to_naive_utc_second
 from server.core.hashing import hash_text
 from server.memory.domain.temporal_sql import LIVE_STATUSES, PROPOSED_STATUS, SUPERSEDED_STATUS
 
@@ -33,6 +35,7 @@ Reason = Literal[
     "proposed",
     "revised",
     "sensitivity_kept",
+    "valid_to_kept",
     "repeated",
     "unknown",
     "duplicate",
@@ -55,19 +58,22 @@ _LEFT_AS_IS: Final[dict[str, Reason]] = {
 
 
 # The reasons of a skipped entry whose key holds its item.
-_HOLDS_ITEM: Final[frozenset[Reason]] = frozenset({"unchanged", "sensitivity_kept", "repeated"})
+_HOLDS_ITEM: Final[frozenset[Reason]] = frozenset(
+    {"unchanged", "sensitivity_kept", "valid_to_kept", "repeated"}
+)
 
 
 def skip_reasons(
     heads: Iterable[Mapping[str, Any]],
     content_shas: Mapping[str, str],
     sensitivities: Mapping[str, str],
+    valid_tos: Mapping[str, datetime | None],
 ) -> dict[str, Reason]:
     """Key → why the import leaves it as it is, from its newest version across sessions
-    (rows with `memory_key`, `deleted`, `head_status`, `head_sha256` and
-    `head_sensitivity`), the `content_sha256` the bulk write would store for its item
-    (`content_shas`, not the key's digest) and the sensitivity the item names ('' none).
-    A key with no stored version is absent and is written."""
+    (rows with `memory_key`, `deleted`, `head_status`, `head_sha256`, `head_sensitivity`
+    and `head_valid_to`), the `content_sha256` the bulk write would store for its item
+    (`content_shas`, not the key's digest), and the sensitivity ('' none) and `valid_to`
+    (None none) the item names. A key with no stored version is absent and is written."""
     out: dict[str, Reason] = {}
     for row in heads:
         key = str(row["memory_key"])
@@ -80,12 +86,22 @@ def skip_reasons(
                 reason = "revised"
             elif sensitivities[key] and sensitivities[key] != row["head_sensitivity"]:
                 reason = "sensitivity_kept"  # the stored level stands; memory.set changes it
+            elif _other_end(valid_tos[key], row["head_valid_to"]):
+                reason = "valid_to_kept"  # the stored end stands; memory.set changes it
             else:
                 reason = "unchanged"
         else:
             reason = _LEFT_AS_IS.get(status, "unknown")
         out[key] = reason
     return out
+
+
+def _other_end(named: datetime | None, stored: datetime | None) -> bool:
+    """Whether the item names a `valid_to` the stored row does not hold, compared to the
+    second, as the column holds it."""
+    if named is None:
+        return False
+    return stored is None or to_naive_utc_second(named) != to_naive_utc_second(stored)
 
 
 def repeat_outcome(outcome: Outcome, reason: Reason) -> tuple[Outcome, Reason]:

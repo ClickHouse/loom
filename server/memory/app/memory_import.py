@@ -100,7 +100,8 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
     )
     content_shas = {key: sha256_value(input.entries[i].value) for key, i in first.items()}
     sensitivities = {key: input.entries[i].sensitivity for key, i in first.items()}
-    skip = skip_reasons(heads, content_shas, sensitivities)
+    valid_tos = {key: input.entries[i].valid_to for key, i in first.items()}
+    skip = skip_reasons(heads, content_shas, sensitivities, valid_tos)
     unknown = [key for key, reason in skip.items() if reason == "unknown"]
     if unknown:
         log.warning(
@@ -207,6 +208,7 @@ def _bulk_input(
                 value=entry.value,
                 tags=entry.tags,
                 valid_at=entry.valid_at,
+                valid_to=entry.valid_to,
                 # An item that names no source is traced by its key, `import:<digest>`.
                 source_trace=entry.source_trace or key,
                 # Copied from another system: a declared downgrade, never `asserted`.
@@ -273,4 +275,9 @@ def _output(input: MemoryImportInput, results: list[_MemoryImportResult]) -> Mem
         ),
         results=results,
         dry_run=input.dry_run,
+        valid_to_written=sum(
+            1
+            for r in results
+            if r.outcome == "written" and input.entries[r.index].valid_to is not None
+        ),
     )

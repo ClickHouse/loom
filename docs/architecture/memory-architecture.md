@@ -711,9 +711,11 @@ reads each key's newest version across the sessions of the identity inside the r
 read scope (`key_heads_across_sessions`; an `own_session` token reads only its own session).
 A key whose newest version is a tombstone, or superseded, rejected or proposed, is left as
 it is; a live one is `unchanged` when it holds the item's text (`sensitivity_kept` when the
-entry names another sensitivity; the stored level stands) and `revised` when it holds other
-text. Only a key with no version goes to the bulk write. That read and the write are not
-atomic: a delete that lands between them is written over. A bulk result with no version that
+entry names another sensitivity, `valid_to_kept` when it names another `valid_to` to the
+second; the stored value stands) and `revised` when it holds other text. A live head past
+its `valid_to` is still `unchanged`, so a re-run never brings an ended item back. Only a
+key with no version goes to the bulk write. That read and the write are not atomic: a
+delete that lands between them is written over. A bulk result with no version that
 no check refused, no merge took and no other key holds is the skip gate's or identity
 dedup's answer for the key itself, so the entry is `unchanged`.
 
@@ -741,7 +743,11 @@ link the owner rescinded stays rescinded (a rescind that lands between that read
 insert is written over, as a delete is), and the new links leave one `memory.import` audit
 row of keys and category names. It sends its entries to the bulk write oldest first (by
 `valid_at`, an undated one counting as now, then request order), because under `newest_wins`
-the later of two statements of one attribute in a batch retires the earlier.
+the later of two statements of one attribute in a batch retires the earlier. An entry's
+`valid_to` reaches the bulk entry as it is, so the memory row and its embedding row carry
+it and the conflict check dates the entry by it, as for a `memory.set` with that
+`valid_to`. `valid_to_written` in the answer is the proof `applied_fields` names for
+`entries[].valid_to`: a build that drops the nested field sends none.
 
 `memory.set_from_messages` runs a step pipeline over a `WorkflowState`
 (`memory/app/pipeline.py`, `DEFAULT_PIPELINE`) and writes through the bulk path:

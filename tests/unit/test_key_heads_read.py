@@ -57,3 +57,6 @@ async def test_a_namespace_token_reads_every_session_tombstones_and_statuses_inc
     assert "session_id" not in sql and "tombstoned_at IS NULL" not in sql
     assert "status" not in sql.split("WHERE", 1)[1].split("GROUP BY", 1)[0]
     assert params["keys"] == ["import:k"] and "scope_uid" not in params
+    # argMax skips a row whose argument is NULL: the tuple keeps the newest version's end,
+    # an open one included, not an older version's.
+    assert "argMax(tuple(valid_to), version).1 AS head_valid_to" in sql
