@@ -181,11 +181,6 @@ zone.
 `server/cli/move_pg.py` copies schema `loom` between two Postgres databases on asyncpg
 connections of its own:
 
-- Before anything is written, a target Postgres that a copy or a switch fills must read
-  its `pg_repack` extension's versions, library and SQL at one (`_check_targets`, with
-  the statement `key_rewrite.check_pg_repack` reads at a server's boot): an erasure under
-  the Postgres authority rewrites a key partition with it. The client beside each server
-  is that server's boot check, since the move may run on another machine.
 - The target is migrated by this build's Postgres migrations on a session of its own
   (`pg_migrate.migrate` with the move's connection): the deployment check of `loom
 migrate` would refuse a database that records no authority yet.
@@ -602,18 +597,23 @@ merge`.
   erasure's list: carried, each sealed value sealed again under this deployment's root
   (the registry's columns, and those of the repository and document-source registries,
   whose heads hold them in Postgres), a crawl approval cleared, a bot landed as in the
-  ClickHouse copy, and the content keys (`content_keys`) with the memory and document
-  rows sealed under them, so those rows open here; a queue to the source's ClickHouse,
-  which must be empty (`OWED`: a delivery there would name a ClickHouse whose copy
-  is here already, a re-sent task event would land twice, and a security mirror
-  the ClickHouse copy brings would stay behind its head; a records commit's unsent
-  `record.publish` job refuses it too, while a finished one is carried); left behind
-  (the source's sends, claims, enrolled workers, replays, cache counters, sign-in state,
-  upstream budgets, read-your-writes marks, the governance outbox and the grants to
-  SQL users, as in the ClickHouse copy); or derived (`task_counts`, and each org's mark
-  in `code_repos_changes`, taken from this deployment's sequence so that every process
-  reads the copied repositories). The copy needs the journal's hourly partitions for
-  the rows' hours: its session holds the journal's partition lock, adds them with the
+  ClickHouse copy, and the content keys (`content_keys`) with the memory and document rows
+  sealed under them and the wraps the keys are stored under (`content_key_wraps`), so
+  those rows open here, and the orgs' key retirements (`content_key_retirements`), so one
+  owed or under way goes on here (each column that counts against one of the source's own
+  counters takes the value this deployment's files hold, `RESTATED`: an erasure's answer
+  key deletes wait on no rewrite here, as those keys stay behind, and every wrap
+  generation below the oldest carried one is out of this deployment's files); a queue to
+  the source's ClickHouse, which must be empty (`OWED`: a delivery there would name a
+  ClickHouse whose copy is here already, a re-sent task event would land twice, and a
+  security mirror the ClickHouse copy brings would stay behind its head; a records
+  commit's unsent `record.publish` job refuses it too, while a finished one is carried);
+  left behind (the source's sends, claims, enrolled workers, replays, cache counters,
+  sign-in state, upstream budgets, read-your-writes marks, the governance outbox and the
+  grants to SQL users, as in the ClickHouse copy); or derived (`task_counts`, and each
+  org's mark in `code_repos_changes`, taken from this deployment's sequence so that every
+  process reads the copied repositories). The copy needs the journal's hourly partitions
+  for the rows' hours: its session holds the journal's partition lock, adds them with the
   partition worker's statements, and keeps the drops off until it commits. Each sequence
   is raised to the source's value, never lowered. The security mirror's deliveries hold
   the last pass back whatever org they name. A source of this shape is absorbed whole:

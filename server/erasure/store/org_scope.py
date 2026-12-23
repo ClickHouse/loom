@@ -23,11 +23,18 @@ from collections.abc import Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 
-from server.core import ch_names, key_rewrite, object_store, pg, pg_code_repos, pg_mirrors
+from server.core import (
+    ch_names,
+    content_keys,
+    object_store,
+    pg,
+    pg_code_repos,
+    pg_mirrors,
+)
 from server.core.cell_ch import databases
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
-from server.erasure.store import removal_markers
+from server.erasure.store import key_tables, removal_markers
 from server.erasure.store.mutations import (
     LIGHTWEIGHT_PURGE_TABLES,
     run_keeper_delete,
@@ -392,6 +399,12 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     # After every table a row sealed under a content key lives in (`boot.sealed_tables`): a
     # deletion cancelled before this batch leaves no sealed row without its key.
     Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
+    # Then the retirement row, and with it the org's wraps (ON DELETE CASCADE), every key
+    # under them gone: a claim racing the deletion either took the row first, and the
+    # cascade deletes the generation it made, or finds none and makes none.
+    Batch("loom.content_key_retirements", ()),
+    # Emptied by the retirement row's cascade above: its batch finds nothing.
+    Batch("loom.content_key_wraps", (("generation", "integer"),)),
     # The document-source registry, its retirement queue and exclusion lists, with no
     # ClickHouse mirror.
     Batch("loom.knowledge_sources", (("namespace", "text"), ("name", "text"))),
@@ -450,6 +463,14 @@ PG_ORG_KEPT: dict[str, str] = {
 
 # Published to loom.audit_log by the job itself, then counted with the batches.
 PG_ORG_PUBLISHED = "loom.audit_outbox"
+
+# The batches whose deletes a table of keys counts for its rewrite: a retirement row's
+# delete deletes the org's wraps.
+_REWRITTEN = {
+    "loom.content_key_retirements": key_tables.WRAPS,
+    key_tables.WRAPS: key_tables.WRAPS,
+    key_tables.ANSWER_KEYS: key_tables.ANSWER_KEYS,
+}
 
 # The org-keyed ClickHouse tables of the live schema, as `org_in_use` lists them, with their
 # engines. A provider transition's copies are left out: they hold only rows copied from a
@@ -690,9 +711,10 @@ async def delete_pg_batch(
         # Marked, so every process drops the org's entries and tokens at its next read.
         await pg_code_repos.mark(conn, org)
     if row["n"] and batch.table == "loom.content_keys":
-        await key_rewrite.count_delete(conn, org)
-    if row["n"] and batch.table == key_rewrite.ANSWER_KEYS:
-        await key_rewrite.count_answer_key_delete(conn)
+        await content_keys.mark_deleted(conn, org)
+    if row["n"] and batch.table in _REWRITTEN:
+        # The table owes a rewrite, which drops the org's rows from its file.
+        await key_tables.count_delete(conn, _REWRITTEN[batch.table])
     left = None if row["left_s"] is None else float(row["left_s"])
     last = None if row["last"] is None else [str(v) for v in row["last"]]
     return int(row["n"]), left, last

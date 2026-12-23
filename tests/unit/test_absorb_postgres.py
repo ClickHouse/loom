@@ -20,6 +20,7 @@ from server.core.sealed_columns import STORED, STORED_PG
 from server.erasure.store import org_scope
 from server.identity.domain import transfer_jobs
 from tests.unit._pg_tables import migrated_sql
+from tests.unit.schema_ddl import pg_column_lines
 
 # When the source's row of a refusal was written.
 _TAKEN_AT = datetime(2030, 1, 1)
@@ -47,6 +48,15 @@ def test_every_org_table_of_postgres_has_one_absorb_class() -> None:
     assert sum(len(c) for c in classes) == len(set().union(*classes)), "a table has two classes"
     for reason in [*cp.DRAINED.values(), *cp.LEFT_BEHIND.values(), *cp.REBUILT.values()]:
         assert len(reason) >= 20, reason
+
+
+def test_each_restated_column_is_one_of_a_carried_table_s() -> None:
+    """A column `RESTATED` names takes the value it holds here, so the row-hash check skips
+    it: each is a column of a table the copy brings."""
+    for table, columns in cp.RESTATED.items():
+        assert table in cp.CARRIED, table
+        have = {name for name, _ in pg_column_lines(f"loom.{table}")}
+        assert set(columns) <= have, f"{table}: {set(columns) - have}"
 
 
 def test_what_refuses_the_last_pass_reads_columns_its_table_has() -> None:

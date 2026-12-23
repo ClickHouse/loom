@@ -564,6 +564,36 @@ jobs:
       - name: The fence rejected no packet of its group
         if: ${{ always() && steps.fence.outcome == 'success' }}
         run: bash scripts/gates/no_network_fence.sh assert-clean
+      # Node runs the coding plugin's own code for the hook's request and its text.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      # In this job because the embedding model is on its disk and its ClickHouse has the
+      # tables at that model's width. It runs outside the fence and calls no provider.
+      - name: Recall under noise (the small set)
+        env:
+          LOOM_AUTH_REQUIRED: "false"
+          LOOM_EMBEDDING_MODEL: local
+          LOOM_LOCAL_EMBEDDING_MODEL_DIR: ${{ runner.temp }}/models
+          LOOM_LLM_PROVIDER: fake
+          LOOM_ADOPTION_TELEMETRY_ENABLED: "false"
+          LOOM_BACKGROUND_WORKERS: "off"
+          LOOM_LATENCY_BUDGET_MULTIPLIER: "10"
+          LOOM_SHUTDOWN_READY_DELAY_S: "0"
+          LOOM_INSTANCE_LABEL: ci:recall-under-noise
+        run: |
+          url=http://127.0.0.1:7788
+          log="$RUNNER_TEMP/recall-under-noise.log"
+          uvicorn server.main:app --host 127.0.0.1 --port 7788 >"$log" 2>&1 &
+          server=$!
+          trap 'kill "$server" || true; wait "$server" || true' EXIT
+          for _ in $(seq 60); do
+            curl -fs "$url/v1/health" >/dev/null && break
+            sleep 1
+          done
+          curl -fsS "$url/v1/health" >/dev/null || { tail -100 "$log"; exit 1; }
+          PYTHONPATH="$PWD" python bench/memory_degradation.py --base-url "$url" --small
 
   schema-check:
     name: schema.sql in sync with migrations
@@ -964,6 +994,9 @@ jobs:
       # their tests are node:test files beside them.
       - name: node --test (hook scripts shared by the Claude Code and Codex plugins)
         run: node --test integrations/claude-code-plugin/tests/*.test.mjs
+      # Many sessions of hook processes, whose outcome no platform changes: this job alone runs them.
+      - name: node --test (labelled failures replayed through the recall hooks)
+        run: node --test integrations/claude-code-plugin/tests/replay/failures.test.mjs
       - name: node --test (grep shim)
         run: node --test integrations/grep-shim/tests/*.test.mjs
       - name: Cursor hook sample
@@ -1772,17 +1805,24 @@ jobs:
       - name: Let ClickHouse reach Postgres (the SQL surface's grants)
         run: docker network connect loom-pg-net loom-ch
       # psql, pg_dump and pg_restore of the server's major, first on PATH, for the
-      # backup drill's Postgres stages (tests/integration/test_backup_drill_pg.py); and
-      # in every profile pg_repack's client, which an erasure runs: the build of the
-      # image's PG_REPACK_VERSION, as the container's extension is
-      # (dev/ci_start_postgres.sh), from the PGDG archive, which keeps every build. Its
-      # package needs a server package, which would start a second Postgres here, so the
-      # binary alone is taken.
-      - name: Install the Postgres client and pg_repack of the server's major
+      # backup drill's Postgres stages (tests/integration/test_backup_drill_pg.py).
+      - name: Install the Postgres client of the server's major
+        if: ${{ matrix.profile == 'storage' }}
         env:
           PG_MAJOR: ${{ matrix.postgres }}
-          PROFILE: ${{ matrix.profile }}
-        run: bash dev/ci_pg_repack.sh client
+        run: |
+          set -euo pipefail
+          keys=/usr/share/postgresql-common/pgdg
+          sudo install -d "$keys"
+          # The PGDG signing key, fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, pinned by hash.
+          sudo curl -fsSL -o "$keys/apt.postgresql.org.asc" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  $keys/apt.postgresql.org.asc" | sha256sum -c -
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $codename-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends "postgresql-client-$PG_MAJOR"
+          echo "/usr/lib/postgresql/$PG_MAJOR/bin" >> "$GITHUB_PATH"
       - name: Create the router directory's database
         run: docker exec loom-pg psql -U loom -d loom -qc "CREATE DATABASE loom_router"
       - name: Start Postgres with pg_clickhouse
@@ -2762,38 +2802,10 @@ jobs:
         run: |
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
           if [ "$CHDB_CHECK" = on ]; then
-            engine=$(sed -n 's/^ *"\(chdb-core==[^"]*\)".*/\1/p' lite/pyproject.toml)
+            engine=$(sed -n 's/^ *"\(chdb-core[=<>~!][^"]*\)".*/\1/p' lite/pyproject.toml)
             uv pip install --python "$PWD/.venv/bin/python" "$engine"
           fi
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      # pg_repack's client, which a boot under the Postgres authority checks against the
-      # extension the gate installs in each Postgres: the build and major the image ships
-      # (the Dockerfile's pg-repack-builder), from the PGDG archive, as the integration jobs
-      # take it. Its package needs a server package, so the binary alone is taken.
-      - name: Install pg_repack's client
-        # The consolidate stage starts no Postgres.
-        if: matrix.stage != 'consolidate'
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's/^ARG PG_REPACK_VERSION=//p' Dockerfile)
-          major=$(sed -n 's/.*apt-get download "postgresql-\([0-9]*\)-repack=.*/\1/p' Dockerfile)
-          keys=/usr/share/postgresql-common/pgdg
-          sudo install -d "$keys"
-          # The PGDG signing key, fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, pinned by hash.
-          sudo curl -fsSL -o "$keys/apt.postgresql.org.asc" https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          echo "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  $keys/apt.postgresql.org.asc" | sha256sum -c -
-          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
-          echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt-archive.postgresql.org/pub/repos/apt $codename-pgdg-archive main" \
-            | sudo tee /etc/apt/sources.list.d/pgdg-archive.list >/dev/null
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libpq5
-          release=$(. /etc/os-release && echo "$VERSION_ID")
-          repack=$(mktemp -d)
-          (cd "$repack" \
-            && apt-get download "postgresql-$major-repack=$version.pgdg$release+1" \
-            && dpkg-deb -x ./*.deb .)
-          sudo install -m 0755 "$repack/usr/lib/postgresql/$major/bin/pg_repack" /usr/local/bin/pg_repack
-          pg_repack --version
       # The ladder's moves each carry 3000 memories and 200000 agent events; Loom Lite's
       # move runs beside them once the chdb check is on.
       - name: The ${{ matrix.stage }} stage

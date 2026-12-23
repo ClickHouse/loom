@@ -11,8 +11,9 @@ revocations of the org and its bots land past this deployment's revocation count
 value the source's root does not open refuses the copy and leaves nothing of it; a run
 that finds a copy an earlier run committed takes it while the source matches what the
 copy recorded, whatever this deployment wrote since, and refuses, deleting nothing on
-either side, once the source wrote since; and rows of the org that no absorb copy wrote
-refuse (`server/cli/consolidate_pg.py`, `absorb_postgres`)."""
+either side, once the source wrote since; rows of the org that no absorb copy wrote
+refuse; and the org's content keys land with their wraps, its erasures' receipts read as
+retired by this deployment's files (`server/cli/consolidate_pg.py`, `absorb_postgres`)."""
 
 from __future__ import annotations
 
@@ -934,3 +935,64 @@ async def test_the_source_s_postgres_names_its_live_processes_and_its_last_beat(
             assert await move_pg.last_beat_ms(conn) == round(newest.timestamp() * 1000)
         finally:
             await conn.close()
+
+
+async def test_the_orgs_content_keys_land_with_their_wraps_and_retire_by_this_deployments_files(
+    pair: tuple[str, str],
+) -> None:
+    """The orgs' content keys land with the wraps they are stored under, so their sealed
+    rows open here. What counts against the source's own counters is restated as this
+    deployment's files hold it (`consolidate_pg.RESTATED`): the wrap the source retired and
+    has not yet rewritten out of its file, and the answer keys an erasure deleted there,
+    which stay behind, were never written here, so the erasure's keys read as retired here
+    while the source's do not."""
+    import os
+
+    from server.erasure.store.pg_ledger import _KEYS_RETIRED
+
+    source, target = pair
+    wrap, key = os.urandom(32), os.urandom(32)
+    retired, none_deleted = uuid.uuid4(), uuid.uuid4()
+    now = datetime.now(UTC)
+    ledger = (
+        "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at, "
+        "completed_at, key_generation, answer_key_seq) VALUES ($1, $2, 'user', $3, $4, $4, $5, $6)"
+    )
+    await _execute(
+        source,
+        (
+            "INSERT INTO loom.content_key_retirements (org, cleared_through, wrap_deleted_seq) "
+            "VALUES ($1, 1, 480)",
+            (ORG,),
+        ),
+        (
+            "INSERT INTO loom.content_key_wraps (org, generation, key) VALUES ($1, 3, $2)",
+            (ORG, wrap),
+        ),
+        (
+            "INSERT INTO loom.content_keys (org, namespace, key_id, wrap, key) "
+            "VALUES ($1, 'team', $2, 3, $3)",
+            (ORG, retired, key),
+        ),
+        (ledger, (ORG, retired, "u1", now, 2, 480)),
+        (ledger, (ORG, none_deleted, "u2", now, None, None)),
+    )
+    await absorb_postgres(source, target, [ORG], reseal=None, progress=_quiet, absorb_id=ABSORB)
+
+    assert [
+        tuple(r) for r in await _fetch(target, "SELECT generation, key FROM loom.content_key_wraps")
+    ] == [(3, wrap)]
+    assert [tuple(r) for r in await _fetch(target, "SELECT wrap, key FROM loom.content_keys")] == [
+        (3, key)
+    ]
+    (row,) = await _fetch(
+        target, "SELECT cleared_through, wrap_deleted_seq FROM loom.content_key_retirements"
+    )
+    assert tuple(row) == (2, 0)
+    receipts = await _fetch(
+        target,
+        "SELECT id, key_generation, answer_key_seq FROM loom.erasure_ledger ORDER BY scope_value",
+    )
+    assert [tuple(r) for r in receipts] == [(retired, 2, 0), (none_deleted, None, None)]
+    assert (await _fetch(source, _KEYS_RETIRED, ORG, retired))[0][0] is False
+    assert (await _fetch(target, _KEYS_RETIRED, ORG, retired))[0][0] is True

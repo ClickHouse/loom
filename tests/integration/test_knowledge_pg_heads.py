@@ -272,21 +272,27 @@ def _by_key(node: dict[str, Any], index: str, *conditions: str) -> bool:
 
 def _scans(plan: Any) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
     """The plan's one scan of the deliveries, its one scan of the heads, every node. A read
-    of the text selects each head's content key beside it: one probe of its key partition by
-    primary key for each head read."""
+    of the text selects each head's content key beside it: one probe of its key partition
+    and one of its wrap, each by primary key, for each head read."""
     walked = _plan_nodes((json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"])
     keys = [n for n in walked if n.get("Relation Name", "").startswith("content_keys")]
-    assert all(n["Node Type"] == "Index Scan" for n in keys if n["Actual Loops"]), walked
+    wraps = [n for n in walked if n.get("Relation Name") == "content_key_wraps"]
+    for probes in (keys, wraps):
+        assert all(n["Node Type"] == "Index Scan" for n in probes if n["Actual Loops"]), walked
     read = sorted(
         (
             n
             for n in walked
-            if "Relation Name" in n and n["Node Type"] != "ModifyTable" and n not in keys
+            if "Relation Name" in n
+            and n["Node Type"] != "ModifyTable"
+            and n not in keys
+            and n not in wraps
         ),
         key=lambda n: n["Relation Name"],
     )
     assert [n["Relation Name"] for n in read] == ["knowledge_deliveries", "knowledge_heads"]
-    assert sum(n["Actual Loops"] for n in keys) <= read[1]["Actual Loops"], walked
+    for probes in (keys, wraps):
+        assert sum(n["Actual Loops"] for n in probes) <= read[1]["Actual Loops"], walked
     return read[0], read[1], walked
 
 

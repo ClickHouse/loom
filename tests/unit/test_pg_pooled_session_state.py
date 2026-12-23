@@ -34,8 +34,8 @@ _DEDICATED = {
     "server/core/schema/pg_online_index.py": 4,  # the migration session (`pg.dedicated`)
     "server/core/content_keys.py": 1,  # the boot seal lock (`pg.migration_session`)
     "server/core/usage_counts.py": 1,  # the recount lock (`pg.dedicated`)
-    # the partition rewrite lock and pg_repack's own (`pg.dedicated`)
-    "server/core/key_rewrite.py": 2,
+    # the key tables' rewrite: its lock timeout and local commit (`pg.dedicated`)
+    "server/erasure/store/key_tables.py": 2,
     # the plan mode of the user catalog step's session (`pg.dedicated`)
     "server/erasure/store/steps_pg.py": 1,
     # The boot's carry of the transfer ledger (`pg.migration_session`)

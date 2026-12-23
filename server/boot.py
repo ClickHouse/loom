@@ -1,11 +1,10 @@
-"""The lifespan's boot and shutdown steps: the embedder check before the process enrolls, the
-pg_repack check, the fenced boot migration, the seal of the rows stored plain, the model
-configuration's load and the embedder check after it, the leader's tracker namespace rows,
-the one-shot boot tasks, the revocation snapshot and signing keyring, the embedder build and
-the startup heap freeze, the supervisor lease loop, the provider report, the vector
-capability probes, the similarity-gate calibration, the saved model configuration's refresh,
-and the write drain before the ClickHouse client closes. `server.main.lifespan` runs them in
-order."""
+"""The lifespan's boot and shutdown steps: the embedder check before the process enrolls,
+the fenced boot migration, the seal of the rows stored plain, the model configuration's load
+and the embedder check after it, the leader's tracker namespace rows, the one-shot boot
+tasks, the revocation snapshot and signing keyring, the embedder build and the startup heap
+freeze, the supervisor lease loop, the provider report, the vector capability probes, the
+similarity-gate calibration, the saved model configuration's refresh, and the write drain
+before the ClickHouse client closes. `server.main.lifespan` runs them in order."""
 
 from __future__ import annotations
 
@@ -446,13 +445,11 @@ async def start_postgres(ch: Any) -> None:
     ClickHouse records (`pg_profile.check_recorded_deployment`), then open it, apply its
     migrations and check its commit durability (`pg_profile.start`), then ready the memory
     journal (`pg_journal.start`) before this process's first commit and before its workers
-    start, drop the scratch table of a reconcile cut off (`restore_backlog.drop_leftover`)
-    before an erasure can run, and check that its erasures and purges can rewrite a table of
-    keys (`key_rewrite.check_pg_repack`): a problem `/v1/health` names, not a refused boot,
-    since only a rewrite of a table that holds deleted keys needs it. Before the ClickHouse
+    start, and drop the scratch table of a reconcile cut off
+    (`restore_backlog.drop_leftover`) before an erasure can run. Before the ClickHouse
     migrations: their fence, the provider configuration lock, is a `loom.leases` row, and
     Postgres's own migrations take no lease."""
-    from server.core import key_rewrite, pg, pg_profile
+    from server.core import pg, pg_profile
 
     global SKIPPED_PG_MIGRATIONS
     if pg.enabled():
@@ -464,7 +461,6 @@ async def start_postgres(ch: Any) -> None:
         # exist before this process's first commit, whether a worker keeps them or not.
         await pg_journal.start(migrating=settings.boot_migrate)
         await restore_backlog.drop_leftover(ch)
-        await key_rewrite.check_pg_repack()
 
 
 def sealed_tables() -> tuple[SealedTable, ...]:

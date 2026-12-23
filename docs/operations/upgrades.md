@@ -2007,22 +2007,23 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    change with a later upgrade, once the new build serves ([the root
    secret](./deployment.md#identity-and-authentication)).
 
-   Under the Postgres authority, an administrator creates the `pg_repack` extension in the
-   database before the first process starts ([requirements](./postgres.md#requirements)):
-   the first boot seals every stored memory row, knowledge document row and replay answer
-   under its content key and rewrites the six tables that hold them before it serves, which
-   lengthens that boot by the time a `VACUUM FULL` of them takes
-   ([content keys](../architecture/storage-authority.md#content-keys)). Raise the startup
-   probe's budget (`probes.startup.failureThreshold`) to cover it where that may pass 15
-   minutes: a pod stopped mid-seal keeps the pages it sealed, but starts the rewrite over.
-   The volume needs room for it: the seal writes each row again beside the old row it leaves
-   dead, at about the same size (the sealed fields are compressed before they are
+   Under the Postgres authority, the first boot seals every stored memory row, knowledge
+   document row and replay answer under its content key and rewrites the six tables that
+   hold them before it serves, which lengthens that boot by the time a `VACUUM FULL` of them
+   takes ([content keys](../architecture/storage-authority.md#content-keys)). Raise the
+   startup probe's budget (`probes.startup.failureThreshold`) to cover it where that may
+   pass 15 minutes: a pod stopped mid-seal keeps the pages it sealed, but starts the rewrite
+   over. The volume needs room for it: the seal writes each row again beside the old row it
+   leaves dead, at about the same size (the sealed fields are compressed before they are
    encrypted), and `VACUUM FULL` then writes each of `loom.memory_current`,
    `loom.memory_journal`, `loom.shared_current`, `loom.knowledge_heads`,
    `loom.knowledge_deliveries` and `loom.idempotency` anew, with its indexes, before it
    drops its old files. Plan free space of a little over twice the largest of the six tables
    with its indexes, plus the size of the other five; a volume that runs out fails the boot
-   mid-`VACUUM FULL`. Before `VACUUM FULL` the boot waits, with no time limit, for every
+   mid-`VACUUM FULL`. Migration 154, which runs before the seal, copies every content key,
+   wrapped, into a new `loom.content_keys` whose pages it fills to half, then drops the old
+   table: add room for the new table at about twice the old one's size, and the copy's time
+   to the startup budget. Before `VACUUM FULL` the boot waits, with no time limit, for every
    session of the database and every standby whose snapshot is older than its seal, every
    replication slot whose xmin is older, and every transaction of any database, prepared
    ones included, that holds an older xid, and logs each holder every 30 s: end the
@@ -2883,7 +2884,7 @@ Before rolling back to a build without `loom instance absorb`, wait for every ab
 end (`instance.transfer.list` names each with kind `absorb`), then delete their records: a
 previous build's `instance.transfer.list` answers 500 on one, and its worker runs a queued
 one as an upload. `instance.transfer.delete` keeps each record until its TTL, so remove
-them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 726). Under
+them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 727). Under
 the ClickHouse memory authority:
 
 ```sql

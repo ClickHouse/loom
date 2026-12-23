@@ -10349,6 +10349,11 @@ fn erasure_status() {
         "erasure.status:storage_clear_at"
     );
     assert_eq!(
+        encoded["keys_retired"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:keys_retired"
+    );
+    assert_eq!(
         encoded["purge"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "erasure.status:purge"
@@ -12569,6 +12574,16 @@ fn namespace_register_ontology() {
         encoded["entry"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register_ontology:entry"
+    );
+    assert_eq!(
+        encoded["sha256"],
+        serde_json::from_str::<serde_json::Value>("\"absent\"").unwrap(),
+        "namespace.register_ontology:sha256"
+    );
+    assert_eq!(
+        encoded["written"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "namespace.register_ontology:written"
     );
 }
 #[test]

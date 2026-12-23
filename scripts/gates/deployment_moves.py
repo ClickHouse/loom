@@ -25,12 +25,8 @@ refuse to serve.
 
     python scripts/gates/deployment_moves.py [--base v1.4.2] [--bulk 20000] [--require]
 
-Needs Docker, this checkout's virtualenv and, for a stage that starts a Postgres (all but
-`consolidate`), `pg_repack`'s client on the PATH, which a boot under the Postgres authority
-checks: the build the Dockerfile pins (`PG_REPACK_VERSION`), whose extension the run
-installs in each Postgres it starts. A
-release is run on the ClickHouse it shipped with: a newer ClickHouse can refuse an older
-release's migrations.
+Needs Docker and this checkout's virtualenv. A release is run on the ClickHouse it shipped
+with: a newer ClickHouse can refuse an older release's migrations.
 """
 
 from __future__ import annotations
@@ -41,7 +37,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -70,22 +65,6 @@ JWT_SECRET = "deployment-moves-gate-secret-" + "0" * 32
 ORG = "acme"
 PG_OLD = os.environ.get("LOOM_MOVES_PG_IMAGE", "postgres:16")
 PG_NEW = os.environ.get("LOOM_MOVES_PG_NEXT_IMAGE", "postgres:18")
-# pg_repack's extension in each Postgres, of the build the image's client is, from the PGDG
-# archive the official images carry (as dev/ci_start_postgres.sh installs it): a boot under
-# the Postgres authority compares the client on its PATH with it.
-_PIN = re.search(r"^ARG PG_REPACK_VERSION=(\S+)$", (ROOT / "Dockerfile").read_text(), re.M)
-if _PIN is None:
-    raise SystemExit("the Dockerfile names no PG_REPACK_VERSION")
-PG_REPACK_VERSION = _PIN.group(1)
-_PG_REPACK_EXTENSION = """set -euo pipefail
-. /etc/os-release
-echo "deb [signed-by=/usr/local/share/keyrings/postgres.gpg.asc] \
-https://apt-archive.postgresql.org/pub/repos/apt $VERSION_CODENAME-pgdg-archive main" \
-  >/etc/apt/sources.list.d/pgdg-archive.list
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends \
-  "postgresql-$PG_MAJOR-repack=$PG_REPACK_VERSION.pgdg$VERSION_ID+1"
-"""
 BULK_NS = "bulk"
 # The most memories `--bulk` writes through the API, which runs every write check on
 # each; the rest of the volume is agent events, inserted straight into ClickHouse.
@@ -221,18 +200,6 @@ class Stores:
         ]
         _wait(
             lambda: subprocess.run(ready, capture_output=True).returncode == 0, f"Postgres {label}"
-        )
-        env = ["-e", f"PG_REPACK_VERSION={PG_REPACK_VERSION}"]
-        subprocess.run(
-            ["docker", "exec", *env, name, "bash", "-c", _PG_REPACK_EXTENSION],
-            check=True,
-            capture_output=True,
-        )
-        create = "CREATE EXTENSION IF NOT EXISTS pg_repack"
-        subprocess.run(
-            ["docker", "exec", name, "psql", "-U", "loom", "-d", "loom", "-qc", create],
-            check=True,
-            capture_output=True,
         )
         return f"postgres://loom:{CH_PASSWORD}@127.0.0.1:{port}/loom"
 
@@ -1281,8 +1248,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--require",
         action="store_true",
-        help="fail rather than skip without Docker, or without pg_repack's client for a "
-        "stage that starts a Postgres",
+        help="fail rather than skip without Docker",
     )
     for name, value in VOLUME.items():
         p.add_argument(f"--{name}", type=int, default=value, help=f"volume (default {value})")
@@ -1301,15 +1267,6 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1 if args.require else 0
     stages = set(args.stage or ["all"])
-    # Each starts a Postgres, whose server's boot checks the client.
-    if stages & {"all", "ladder", "lite", "consolidate-pg"} and shutil.which("pg_repack") is None:
-        print(
-            "deployment-moves gate "
-            + ("cannot run" if args.require else "skipped")
-            + f": no pg_repack on the PATH (the build of {PG_REPACK_VERSION}, which a boot "
-            "under the Postgres authority checks)"
-        )
-        return 1 if args.require else 0
     base = args.base or latest_release()
     stores = Stores(args.keep)
     work = Path(args.work) if args.work else Path(tempfile.mkdtemp(prefix="loom-moves-"))

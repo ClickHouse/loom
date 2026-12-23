@@ -50,6 +50,8 @@ CARRIED: frozenset[str] = frozenset(
         "code_repos",
         "collections",
         "conflict_allowlist",
+        "content_key_retirements",
+        "content_key_wraps",
         "content_keys",
         "context_offloads",
         "conversation_states",
@@ -206,6 +208,22 @@ KNOWN_TRIGGERS: Mapping[str, str] = {
 # its row changes then: an enabled sign-in connection whose secret is gone would close the
 # org's other ways in.
 _UNSEALED_ALSO = {"org_oidc_connections": {"enabled": False}}
+# Carried columns that count against one of the source's own counters, each restated, read
+# on the source, as this deployment's files hold it. No answer key is carried, so none an
+# erasure deleted waits on a rewrite here (`answer_key_seq`, null where it deleted none).
+# No wrap of the orgs was deleted here, so every generation below the oldest wrap carried is
+# out of this deployment's files (`cleared_through`), and the orgs' last wrap delete waits
+# on no rewrite here (`wrap_deleted_seq`). A retirement owed or under way goes on here.
+RESTATED: Mapping[str, Mapping[str, str]] = {
+    "erasure_ledger": {"answer_key_seq": "CASE WHEN answer_key_seq IS NOT NULL THEN 0::bigint END"},
+    "content_key_retirements": {
+        "wrap_deleted_seq": "CASE WHEN wrap_deleted_seq IS NOT NULL THEN 0::bigint END",
+        "cleared_through": (
+            "greatest(cleared_through, (SELECT min(w.generation) - 1 "
+            "FROM loom.content_key_wraps w WHERE w.org = content_key_retirements.org))"
+        ),
+    },
+}
 _PARTITION_LOCK = "SELECT pg_advisory_lock(hashtextextended('loom.memory_journal', 0))"
 _PARTITION_UNLOCK = "SELECT pg_advisory_unlock(hashtextextended('loom.memory_journal', 0))"
 
@@ -490,14 +508,17 @@ async def _copy(
 ) -> int:
     """`table`'s rows of the orgs from `src` into `dst`, in `dst`'s open transaction, or
     into the temporary table `into`; a row naming an original's object names its copy here
-    (`relocation`)."""
+    (`relocation`), and a column `RESTATED` names takes its value here."""
     pipe = move_pg._Pipe()
     args = _args(table.name, orgs, bots)
     relocated = relocation is not None and table.name in absorb_objects.PG_TABLES
+    restated = RESTATED.get(table.name, {})
     exprs = []
     for c in table.columns:
         if relocated and c == "location":
             exprs.append(f"{absorb_objects.pg_target(f'${len(args) + 1}')} AS location")
+        elif c in restated:
+            exprs.append(f"{restated[c]} AS {move_pg._ident(c)}")
         else:
             exprs.append(move_pg._ident(c))
     if relocated:
@@ -646,6 +667,7 @@ async def absorb_postgres(
         rewritten = {
             name: set(_UNSEALED_ALSO.get(name, {}))
             | set(sealed.get(name, {}))
+            | set(RESTATED.get(name, {}))
             | ({"location"} if relocation and name in absorb_objects.PG_TABLES else set())
             for name in names
             if name not in WORKER_STATE
