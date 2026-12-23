@@ -1375,18 +1375,34 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "hits": "0" if result.get("abstain") is True else str(hits)}
 
 
+# The lists of a sectioned search's (`search.query`) answer that hand back items: those
+# its reply shape cuts, and the rows of the live sources' search operations, which no cut
+# shortens.
+SEARCH_QUERY_SERVED_LISTS: tuple[str, ...] = (
+    "memory.results",
+    "knowledge.results",
+    "conversations.results",
+    "tracker.results",
+    "catalog.results",
+    "live.results",
+    "live.op_results",
+)
+
+
 def _served_column(
     op_name: str, result: dict[str, Any], kept: Mapping[str, tuple[int, int, int]]
 ) -> dict[str, str]:
     """`out_served_n`: how many items the reply to a read carried, whatever the answer
     abstained on, where `out_hits` and `out_section_hits` read an abstention as no answer
-    and count the whole answer: of a cut reply or a continued page, the items `kept` names
-    (`_held`). It counts the hits of the sections `_SEARCH_SECTIONS` names of a sectioned
-    search (`search.query`), the documents a `knowledge.get` of several found, and the
-    finds `_found_count` counts of the ops `ASSISTANT_FOUND_FIELD` names. A count only;
-    nothing for an answer that holds no such list, or of another op."""
+    and count the whole answer: of a list the reply holds less of, the items `kept` names
+    (`_held`, from `request_work.reply_kept`: a cut reply's, a continued page's, an MCP
+    `code.search`'s places). It counts every item of the lists
+    `SEARCH_QUERY_SERVED_LISTS` names of a sectioned search (`search.query`), the documents
+    a `knowledge.get` of several found, and the finds `_found_count` counts of the ops
+    `ASSISTANT_FOUND_FIELD` names. A count only; nothing for an answer that holds no such
+    list, or of another op."""
     if op_name == "search.query":
-        lists = [_held(result, f"{name}.results", kept) for name in _SEARCH_SECTIONS]
+        lists = [_held(result, path, kept) for path in SEARCH_QUERY_SERVED_LISTS]
         served = [len(hits) for hits in lists if hits is not None]
         return {RESULT_PREFIX + "served_n": str(sum(served))} if served else {}
     if op_name == "knowledge.get" and (items := _held(result, "items", kept)) is not None:

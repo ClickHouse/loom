@@ -1,11 +1,14 @@
 """A read's ledger row counts the items its reply carried (`out_served_n`): the transports
 fit the reply to its budget (`reply_budget.fit_answer`), which notes the lists it held
 less of, and the ledger counts those of the handler's answer the reply held. A cut reply
-counts what it kept, each page that continues it counts its own slice, and an MCP
-`code.search` reply counts the places it lists, which the transport cuts before the fit."""
+counts what it kept, each page that continues it counts its own slice, an MCP
+`code.search` reply counts the places it lists, which the transport cuts before the fit,
+and an MCP `search.query` reply counts the hits of every section it carries."""
 
 from __future__ import annotations
 
+import copy
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,6 +18,7 @@ from server.core import request_work
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.memory.api.models_crud import MemoryListInput
 from server.observability import ledger
+from server.observability.event_args import SEARCH_QUERY_SERVED_LISTS
 from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates, mcp_call, mcp_outcome, post_rows
@@ -129,9 +133,12 @@ async def test_a_reply_that_holds_the_whole_answer_counts_all_of_it(emitter: _Em
     assert emitter.events[-1].args["out_served_n"] == "2"
 
 
-async def test_a_page_that_ends_a_clipped_item_counts_the_item_once(emitter: _Emitter) -> None:
-    # An entry too long for one page is clipped across pages: the page that starts it
-    # counts it, and a page that serves the rest of it (`reply_item_offset`) does not.
+async def test_every_page_of_a_clipped_item_counts_the_part_it_carries(
+    emitter: _Emitter,
+) -> None:
+    # An entry too long for one page is clipped across pages: each page counts every entry
+    # it carries any of, so a page that holds only the rest of it (`reply_item_offset`)
+    # counts 1, never 0, though the receipts' `kept` leaves that entry out.
     entries = [
         {"memory_key": "big", "value": "b" * 15_000},
         {"memory_key": "k1", "value": "v" * 80},
@@ -139,18 +146,20 @@ async def test_a_page_that_ends_a_clipped_item_counts_the_item_once(emitter: _Em
     ]
     answer = {"entries": entries, "truncated": False, "total": 3}
     arguments: dict[str, Any] = {"org": "acme", "namespace": "team", "agent": "a"}
-    counts, rests = [], 0
+    rests = 0
     for _ in range(20):
         page, row = await _call(emitter, arguments, answer)
-        if page.kept:
+        assert row.args["out_served_n"] == str(len(page.payload["entries"])) != "0"
+        if arguments.get("reply_item_offset"):
+            rests += 1
+            # A page that carries the whole list holds no span of it in `carried`.
             first, end, held = page.kept["entries"]
-            assert held == 3 and row.args["out_served_n"] == str(end - first)
-        counts.append(int(row.args["out_served_n"]))
+            part, part_end, _ = page.carried.get("entries", (0, held, held))
+            assert (part, part_end, held) == (first - 1, end, 3)
         if "cut" not in page.payload:
             break
         arguments = page.payload["cut"]["next"]["arguments"]
-        rests += bool(arguments.get("reply_item_offset"))
-    assert counts[0] == 1 and sum(counts) == 3 and rests >= 2
+    assert rests >= 2
 
 
 def _code_unit(i: int) -> dict[str, Any]:
@@ -243,3 +252,72 @@ def test_a_span_the_fit_gives_of_a_list_cut_first_counts_within_that_cut() -> No
         request_work.note_reply_kept("code.search", {"results": (0, 4, 10)})
         request_work.narrow_reply_kept("code.search", {})
         assert request_work.reply_kept("code.search") == {"results": (0, 4, 10)}
+
+
+async def _mcp_search_query(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch, chars: int | None
+) -> tuple[dict[str, Any], AgentEvent]:
+    """An MCP `search.query` of three memory hits and two knowledge hits whose section
+    abstained, answered by the transport's search path under a reply budget of `chars`
+    when given, then its success row, in the call's own work bag."""
+
+    async def no_rows(op: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(post_rows, "post_handler_rows", no_rows)
+    memory = [{"memory_key": f"m{i}", "namespace": "team", "value": "v" * 600} for i in range(3)]
+    docs = [
+        {
+            "ref": f"doc:{i}",
+            "source_uri": f"handbook/{i}.md",
+            "namespace": "team",
+            "content": "p" * 600,
+        }
+        for i in range(2)
+    ]
+    answer = {
+        "memory": {"results": memory, "abstain": False},
+        "knowledge": {"results": docs, "abstain": True},
+        "profile": {},
+        "conversations": {},
+    }
+    arguments = {"org": "acme", "namespace": "team", "query": "q"}
+    op = OPERATIONS_BY_NAME["search.query"]
+    target = gates.authz_target(op, org="acme", namespace="team", auth=None)
+    call = mcp_call._AdmittedCall(
+        1,
+        op,
+        op.input_model(**arguments),
+        dict(arguments),
+        None,
+        "req-1",
+        "",
+        "team",
+        "acme",
+        target,
+    )
+    budget = ReplyBudget(chars, "call") if chars is not None else ReplyBudget()
+    with request_work.bind(request_work.RequestWork()), bind_budget(budget):
+        dumped = SimpleNamespace(model_dump=lambda: copy.deepcopy(answer))
+        reply = await mcp_outcome._search_answer(call, dumped)  # type: ignore[arg-type]
+        mcp_outcome._emit_success(op, arguments, 0, "req-1", answer)
+    return reply["structuredContent"], emitter.events[-1]
+
+
+async def test_an_mcp_search_query_counts_the_hits_its_reply_carries(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent, row = await _mcp_search_query(emitter, monkeypatch, None)
+    assert [len(sent[name]["results"]) for name in ("memory", "knowledge")] == [3, 2]
+    # The abstaining section's hits are served; `out_section_hits` leaves them out.
+    assert (row.args["out_served_n"], row.args["out_section_hits"]) == ("5", "3")
+    sent, row = await _mcp_search_query(emitter, monkeypatch, 3_000)
+    carried = [len(sent[name].get("results") or []) for name in ("memory", "knowledge")]
+    assert "cut" in sent and sum(carried) < 5
+    assert row.args["out_served_n"] == str(sum(carried))
+
+
+def test_a_search_query_counts_every_list_its_reply_shape_cuts() -> None:
+    shape = OPERATIONS_BY_NAME["search.query"].reply_shape
+    assert shape is not None
+    assert set(shape.paths) <= set(SEARCH_QUERY_SERVED_LISTS)

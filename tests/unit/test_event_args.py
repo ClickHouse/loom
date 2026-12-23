@@ -458,6 +458,16 @@ def test_a_read_counts_the_items_its_reply_carried() -> None:
     items = {"found": True, "items": [{"found": True}, {"found": False}, {"found": True}]}
     several = project_result(items, op_name="knowledge.get", kept={"items": (0, 2, 3)})
     assert several["out_served_n"] == "1"
+    # A search whose recall sections are empty still carried its live sources' rows and
+    # its tracker's records: a count, never a 0 that reads as an empty read.
+    elsewhere = {
+        "memory": {"results": []},
+        "knowledge": {"results": []},
+        "tracker": {"results": [{}]},
+        "live": {"live": True, "results": [], "op_results": [{}, {}]},
+    }
+    projected = project_result(elsewhere, op_name="search.query")
+    assert (projected["out_section_hits"], projected["out_served_n"]) == ("0", "3")
 
 
 def test_a_count_of_finds_reads_0_for_an_answer_of_rows_that_are_no_find() -> None:

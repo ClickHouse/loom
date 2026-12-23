@@ -412,12 +412,15 @@ class Fitted:
     """A reply as fitted: the payload to send, the items it left out in serve order (those
     earlier pages served, then those the cut dropped), the fit's own cut (None when it cut
     nothing) and, for each list the reply holds less of than the answer, its path with the
-    answer's items the reply holds, as (first, end), and the items the answer held."""
+    answer's items the reply holds, as (first, end), and the items the answer held. `kept`
+    leaves out the item an earlier page served in part, whose rest the page holds, and
+    `carried` counts it: the items the reply carries any of."""
 
     payload: dict[str, Any]
     dropped: list[Any] = dataclasses.field(default_factory=list)
     cut: Cut | None = None
     kept: dict[str, tuple[int, int, int]] = dataclasses.field(default_factory=dict)
+    carried: dict[str, tuple[int, int, int]] = dataclasses.field(default_factory=dict)
     # Of `dropped`, the count of live items (`ReplyShape.live_paths`), and whether a live
     # handle holds them (`cut.next_live`).
     live_dropped: int = 0
@@ -812,7 +815,7 @@ def _served(payload: dict[str, Any], shape: ReplyShape, offset: _Offset | None) 
         return Fitted(payload)
     lists = lists_at(payload, shape.paths)
     held = sum(len(items) for _, items in lists)
-    return Fitted(payload, offset.resumed.skipped, None, _kept_counts(lists, held, offset))
+    return _spanned(payload, offset.resumed.skipped, None, lists, held, offset)
 
 
 def _lead_overflows(fit: _Fit) -> bool:
@@ -1030,11 +1033,13 @@ async def _fitted(
             payload = degradations.noted({**payload, "cut": marks}, fit.op, LIVE_HANDLE_UNSTORED)
         else:
             payload = {**payload, "cut": {**marks, "next_live": rendered}}
-    return Fitted(
+    return _spanned(
         payload,
         [*fit.skipped, *flat[k:]],
         cut,
-        _kept_counts(lists, k, fit.offset),
+        lists,
+        k,
+        fit.offset,
         live_dropped=len(live),
         live_handle=rendered is not None,
     )
@@ -1077,15 +1082,36 @@ def _riding_sizes(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> dict[int, in
     return sizes
 
 
+def _spanned(
+    payload: dict[str, Any],
+    dropped: list[Any],
+    cut: Cut | None,
+    lists: list[tuple[str, list[Any]]],
+    k: int,
+    offset: _Offset | None,
+    **live: Any,
+) -> Fitted:
+    """The reply `payload` holding the first `k` of `lists`' items in serve order, with
+    its `Fitted.kept` and `Fitted.carried`."""
+    kept = _kept_counts(lists, k, offset)
+    carried = _kept_counts(lists, k, offset, in_part=True)
+    return Fitted(payload, dropped, cut, kept, carried, **live)
+
+
 def _kept_counts(
-    lists: list[tuple[str, list[Any]]], k: int, offset: _Offset | None = None
+    lists: list[tuple[str, list[Any]]],
+    k: int,
+    offset: _Offset | None = None,
+    *,
+    in_part: bool = False,
 ) -> dict[str, tuple[int, int, int]]:
     """The path of each list the reply holds less of than the answer, when it holds the
     first `k` of `lists`' items in serve order, with the answer's items it holds, as
     (first, end), and all it held: of a page continued by offset, past the items earlier
-    pages served, its first item too when they served it in part."""
+    pages served, its first item too when they served it in part, unless `in_part` counts
+    the rest of that item the page holds as an item it holds."""
     out: dict[str, tuple[int, int, int]] = {}
-    continued = offset is not None and offset.resumed.item_offset > 0
+    continued = not in_part and offset is not None and offset.resumed.item_offset > 0
     for path, items in lists:
         start = offset.resumed.skipped_by_path.get(path, 0) if offset is not None else 0
         end = start + min(max(k, 0), len(items))
@@ -1303,8 +1329,7 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
         payload = fit.with_cut(with_values(rest, {key: text[:kept]}), cut, fit.text_next(kept))
         over = fit.measure.whole(payload) - fit.chars
         if over <= 0:
-            kept_counts = _kept_counts(lists, 0, fit.offset)
-            return Fitted(payload, [*fit.skipped, *flat], cut, kept_counts)
+            return _spanned(payload, [*fit.skipped, *flat], cut, lists, 0, fit.offset)
         # Never below the floor: there the reply is the least one, which fits.
         kept = max(kept - over, one)
     raise fit.refuse(least)
@@ -1362,8 +1387,8 @@ async def fit_answer(
         park_live=live_factory(result, auth, input_obj) if live_factory is not None else None,
         pin=pinner(result, auth, input_obj) if pinner is not None else None,
     )
-    # The items the reply carried, which the ledger row counts (`out_served_n`).
-    request_work.narrow_reply_kept(op.name, fitted.kept)
+    # The items the reply carried any of, which the ledger row counts (`out_served_n`).
+    request_work.narrow_reply_kept(op.name, fitted.carried)
     cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
     if cut is not None and budget.chars is not None:
         ledger = ledger_cut(cut, live=fitted.live_dropped, live_handle=fitted.live_handle)

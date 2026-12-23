@@ -1015,10 +1015,11 @@ which they do not grant (`_DERIVED` in `server/insights/domain/analysis.py`):
 first match wins:
 
 1. `out_served_n`, the items the reply carried, an abstaining search's evidence included:
-   of a reply cut to its budget, or a page that continues one, only the items it held
-   (`reply_budget.Fitted.kept`), and of an MCP `code.search` only the places it lists. The
-   ledger writes it for list reads: `search.query` (the hits of its memory, knowledge and
-   conversations sections), a `knowledge.get` of several documents (those found) and the
+   of a reply cut to its budget, or a page that continues one, only the items it holds any
+   of (`reply_budget.Fitted.carried`), so an item clipped across pages counts on each page
+   that carries part of it, and of an MCP `code.search` only the places it lists. The
+   ledger writes it for list reads: `search.query` (every item of its sections' lists and
+   of its live sources' rows), a `knowledge.get` of several documents (those found) and the
    ops `ASSISTANT_FOUND_FIELD` names, such as `memory.search`, `memory.list`,
    `knowledge.search` and `code.search` (their finds: a `code.symbol` answer of candidates
    or `absent` verdicts alone, and a `namespace.worklist` answer whose kinds all total 0,
@@ -1026,7 +1027,7 @@ first match wins:
 2. `out_found_n`, a bulk read's found keys.
 3. `out_found`, 1 or 0 for a read of one item.
 
-0 only ever means that the read was served and returned nothing. The column reads NULL
+0 only ever means that the read was served and carried no find. The column reads NULL
 where no count is recorded: a failed call, a marked row, a served row whose answer the
 ledger did not record (an idempotent replay), a read whose op records no list count (such
 as `conversation.search`, `memory.timeline` or `facts.list`), and a call whose `slo_class`
