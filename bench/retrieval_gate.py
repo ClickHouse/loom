@@ -166,7 +166,8 @@ def recorded_fusion_weights(value: Any) -> dict[str, float]:
         )
     try:
         return served_fusion_weights(value)
-    except (ValueError, AttributeError) as e:  # bad JSON, or JSON that is no object
+    except (ValueError, AttributeError) as e:
+        # Bad JSON, an unknown leg or a weight out of range, or JSON that is no object.
         raise SystemExit(
             f"a recorded {FUSION_WEIGHTS_SETTING} is not one the server serves: {value!r} ({e})"
         ) from None
@@ -398,15 +399,18 @@ def check_pair(
         differ = _differ(baseline, treatment, part, arm)
         if differ:
             raise SystemExit(f"the arms differ in more than their arm: on {', '.join(differ)}")
-    # The params, and the settings outside the arm, are equal, so the baseline speaks for
-    # both; asked before the arm's own values, so no run is repeated only to record a
-    # setting it cannot measure.
+    one, other = arm_values(baseline, treatment, arm_field=arm_field, arm_setting=arm_setting)
     if arm_setting is not None:
         recorded = all(arm_setting in r.get("settings", {}) for r in (baseline, treatment))
-        values = arm_values(baseline, treatment, arm_setting=arm_setting) if recorded else None
-        if cannot := unmeasurable(arm_setting, baseline, values):
+        # Two recorded values that serve one setting changed nothing, whatever else the
+        # runs could not measure: said first, so no rerun is asked for in vain.
+        if recorded and _as_served(one, arm_setting) == _as_served(other, arm_setting):
+            raise SystemExit(f"the arms do not differ in {arm_setting}")
+        # The params, and the settings outside the arm, are equal, so the baseline speaks
+        # for both; asked before a missing record, so no run is repeated only to record a
+        # setting it cannot measure.
+        if cannot := unmeasurable(arm_setting, baseline, (one, other) if recorded else None):
             raise SystemExit(f"the reports cannot measure {arm_setting}: {cannot}")
-    one, other = arm_values(baseline, treatment, arm_field=arm_field, arm_setting=arm_setting)
     if arm_field is not None:
         missing = _sides(_unnamed(one), _unnamed(other))
         why = (

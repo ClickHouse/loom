@@ -262,6 +262,12 @@ HALF_LIFE_UNWEIGHED = (
     "above 0, and their recorded search_fusion_weights weighs the leg 0: run each arm with a"
     " recency weight above 0, over passages of different ages$"
 )
+HALF_LIFE_NONE_MET = (
+    "above 0, and their requests do not ask for it; their requests rank by one leg; their"
+    " recorded search_fusion_weights weighs the leg 0: run each arm with --param prefer"
+    " naming recent and search_mode hybrid and a recency weight above 0, over passages of"
+    " different ages$"
+)
 HALF_LIFE_UNASKED_UNWEIGHED = (
     "above 0, and their requests do not ask for it; their recorded search_fusion_weights"
     " weighs the leg 0: run each arm with --param prefer naming recent and a recency weight"
@@ -378,6 +384,13 @@ HALF_LIFE_UNASKED_UNWEIGHED = (
         (
             "search_prior_recent_half_life_days",
             (30.0, 7.0),
+            {"prefer": ["current"], "search_mode": "lexical"},
+            {"search_fusion_weights": '{"recency": 0}'},
+            HALF_LIFE_NONE_MET,
+        ),
+        (
+            "search_prior_recent_half_life_days",
+            (30.0, 7.0),
             {"prefer": ["recent"]},
             {"search_fusion_weights": '{"recency": 0.5}'},
             None,
@@ -419,6 +432,7 @@ HALF_LIFE_UNASKED_UNWEIGHED = (
         "half-life-semantic-rewrite",
         "half-life-recency-weight-0",
         "half-life-prefer-current-recency-weight-0",
+        "half-life-no-condition-met",
         "half-life-recency-weighed",
         "weights-lexical-mode",
         "k-semantic-mode",
@@ -445,9 +459,9 @@ def test_a_setting_arm_the_reports_cannot_measure_is_refused(
     rewrite leg), and the recency half-life when `prefer` does not name `recent`, in a
     ranking of one leg, which serves the recency leg off, or under a recorded recency
     weight of 0, which scales the leg's term to nothing, each of these unmet conditions
-    named in one refusal. Runs that read the setting are judged,
-    the priors' bound in a ranking of one leg included, and a refusal comes before the one
-    that asks a run to record the setting, so no run is repeated for it."""
+    named in one refusal. Runs that read the setting are judged, the priors' bound in a
+    ranking of one leg included, and a refusal comes before the one that asks a run to
+    record the setting, so no run is repeated for it."""
     reports = [
         _report(_scores(300, 0.5), params=params, settings={**settings, setting: v}) for v in values
     ]
@@ -619,6 +633,23 @@ def test_a_weight_record_the_server_would_not_serve_is_refused_by_name(
     ]
     with pytest.raises(SystemExit, match=f"^a recorded {WEIGHTS} {refusal}"):
         gate(*reports, arm_setting=arm)
+
+
+@pytest.mark.parametrize(
+    ("setting", "values"), [(WEIGHTS, ("", '{"lexical": 1}')), ("search_fusion_rrf_k", (60, 60))]
+)
+def test_one_leg_runs_of_one_recorded_value_are_refused_as_one_arm_first(
+    setting: str, values: tuple[Any, Any]
+) -> None:
+    """Fails when two runs of one leg that recorded one value of a setting are sent to
+    rerun in hybrid mode, a pair the gate would then refuse as one arm: that they changed
+    nothing is said at once."""
+    reports = [
+        _report(_scores(300, 0.5), params={"search_mode": "lexical"}, settings={setting: v})
+        for v in values
+    ]
+    with pytest.raises(SystemExit, match=f"^the arms do not differ in {setting}$"):
+        gate(*reports, arm_setting=setting)
 
 
 @pytest.mark.parametrize(
