@@ -79,6 +79,14 @@ class FactsListInput(ReplyResume, PerItemInput, AudienceInput):
     )
 
 
+class SourceRef(BaseModel):
+    memory_key: str
+    # The status of the key's row: "active", "conflicted", "superseded", "duplicate",
+    # "deleted" for a deleted memory, or "" when no row was found. A key with several
+    # rows reads as its live one.
+    status: str
+
+
 class FactRow(BaseModel):
     subject: Annotated[str, CONTENT]
     relation: str
@@ -108,19 +116,6 @@ class FactRow(BaseModel):
     # Why `current` is false ("identity: <subject> is the same entity as <name>"); null
     # when it is true.
     not_current_reason: Annotated[str | None, CONTENT] = None
-
-
-class SourceRef(BaseModel):
-    memory_key: str
-    # The status of the key's row: "active", "conflicted", "superseded", "duplicate",
-    # "deleted" for a deleted memory, or "" when no row was found. A key with several
-    # rows reads as its live one.
-    status: str
-
-
-# `FactRow` names `SourceRef`, defined below it. Built here, a reader of its fields
-# finds their types and tags before the first call validates one.
-FactRow.model_rebuild()
 
 
 class FactsListOutput(OmitsEmptyIdentity, AudienceEcho):
