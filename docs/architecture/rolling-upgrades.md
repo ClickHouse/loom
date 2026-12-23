@@ -17005,6 +17005,7 @@ in ClickHouse as before.
      `tests/unit/test_code_repos_config.py`, `tests/unit/test_code_status_ops.py`,
      `tests/unit/test_egress_senders.py`, `tests/unit/test_cell.py` and
      `tests/unit/test_cli_guards.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 732. **Receipts of the history, grep, live, code, decision, run, timeline, related and
      inspect reads, of a write's conflict check and of a decision's resting documents**
