@@ -249,6 +249,12 @@ async def test_a_removal_leaves_an_address_whose_head_is_not_the_document_expect
     # Every address moved: nothing is read or written past the heads.
     again = await _remove(["doc://a"], expected={"doc://a": DOC_A}, pass_id="p2")
     assert (again.moved, again.removed) == (["doc://a"], []) and world.records("doc://a") == []
+    # An address `expected` leaves out is no document the caller read, whatever its head:
+    # a legacy head's zero id must not pass for one.
+    world.heads = {"doc://legacy": _head(NIL_DOC_ID, deleted=True)}
+    unnamed = await _remove(["doc://legacy"], expected={}, pass_id="p3")
+    assert (unnamed.moved, unnamed.removed) == (["doc://legacy"], [])
+    assert world.records("doc://legacy") == []
 
 
 async def test_a_pending_publication_is_committed(world: _World) -> None:

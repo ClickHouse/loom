@@ -241,6 +241,28 @@ async def test_a_deleted_document_is_removed_for_good_unless_a_hold_defers_it(
     ]
 
 
+# Fails when the release leaves a held deleted document's rows below a deleted head
+# written at its address since that does not name the person: during the hold, or between
+# the release's read and its removal, which the removal leaves (`moved`) and a later try
+# never acted on. Below any deleted head but one that holds the person, or the one an
+# `erased` record names, the rows go and the head stays.
+@pytest.mark.parametrize("written", ["during the hold", "at the removal"])
+async def test_a_held_deleted_document_below_a_deleted_head_written_since_is_purged(
+    world: World, monkeypatch: pytest.MonkeyPatch, written: str
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP)]), deleted=True)
+    again = sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=5)
+    if written == "during the hold":
+        world.below_head(world.gone.pop((NS, PLANNING)))
+        world.add(again, deleted=True)
+    else:
+        sw.written_at_removal(world, monkeypatch, again, deleted=True)
+    assert await _release(world, PLANNING) == []
+    assert world.gone[(NS, PLANNING)] == again and (NS, PLANNING) not in world.privacy
+    assert (NS, PLANNING) not in world.versions and world.below[(NS, PLANNING)] == 0
+
+
 def _guarded(
     purge: Callable[..., Awaitable[PurgeResult]],
 ) -> Callable[..., Awaitable[PurgeResult]]:

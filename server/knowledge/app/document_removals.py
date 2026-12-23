@@ -246,9 +246,10 @@ async def privacy_remove(
     about. A new record names `decided`; one written over keeps how it was decided, and
     takes `decided` only when it names nothing. Idempotent per (change or pass, address).
     With `expected` (address -> the doc_id the caller read at its head), an address whose
-    head is now another document is left alone and answered in `moved`: what was written
-    there since is not what the caller decided to remove. One with no row left is removed
-    as without it. Writes the `knowledge.document.removed` and `.deferred` audit rows."""
+    head is now another document, or that `expected` does not name, is left alone and
+    answered in `moved`: what was written there since is not what the caller decided to
+    remove. One it names with no row left is removed as without it. Writes the
+    `knowledge.document.removed` and `.deferred` audit rows."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_ADDRESSES, "privacy_remove")
@@ -260,8 +261,11 @@ async def privacy_remove(
         result.moved = [
             u
             for u in wanted
-            if (h := heads.get(u)) is not None
-            and record_doc_id(h.doc_id) != record_doc_id(expected.get(u, ""))
+            if u not in expected
+            or (
+                (h := heads.get(u)) is not None
+                and record_doc_id(h.doc_id) != record_doc_id(expected[u])
+            )
         ]
         moved = set(result.moved)
         wanted = [u for u in wanted if u not in moved]

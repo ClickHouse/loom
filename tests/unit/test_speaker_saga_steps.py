@@ -1504,25 +1504,6 @@ async def test_a_late_write_at_a_scope_address_recorded_erased_under_a_deleted_h
         assert (NS, PLANNING) not in world.gone
 
 
-def _written_at_removal(world: World, monkeypatch: pytest.MonkeyPatch, doc: Any) -> None:
-    """`doc` written at its address once, after a step read the deleted head there and
-    before its removal reads the head again: the deleted document becomes a version below
-    the new head."""
-    fake = speaker_saga.speaker_documents.remove_deleted
-    pending = [doc]
-
-    async def remove_deleted(org: str, ns: str, docs: Any, **kw: Any) -> Any:
-        for d in pending:
-            at = (d.row.namespace, d.source_uri)
-            if at in world.gone:
-                world.below_head(world.gone.pop(at))
-            world.add(d)
-        pending.clear()
-        return await fake(org, ns, docs, **kw)
-
-    monkeypatch.setattr(speaker_saga.speaker_documents, "remove_deleted", remove_deleted)
-
-
 # Fails when the purge of a mirror document recorded `erased` with its deleted head lets
 # the removal take whatever head it finds: a document the source wrote there between the
 # purge's read and the removal would be recorded and tombstoned, and the purge of the
@@ -1535,7 +1516,7 @@ async def test_a_document_written_as_the_purge_removes_a_deleted_mirror_document
     await _all_but_the_purge(run)
     assert world.recorded("erased", MIRROR)[PLANNING]["deleted"] is True
     again = sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=5, ns=MIRROR)
-    _written_at_removal(world, monkeypatch, again)
+    sw.written_at_removal(world, monkeypatch, again)
     await speaker_saga.step_purge_versions(run)
     assert world.head(PLANNING, ns=MIRROR) == again and (MIRROR, PLANNING) not in world.gone
     assert (MIRROR, PLANNING) not in world.versions and (MIRROR, PLANNING) not in world.privacy
@@ -1554,7 +1535,7 @@ async def test_a_document_written_as_the_rewrite_removes_a_deleted_one_is_kept(
     world.add(removed, deleted=True)
     run = _run(world, selection=_selected(PLANNING))
     again = sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=5)
-    _written_at_removal(world, monkeypatch, again)
+    sw.written_at_removal(world, monkeypatch, again)
     await _all_steps(run)
     assert world.recorded("deleted", NS)[PLANNING]["doc_id"] == removed.row.doc_id
     assert world.head(PLANNING) == again and (NS, PLANNING) not in world.gone
@@ -1591,6 +1572,34 @@ async def test_a_mirror_head_naming_the_person_by_name_alone_has_the_version_bel
     assert set(world.recorded("erased", MIRROR)) == {PLANNING}
     assert (MIRROR, PLANNING) not in world.versions
     assert world.head(PLANNING, ns=MIRROR).text == head.text
+
+
+# Fails when a mirror document whose deleted head names the person by a name alone is
+# removed for good: another person may share the name, so the head is kept, as a live one
+# is, and only the version below that names them by email goes.
+async def test_a_deleted_mirror_head_naming_the_person_by_name_alone_is_kept(
+    world: World,
+) -> None:
+    said = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)], ns=MIRROR)
+    world.below_head(said)
+    head = sw.timed(
+        PLANNING,
+        [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)],
+        (Participant("Ana Ruiz", "", ""), BEN),
+        revision=3,
+        ns=MIRROR,
+    )
+    world.add(head, deleted=True)
+    world.preview()
+    world.live_mirrors = {NS: MIRROR}
+    run = _from_preview(world, names=["Ana Ruiz"], mirrors={MIRROR: "include"})
+    assert speaker_saga.plan_document(run, MIRROR, head, {}) is None
+    await _all_steps(run)
+    assert world.recorded("erased", MIRROR) == {PLANNING: {"rev": 3, "deleted": False}}
+    assert world.gone[(MIRROR, PLANNING)] == head and (MIRROR, PLANNING) not in world.privacy
+    assert (MIRROR, PLANNING) not in world.versions
+    assert run.detail["mirror_lines"] == {MIRROR: 1}
+    assert await speaker_saga.speaker_residue(run) == {}
     assert run.detail["mirror_lines"] == {MIRROR: 1}
     assert await speaker_saga.speaker_residue(run) == {}
 

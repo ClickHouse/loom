@@ -869,3 +869,24 @@ class World:
         monkeypatch.setattr(source_rules, "retitle_document_notes", retitle_document_notes)
         monkeypatch.setattr(speaker_saga, "_drop_answer_caches", drop_caches)
         return w
+
+
+def written_at_removal(
+    w: World, monkeypatch: pytest.MonkeyPatch, doc: LoadedDoc, *, deleted: bool = False
+) -> None:
+    """`doc` written at its address once, live or deleted, after a step read the head
+    there and before its removal reads the head again (`remove_deleted`, whichever fake is
+    installed): the deleted document there becomes a version below the new head."""
+    removal = speaker_documents.remove_deleted
+    pending = [doc]
+
+    async def remove_deleted(org: str, ns: str, docs: Any, **kw: Any) -> Any:
+        for d in pending:
+            at = (d.row.namespace, d.source_uri)
+            if at in w.gone:
+                w.below_head(w.gone.pop(at))
+            w.add(d, deleted=deleted)
+        pending.clear()
+        return await removal(org, ns, docs, **kw)
+
+    monkeypatch.setattr(speaker_documents, "remove_deleted", remove_deleted)

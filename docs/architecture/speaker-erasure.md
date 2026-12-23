@@ -253,7 +253,9 @@ deleted since the preview still leaves the version below it that named the perso
 that still holds the person is rewritten and a deleted one removed for good, as in a
 namespace; a document whose head no longer holds them, or that has no head, is recorded
 `erased` (with `deleted` under a deleted head), and `speaker.purge_versions` purges the
-versions below its head, or every row under a deleted head or none. The mirror's line
+versions below its head, or every row under a deleted head or none. A head, live or
+deleted, that names the person by a name alone is kept, since another person may share
+the name, and only the versions below it go. The mirror's line
 counts each document the saga rewrote, removed or purged that way once, by its address,
 though a head written since may record it again under another kind. A document no stored
 version of which names the person by those keys is not read. The confirmation's stale check
@@ -830,23 +832,23 @@ source's in its mirror: from its gate, or once per turn for a turn the gate does
 serve. Holds that cannot be read fail a write an entry hits, so nothing is stored
 without turns a hold may keep. A held copy in an included mirror, which holds no entry,
 waits on the entry of the namespace it mirrors, and that entry's decision reach names the
-included mirrors as the saga's does. On release the runner (`hold_waits.RELEASE_RUNNERS["speaker"]`,
-`speaker_saga.erase_released`) reads the entry, a mirror's from the namespace it mirrors
-(`mirrors.home_of`), and, for each document no other hold
-keeps, purges the decisions that quote the person, rewrites the head, removes a deleted
-one for good and purges the versions below. A document the saga recorded `erased` goes by
-that record, since its head holds none of the person's turns: the deleted document it
-names is removed for good with every version while it is still the head, below any other
-head every row is purged and the head stays, and every row of an address with no head is
-purged. The
-keys of the decisions it finds are written on the wait row (`decision_keys`) before the
-purge, which deletes their heads first: a key the purge leaves unconfirmed is found by
-no later read, so each pass purges the keys its row names as well as those it finds, and
-the document keeps its text and waits until every one is confirmed. A document that conflicts twice, whose removal a
-hold defers, or that still holds the person stays waiting. When the entry is gone (a
-namespace erasure removed it with the namespace's documents), the runner rewrites
-nothing and still purges the keys its rows name, which may lie in other namespaces of the
-entry's reach.
+included mirrors as the saga's does. On release the runner
+(`hold_waits.RELEASE_RUNNERS["speaker"]`, `speaker_saga.erase_released`) reads the
+entry, a mirror's from the namespace it mirrors (`mirrors.home_of`), and, for each
+document no other hold keeps, purges the decisions that quote the person, rewrites a
+live head and purges the versions below it. A deleted head that holds the person, or the
+deleted document an `erased` record names, is removed for good with every version. Below
+any other deleted head every row is purged and the head stays, as below a live one: a
+document written at the address since, during the hold or after the release loaded it,
+is not the one held. Every row of a document recorded `erased` with no head left is
+purged. The keys of the decisions it finds are written on the wait row (`decision_keys`)
+before the purge, which deletes their heads first: a key the purge leaves unconfirmed is
+found by no later read, so each pass purges the keys its row names as well as those it
+finds, and the document keeps its text and waits until every one is confirmed. A
+document that conflicts twice, whose removal a hold defers, or that still holds the
+person stays waiting. When the entry is gone (a namespace erasure removed it with the
+namespace's documents), the runner rewrites nothing and still purges the keys its rows
+name, which may lie in other namespaces of the entry's reach.
 
 The purges of the saga and of the release runner delete an original or extraction
 artifact only where no stored version of a document under an active hold names it

@@ -1319,12 +1319,13 @@ def _left_person(
 async def _record_gone(
     run: SpeakerRun, ns: str, heads: Mapping[str, LoadedDoc | None], *, deleted: bool
 ) -> None:
-    """Each followed document of `heads` (address -> its head, live or, with `deleted`,
-    deleted; None for none) that holds none of the person's selected turns, recorded once
-    unless this saga rewrote or removed it: `already_removed` when no revision below its
-    head or restorable head holds a passage of the person the preview showed
+    """Each followed document of `heads` (address -> its head, live or deleted; None for
+    none) that holds none of the person's selected turns, recorded once unless this saga
+    rewrote or removed it: `already_removed` when no revision below its head or
+    restorable head holds a passage of the person the preview showed
     (`speaker_match.gone`), else `erased`, which `speaker.purge_versions` purges every
-    version of. In an included mirror, which holds no preview record, each is `erased`: a
+    version of below its head, and with `deleted` the deleted head too (recorded with its
+    doc_id). In an included mirror, which holds no preview record, each is `erased`: a
     stored version that names the person found it."""
     todo = sorted(heads)
     for kind in ("document", "deleted", "erased", "already_removed"):
@@ -1489,17 +1490,21 @@ async def _remove_deleted(
     record, so no restore brings it back (`speaker.purge_versions` purges it whole). Never
     rewritten: a new live revision would undelete it. A followed document whose deleted
     head holds none of the person's turns, or that has no head at all, is judged gone
-    (`_record_gone`)."""
+    (`_record_gone`), the deleted head to go with it; a mirror's deleted head that names
+    them by a name alone is kept as a live one is, since another person may share the
+    name, and only the rows below it go."""
     loaded = await speaker_documents.load_deleted(run.org, ns, page)
     plans: dict[str, Plan] = {}
     left: dict[str, LoadedDoc | None] = {u: None for u in page if u in not_live and u not in loaded}
+    named: dict[str, LoadedDoc | None] = {}
     for u, d in loaded.items():
         p = plan_document(run, ns, d, sel)
         if p is not None and p.writes():
             plans[u] = p
         if _left_person(run, ns, sel, u, p):
-            left[u] = d
+            (named if p is None else left)[u] = d
     await _record_gone(run, ns, left, deleted=True)
+    await _record_gone(run, ns, named, deleted=False)
     if not plans:
         return 0
     held_docs = await legal_holds.held_documents(run.org, ns, sorted(plans), held=held)
@@ -1867,26 +1872,29 @@ async def _erased_targets(
     """What `speaker.purge_versions` purges, and the census reads, of the addresses of
     `free` recorded `erased`, by their heads now: the deleted document recorded is removed
     whole while it is still the head or no row is left; any other head has every row below
-    it purged, and an address with no row every row. A document written since over a
-    deleted one recorded is never removed: a privacy removal takes the address's head, and
-    the erasure's one record of the address would then name it in place of the one
-    recorded (`remove_deleted` leaves an address written again after this read). An
-    address also recorded `document` or `deleted` is left out: a head naming the person
-    written there since, whose own purge takes every row below it or of the address."""
+    it purged, and an address with no row every row. A document written since over the
+    deleted one recorded stays (`remove_deleted` names the document read), and the census
+    reads the rows below it rather than the recorded document's removal record: when the
+    new document came before any removal, that record was never written, and
+    `deleted_residue` would count the address for good. An address also recorded
+    `document` or `deleted` is left out: a head naming the person written there since,
+    whose own purge takes every row below it or of the address."""
     documents = await run.values("document", ns, free)
     deleted = set(await run.values("deleted", ns, free))
     todo = [u for u in free if u not in documents and u not in deleted]
     heads = await speaker_documents.version_head_ids(run.org, ns, todo)
-    out = _ErasedTargets({}, {}, [], documents, deleted)
+    gone: dict[str, str] = {}
+    below: dict[str, int] = {}
+    headless: list[str] = []
     for uri in todo:
         doc_id, head = str(erased[uri].get("doc_id") or ""), heads.get(uri)
         if erased[uri].get("deleted") and (head is None or head.doc_id == doc_id):
-            out.gone[uri] = doc_id
+            gone[uri] = doc_id
         elif head is not None:
-            out.below[uri] = head.revision
+            below[uri] = head.revision
         else:
-            out.headless.append(uri)
-    return out
+            headless.append(uri)
+    return _ErasedTargets(gone, below, headless, documents, deleted)
 
 
 async def _moved(run: SpeakerRun, ns: str, docs: Mapping[str, str]) -> dict[str, int]:
@@ -2494,13 +2502,13 @@ async def _release_deleted(
     row_of: Mapping[str, dict[str, Any]],
     erased: Mapping[str, str],
 ) -> set[str]:
-    """The deleted documents of a release page that hold the person, or that the saga
-    recorded `erased`: their decisions purged, then each removed for good. An `erased` one
-    goes whole only while it is the deleted document the record names, as
-    `speaker.purge_versions` reads it (`_erased_targets`); below any other deleted head
-    every row is purged and the head stays. Answers the addresses left: a decision not
-    confirmed gone, a hold the removal found, one written again since it was loaded, rows a
-    purge left."""
+    """The deleted heads of a release page, each of a document that held the person when
+    it was held (its wait row says so): their decisions purged, then a head that holds the
+    person, or the deleted document an `erased` record names (`_erased_targets`), removed
+    for good with every version. Below any other deleted head every row is purged and the
+    head stays, as below a live one: a document written at the address since, during the
+    hold or after this page was loaded, is not the one held. Answers the addresses left: a
+    decision not confirmed gone, a hold the removal found, rows a purge left."""
     left: set[str] = set()
     gone: dict[str, str] = {}
     below: dict[str, int] = {}
@@ -2508,24 +2516,24 @@ async def _release_deleted(
         m = match_turn_map(
             se.person, d.turn_map, d.text, selected=se.selected_for(address_sha256(uri))
         )
+        recorded = json.loads(erased.get(uri) or "{}")
         if not await _release_decisions(org, namespace, se, erasure_id, row_of.get(uri), d, m):
             left.add(uri)
         elif m.turn_ids or m.participants:
             gone[uri] = d.row.doc_id
-        elif uri in erased:
-            recorded = json.loads(erased[uri] or "{}")
-            if recorded.get("deleted") and str(recorded.get("doc_id") or "") == d.row.doc_id:
-                gone[uri] = d.row.doc_id
-            else:
-                below[uri] = d.row.revision
+        elif recorded.get("deleted") and str(recorded.get("doc_id") or "") == d.row.doc_id:
+            gone[uri] = d.row.doc_id
+        else:
+            below[uri] = d.row.revision
     if gone:
         removal = await speaker_documents.remove_deleted(
             org, namespace, gone, erasure_id=erasure_id, held=held
         )
-        # A hold the removal found keeps the document restorable: it waits on. One written
-        # again since it was loaded is judged anew at the next try.
-        left |= set(removal.deferred) | set(removal.moved)
-        gone = {u: doc_id for u, doc_id in gone.items() if u not in left}
+        # A hold the removal found keeps the document restorable: it waits on. Below a
+        # document written at the address since the page was loaded only the rows go.
+        left |= set(removal.deferred)
+        below.update(await speaker_documents.version_heads(org, namespace, removal.moved))
+        gone = {u: doc_id for u, doc_id in gone.items() if u not in left and u not in below}
     if gone:
         res = await speaker_documents.purge_deleted(
             org, namespace, gone, erasure_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
