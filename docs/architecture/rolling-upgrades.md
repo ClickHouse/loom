@@ -17772,9 +17772,10 @@ in ClickHouse as before.
      with 422 `ORDER_RECENT_NEEDS_A_WORD`, or names a field it does not read in
      `ignored_args` and then refuses it for want of a filter, so neither build lists an
      unfiltered corpus. A hit of N's listing says `matched_by: ["filter"]`, a value N-1
-     never sends. When `sources` or `kinds` select no source, N reads no declared field
-     and counts each asked field empty, where N-1, left no source that declares a field,
-     refuses each with `unknown_facet`. A later page of a `search.query` listing answers
+     never sends. An N-1 replica that serves a page an N listing parked answers its hits
+     with an empty `matched_by`. When `sources` or `kinds` select no source, N reads no
+     declared field and counts each asked field empty, where N-1, left no source that
+     declares a field, refuses each with `unknown_facet`. A later page of a `search.query` listing answers
      its facet counts at the top level on N, as the first page does, and on N-1 inside
      its knowledge section, or not at all when the page reads no document past its
      cursor. Nothing is stored, so a rollback needs no step and brings the refusal back.

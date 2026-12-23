@@ -89,7 +89,7 @@ def test_an_empty_query_lists_the_closed_issues_no_change_fixes_with_their_count
     first = t.ok("search.query", **UNFIXED_LISTING, top_k=1)
     assert _uris(first["knowledge"]) == UNFIXED[:1]
     assert first["facet_counts"] == unfixed["facet_counts"]
-    closed = t.ok("search.query", query="", kinds=[ISSUE_KIND], facets=CLOSED)
+    closed = t.ok("search.query", query="", kinds=[ISSUE_KIND], facets=CLOSED, top_k=10)
     assert _uris(closed["knowledge"]) == [ISSUE_BASE + n for n in ("7", "6", "5", "4", "2", "1")]
 
 

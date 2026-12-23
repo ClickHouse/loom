@@ -16,7 +16,7 @@ import pytest
 
 from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core.errors import CursorFiltersChangedError, LimitExceededError
+from server.core.errors import CursorFiltersChangedError, LimitExceededError, RateLimitedError
 from server.core.read_envelope import Coverage, LegCoverage, ReplyBudget, bind_budget
 from server.knowledge.api.models_facets import FacetFieldCounts, FacetValueCount
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -599,23 +599,15 @@ async def test_a_page_answers_the_counts_of_the_filter_set_at_its_top_level(
     the counts of the knowledge section run past the cursor, or, when the refs fill
     `top_k` and the section does not run, the counts read alone under the section's
     source access. Fails when a page leaves its counts inside the knowledge section,
-    answers no scope or drops the leg, answers no counts when the section does not run,
-    or keeps the section's counts as the JSON it answers rather than as their models."""
+    answers no scope or drops the leg, or answers no counts when the section does not
+    run."""
     from server.knowledge.app import knowledge_search
 
-    taken: list[facet_reads.Counted] = []
-    listing_coverage = parked._listing_coverage
-
-    def spied(answer: Any, fresh: Any, counted: facet_reads.Counted, *, view: Any) -> Any:
-        taken.append(counted)
-        return listing_coverage(answer, fresh, counted, view=view)
-
-    monkeypatch.setattr(parked, "_listing_coverage", spied)
     listing = _Listing(monkeypatch, counted=_COUNTED)
     _counted_at_the_top(
         await parked.search_query_recent_page(_call(), _counting([_ref("doc://a")]))
     )
-    assert listing.searched == 1 and [c.counts for c in taken] == [_COUNTS]
+    assert listing.searched == 1
     alone: list[tuple[Any, Any]] = []
 
     async def counted_alone(request: Any, read: Any) -> facet_reads.Counted:
@@ -627,6 +619,16 @@ async def test_a_page_answers_the_counts_of_the_filter_set_at_its_top_level(
     refs = [_ref(f"doc://{n}") for n in "abc"]
     _counted_at_the_top(await parked.search_query_recent_page(_call(), _counting(refs)))
     assert listing.searched == 0 and alone == [(listing.request.base, listing.read)]
+
+
+def _counts_unavailable(page: SearchOutput | None, code: str) -> None:
+    """`page` served its three refs and no counts, and names why in its `facet_counts`
+    leg."""
+    assert page is not None and len(page.knowledge["results"]) == 3
+    assert page.facet_counts is None
+    assert page.coverage is not None and page.coverage.facet_counts_scope is None
+    counting = [leg for leg in page.coverage.legs if leg.leg == "facet_counts"]
+    assert [(leg.state, leg.reason) for leg in counting] == [("unavailable", code)]
 
 
 async def test_a_page_whose_scope_cannot_be_prepared_names_its_counts_unavailable(
@@ -646,13 +648,27 @@ async def test_a_page_whose_scope_cannot_be_prepared_names_its_counts_unavailabl
     listing.request = CursorFiltersChangedError("the cursor was made for other filters")
     refs = [_ref(f"doc://{n}") for n in "abc"]
     page = await parked.search_query_recent_page(_call(), _counting(refs))
-    assert page is not None and len(page.knowledge["results"]) == 3
-    assert page.facet_counts is None and page.set_changed is None
-    assert page.coverage is not None and page.coverage.facet_counts_scope is None
-    counting = [leg for leg in page.coverage.legs if leg.leg == "facet_counts"]
-    assert [(leg.state, leg.reason) for leg in counting] == [
-        ("unavailable", "CURSOR_FILTERS_CHANGED")
-    ]
+    _counts_unavailable(page, "CURSOR_FILTERS_CHANGED")
+    assert page is not None and page.set_changed is None and listing.searched == 0
+
+
+async def test_a_page_whose_count_read_is_refused_names_its_counts_unavailable(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """When the refs fill `top_k` and the counts read alone are refused, as when the org
+    holds all its scan slots, the page serves its refs and names the leg `facet_counts`
+    `unavailable` with the refusal's code, as a knowledge section run past the cursor
+    fails alone. Fails when the refusal fails the whole page."""
+    from server.knowledge.app import knowledge_search
+
+    async def counted_alone(request: Any, read: Any) -> facet_reads.Counted:
+        raise RateLimitedError("the org holds all its search slots")
+
+    monkeypatch.setattr(knowledge_search, "counted_alone", counted_alone)
+    listing = _Listing(monkeypatch)
+    refs = [_ref(f"doc://{n}") for n in "abc"]
+    page = await parked.search_query_recent_page(_call(), _counting(refs))
+    _counts_unavailable(page, "RATE_LIMITED")
     assert listing.searched == 0
 
 

@@ -70,7 +70,7 @@ from server.code.api.models_history import (
     CodeBisectCandidatesOutput,
 )
 from server.core.ch import get_client, query_step_tag
-from server.core.errors import AuthInsufficientError, error_code
+from server.core.errors import AuthInsufficientError, LoomServerError, error_code
 from server.core.read_envelope import (
     SERVED_STATES,
     Applied,
@@ -179,7 +179,8 @@ _READING: Final = (
 _AT_ANOTHER_TIME: Final = ("as_of", "known_as_of")
 # A narrowed document hit's span, parked as offsets in the chunk it narrows.
 _SPAN_FIELDS: Final = ("span_start", "span_end", "span_similarity")
-# The facet counts a knowledge section answers as JSON, read back as the models they are.
+# The facet counts a knowledge section answers as JSON, read back as the models
+# `Counted.counts` declares; the page's output validates either.
 _FACET_COUNTS: Final = TypeAdapter(dict[str, FacetFieldCounts] | None)
 # The refs a page reads at first under a budget, at the least: a hit the first answer
 # clipped to its budget and the ones after it, so a page does not serve them one at a time.
@@ -1295,15 +1296,22 @@ async def _listed_on(
 async def _counted_alone(prepared: RepoSearchRequest | Exception, read: ReadPlan) -> Counted:
     """The facet counts of a listing's page whose knowledge section does not run, read
     with no search over the section's scope `prepared` under its source access `read`
-    (`knowledge_search.counted_alone`). A scope that could not be prepared leaves them
-    unread, and its error's code is the reason of their `unavailable` leg."""
+    (`knowledge_search.counted_alone`). A scope that could not be prepared, or a count
+    read refused, leaves them unread and the page served, as a knowledge section that
+    fails does: the error's code is the reason of their `unavailable` leg."""
     from server.knowledge.app.knowledge_search import counted_alone
 
+    error: Exception
     if isinstance(prepared, Exception):
-        return Counted(
-            leg=LegCoverage(leg="facet_counts", state="unavailable", reason=error_code(prepared))
-        )
-    return await counted_alone(prepared.base, read)
+        error = prepared
+    else:
+        try:
+            return await counted_alone(prepared.base, read)
+        except LoomServerError as refused:  # the refusal `facet_reads.joined` raises
+            error = refused
+    return Counted(
+        leg=LegCoverage(leg="facet_counts", state="unavailable", reason=error_code(error))
+    )
 
 
 def _joined(served: dict[str, Any], listed: dict[str, Any]) -> dict[str, Any]:
