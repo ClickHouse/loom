@@ -29,7 +29,7 @@ import pytest
 
 from server.auth import authz, machines, service_accounts
 from server.core import grant_cache, leases, ratelimit, shielded
-from server.core.errors import LoomServerError, OverloadedError
+from server.core.errors import LoomServerError, ModelCallRefused, OverloadedError
 from server.core.hashing import sha256_document_text
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -72,7 +72,7 @@ from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
 from server.memory.domain import trust
 from server.memory.domain.labels import LabelSet
-from server.observability import ledger
+from server.observability import ledger, metrics
 from server.observability.budget_shape import current_budget_shape
 from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -3620,3 +3620,30 @@ def test_an_upload_that_stores_nothing_reads_no_label(
     assert _put(claim).status == "stored" and _put(claim).status == "unchanged"
     assert len(labelled) == 1
     assert [row["event_type"] for row in library.audits] == [PUT]
+
+
+def test_an_upload_counts_its_declaration_once_its_copy_is_stored(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload's implicit declaration is counted before its copy is written:
+    one the embedding call's refusal answers `over_budget` would count a declaration with
+    no copy stored and no audit row."""
+    world.assign()
+    claim = _claim().claim
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        metrics,
+        "count_write_label_declared_empty",
+        lambda op, declaration: counted.append((op, declaration)),
+    )
+    upsert = kh.handle_knowledge_upsert
+
+    async def over_budget(*_: Any, **__: Any) -> Any:
+        raise ModelCallRefused("over its budget")
+
+    monkeypatch.setattr(kh, "handle_knowledge_upsert", over_budget)
+    assert _put(claim).status == "over_budget"
+    assert counted == [] and library.audits == []
+    monkeypatch.setattr(kh, "handle_knowledge_upsert", upsert)
+    assert _put(claim).status == "stored"
+    assert counted == [(PUT, "implicit")]

@@ -36,8 +36,9 @@ ORG = "acme"
 BOT = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 DELEGATED = principal_of(Claims("p1@example.com", token_id="jti-d", act="sa:x"))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
-STABLE = SimpleNamespace(name="memory.set", maturity="stable")
-EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental")
+STABLE = SimpleNamespace(name="memory.set", maturity="stable", ingest=False)
+EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental", ingest=False)
+INGEST = SimpleNamespace(name="knowledge.source.worker.put", maturity="experimental", ingest=True)
 MIRROR = "acl-0123456789abcdef01234567"
 
 
@@ -540,18 +541,30 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
 async def test_an_ingest_writes_implicit_empty_label_stands_while_no_run_read(
     world: World,
 ) -> None:
-    got = await labels.label_for_write(_ctx(op=EXPERIMENTAL), labels.Declared.implicit_empty())
+    """Fails when the implicit `labels: []` of an ingest write whose runs read nothing is
+    refused or labelled, or is counted when computed: the op counts it once its copy is
+    stored (`count_declaration`), so a write then refused counts nothing."""
+    got = await labels.label_for_write(_ctx(op=INGEST), labels.Declared.implicit_empty())
     assert (got.checked, got.entries, got.declaration) == (True, (), "implicit")
-    assert world.counted == [("knowledge.upsert", "implicit")]
+    assert world.counted == []
     assert labels.audit_fields(got, ())["declaration"] == "implicit"
+    labels.count_declaration(INGEST.name, got)
+    assert world.counted == [(INGEST.name, "implicit")]
+
+
+async def test_a_write_counts_its_declared_empty_label_when_computed(world: World) -> None:
+    got = await labels.label_for_write(_ctx(op=EXPERIMENTAL), labels.Declared(labels=()))
+    assert (got.entries, got.declaration) == ((), "external")
+    assert world.counted == [("knowledge.upsert", "external")]
 
 
 async def test_an_ingest_writes_runs_reads_label_it_in_place_of_the_implicit_label(
     world: World,
 ) -> None:
     world.records["tok:jti-x::"] = _reads("r1")
-    got = await labels.label_for_write(_ctx(op=EXPERIMENTAL), labels.Declared.implicit_empty())
+    got = await labels.label_for_write(_ctx(op=INGEST), labels.Declared.implicit_empty())
     assert (got.entries, got.declaration) == (("r1#0",), "")
+    labels.count_declaration(INGEST.name, got)
     assert world.counted == []
 
 
@@ -580,11 +593,11 @@ async def test_an_implicit_ingest_label_needs_no_build_to_store_labels(world: Wo
     """While a live build does not store labelled rows, an ingest write whose runs read
     nothing is stored under its implicit `labels: []`, and one a read labels waits."""
     world.labels_ready = world.removals_ready = False
-    got = await labels.label_for_write(_ctx(op=EXPERIMENTAL), labels.Declared.implicit_empty())
+    got = await labels.label_for_write(_ctx(op=INGEST), labels.Declared.implicit_empty())
     assert (got.entries, got.declaration) == ((), "implicit")
     world.records["tok:jti-x::"] = _reads("r1")
     with pytest.raises(OverloadedError) as e:
-        await labels.label_for_write(_ctx(op=EXPERIMENTAL), labels.Declared.implicit_empty())
+        await labels.label_for_write(_ctx(op=INGEST), labels.Declared.implicit_empty())
     assert e.value.extra["reason"] == "rollout_incomplete"
 
 

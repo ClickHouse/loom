@@ -708,6 +708,9 @@ class MemorySetOutput(AudienceEcho, LabelReply):
     # The label the write stored, or would store: its own with the replaced version's
     # added (`labels.stored_label`), which the answer names.
     _label: LabelSet | None = PrivateAttr(default=None)
+    # Not on the wire: the 409 detail the write raises where its dry run answers the
+    # verdict `rejected` (a pinned key or a pinned peer); None for any other answer.
+    _refusal: dict[str, Any] | None = PrivateAttr(default=None)
 
 
 class MemoryDeleteInput(_Identity):

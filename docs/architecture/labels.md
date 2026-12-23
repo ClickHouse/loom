@@ -426,8 +426,9 @@ call-level declaration: each entry sends its own.
   `LOOM_MEMORY_EXTRACT_VALUE_UPDATES` when the call leaves it unset): its result's `next`
   names each field it sent and each option the batch would have run. It is answered as
   the batch answers an entry: a merge with `version: 0` and no `memory_id`, a dry run
-  with the version its write would get, and a merge on a call that reinforces nothing
-  (`memory.import`) reinforces no row.
+  with a version above 0, a dry run over a pinned key or a pinned peer as the refusal of
+  the write (below), and a merge on a call that reinforces nothing (`memory.import`)
+  reinforces no row.
 - **Its write refused.** A 4xx of an entry's write alone is answered on the entry: a code
   the batch answers per entry as the batch answers it, listed where the batch lists it
   (`skipped_pinned`, `rejected_pinned`, `skipped_locked`, `skipped_blacklisted`,
@@ -470,11 +471,14 @@ An op marked `ingest` stores content an upstream carries in:
 declares an implicit `labels: []` (`Declared.implicit_empty`). The implicit declaration
 stands only when neither the request run nor the token run recorded a read; otherwise
 those reads label the item. When it stands, the label's declaration is `implicit`, which
-`loom.write.label_declared_empty{declaration="implicit"}` counts. An upload is labelled
-only when it stores a copy, so one answered `unchanged` or `over_cap` reads no run record
-and counts no declaration; a mirror's copy is private work, which no public counter
-counts. The token run's record is read for each copy written, never kept across uploads:
-a read recorded between two uploads labels the later one.
+`loom.write.label_declared_empty{declaration="implicit"}` counts once the copy is stored.
+An upload is labelled only where its copy is about to be written, so one answered
+`unchanged` or `over_cap` reads no run record, and one whose write is then refused
+(`over_budget`, a required suite) counts no declaration. Whether a mirror's upload stores
+a copy depends on the copy the mirror holds, so its count is private work, which the
+mirror's scope keeps from every public metric to the end of the request. The token run's
+record is read for each copy written, never kept across uploads: a read recorded between
+two uploads labels the later one.
 
 A source whose stored options say `derived: true` carries content built from Loom reads:
 its items take no implicit declaration, and one that sends neither `labels` nor

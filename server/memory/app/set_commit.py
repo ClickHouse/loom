@@ -861,47 +861,42 @@ async def _set_conflict_verdict(
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.
     peers_out = set_peers(conflict_result)
-    if conflict_result.verdict == "rejected" and input.dry_run:
-        # A dry run answers the question it was asked — "what would happen?"
-        # — as a verdict, not as the 409 the real write would raise. Nothing
-        # is written or counted.
-        return (
-            _cfg,
-            conflict_result,
-            peers_out,
-            MemorySetOutput(
-                retyped_from=retyped_from,
-                version=0,
-                pinned=input.pinned,
-                memory_id=memory_id,
-                content_sha256=new_sha,
-                namespace=input.namespace,
-                memory_key=input.memory_key,
-                degraded=_degradations.current(),
-                conflict_verdict="rejected",
-                peers=peers_out,
-                next=set_next_hint("rejected", peers_out),
-                noop=True,
-                dry_run=True,
-            ),
-        )
-    if conflict_result.verdict == "rejected":
+    if conflict_result.verdict != "rejected":
+        return _cfg, conflict_result, peers_out, None
+    # A blocker outside the read scope still blocks but is not named.
+    blocker = peer_id_in_read_scope(conflict_result, conflict_result.pinned_blocker_id or "")
+    refusal = {
+        "code": "PINNED_CONFLICT",
+        "message": (
+            f"write conflicts with a pinned memory{f' ({blocker!r})' if blocker else ''}; "
+            "update the pinned row explicitly via memory.update_by_id or unpin it first"
+        ),
+        "pinned_blocker_id": blocker,
+        "peer_ids": [p.memory_id for p in peers_out],
+    }
+    if not input.dry_run:
         # Counted at the handler boundary via _WRITE_OUTCOME_BY_ERROR_CODE.
-        # A blocker outside the read scope still blocks but is not named.
-        blocker = peer_id_in_read_scope(conflict_result, conflict_result.pinned_blocker_id or "")
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "PINNED_CONFLICT",
-                "message": (
-                    f"write conflicts with a pinned memory{f' ({blocker!r})' if blocker else ''}; "
-                    "update the pinned row explicitly via memory.update_by_id or unpin it first"
-                ),
-                "pinned_blocker_id": blocker,
-                "peer_ids": [p.memory_id for p in peers_out],
-            },
-        )
-    return _cfg, conflict_result, peers_out, None
+        raise HTTPException(status_code=409, detail=refusal)
+    # A dry run answers the question it was asked — "what would happen?" — as a verdict,
+    # not as the 409 the real write would raise, which it keeps for an in-process caller.
+    # Nothing is written or counted.
+    out = MemorySetOutput(
+        retyped_from=retyped_from,
+        version=0,
+        pinned=input.pinned,
+        memory_id=memory_id,
+        content_sha256=new_sha,
+        namespace=input.namespace,
+        memory_key=input.memory_key,
+        degraded=_degradations.current(),
+        conflict_verdict="rejected",
+        peers=peers_out,
+        next=set_next_hint("rejected", peers_out),
+        noop=True,
+        dry_run=True,
+    )
+    out._refusal = refusal
+    return _cfg, conflict_result, peers_out, out
 
 
 async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:

@@ -37,6 +37,9 @@ class Calls:
         # memory key -> the error its write alone raises, or the answer's fields.
         self.raises: dict[str, Exception] = {}
         self.answers: dict[str, dict[str, Any]] = {}
+        # memory key -> the 409 detail of a pinned key or peer: the write raises it, and its
+        # dry run answers `rejected` with it, as memory.set does.
+        self.pinned: dict[str, dict[str, Any]] = {}
         # memory key -> its live versions under the target and the shadow.
         self.heads: dict[str, list[Any]] = {}
         self.replaced: dict[str, Any] = {}
@@ -72,6 +75,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
         c.alone.append(body)
         if body.memory_key in c.raises:
             raise c.raises[body.memory_key]
+        refusal = c.pinned.get(body.memory_key)
+        if refusal is not None and not body.dry_run:
+            raise HTTPException(status_code=409, detail=refusal)
         # As memory.set answers: a dry run with version 0 (`_set_dry_run_answer`), a merge
         # with the version drawn before its verdict and the id merged into (`_set_merge`).
         answer = {
@@ -85,7 +91,11 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
             "noop": body.dry_run,
             "dry_run": body.dry_run,
             "_label": None,
+            "_refusal": None,
         }
+        if refusal is not None:
+            rejected = {"conflict_verdict": "rejected", "next": "verdict=rejected"}
+            answer |= {**rejected, "memory_id": refusal["pinned_blocker_id"], "_refusal": refusal}
         return SimpleNamespace(**{**answer, **c.answers.get(body.memory_key, {})})
 
     async def record_write(org: str, namespace: str, label: LabelSet, *, actor: str) -> None:
@@ -225,20 +235,50 @@ async def test_a_dry_run_of_a_write_alone_answers_as_the_batch_dry_run_does(
 ) -> None:
     """Fails when a dry run answers an entry written alone with the version 0 memory.set
     answers every dry run with, which an import reads as a key that holds the text already
-    where the real run writes it, or answers a merge or a pinned rejection with an id."""
-    calls.answers = {
-        "merge": {"conflict_verdict": "merge", "memory_id": "m-peer"},
-        "pinned": {"conflict_verdict": "rejected", "memory_id": "m-pin"},
-    }
+    where the real run writes it, or answers a merge with an id."""
+    calls.answers = {"merge": {"conflict_verdict": "merge", "memory_id": "m-peer"}}
     out, _ = await bulk_labels.write_labelled(
         _input(*({"memory_key": k, "value": k, "labels": ["r1"]} for k in ("new", *calls.answers))),
         op="memory.bulk_set",
         dry_run=True,
     )
-    new, merge, pinned = out.written
+    new, merge = out.written
     assert new.version > 0 and new.memory_id == "m1"
-    assert [(r.version, r.memory_id) for r in (merge, pinned)] == [(0, ""), (0, "")]
-    assert (out.merged, out.rejected_pinned) == (["merge"], ["pinned"])
+    assert (merge.version, merge.memory_id) == (0, "")
+    assert out.merged == ["merge"]
+
+
+_PINNED_KEY = {
+    "code": "PINNED_CONFLICT",
+    "message": "pinned",
+    "pinned_blocker_id": "m0",
+    "memory_key": "pinned",
+}
+_PINNED_PEER = {"code": "PINNED_CONFLICT", "message": "close", "pinned_blocker_id": "m9"}
+
+
+async def test_a_dry_run_answers_a_pinned_key_or_peer_as_the_write_refuses_it(
+    calls: Calls,
+) -> None:
+    """Fails when a dry run answers an entry written alone over its own pinned row as
+    memory.set's `rejected` verdict, a pinned peer's, where the real run answers the 409
+    as `pinned` with its blocker; or answers a pinned peer without the blocker the real
+    run names."""
+    calls.pinned = {"pinned": _PINNED_KEY, "near-pin": _PINNED_PEER}
+
+    async def run(dry_run: bool) -> MemoryBulkSetOutput:
+        entries = ({"memory_key": k, "value": k, "labels": ["r1"]} for k in calls.pinned)
+        out, _ = await bulk_labels.write_labelled(
+            _input(*entries), op="memory.bulk_set", dry_run=dry_run
+        )
+        return out
+
+    dry, real = [await run(d) for d in (True, False)]
+    assert dry.written == real.written
+    got = [(r.version, r.memory_id, r.conflict_verdict, r.pinned_blocker_id) for r in dry.written]
+    assert got == [(0, "", "pinned", "m0"), (0, "", "rejected", "m9")]
+    lists = [(o.skipped_pinned, o.rejected_pinned) for o in (dry, real)]
+    assert lists == [(["pinned"], ["near-pin"])] * 2
 
 
 @pytest.mark.parametrize("reinforce", [True, False])
@@ -286,36 +326,6 @@ async def test_an_entry_written_alone_is_listed_where_the_batch_lists_its_verdic
     merged = next(r for r in out.written if r.memory_key == "merge")
     assert (merged.version, merged.memory_id) == (0, "")
     assert all(r.version == 2 for r in out.written if r.memory_key != "merge")
-
-
-async def test_a_labelled_entry_its_write_refuses_is_listed_as_the_batch_lists_it(
-    calls: Calls,
-) -> None:
-    calls.raises = {
-        "labelled": HTTPException(
-            status_code=409,
-            detail={
-                "code": "PINNED_CONFLICT",
-                "message": "pinned",
-                "pinned_blocker_id": "m0",
-                "memory_key": "labelled",
-            },
-        ),
-        "near-pin": HTTPException(
-            status_code=409,
-            detail={"code": "PINNED_CONFLICT", "message": "close", "pinned_blocker_id": "m9"},
-        ),
-    }
-    out, _ = await bulk_labels.write_labelled(
-        _input(
-            {"memory_key": "labelled", "value": "two", "labels": ["r1"]},
-            {"memory_key": "near-pin", "value": "three", "labels": ["r1"]},
-        ),
-        op="memory.bulk_set",
-    )
-    got = [(r.version, r.conflict_verdict, r.pinned_blocker_id) for r in out.written]
-    assert got == [(0, "pinned", "m0"), (0, "rejected", "m9")]
-    assert (out.skipped_pinned, out.rejected_pinned) == (["labelled"], ["near-pin"])
 
 
 @pytest.mark.parametrize("reinforce", [True, False])
@@ -418,22 +428,30 @@ async def test_an_import_dry_run_answers_a_write_alone_as_the_real_run_does(
 ) -> None:
     """Fails when a dry run answers an entry written alone for its label `skipped`
     `unchanged` (memory.set answers every dry run with version 0) where the real run
-    writes it, or notes its category apart from the real run's."""
+    writes it, notes its category apart from the real run's, or answers an entry over its
+    key's own pinned row `pinned_peer` where the real run answers `pinned`."""
     from server.memory.api.models_import import MemoryImportInput
     from server.memory.app.memory_import import handle_memory_import
+    from server.memory.domain.import_keys import import_key
+
+    pinned = "Cat is Mochi."
+    calls.pinned = {import_key(pinned): {**_PINNED_KEY, "memory_key": import_key(pinned)}}
 
     def run(dry_run: bool) -> MemoryImportInput:
         return MemoryImportInput(
             org="acme",
             namespace="c",
             agent="a",
-            entries=[{"value": "Dog is Biscuit.", "labels": ["r1"], "category": "pets"}],
+            entries=[
+                {"value": "Dog is Biscuit.", "labels": ["r1"], "category": "pets"},
+                {"value": pinned, "labels": ["r1"]},
+            ],
             dry_run=dry_run,
         )
 
     dry, real = [await handle_memory_import(run(d)) for d in (True, False)]
     answered = [[(r.outcome, r.reason, r.note) for r in o.results] for o in (dry, real)]
-    assert answered == [[("written", "", "")]] * 2
+    assert answered == [[("written", "", ""), ("refused", "pinned", "")]] * 2
     assert len(importing) == 1  # the real run's link alone
 
 

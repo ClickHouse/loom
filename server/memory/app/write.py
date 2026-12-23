@@ -137,28 +137,26 @@ def _guard_existing_row(
         input.pinned = True
         return restated, None
     blocker = str(getattr(existing, "memory_id", "") or "")
+    refusal = {
+        "code": "PINNED_CONFLICT",
+        "message": (
+            f"memory.set: {input.memory_key!r} is pinned; a write that does not "
+            "pin never replaces it. Change it with memory.update (keeps the pin) "
+            "or memory.set with pinned=true (re-pins), or store the new fact under its own key."
+        ),
+        "pinned_blocker_id": blocker,
+        "peer_ids": [blocker],
+        "memory_key": input.memory_key,
+    }
     if input.dry_run:
-        return restated, _pinned_dry_run_output(input, blocker, retyped_from)
-    raise HTTPException(
-        status_code=409,
-        detail={
-            "code": "PINNED_CONFLICT",
-            "message": (
-                f"memory.set: {input.memory_key!r} is pinned; a write that does not "
-                "pin never replaces it. Change it with memory.update (keeps the pin) "
-                "or memory.set with pinned=true (re-pins), or store the new fact under its own key."
-            ),
-            "pinned_blocker_id": blocker,
-            "peer_ids": [blocker],
-            "memory_key": input.memory_key,
-        },
-    )
+        return restated, _pinned_dry_run_output(input, blocker, retyped_from, refusal)
+    raise HTTPException(status_code=409, detail=refusal)
 
 
 def _pinned_dry_run_output(
-    input: MemorySetInput, blocker: str, retyped_from: str
+    input: MemorySetInput, blocker: str, retyped_from: str, refusal: dict[str, Any]
 ) -> MemorySetOutput:
-    return MemorySetOutput(
+    out = MemorySetOutput(
         retyped_from=retyped_from,
         version=0,
         pinned=False,
@@ -174,6 +172,8 @@ def _pinned_dry_run_output(
         noop=True,
         dry_run=True,
     )
+    out._refusal = refusal
+    return out
 
 
 async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:

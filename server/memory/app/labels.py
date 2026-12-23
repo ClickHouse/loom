@@ -413,10 +413,8 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
                 derived_from_run=declared.derived_from_run,
             )
         raise _refused(out, limit)
-    if out.declaration in ("external", "implicit"):
-        metrics.count_write_label_declared_empty(ctx.op.name, out.declaration)
-    elif out.declaration == "complete":
-        metrics.count_write_derivation_declared_complete(ctx.op.name)
+    if not ctx.op.ingest:
+        count_declaration(ctx.op.name, out)
     if out.token_run_excluded:
         metrics.count_write_token_run_excluded(ctx.op.name)
     if (out.entries and not await namespace_labels.label_writes_ready()) or (
@@ -425,6 +423,16 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
         raise run_reads.rollout_incomplete()
     act = p.act if p.kind == "public_client" else ""
     return dataclasses.replace(out, derived_from_run=declared.derived_from_run, act=act)
+
+
+def count_declaration(op: str, label: LabelSet) -> None:
+    """Count a write of `op` whose label stands on what it declared: `labels: []`, sent
+    (`external`) or an ingest op's own (`implicit`), or `derived_from_complete`. A write
+    counts it when its label is computed; an ingest op, once its copy is stored."""
+    if label.declaration in ("external", "implicit"):
+        metrics.count_write_label_declared_empty(op, label.declaration)
+    elif label.declaration == "complete":
+        metrics.count_write_derivation_declared_complete(op)
 
 
 async def declares_derivation(ctx: WriteContext, p: Principal) -> bool:

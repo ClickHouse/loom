@@ -11,8 +11,9 @@ whose label names and drops no namespace, over a key with no version in the shad
 none hidden from the writer, is written with the rest by the batch path. Every other
 entry, and every entry of its key, is written alone, in request order, as `memory.set`
 stores a labelled write: in the target's derived shadow, over the one current version of
-its key, answered as the batch answers an entry (a merge with no version, a dry run with
-the would-be one). The first `labels.ALONE_MAX` of them are; each one past them answers
+its key, answered as the batch answers an entry (a merge with no version, a dry run with a
+version above 0, a dry run's pinned rejection as the refusal of the write it stands for).
+The first `labels.ALONE_MAX` of them are; each one past them answers
 `labelled_entries_over_limit`, and so does every later entry of its key. A read that
 fails refuses the whole call before any write; a 5xx of an entry written alone fails the
 call after the batch and the entries before it were stored, which a retry restates.
@@ -20,7 +21,7 @@ call after the batch and the entries before it were stored, which a retry restat
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from fastapi import HTTPException
@@ -239,9 +240,9 @@ async def _write_alone(
     """`entry` written as memory.set writes a labelled write, its label stored first
     unless the call is a dry run (`write.store_label`), answered with the version and id
     the batch would answer (`_stored`) and listed where the batch lists its verdict; a 4xx
-    refusal of the write answers as the batch answers it, a 5xx fails the call. Its `next`
-    names the call options (`skipped`) and the entry fields the write alone did not
-    apply."""
+    refusal of the write, and the one a dry run's pinned rejection stands for, answers as
+    the batch answers it, a 5xx fails the call. Its `next` names the call options
+    (`skipped`) and the entry fields the write alone did not apply."""
     from server.memory.app import write
 
     try:
@@ -254,6 +255,8 @@ async def _write_alone(
         if e.status_code >= 500:
             raise
         return _write_refused(entry.memory_key, e, out, label)
+    if written._refusal is not None:
+        return _answer_refusal(entry.memory_key, written._refusal, "", out, label)
     _list(out, entry.memory_key, written)
     dropped = [*skipped, *(f for f in _BATCH_ONLY if f in entry.model_fields_set)]
     note = f"stored alone for its label, without {', '.join(dropped)}" if dropped else ""
@@ -271,10 +274,10 @@ async def _write_alone(
 
 def _stored(written: MemorySetOutput) -> tuple[int, str]:
     """The version and row id an entry written alone answers, as the batch answers its
-    own: none for a merge, or a dry run's pinned rejection, which store no row (memory.set
-    answers a merge with the version it drew before the verdict and the id of the row
-    merged into); the version the write would get for any other verdict of a dry run,
-    which memory.set answers as 0."""
+    own: none for a merge, which stores no row (memory.set answers it with the version it
+    drew before the verdict and the id of the row merged into); a version above 0 for any
+    other verdict of a dry run, which memory.set answers as 0 and an import would read as
+    a key that holds the text already."""
     if written.conflict_verdict in NOT_LANDING:
         return 0, ""
     return (next_version() if written.dry_run else written.version), written.memory_id
@@ -286,7 +289,6 @@ def _list(out: MemoryBulkSetOutput, memory_key: str, written: MemorySetOutput) -
         out.proposed.append(memory_key)
     listed = {
         "merge": out.merged,
-        "rejected": out.rejected_pinned,
         "duplicate": out.duplicates,
         "conflict": out.conflicted,
     }.get(written.conflict_verdict)
@@ -299,23 +301,40 @@ def _list(out: MemoryBulkSetOutput, memory_key: str, written: MemorySetOutput) -
 def _write_refused(
     memory_key: str, e: HTTPException | LoomServerError, out: MemoryBulkSetOutput, label: LabelSet
 ) -> _BulkSetResult:
-    """The result of a labelled entry its own write refused with a 4xx: a code the batch
+    """The result of a labelled entry its own write refused with a 4xx (`_answer_refusal`);
+    a refusal that names no code is answered by its status."""
+    detail: Any = e.detail if isinstance(e, HTTPException) else e.to_detail()
+    detail = detail if isinstance(detail, dict) else {"message": str(detail or "")}
+    detail = {**detail, "code": str(detail.get("code", "")) or str(e.status_code)}
+    message = labels.refusal_text(e) if isinstance(e, LoomServerError) else ""
+    held = e.held if isinstance(e, ChecksRequiredError) else ()
+    return _answer_refusal(memory_key, detail, message, out, label, held=held)
+
+
+def _answer_refusal(
+    memory_key: str,
+    detail: Mapping[str, Any],
+    message: str,
+    out: MemoryBulkSetOutput,
+    label: LabelSet,
+    *,
+    held: Sequence[Any] = (),
+) -> _BulkSetResult:
+    """The result of a labelled entry its write alone refuses with `detail` (`message`, or
+    the detail's own, saying why; `held`, a required suite's entries): a code the batch
     path answers per entry (a pinned or locked key, a pinned peer, the blacklist, a
     required suite, a key that holds an accepted fact) as the batch answers and lists
     it, any other as `WRITE_REFUSED` with the code in `next`."""
-    detail: Any = e.detail if isinstance(e, HTTPException) else e.to_detail()
-    detail = detail if isinstance(detail, dict) else {"message": str(detail or "")}
     code = str(detail.get("code", ""))
     verdict = _VERDICT_OF_CODE.get(code)
-    message = labels.refusal_text(e) if isinstance(e, LoomServerError) else ""
     message = message or str(detail.get("message", ""))
     if verdict is None:
-        result = _write_refused_result(memory_key, code or str(e.status_code), message)
+        result = _write_refused_result(memory_key, code, message)
         return result.model_copy(update=labels.reply_fields(label))
     if verdict == PINNED and detail.get("memory_key") != memory_key:
         verdict = REJECTED  # a pinned peer, not the key's own row
-    if isinstance(e, ChecksRequiredError):
-        out.skipped_checks_required.extend(ChecksHeld.model_validate(h) for h in e.held)
+    if verdict == CHECKS_REQUIRED:
+        out.skipped_checks_required.extend(ChecksHeld.model_validate(h) for h in held)
     else:
         {
             PINNED: out.skipped_pinned,

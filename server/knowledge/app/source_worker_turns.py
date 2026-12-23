@@ -1539,9 +1539,10 @@ async def _store_upload(
     half the source's bound, so a list the worker reads again keeps the copy readable. A
     copy about to be written is labelled from the source's declaration `declared`
     (`_upload_label`), its label's removal entries stored first, so an upload that stores
-    nothing reads no run record and counts no declaration. A stored copy leaves one audit
-    row with its label's fields, the implicit declaration's included, and its address
-    only by its hash."""
+    nothing reads no run record. A stored copy alone counts its declaration
+    (`labels.count_declaration`; a mirror's count is private work, which the mirror's scope
+    drops) and leaves one audit row with its label's fields, the implicit declaration's
+    included, and its address only by its hash."""
     src = turn.src
     upload = _checked_upload(input)
     uri = copy_uri(src, input.document_id)
@@ -1661,6 +1662,7 @@ async def _store_upload(
         await _record(turn, lambda detail, full: holds.hold(detail, entry, full=full))
         raise
     await _admitted(turn, uri)
+    write_labels.count_declaration(WORKER_PUT, label)
     # The address only by its hash: the audit log outlives the document.
     await audit.emit(
         event_type=WORKER_PUT,

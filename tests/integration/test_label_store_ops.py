@@ -39,8 +39,13 @@ pytestmark = pytest.mark.asyncio
 
 R1 = "r1"
 SHADOW = f"{NS}~derived"
-# The tables of the rows a head of each table stores beside it, found by the head's key.
-DEPENDENTS = {"loom.memory": ("loom.memory_embeddings",), "loom.documents": ("loom.chunks",)}
+# The tables of the rows a head of each table stores beside it, found by the head's key,
+# each with whether its read takes FINAL: `loom.chunks` is a plain MergeTree, which refuses
+# it, and a write inserts its chunks once.
+DEPENDENTS = {
+    "loom.memory": (("loom.memory_embeddings", True),),
+    "loom.documents": (("loom.chunks", False),),
+}
 
 
 async def _run_read_r1(w: World, run: str) -> dict[str, str]:
@@ -66,10 +71,13 @@ def _names(entries: Sequence[str]) -> list[str]:
     return sorted(str(e).split("#", 1)[0] for e in entries)
 
 
-async def _label_sets(w: World, table: str, column: str, value: str) -> list[int]:
-    """The label set of each stored row of `table` whose `column` is `value`."""
+async def _label_sets(
+    w: World, table: str, column: str, value: str, *, final: bool = True
+) -> list[int]:
+    """The label set of each stored row of `table` whose `column` is `value`, read with
+    FINAL when `final`."""
     rows = await w.store.query_all(
-        f"SELECT label_set_id FROM {table} FINAL"
+        f"SELECT label_set_id FROM {table}{' FINAL' if final else ''}"
         f" WHERE org = {{org:String}} AND {column} = {{v:String}}"
         " SETTINGS select_sequential_consistency = 1",
         {"org": w.org, "v": value},
@@ -103,8 +111,8 @@ async def test_a_bots_write_after_a_restricted_read_is_stored_labelled(
     assert await _heads(w, case.table, case.column, case.value) == [(SHADOW, [R1])]
     (head_set,) = await _label_sets(w, case.table, case.column, case.value)
     assert head_set > 0
-    for table in DEPENDENTS.get(case.table, ()):
-        stored = await _label_sets(w, table, case.column, case.value)
+    for table, final in DEPENDENTS.get(case.table, ()):
+        stored = await _label_sets(w, table, case.column, case.value, final=final)
         assert stored and set(stored) == {head_set}, (table, head_set, stored)
     # p2, a person who reads the target and not `r1`.
     p2 = mint_test_token(
