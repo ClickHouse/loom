@@ -5562,6 +5562,45 @@ def test_a_looping_link_of_a_name_the_walk_leaves_out_fails_no_window(
     assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["feature", ".feature", ".hidden/feature"],
+    ids=["plain", "dot-link", "in-a-dot-directory"],
+)
+def test_an_import_by_a_package_s_own_name_takes_a_module_a_link_below_a_pattern_root_leads_to(
+    tmp_path: Path, name: str
+) -> None:
+    """`@x/lib` lies in `packages/lib` and exports `./*` through `./src/*.js`, its own
+    config sets NodeNext and `[".native", ""]`, and `src/feature`, `src/.feature` or
+    `src/.hidden/feature` is a link to `ext/`, outside the package, which holds `api.ts`.
+    `src/use.ts` imports `@x/lib/feature/api`, `@x/lib/.feature/api` or
+    `@x/lib/.hidden/feature/api`, which takes `ext/api.ts` through the link at the base
+    and the `ext/api.native.ts` the window adds beside it at the head (tsc 5.9.3): the
+    window moves the import of the package's project, the member is selected and the
+    config check counts the window, whether the link's name or a directory's on the way to
+    it begins with a dot or not."""
+    lib = {"name": "@x/lib", "exports": {"./*": "./src/*.js"}}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(lib))
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({**config, "include": ["src"]}))
+    use = f'import {{ f }} from "@x/lib/{name}/api";\nexport {{ f }};\n'
+    _write(tmp_path, "packages/lib/src/use.ts", use)
+    _write(tmp_path, "ext/api.ts", "export const f = 1;\n")
+    link = tmp_path / "packages/lib/src" / name
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(os.path.relpath(tmp_path / "ext", link.parent))
+    base = _commit(tmp_path, "base")
+    added = "ext/api.native.ts"
+    _write(tmp_path, added, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [added], [], ["packages/lib"], paths=False)
+    assert moved == (False, frozenset({"packages/lib"}))
+    assert _selected(tmp_path, ["packages/lib"], added, base=base) == ["packages/lib"]
+    out = _run("has-config", tmp_path, added, "--base", base, "packages/lib")
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("importer", [False, True], ids=["unlinked", "importer"])
 def test_an_import_of_a_package_under_suffixes_unknown_reads_its_path_as_a_file_by_a_link(
     tmp_path: Path, importer: bool

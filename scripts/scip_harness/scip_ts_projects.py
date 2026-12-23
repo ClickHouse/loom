@@ -3097,10 +3097,12 @@ def _resolution_moved(
 def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
     """The `root`-relative names a link below one of `tops`, or below the directory such a
     link leads to, resolves through (`_reported_names`), the path it leads to among them,
-    outside node_modules and dot-directories: a module the window adds there lies below
-    the top as the compiler reads it, and so did one it deletes there at the base, where
-    the head holds no directory at the link's target and the walk lists the link, which
-    leads nowhere, among the files. A link to a file names that file, so a module the
+    outside node_modules and `.git`, which holds no file of the checkout: a module the
+    window adds there lies below the top as the compiler reads it, and so did one it
+    deletes there at the base, where the head holds no directory at the link's target and
+    the walk lists the link, which leads nowhere, among the files. A link whose name, or a
+    directory's on the way to it, begins with a dot counts as any other, as the compiler
+    resolves an import through it. A link to a file names that file, so a module the
     window adds or deletes at it counts too (`_resolution_moved`)."""
     names: set[str] = set()
     seen: set[Path] = set()
@@ -3110,7 +3112,7 @@ def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
             continue
         seen.add(top)
         for at, dirs, files in os.walk(top):
-            dirs[:] = [d for d in dirs if d != "node_modules" and not d.startswith(".")]
+            dirs[:] = [d for d in dirs if d not in ("node_modules", ".git")]
             entries = (Path(at, n) for n in [*dirs, *files])
             for link in (p for p in entries if os.path.islink(p)):
                 names |= _reported_names(link, root, root)
