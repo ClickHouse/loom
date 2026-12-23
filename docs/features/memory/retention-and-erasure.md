@@ -1575,8 +1575,7 @@ and the erasure purges every version of its document when one still does. A pass
 person that changed or moved, or a preview Loom no longer confirms (more than 89 days old,
 or taken by an earlier release), answers `PRECONDITION_FAILED` `preview_stale`, naming
 each changed document: preview again, which keeps your choices. A reply, or a change to
-another author's message, comment or block, never refuses. A request that names an account
-or a mirror line, or that accepts a passage removed since the preview, answers 503
+another author's message, comment or block, never refuses. A request answers 503
 `OVERLOADED`, reason `rollout_incomplete`, while a Loom server still runs the release
 before, and erases nothing: try again in a minute. A request with no `preview_id`, built
 by a dashboard tab loaded before an upgrade or an earlier CLI or SDK, answers
