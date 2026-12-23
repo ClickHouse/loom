@@ -556,9 +556,9 @@ def _replicas_can_erase(*, refused: bool = False) -> bool:
 def is_private_answer(served: Sequence[tuple[Item, Noted]], *, noted_private: bool) -> bool:
     """Whether an answer's receipts go to the private store: its request read a mirror,
     it ran as private work or noted a revision under it (`noted_private`), or it carried
-    an item under a reserved name (a mirror's or a code store's), which the ordinary table
-    refuses with every row of its insert. Such an answer is routed whole, so one request's
-    rows are never split between the two."""
+    an item under a reserved name (a mirror's, a code store's or a derived shadow's), which
+    the ordinary table refuses with every row of its insert. Such an answer is routed
+    whole, so one request's rows are never split between the two."""
     return (
         noted_private
         or request_work.mirror_marked()
