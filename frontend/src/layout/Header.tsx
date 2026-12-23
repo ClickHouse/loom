@@ -5,6 +5,7 @@ import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { useStore } from "../lib/state";
+import { optionalLazy } from "../lib/optionalLazy";
 import { isAuthDisabled, isProxyMode, signOut } from "../api";
 import { toast } from "../components/Toast";
 import { NamespacePicker as RichNamespacePicker } from "../components/NamespacePicker";
@@ -13,7 +14,10 @@ import { NamespacePicker as RichNamespacePicker } from "../components/NamespaceP
 // chunk, evaluated on every page's boot (the dialogs are also mounted only while open).
 // They load when first opened; the search body is fetched on idle after first paint, or
 // on the first focus.
-const RequestAlerts = lazy(() => import("../components/RequestAlerts").then((m) => ({ default: m.RequestAlerts })));
+const RequestAlerts = optionalLazy(
+  () => import("../components/RequestAlerts"),
+  (m) => m.RequestAlerts,
+);
 const AddMemoryDialog = lazy(() => import("../flows/AddMemoryDialog").then((m) => ({ default: m.AddMemoryDialog })));
 const AddDocumentDialog = lazy(() =>
   import("../flows/AddDocumentDialog").then((m) => ({ default: m.AddDocumentDialog })),
