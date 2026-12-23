@@ -1,0 +1,104 @@
+"""`relation_map`: each accepted verb's spellings in the form triples store them, the
+collisions left out, and what cardinality and resolution read from it."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.identity.domain import relation_map
+from server.identity.domain.relation_map import Resolved, stored_form
+from server.identity.domain.relations import RelationDef
+from server.memory.domain.graph_quality import lemma_relation
+
+CUSTOMER = RelationDef("customer_of", inverse="customer", aliases=("client_of",))
+
+
+def test_the_stored_form_is_the_triple_writers() -> None:
+    for spelling in ("founded by", "founded_by", "Depends On", "customer_of", "owns"):
+        assert stored_form(spelling) == lemma_relation(spelling)
+    assert stored_form("founded by") == stored_form("founded_by") == "found_by"
+
+
+def test_a_verbs_name_aliases_and_inverse_resolve_to_it() -> None:
+    rmap = relation_map.build([CUSTOMER])
+    assert dict(rmap.by_stored) == {
+        "custom_of": ("customer_of", False),
+        "client_of": ("customer_of", False),
+        "custom": ("customer_of", True),
+    }
+    assert rmap.forward == {"customer_of": frozenset({"custom_of", "client_of"})}
+    assert rmap.resolve("Customer Of") == Resolved("customer_of", "customer", False, "name")
+    assert rmap.resolve("client of") == Resolved("customer_of", "customer", False, "alias")
+    assert rmap.resolve("customers") == Resolved("customer_of", "customer", True, "inverse")
+    assert rmap.resolve("supplier_of") is None
+
+
+def test_no_accepted_verb_builds_an_empty_map() -> None:
+    rmap = relation_map.build(
+        [
+            RelationDef("pending_of", status="pending", cardinality="one"),
+            RelationDef("retired_of", status="tombstoned", transitive=True),
+        ]
+    )
+    assert not rmap.by_stored and not rmap.forward and not rmap.defs and not rmap.collisions
+    assert rmap.cardinality() == {}
+    assert rmap.resolve("pending_of") is None
+
+
+def test_a_symmetric_verb_reads_as_stated() -> None:
+    rmap = relation_map.build([RelationDef("married_to", inverse="married_to")])
+    assert dict(rmap.by_stored) == {"marri_to": ("married_to", False)}
+    assert not rmap.collisions
+    assert rmap.resolve("married_to") == Resolved("married_to", "married_to", False, "name")
+
+
+def test_a_form_two_verbs_store_as_is_left_out_for_both() -> None:
+    # `depends_on` and `depend_on` both store as `depend_on`; `requires` is the first
+    # verb's alone, and `blocks` is untouched.
+    rmap = relation_map.build(
+        [
+            RelationDef("depends_on", aliases=("requires",), cardinality="one"),
+            RelationDef("depend_on", cardinality="many"),
+            RelationDef("blocks"),
+        ]
+    )
+    assert rmap.collisions == {"depend_on": ("depend_on", "depends_on")}
+    assert "depend_on" not in rmap.by_stored
+    assert rmap.resolve("depends on") is None
+    assert rmap.resolve("requires") == Resolved("depends_on", "", False, "alias")
+    assert rmap.cardinality() == {"requir": "one"}
+    assert rmap.resolve("blocks") == Resolved("blocks", "", False, "name")
+
+
+def test_an_alias_that_stores_as_the_verbs_inverse_is_a_collision() -> None:
+    # Read as stated and from the other end at once, the form has no orientation.
+    rmap = relation_map.build([RelationDef("owns", inverse="owned_by", aliases=("own_by",))])
+    assert rmap.collisions == {"own_by": ("owns",)}
+    assert dict(rmap.by_stored) == {"own": ("owns", False)}
+
+
+def test_a_spelling_that_stores_as_no_verb_claims_nothing() -> None:
+    # The writer keeps no verb shorter than two characters (`triple_kept`).
+    assert (stored_form("is_a"), stored_form("is")) == ("a", "")
+    rmap = relation_map.build([RelationDef("is_a", aliases=("is",))])
+    assert not rmap.by_stored and not rmap.forward and not rmap.collisions
+
+
+def test_cardinality_reads_the_stored_form_of_each_name_and_alias_not_the_inverse() -> None:
+    # `founded_by` is stored `found_by`; a stem of that, `find_by`, is another verb.
+    rmap = relation_map.build(
+        [
+            RelationDef("founded_by", cardinality="one", aliases=("started_by",)),
+            RelationDef("customer_of", inverse="customer", cardinality="MANY"),
+            RelationDef("mentors", cardinality=""),
+            RelationDef("likes", cardinality="bogus"),
+        ]
+    )
+    assert rmap.cardinality() == {"found_by": "one", "start_by": "one", "custom_of": "many"}
+
+
+def test_the_maps_cannot_be_changed_by_a_reader() -> None:
+    rmap = relation_map.build([RelationDef("founded_by", cardinality="one")])
+    with pytest.raises(TypeError):
+        rmap.cardinality()["found_by"] = "many"  # type: ignore[index]
+    assert rmap.cardinality() == {"found_by": "one"}

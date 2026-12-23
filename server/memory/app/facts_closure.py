@@ -1,8 +1,9 @@
 """facts.traverse with `closure`: what one transitive relation reaches from a seed, in one
 direction, with the chain of stored facts behind each node.
 
-The relation must be an accepted relation verb of the namespace marked transitive; a
-refusal names why it is not and the command that changes it. Each hop is one statement
+The relation must name an accepted relation verb of the namespace marked transitive, by
+its name, an alias or its inverse (`require_transitive`); a refusal names why it is not
+and the command that changes it. Each hop is one statement
 per frontier chunk that returns each name not yet reached once, through its strongest
 edge (`fact_graph._traverse_hop_sql` with `closure`), and `graph_closure.ClosureWalk`
 decides what the walk keeps. There is no per-parent top-K and no hub stop: `max_nodes`
@@ -13,13 +14,15 @@ from __future__ import annotations
 
 import asyncio
 import shlex
-from typing import Any, Final
+from dataclasses import dataclass
+from typing import Any, Final, Literal
 
 from server.core.ch import query_step_tag
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import ValidationError
 from server.identity.app import namespace_ontology
+from server.identity.domain.relation_map import stored_form
 from server.identity.domain.relations import RelationIndex
 from server.memory.api.models_facts import (
     FactsTraverseInput,
@@ -46,21 +49,35 @@ NEEDS_ONE_RELATION = (
 # The step a closure's walk adds after the request's tag in `system.query_log.log_comment`:
 # on its hop statements and on the identity reads for the names each hop reaches.
 TAG: Final = "memory.facts_closure"
+# The direction an inverse walks: its facts are stored from the other end.
+_REVERSED: Final[dict[str, Literal["out", "in"]]] = {"out": "in", "in": "out"}
+
+
+@dataclass(frozen=True, slots=True)
+class Closure:
+    """What a closure walks: the stored forms of the verb's name and aliases, read in
+    `direction`."""
+
+    forms: list[str]
+    direction: Literal["out", "in"]
 
 
 async def closure_walk(input: FactsTraverseInput, ch: Any) -> FactsTraverseOutput:
-    """The closure of `input.relations[0]` from the seed in the direction `input.closure`;
-    `handle_facts_traverse` has checked the relation (`require_transitive`)."""
+    """The closure of `input.relations[0]` from the seed in the direction `input.closure`.
+    `handle_facts_traverse` has checked the relation; it is resolved again here, from the
+    cached snapshot, for the forms and the direction the walk reads."""
+    follow = await require_transitive(input)
     setup = await walk_setup(input, ch)
     if setup.hidden:
         return setup.unwalked()
+    setup.params["rels"] = follow.forms
     sql = _traverse_hop_sql(
         typed=True,
         relation_predicate=RELATIONS_SQL,
         validity_predicate=setup.validity,
         supported=setup.supported,
         past=setup.past,
-        closure=input.closure,
+        closure=follow.direction,
     )
     roots = Side(root=setup.seeds[0], spellings=tuple(setup.seeds[1:]))
     walk = ClosureWalk(roots, max_hops=walk_hops(input), max_nodes=int(input.max_nodes))
@@ -139,19 +156,35 @@ def _node(walk: ClosureWalk, node: ClosureNode) -> _TraversalNode:
     )
 
 
-async def require_transitive(input: FactsTraverseInput) -> None:
-    """Refuse (422) a closure that does not follow one relation, or whose relation, in its
-    stored form (`query_relation`), is no accepted relation verb of the namespace marked
-    transitive. A failed read of the namespace's ontology raises: a closure never
-    guesses."""
+async def require_transitive(input: FactsTraverseInput) -> Closure:
+    """What the closure walks: the accepted verb its relation names in the namespace's
+    relation map, which must be marked transitive. The verb's name or an alias walks in
+    the direction asked, its inverse the other way, each over the stored forms of the
+    verb's name and aliases. Refuse (422) a closure that does not follow one relation, or
+    whose relation names no accepted verb marked transitive. A failed read of the
+    namespace's ontology raises: a closure never guesses."""
     if len(input.relations) != 1 or input.labeled:
         raise ValidationError(NEEDS_ONE_RELATION, reason="closure_needs_one_relation")
     sent = input.relations[0].strip()
-    rel = query_relation(sent)
-    if rel in await namespace_ontology.load_transitive(input.org, input.namespace):
-        return
-    index = await namespace_ontology.load_relations(input.org, input.namespace)
-    text, name = not_transitive_text(rel, sent, index, input.namespace)
+    snapshot = await namespace_ontology.load_snapshot(input.org, input.namespace)
+    rmap = snapshot.relation_map
+    hit = rmap.resolve(sent)
+    if hit is not None and rmap.defs[hit.canonical].transitive:
+        asked = input.closure
+        assert asked is not None  # only a closure is checked
+        return Closure(
+            sorted(rmap.forward.get(hit.canonical, ())),
+            _REVERSED[asked] if hit.is_inverse else asked,
+        )
+    stored = stored_form(sent)
+    if hit is None and stored in rmap.collisions:
+        names = " and ".join(rmap.collisions[stored])
+        text = f"{names} are stored as the same verb {stored} in namespace {input.namespace}; "
+        text += "a closure follows neither until an admin retires one"
+        raise ValidationError(text, reason="relation_not_transitive", relation=sent)
+    # An alias or the inverse of an accepted verb is refused in the verb's name.
+    rel = stored_form(hit.canonical) if hit is not None else query_relation(sent)
+    text, name = not_transitive_text(rel, sent, snapshot.relations, input.namespace)
     raise ValidationError(text, reason="relation_not_transitive", relation=name)
 
 

@@ -17,7 +17,7 @@ Every register writes every column, so the newest version of a key holds the who
 
 `ever_accepted` is server-written: 1 once a write stores the entry accepted, kept by later writes, and 0 for a new entry that is not, unless it is a seed relation's, which was accepted before the namespace stored it. It is served as `rejected` on a retired entry and decides what a restore brings back: an entry never accepted comes back pending, so it does not join extraction's entity types unreviewed. A row written before the column reads 1, which restores as accepted, as every entry did before.
 
-The ontology cache (`namespace_ontology._snapshot`) reads `transitive` beside the relation fields and nothing else of the vocabulary: `load_transitive` answers the accepted transitive verbs as the triple writer stores them (`lemma_relation`). The notes and refs are read by the list, the register and the vocabulary cache below, never by the snapshot.
+The ontology cache (`namespace_ontology.load_snapshot`) reads `transitive` beside the relation fields and nothing else of the vocabulary. Its relation map (`server/identity/domain/relation_map.py`) holds the namespace's accepted relation verbs, a seed relation only under an entry of its name: each name, alias and inverse in the form the triple writer stores it (`lemma_relation`, so `founded_by` is `found_by`), mapped to its verb and whether it reads the verb from the other end. A form two verbs claim, or one verb in both directions, is left out. Declared cardinality reads each name's and alias's form (`load_relation_cardinality`), and a closure resolves its relation through the map (`facts_closure.require_transitive`). The notes and refs are read by the list, the register and the vocabulary cache below, never by the snapshot.
 
 ## The comparison space
 
@@ -200,7 +200,8 @@ A build before the refs table writes no ref row: its register changes an entry's
 - `server/identity/domain/vocabulary_fold.py`: `fold_tokens`, `key_text`, `COMMON_WORDS`.
 - `server/identity/domain/code_refs.py`: `parse_ref`, the stored and display forms.
 - `server/identity/app/code_refs.py`: `resolve_refs`, `readable_repo_ids`, the refusal texts.
-- `server/identity/app/namespace_ontology.py`: the register, the list, `load_transitive`, the audit subject.
+- `server/identity/app/namespace_ontology.py`: the register, the list, `load_snapshot`, the audit subject.
+- `server/identity/domain/relation_map.py`: `build`, `RelationMap.resolve`, `RelationMap.cardinality`.
 - `server/identity/store/ontology_refs.py`: the refs table's statements and rows.
 - `server/identity/domain/ontology_refs.py`: `material_change`, `shown_state`, `worst`, `direct_members`.
 - `server/identity/app/ontology_refs.py`: `writer_leases`, `reconcile_entry`, owed items, the reconcile pass.

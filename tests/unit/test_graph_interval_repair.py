@@ -64,7 +64,7 @@ async def test_contradictory_triple_repair_returns_interval_for_edge_close() -> 
         [
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "acme",
                 "valid_from": datetime(2023, 1, 1),
                 "valid_to": None,
@@ -78,7 +78,7 @@ async def test_contradictory_triple_repair_returns_interval_for_edge_close() -> 
         [
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "clickhouse",
                 "valid_from": datetime(2025, 1, 1),
             }
@@ -94,7 +94,7 @@ async def test_contradictory_triple_repair_returns_interval_for_edge_close() -> 
     assert "ALTER TABLE loom.entity_triples" in sql
     assert "UPDATE valid_to = greatest(arrayElement({valid_tos:Array(DateTime)}" in sql
     assert params["valid_tos"] == [datetime(2025, 1, 1)]
-    assert params["triples"] == [("user", "works_at", "acme")]
+    assert params["triples"] == [("user", "work_at", "acme")]
 
 
 @pytest.mark.asyncio
@@ -105,7 +105,7 @@ async def test_contradictory_edge_repair_closes_old_pair_only() -> None:
         [
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "clickhouse",
                 "valid_from": datetime(2025, 1, 1),
             }
@@ -120,7 +120,7 @@ async def test_contradictory_edge_repair_closes_old_pair_only() -> None:
     repairs = [
         IntervalRepair(
             subject="user",
-            relation="works_at",
+            relation="work_at",
             old_object="acme",
             new_object="clickhouse",
             valid_to=datetime(2025, 1, 1),
@@ -171,17 +171,14 @@ async def test_entity_edges_store_names_as_written() -> None:
 
 
 def test_single_valued_gate_matches_stored_lemma_forms() -> None:
-    """The write path stores LEMMATIZED verbs ("works_at" -> "work_at");
-    the single-valued gate must match those stored forms, not just the
-    surface forms listed in _SINGLE_VALUED_RELATIONS — a surface-only set
-    would silently disable interval repair for every listed relation."""
-    from server.memory.domain.graph_quality import is_single_valued_relation
+    """The write path stores LEMMATIZED verbs ("works_at" -> "work_at"), and the
+    single-valued gate is probed with those stored forms: the seed list, written as
+    said, is held stemmed, or interval repair would never fire for a verb it lists."""
+    from server.memory.domain.graph_quality import is_single_valued_relation, lemma_relation
 
-    for stored in ("work_at", "live_in", "employ_by", "base_in"):
-        assert is_single_valued_relation(stored), stored
     for surface in ("works_at", "lives_in", "employed_by", "based_in"):
-        assert is_single_valued_relation(surface), surface
-    assert not is_single_valued_relation("mentions")
+        assert is_single_valued_relation(lemma_relation(surface)), surface
+    assert not is_single_valued_relation(lemma_relation("mentions"))
 
 
 def test_a_fact_closes_no_value_stored_under_another_spelling_of_its_subject() -> None:
@@ -256,7 +253,7 @@ async def test_repair_stamps_invalid_at_and_closes_equal_date_tie(_declared) -> 
         [
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "acme",
                 "valid_from": datetime(2025, 1, 1),
                 "valid_to": None,
@@ -269,7 +266,7 @@ async def test_repair_stamps_invalid_at_and_closes_equal_date_tie(_declared) -> 
         [
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "clickhouse",
                 "valid_from": datetime(2025, 1, 1),
             }
@@ -395,19 +392,19 @@ async def test_declared_cardinality_wins_over_seed_list(_declared) -> None:
     existing = [
         {
             "subject": "user",
-            "relation": "mentors",
+            "relation": "mentor",
             "object": "alice",
             "valid_from": datetime(2024, 1, 1),
             "valid_to": None,
             "seen_at": _SEEN_BEFORE,
         },
     ]
-    # Undeclared "mentors" is multi-valued: nothing closes.
+    # Undeclared "mentor" is multi-valued: nothing closes.
     ch.query_all_returns.append(list(existing))
     new = [
         {
             "subject": "user",
-            "relation": "mentors",
+            "relation": "mentor",
             "object": "bob",
             "valid_from": datetime(2025, 1, 1),
         }
@@ -424,7 +421,7 @@ async def test_declared_cardinality_wins_over_seed_list(_declared) -> None:
         [
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "acme",
                 "valid_from": datetime(2023, 1, 1),
                 "valid_to": None,
@@ -438,7 +435,7 @@ async def test_declared_cardinality_wins_over_seed_list(_declared) -> None:
             [
                 {
                     "subject": "user",
-                    "relation": "works_at",
+                    "relation": "work_at",
                     "object": "clickhouse",
                     "valid_from": datetime(2025, 1, 1),
                 }
@@ -459,7 +456,7 @@ async def test_last_value_in_a_batch_survives(_declared) -> None:
         [
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "acme",
                 "valid_from": datetime(2020, 1, 1),
                 "valid_to": None,
@@ -467,7 +464,7 @@ async def test_last_value_in_a_batch_survives(_declared) -> None:
             },
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "globex",
                 "valid_from": datetime(2022, 6, 1),
                 "valid_to": None,
@@ -475,7 +472,7 @@ async def test_last_value_in_a_batch_survives(_declared) -> None:
             },
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "clickhouse",
                 "valid_from": datetime(2024, 3, 1),
                 "valid_to": None,
@@ -488,19 +485,19 @@ async def test_last_value_in_a_batch_survives(_declared) -> None:
         [
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "acme",
                 "valid_from": datetime(2020, 1, 1),
             },
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "globex",
                 "valid_from": datetime(2022, 6, 1),
             },
             {
                 "subject": "user",
-                "relation": "works_at",
+                "relation": "work_at",
                 "object": "clickhouse",
                 "valid_from": datetime(2024, 3, 1),
             },
@@ -523,7 +520,7 @@ async def test_many_repairs_fold_into_one_mutation_per_table(monkeypatch) -> Non
     repairs = [
         IntervalRepair(
             subject="user",
-            relation="works_at",
+            relation="work_at",
             old_object="acme",
             new_object="globex",
             valid_to=datetime(2024, 1, 1),
@@ -532,7 +529,7 @@ async def test_many_repairs_fold_into_one_mutation_per_table(monkeypatch) -> Non
         ),
         IntervalRepair(
             subject="user",
-            relation="lives_in",
+            relation="live_in",
             old_object="paris",
             new_object="rome",
             valid_to=datetime(2025, 6, 1),
@@ -557,7 +554,7 @@ async def test_many_repairs_fold_into_one_mutation_per_table(monkeypatch) -> Non
     )
     assert n == 2 and len(ch.execute_calls) == 2
     with_inv, without = ch.execute_calls
-    assert with_inv[1]["triples"] == [("user", "works_at", "acme"), ("user", "lives_in", "paris")]
+    assert with_inv[1]["triples"] == [("user", "work_at", "acme"), ("user", "live_in", "paris")]
     assert with_inv[1]["valid_tos"] == [datetime(2024, 1, 1), datetime(2025, 6, 1)]
     assert with_inv[1]["invalid_ats"] == [datetime(2026, 9, 12)] * 2
     assert "invalid_at" not in without[0] and without[1]["triples"] == [("user", "drives", "volvo")]
@@ -640,7 +637,7 @@ class _Triples(StubCH):
 def _row(obj: str, valid_from: datetime | None, **closed: Any) -> dict[str, Any]:
     return {
         "subject": "user",
-        "relation": "works_at",
+        "relation": "work_at",
         "object": obj,
         "valid_from": valid_from,
         "valid_to": closed.get("valid_to"),
@@ -653,7 +650,7 @@ async def _repair_to_paris(ch: _Triples) -> list[Any]:
     new = [
         {
             "subject": "user",
-            "relation": "works_at",
+            "relation": "work_at",
             "object": "paris",
             "valid_from": datetime(2026, 1, 1),
         }
@@ -700,7 +697,7 @@ async def test_a_same_date_value_that_arrived_later_closes_the_new_row(_declared
     new = [
         {
             "subject": "user",
-            "relation": "works_at",
+            "relation": "work_at",
             "object": "london",
             "valid_from": datetime(2026, 1, 1),
             "seen_at": datetime(2026, 9, 12, 9, 0, 1),
@@ -718,7 +715,7 @@ async def test_the_later_of_two_same_date_values_in_one_write_stays_current(_dec
     batch = [
         {
             "subject": "user",
-            "relation": "works_at",
+            "relation": "work_at",
             "object": obj,
             "valid_from": day,
             "seen_at": _T.replace(microsecond=i),
@@ -768,7 +765,7 @@ async def test_a_replay_closes_a_recorded_value_again_only_when_its_close_never_
 
     monkeypatch.setattr(proj, "_repair_contradictory_edges", finish)
     monkeypatch.setattr(proj, "_retire_memories_behind_repairs", finish)
-    made = IntervalRepair("user", "works_at", "london", "paris", datetime(2026, 1, 1), None, _T)
+    made = IntervalRepair("user", "work_at", "london", "paris", datetime(2026, 1, 1), None, _T)
     rows = [
         {**_row("london", None), **(r if isinstance(r, dict) else {"seen_at": r})} for r in london
     ]
@@ -776,7 +773,7 @@ async def test_a_replay_closes_a_recorded_value_again_only_when_its_close_never_
     await proj._repair_triples(_bulk_input(), [], [], at=_T, replay=True, repaired=[made], ch=ch)
     closes = [p for sql, p in ch.execute_calls if "UPDATE valid_to = greatest" in sql]
     assert [c["triples"] for c in closes] == (
-        [[("user", "works_at", "london")]] if closed_again else []
+        [[("user", "work_at", "london")]] if closed_again else []
     )
     assert done == ([made, made] if finished else [])
 
@@ -795,7 +792,7 @@ async def test_a_replay_takes_a_later_triple_of_its_own_write_for_one_of_its_row
 
     monkeypatch.setattr(proj, "_repair_contradictory_edges", finish)
     monkeypatch.setattr(proj, "_retire_memories_behind_repairs", finish)
-    made = IntervalRepair("user", "works_at", "london", "paris", datetime(2026, 1, 1), None, _T)
+    made = IntervalRepair("user", "work_at", "london", "paris", datetime(2026, 1, 1), None, _T)
     second = _T.replace(microsecond=1)
     written = [{**_row("paris", None), "seen_at": _T}, {**_row("london", None), "seen_at": second}]
     ch = _Triples([written[1]])
@@ -803,7 +800,7 @@ async def test_a_replay_takes_a_later_triple_of_its_own_write_for_one_of_its_row
         _bulk_input(), written, [], at=_T, replay=True, repaired=[made], ch=ch
     )
     closes = [p for sql, p in ch.execute_calls if "UPDATE valid_to = greatest" in sql]
-    assert [c["triples"] for c in closes] == [[("user", "works_at", "london")]]
+    assert [c["triples"] for c in closes] == [[("user", "work_at", "london")]]
 
 
 @pytest.mark.parametrize("paris_since", [False, True])
@@ -825,7 +822,7 @@ async def test_a_replay_opens_a_value_its_close_took_from_a_write_since(
 
     monkeypatch.setattr(proj, "_repair_contradictory_edges", finish)
     monkeypatch.setattr(proj, "_retire_memories_behind_repairs", finish)
-    made = IntervalRepair("user", "works_at", "london", "rome", _T, None, _T)
+    made = IntervalRepair("user", "work_at", "london", "rome", _T, None, _T)
     back_seen = datetime(2026, 9, 12, 10, 0, 1)
     back = {**_row("london", back_from), **_CLOSED_AT_T, "seen_at": back_seen}
     rows = [{**_row("london", None), **_CLOSED_AT_T}, back]
@@ -837,14 +834,14 @@ async def test_a_replay_opens_a_value_its_close_took_from_a_write_since(
     calls = [(sql, p) for sql, p in ch.execute_calls if "entity_triples" in sql]
     # London is judged while still closed (that close takes no row), then reopened.
     (reopen,) = [p for sql, p in calls if "UPDATE valid_to = NULL" in sql]
-    assert reopen["triples"] == [("user", "works_at", "london")] and reopen["closed_at"] == _T
+    assert reopen["triples"] == [("user", "work_at", "london")] and reopen["closed_at"] == _T
     after = calls[[p for _, p in calls].index(reopen) + 1 :]
     lost = [(r.old_object, r.new_object, r.valid_to) for r in done]
     if paris_since:
         # Closed again after the reopen, dated when Paris was seen; its edges close
         # and its rows retire.
         ((_, close),) = after
-        assert close["triples"] == [("user", "works_at", "london")]
+        assert close["triples"] == [("user", "work_at", "london")]
         assert close["valid_tos"] == [paris_seen] and close["invalid_ats"] == [back_seen]
         assert lost == [("london", "paris", paris_seen)] * 2
     else:
@@ -870,7 +867,7 @@ async def test_a_replay_leaves_closed_a_value_stated_again_with_an_older_date(
     monkeypatch.setattr(proj, "_repair_contradictory_edges", finish)
     monkeypatch.setattr(proj, "_retire_memories_behind_repairs", finish)
     rome_from = datetime(2026, 1, 1)
-    made = IntervalRepair("user", "works_at", "london", "rome", rome_from, None, _T, rome_from)
+    made = IntervalRepair("user", "work_at", "london", "rome", rome_from, None, _T, rome_from)
     back = {**_CLOSED_AT_T, "seen_at": datetime(2026, 9, 12, 10, 0, 1)}
     rows = [
         {**_row("london", datetime(2025, 1, 1)), **_CLOSED_AT_T},
@@ -907,11 +904,11 @@ async def test_a_replay_judges_a_value_stated_between_the_triples_of_its_write(
     monkeypatch.setattr(proj, "_reopen_restated", reopen)
     monkeypatch.setattr(proj, "_repair_contradictory_edges", finish)
     monkeypatch.setattr(proj, "_retire_memories_behind_repairs", finish)
-    made = IntervalRepair("user", "works_at", "london", "paris", _T, None, _T, None, _T)
+    made = IntervalRepair("user", "work_at", "london", "paris", _T, None, _T, None, _T)
     written = [
         {**_row(obj, None), "relation": rel, "seen_at": _T + timedelta(microseconds=i)}
         for i, (rel, obj) in enumerate(
-            [("works_at", "paris"), ("likes", "tea"), ("likes", "jazz"), ("likes", "rain")]
+            [("work_at", "paris"), ("likes", "tea"), ("likes", "jazz"), ("likes", "rain")]
         )
     ]
     london_seen = _T + timedelta(microseconds=1)
@@ -945,7 +942,7 @@ async def test_a_replay_closes_its_own_value_a_value_seen_before_it_closed(
     monkeypatch.setattr(proj, "_retire_memories_behind_repairs", finish)
     starts = datetime(2026, 10, 1)
     made = IntervalRepair(
-        "user", "works_at", "paris", "berlin", starts, None, _T, starts, _SEEN_BEFORE
+        "user", "work_at", "paris", "berlin", starts, None, _T, starts, _SEEN_BEFORE
     )
     written = [{**_row("paris", None), "seen_at": _T}]
     ch = _Triples([*written, _row("berlin", starts)])
@@ -953,7 +950,7 @@ async def test_a_replay_closes_its_own_value_a_value_seen_before_it_closed(
         _bulk_input(), written, [], at=_T, replay=True, repaired=[made], ch=ch
     )
     closes = [p for sql, p in ch.execute_calls if "UPDATE valid_to = greatest" in sql]
-    assert [c["triples"] for c in closes] == [[("user", "works_at", "paris")]]
+    assert [c["triples"] for c in closes] == [[("user", "work_at", "paris")]]
 
 
 # The second London, seen last, is dated before Rome (not current), after it but before
@@ -988,7 +985,7 @@ async def test_a_replay_judges_every_row_stated_again_while_the_close_ran(
     monkeypatch.setattr(proj, "_repair_contradictory_edges", finish)
     monkeypatch.setattr(proj, "_retire_memories_behind_repairs", finish)
     rome_from = datetime(2026, 1, 1)
-    made = IntervalRepair("user", "works_at", "london", "rome", rome_from, None, _T, rome_from)
+    made = IntervalRepair("user", "work_at", "london", "rome", rome_from, None, _T, rome_from)
     seen_1, seen_2 = datetime(2026, 9, 12, 10, 0, 1), datetime(2026, 9, 12, 10, 0, 2)
     rows = [
         {**_row("london", datetime(2025, 1, 1)), **_CLOSED_AT_T},
@@ -1038,7 +1035,7 @@ def test_a_restatement_is_current_when_the_interval_repair_says_it_is_newer(
 
     # An undated closer ends the value it closes at the write.
     to = closer_from or _T
-    closed = IntervalRepair("user", "works_at", "london", "rome", to, None, _T, closer_from)
+    closed = IntervalRepair("user", "work_at", "london", "rome", to, None, _T, closer_from)
     assert restates_current(closed, restated_from, _SEEN, closed_at=_T, declared={}) is current
 
 
@@ -1046,7 +1043,7 @@ def test_a_restatement_is_judged_with_the_namespace_cardinality() -> None:
     # Single-valued only because the namespace declares it so.
     from server.memory.domain.graph_quality import IntervalRepair, restates_current
 
-    closed = IntervalRepair("user", "mentors", "alice", "bob", _T, None, _T, None)
+    closed = IntervalRepair("user", "mentor", "alice", "bob", _T, None, _T, None)
     args = (closed, datetime(2026, 9, 12), _SEEN)
     assert restates_current(*args, closed_at=_T, declared={"mentor": "one"})
     assert not restates_current(*args, closed_at=_T, declared={})
@@ -1148,7 +1145,7 @@ def test_a_value_is_judged_at_its_newest_open_row() -> None:
     repairs = triple_interval_repairs(
         existing=existing,
         new_subject="user",
-        new_relation="works_at",
+        new_relation="work_at",
         new_object="london",
         new_valid_at=datetime(2026, 10, 13),
         new_seen_at=seen,

@@ -1,6 +1,7 @@
 """`facts.traverse` with `closure` (`server.memory.app.facts_closure`): the refusals, the
-hop statement each frontier chunk sends, the hop default, the walk memo's key, hidden
-names, a full chunk read again when its names fold, and the chain behind each node."""
+relation an alias or an inverse walks, the hop statement each frontier chunk sends, the
+hop default, the walk memo's key, hidden names, a full chunk read again when its names
+fold, and the chain behind each node."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import pytest
 from server.core.ch import current_query_tag, query_tag
 from server.core.errors import ValidationError
 from server.identity.app import namespace_ontology
+from server.identity.domain import relation_map, relations
 from server.identity.domain.relations import RelationDef, RelationIndex
 from server.memory.api.models_facts import FactsTraverseInput, FactsTraverseOutput
 from server.memory.app import facts as facts_handlers
@@ -22,6 +24,18 @@ from tests.unit.ch_fake import identity_has_time
 
 SCOPE: dict[str, Any] = {"org": "o", "namespace": "n"}
 T0 = datetime(2026, 3, 1, tzinfo=UTC)
+
+
+def _verbs(monkeypatch: pytest.MonkeyPatch, *defs: RelationDef) -> None:
+    """The namespace's relation verbs are `defs`."""
+    snapshot = namespace_ontology.OntologySnapshot(
+        entries=(), relations=relations.index(defs), relation_map=relation_map.build(defs)
+    )
+
+    async def load(org: str, ns: str) -> namespace_ontology.OntologySnapshot:
+        return snapshot
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load)
 
 
 @pytest.fixture(autouse=True)
@@ -35,11 +49,8 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     async def never_written(org: str, ns: str, *, wait_s: float) -> graph_write_marks.LastWrite:
         return graph_write_marks.LastWrite(written=None, started=datetime.now(UTC))
 
-    async def transitive(org: str, ns: str) -> frozenset[str]:
-        return frozenset({"depend_on"})
-
     monkeypatch.setattr(graph_write_marks, "last_write", never_written)
-    monkeypatch.setattr(namespace_ontology, "load_transitive", transitive)
+    _verbs(monkeypatch, RelationDef("depends_on", transitive=True))
 
 
 class ClosureCH:
@@ -159,6 +170,63 @@ async def test_in_lists_what_reaches_the_seed(monkeypatch: pytest.MonkeyPatch) -
         ("pricing", "cart", "in"),
     ]
     assert all("object IN {frontier" in sql for sql, p in ch.calls if "frontier" in p)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", ["requires", "depends_on"])
+async def test_a_verbs_name_and_alias_walk_the_facts_stored_under_either(
+    monkeypatch: pytest.MonkeyPatch, asked: str
+) -> None:
+    # Fails when an alias of a transitive verb is refused, or a walk binds only the form
+    # of the spelling it was asked by.
+    _verbs(monkeypatch, RelationDef("depends_on", aliases=("requires",), transitive=True))
+    ch = ClosureCH(GRAPH)
+    out = await _closure(monkeypatch, ch, relations=[asked])
+    assert {n.entity for n in out.nodes} == {"cart", "ledger", "pricing", "tax"}
+    assert all(h["rels"] == ["depend_on", "requir"] for h in ch.hops())
+    assert all("subject IN {frontier" in sql for sql, p in ch.calls if "frontier" in p)
+
+
+@pytest.mark.asyncio
+async def test_an_inverse_walks_its_verbs_facts_the_other_way(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `needed_by` out from checkout is `depends_on` in: what depends on checkout.
+    _verbs(monkeypatch, RelationDef("depends_on", inverse="needed_by", transitive=True))
+    ch = ClosureCH(GRAPH)
+    out = await _closure(monkeypatch, ch, relations=["needed_by"], closure="out")
+    assert {n.entity: n.hop for n in out.nodes} == {"payment": 1, "tax": 1, "pricing": 2, "cart": 3}
+    assert all(h["rels"] == ["depend_on"] for h in ch.hops())
+    assert all("object IN {frontier" in sql for sql, p in ch.calls if "frontier" in p)
+
+
+@pytest.mark.asyncio
+async def test_an_alias_of_a_verb_not_marked_transitive_is_refused_in_the_verbs_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _verbs(monkeypatch, RelationDef("calls", aliases=("invokes",)))
+    with pytest.raises(ValidationError) as refused:
+        await _closure(monkeypatch, ClosureCH(GRAPH), relations=["invokes"])
+    assert refused.value.extra["relation"] == "calls"
+    assert str(refused.value).startswith("relation calls is not marked transitive")
+
+
+@pytest.mark.asyncio
+async def test_two_verbs_stored_as_one_are_followed_by_neither(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `depends_on` and `depend_on` both store as `depend_on`: the map holds neither, and
+    # the refusal says why rather than asking to mark a verb already marked.
+    _verbs(monkeypatch, RelationDef("depends_on", transitive=True), RelationDef("depend_on"))
+    ch = ClosureCH(GRAPH)
+    with pytest.raises(ValidationError) as refused:
+        await _closure(monkeypatch, ch, relations=["depends_on"])
+    assert refused.value.extra == {"reason": "relation_not_transitive", "relation": "depends_on"}
+    assert str(refused.value) == (
+        "depend_on and depends_on are stored as the same verb depend_on in namespace n; "
+        "a closure follows neither until an admin retires one"
+    )
+    assert not ch.calls
 
 
 @pytest.mark.asyncio
@@ -368,15 +436,7 @@ async def test_a_remembered_closure_is_refused_once_its_relation_is_unmarked(
     # serve the closure remembered a moment before.
     ch = ClosureCH(GRAPH)
     assert (await _closure(monkeypatch, ch)).nodes
-
-    async def none_transitive(org: str, ns: str) -> frozenset[str]:
-        return frozenset()
-
-    async def relations(org: str, ns: str) -> RelationIndex:
-        return _index(RelationDef("depends_on"))
-
-    monkeypatch.setattr(namespace_ontology, "load_transitive", none_transitive)
-    monkeypatch.setattr(namespace_ontology, "load_relations", relations)
+    _verbs(monkeypatch, RelationDef("depends_on"))
     with pytest.raises(ValidationError) as refused:
         await _closure(monkeypatch, ch)
     assert refused.value.extra["reason"] == "relation_not_transitive"
@@ -386,13 +446,10 @@ async def test_a_remembered_closure_is_refused_once_its_relation_is_unmarked(
 async def test_a_relation_not_marked_transitive_is_refused_before_the_seed_is_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def relations(org: str, ns: str) -> RelationIndex:
-        return _index(RelationDef("calls"))
-
     async def resolve(*_a: Any, **_kw: Any) -> None:
         raise AssertionError("the seed was read")
 
-    monkeypatch.setattr(namespace_ontology, "load_relations", relations)
+    _verbs(monkeypatch, RelationDef("calls"))
     monkeypatch.setattr(identity_app, "resolve", resolve)
     ch = ClosureCH(GRAPH)
     with pytest.raises(ValidationError) as refused:

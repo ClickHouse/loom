@@ -793,39 +793,20 @@ CARDINALITY_ONE = "one"
 CARDINALITY_MANY = "many"
 
 
-def declared_cardinality(entries: Iterable[tuple[str, str]]) -> dict[str, str]:
-    """Fold (relation_verb, cardinality) ontology rows into LEMMA space.
+def is_single_valued_relation(relation: str, declared: Mapping[str, str] | None = None) -> bool:
+    """Whether a relation, in its stored form (`lemma_relation`, as triples hold it),
+    closes older different objects. It is not stemmed again: a stem of a stem can be
+    another verb (`founded_by` is stored `found_by`, which stems to `find_by`), so a
+    caller holding a verb as written stems it first.
 
-    The writer stores lemmatized verbs, so a declaration made against the
-    surface form ("works_at") must be probed with the stored form
-    ("work_at"). Blank or unknown cardinalities are dropped: an undeclared
-    verb falls through to the seed list, never to a guess."""
-    out: dict[str, str] = {}
-    for name, card in entries:
-        c = str(card or "").strip().lower()
-        if c not in (CARDINALITY_ONE, CARDINALITY_MANY):
-            continue
-        out[lemma_relation(str(name))] = c
-    return out
-
-
-def is_single_valued_relation(raw: str, declared: Mapping[str, str] | None = None) -> bool:
-    """Whether a relation should auto-close older different objects.
-
-    Membership is checked in LEMMA space: stored triples carry lemmatized
-    verbs ("works_at" -> "work_at"), and this gate is probed with those
-    stored forms — a surface-form set would never match, so interval
-    repair would never fire for exactly the relations listed here.
-
-    `declared` — the namespace's own relation cardinalities
-    (:func:`declared_cardinality`), consulted FIRST: a verb declared
-    ``many`` is multi-valued even if the seed list says otherwise, and a verb
-    declared ``one`` is single-valued whatever its surface.
+    `declared` — the namespace's own relation cardinalities by stored form
+    (`RelationMap.cardinality`), consulted FIRST: a verb declared ``many`` is
+    multi-valued even if the seed list says otherwise, and a verb declared ``one`` is
+    single-valued. The seed list is held in the stored form too.
     """
     global _SINGLE_VALUED_LEMMAS
     if _SINGLE_VALUED_LEMMAS is None:
         _SINGLE_VALUED_LEMMAS = {lemma_relation(v) for v in _SINGLE_VALUED_RELATIONS}
-    relation = lemma_relation(raw)
     if declared:
         card = declared.get(relation)
         if card == CARDINALITY_ONE:

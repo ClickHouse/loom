@@ -4,11 +4,12 @@ Operator/admin surface for typed entity/relation registration and the team vocab
 an entry carries: usage notes, code refs (`server/identity/app/code_refs.py`), an entity
 type's aliases and a relation verb's transitive flag. The statements are in
 `server/identity/store/ontology.py`. A namespace's entries are read once per namespace
-and cached (`_snapshot`): the extraction prompt offers the accepted entity types and
-verbs, the triple writer reads the verbs' cardinality, `facts.list` and `facts.related`
-read the accepted types (`load_ontology`), link writers and readers read the relation
-registry, the seed vocabulary merged under the namespace's relation verbs
-(`load_relations`), and a closure walk reads the transitive verbs (`load_transitive`).
+and cached (`load_snapshot`): the extraction prompt offers the accepted entity types and
+verbs, `facts.list` and `facts.related` read the accepted types (`load_ontology`), link
+writers and readers read the relation registry, the seed vocabulary merged under the
+namespace's relation verbs (`load_relations`), and the triple writer's cardinality
+(`load_relation_cardinality`) and a closure walk read the relation map, the namespace's
+own verbs in the form triples store them (`relation_map`).
 """
 
 from __future__ import annotations
@@ -47,9 +48,10 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app import code_refs, ontology_refs, vocabulary
 from server.identity.app.code_refs import ResolvedRef
-from server.identity.domain import relations
+from server.identity.domain import relation_map, relations
 from server.identity.domain.code_refs import shown_ref, split_stored
 from server.identity.domain.ontology_refs import STALE_SHOWN
+from server.identity.domain.relation_map import RelationMap
 from server.identity.domain.relations import AttributeDef, RelationDef, RelationIndex
 from server.identity.domain.vocabulary import (
     CODE_REFS_MAX,
@@ -1252,6 +1254,9 @@ class OntologySnapshot:
     entries: tuple[OntologyEntry, ...]
     # the seed merged under the namespace's relation verbs, pending and retired ones kept
     relations: RelationIndex
+    # the namespace's accepted relation verbs in their stored form; a seed relation only
+    # under a namespace entry of its name
+    relation_map: RelationMap
     # the accepted entity types whose spec this build reads: the namespace's entity kinds
     entity_kinds: Mapping[str, EntitySpec] = field(default_factory=dict)
 
@@ -1279,7 +1284,7 @@ def _forget(org: str, namespace: str) -> None:
     vocabulary.forget(org, namespace)
 
 
-async def _snapshot(org: str, namespace: str) -> OntologySnapshot:
+async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
     """The namespace's entries, cached per process (`namespace_ontology_cardinality_ttl_s`);
     register_ontology drops the entry so a fresh registration reaches this process's next
     read. A failed read raises and is not cached, so the next call reads again."""
@@ -1293,6 +1298,7 @@ async def _snapshot(org: str, namespace: str) -> OntologySnapshot:
     with sequential_reads():
         rows = await store.read_snapshot(org, namespace, chars=DESCRIPTION_CHARS)
     defs, unreadable = _relation_defs(rows)
+    index = relations.index(defs, unreadable=unreadable)
     snapshot = OntologySnapshot(
         entries=tuple(
             OntologyEntry(
@@ -1304,7 +1310,10 @@ async def _snapshot(org: str, namespace: str) -> OntologySnapshot:
             for r in rows
             if r["status"] == "accepted"
         ),
-        relations=relations.index(defs, unreadable=unreadable),
+        relations=index,
+        relation_map=relation_map.build(
+            d for d in index.relations.values() if d.origin == "namespace"
+        ),
         entity_kinds=_entity_kinds(org, namespace, rows),
     )
     if _registrations == registrations:
@@ -1346,19 +1355,19 @@ async def load_ontology(org: str, namespace: str) -> tuple[OntologyEntry, ...]:
     """The namespace's accepted ontology entries, by kind and name; empty on a cold
     namespace. Seed relations are not entries: the memory extraction prompt, the triple
     writer and the typed facts reads see only what the namespace registered."""
-    return (await _snapshot(org, namespace)).entries
+    return (await load_snapshot(org, namespace)).entries
 
 
 async def load_relations(org: str, namespace: str) -> RelationIndex:
     """The namespace's relation registry: the seed merged under its relation verbs, every
     status kept, so a retired relation still renders stored links."""
-    return (await _snapshot(org, namespace)).relations
+    return (await load_snapshot(org, namespace)).relations
 
 
 async def load_entity_kinds(org: str, namespace: str) -> Mapping[str, EntitySpec]:
     """The namespace's entity kinds: its accepted entity types with a spec, by name,
     cached as the ontology is. A failed read raises."""
-    return (await _snapshot(org, namespace)).entity_kinds
+    return (await load_snapshot(org, namespace)).entity_kinds
 
 
 async def entity_kind(org: str, namespace: str, kind: str) -> EntitySpec | None:
@@ -1394,20 +1403,6 @@ async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
     return hit[0]
 
 
-async def load_transitive(org: str, namespace: str) -> frozenset[str]:
-    """The accepted relation verbs marked transitive, as their lemma (the triple writer's
-    stored form, `graph_quality.lemma_relation`). A failed read raises: a closure walk
-    refuses rather than guess."""
-    from server.memory.domain.graph_quality import lemma_relation
-
-    index = (await _snapshot(org, namespace)).relations
-    return frozenset(
-        lemma_relation(r.name)
-        for r in index.relations.values()
-        if r.transitive and r.status == "accepted"
-    )
-
-
 async def load_namespace_ontology(org: str, namespace: str) -> dict[str, list[str]]:
     """{kind: [accepted names]} for the namespace; empty lists on a cold one. A failed read
     raises, for the warnings check that reports it."""
@@ -1417,16 +1412,13 @@ async def load_namespace_ontology(org: str, namespace: str) -> dict[str, list[st
     return out
 
 
-async def load_relation_cardinality(org: str, namespace: str) -> dict[str, str]:
-    """{lemma relation: "one" | "many"} declared for the namespace, read by the triple
+async def load_relation_cardinality(org: str, namespace: str) -> Mapping[str, str]:
+    """{stored form: "one" | "many"} declared for the namespace's verbs, each name and
+    alias in the form triples store it (`RelationMap.cardinality`), read by the triple
     writer before its seed list on every write; empty when the read fails, so the writer
     falls through to its seed list, never to a guess."""
-    from server.memory.domain.graph_quality import declared_cardinality
-
     try:
-        entries = await load_ontology(org, namespace)
+        snapshot = await load_snapshot(org, namespace)
     except Exception:  # noqa: BLE001 — a cardinality read never blocks a write
         return {}
-    return declared_cardinality(
-        (e.name, e.cardinality) for e in entries if e.kind == "relation_verb" and e.cardinality
-    )
+    return snapshot.relation_map.cardinality()

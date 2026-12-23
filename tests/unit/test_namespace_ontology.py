@@ -28,7 +28,7 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app import code_refs, ontology_refs
 from server.identity.app import namespace_ontology as onto
-from server.identity.domain import relations
+from server.identity.domain import relation_map, relations
 from server.identity.domain.vocabulary import (
     CODE_REFS_MIGRATION,
     DESCRIPTION_CHARS,
@@ -2231,13 +2231,21 @@ async def test_the_audit_digests_the_refs_without_naming_them(
     assert "a.py" not in text and "secret" not in text and "Notes." not in text
 
 
-async def test_load_transitive_names_the_accepted_transitive_relations(
+async def test_the_relation_map_holds_the_accepted_verbs_in_their_stored_form(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     await _register(name="depends_on", transitive=True, inverse="needed_by")
     await _register(name="part_of", transitive=True, status="pending")
     await _register(name="blocks")
-    assert await onto.load_transitive("acme", "eng") == frozenset({"depend_on"})
+    rmap = (await onto.load_snapshot("acme", "eng")).relation_map
+    assert dict(rmap.by_stored) == {
+        "depend_on": ("depends_on", False),
+        "need_by": ("depends_on", True),
+        # a namespace entry of a seed name takes the seed's spellings
+        "block": ("blocks", False),
+        "block_by": ("blocks", True),
+    }
+    assert rmap.defs["depends_on"].transitive and not rmap.defs["blocks"].transitive
     # The other readers of the snapshot answer as before.
     assert await onto.load_ontology("acme", "eng") == (
         onto.OntologyEntry("relation_verb", "blocks", "", ""),
@@ -2249,6 +2257,32 @@ async def test_load_transitive_names_the_accepted_transitive_relations(
     clock[0] += timedelta(minutes=1)
     await _register(name="depends_on", inverse="required_by")
     assert table.final()[1]["transitive"] == 1
+
+
+async def test_a_seed_relation_reaches_the_relation_map_only_under_a_namespace_entry(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    snapshot = await onto.load_snapshot("acme", "eng")
+    assert "caused_by" in snapshot.relations.relations  # links read the seed
+    assert not snapshot.relation_map.by_stored
+    await _register(name="caused_by", cardinality="one")
+    rmap = (await onto.load_snapshot("acme", "eng")).relation_map
+    assert rmap.resolve("causes") == relation_map.Resolved(
+        "caused_by", "causes", is_inverse=True, via="inverse"
+    )
+
+
+async def test_a_declared_cardinality_covers_the_verbs_aliases_in_their_stored_form(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # `founded_by` is stored `found_by`, which a stem of it again would turn to `find_by`.
+    await _register(name="founded_by", cardinality="one", aliases=["started_by"])
+    await _register(name="manages", cardinality="many", inverse="managed_by")
+    assert await onto.load_relation_cardinality("acme", "eng") == {
+        "found_by": "one",
+        "start_by": "one",
+        "manag": "many",
+    }
 
 
 async def test_transitive_alone_leaves_a_seed_name_on_the_seeds_relation_fields(

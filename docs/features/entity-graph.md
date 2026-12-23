@@ -81,13 +81,19 @@ edges of the entities its writer declared, never its text.
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
    cardinality. An entity type or verb outside the set produces an `ontology_warnings` entry; nothing is rejected.
    A verb entry can also carry the fields links read (an inverse, a direction, an authority class, endpoint types,
-   attributes and aliases: [relation registry](../architecture/links.md#relation-registry)); triples ignore them.
+   attributes and aliases: [relation registry](../architecture/links.md#relation-registry)). Triples are stored as
+   stated; a verb's declared cardinality covers its aliases, and a closure reads its aliases and its inverse
+   ([below](#following-one-transitive-relation)).
    Accepted entity types reach the extraction prompt ([entity types](#entity-types)). A bulk entry's `files`,
    `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is the
    agent's, shared by the rows that name it: no revision or retirement of a row closes it.
 4. **Supersession closes triples.** When a row supersedes another, the old row's open triples that the new one does
    not attest get `invalid_at`. For a `one` relation (employer, location), the newer value stays current and the older
    one closes when the newer starts. A write that states the older value again while that close runs keeps it open.
+   A verb declared `one` or `many` applies to the triples stored under its name and under each alias, in the form
+   triples store them: `founded_by` with the alias `started_by` covers `found_by` and `start_by`. Its inverse is not
+   covered, since one value holds per stored subject. Two verbs whose spellings store as one form declare nothing for
+   that form until one of them is retired.
    - Values order by the day they start (an undated value starts when it arrives, or a second before its end when
      that end had passed by then), then by arrival to the microsecond, so racing writers agree on one current value.
      Within one write, the later-stated value is newer.
@@ -496,10 +502,15 @@ it depends on, for `depends_on`), and `in` what reaches the seed (everything tha
 recorded in memories, not code imports: for code dependencies use `code.impact` or `code.callers`.
 
 `relations` must name exactly one relation, with `labeled` false, or the call is refused 422 with reason
-`closure_needs_one_relation`. The relation must be an accepted relation of the namespace marked transitive
-([team vocabulary](team-vocabulary.md#terms-and-fields)); otherwise the call is refused 422 with reason
-`relation_not_transitive` and `detail.relation`, and the message says why (not marked, pending, retired, or no such
-relation) and gives the `loom ontology` command that changes it, with `--namespace`.
+`closure_needs_one_relation`. The relation must name an accepted relation of the namespace marked transitive
+([team vocabulary](team-vocabulary.md#terms-and-fields)), by its name, an alias or its inverse; a seed relation
+counts once the namespace stores an entry of its name. An alias walks as the name does. The inverse walks the
+other way: `out` over `needed_by`, the inverse of `depends_on`, lists what depends on the seed. Every hop reads the
+facts stored under the relation's name and each alias. Otherwise the call is refused 422 with reason
+`relation_not_transitive` and `detail.relation`, and the message says why (not marked, pending, retired, no such
+relation, or two relations stored as one verb, which neither walks until one is retired) and gives the
+`loom ontology` command that changes it, with `--namespace`. An alias or the inverse of an accepted relation is
+refused in that relation's name.
 
 A closure reads one direction of the typed triples per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4
 hops unless `max_hops` is sent, and stops at `max_nodes`, with `truncated: true` when more nodes were left. Each entity

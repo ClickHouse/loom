@@ -255,8 +255,8 @@ class FactsTraverseInput(ReplyResume, PerItemInput, AudienceInput):
     # (everything that depends on it). Up to max_hops (4 unless sent), cycle-safe, no
     # top-K or hub trimming; each node carries the chain of stored facts behind it, and
     # `truncated` says when max_nodes ended the walk. The relation must be marked
-    # transitive. Walks facts recorded in memories, not code imports: for code use
-    # code.impact or code.callers.
+    # transitive; an alias walks as its name, the inverse the other way. Walks facts
+    # recorded in memories, not code imports: for code use code.impact or code.callers.
     closure: Literal["out", "in"] | None = None
 
 
