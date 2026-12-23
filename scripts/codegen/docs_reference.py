@@ -22,6 +22,8 @@ table it carries. A region's name picks its renderer:
   `server.core.governance_journal.REMOVAL_PATHS`
 - `journalled_fields`: every governed field of a governance table and setting, its rule and
   where its record is filed, from `server.core.governance_fields`
+- `mcp_footprint`: the size of the `tools` array each MCP connection lists, from the
+  listing `server.transport.mcp_tools` builds for it
 
 It also writes one fully generated page per op group, `docs/reference/operations/<group>.md`,
 with every op's input and output fields (type, default, and the comment written above the
@@ -992,6 +994,178 @@ def render_journalled_fields() -> str:
     )
 
 
+# --- mcp footprint ------------------------------------------------------------
+
+
+class _Listing(NamedTuple):
+    """One connection's `tools/list`, by what selects it: the URL's `?toolset=`,
+    `?schema_profile=` and `?mode=`, the two request headers a listing follows and the
+    two deployment switches that add tools."""
+
+    toolset: str
+    profile: str = "standard"
+    mode: str = ""  # `?mode=`: the one plane a plugin connection lists
+    bound: bool = False  # the request carries `X-Loom-Code-Scope`
+    on_demand: bool = False  # the request carries `X-Loom-Tool-Loading: on-demand`
+    code_tools: bool = False  # `LOOM_MCP_CODE_TOOLS`
+    upload_tools: bool = False  # `LOOM_MCP_CODE_UPLOAD_TOOLS`
+
+    @property
+    def label(self) -> str:
+        """The row's first cell: every selector the connection is built with."""
+        parts = [f"`{self.toolset}`", f"`{self.profile}`"]
+        if self.mode:
+            parts.append(f"`mode={self.mode}`")
+        if self.bound:
+            parts.append("`X-Loom-Code-Scope` set")
+        if self.on_demand:
+            parts.append("`X-Loom-Tool-Loading: on-demand`")
+        if self.code_tools:
+            parts.append("`LOOM_MCP_CODE_TOOLS=true`")
+        if self.upload_tools:
+            parts.append("`LOOM_MCP_CODE_UPLOAD_TOOLS=true`")
+        return ", ".join(parts)
+
+
+# The toolsets the first table shows at `standard` alone; the second has their `compact`.
+_STANDARD_ONLY = (
+    "atomic",
+    "tasks",
+    "tracker",
+    "readonly",
+    "assistant",
+    "all",
+    "context",
+    "core+context",
+    "coding+context",
+)
+# The first row is the default connection. Every name of `MCP_TOOLSETS` has a
+# `standard` row (`tests/unit/test_docs_reference.py`); a union is any two or more
+# curated rosters, so the tables show three.
+FOOTPRINT_LISTINGS: tuple[_Listing, ...] = (
+    _Listing("core"),
+    _Listing("core", "compact"),
+    _Listing("core", "full"),
+    _Listing("core", code_tools=True),
+    _Listing("coding"),
+    _Listing("coding", "compact"),
+    _Listing("coding", "compact", bound=True),
+    _Listing("coding", "plugin"),
+    _Listing("coding", "plugin", mode="memory"),
+    _Listing("coding", "plugin", mode="code"),
+    *(_Listing(toolset) for toolset in _STANDARD_ONLY),
+)
+# What the other selectors make of those listings.
+FOOTPRINT_VARIANTS: tuple[_Listing, ...] = (
+    *(_Listing(toolset, "compact") for toolset in _STANDARD_ONLY),
+    _Listing("all", "full"),
+    _Listing("coding+tracker"),
+    _Listing("all", code_tools=True),
+    _Listing("readonly", code_tools=True),
+    _Listing("core+context", code_tools=True),
+    _Listing("all", code_tools=True, upload_tools=True),
+    _Listing("coding", "plugin", on_demand=True),
+    _Listing("coding", "plugin", mode="code", on_demand=True),
+)
+
+# Every setting a `tools/list` reads. A listing is measured with each at the value it
+# loads with, so the page does not follow the environment of the process that renders
+# it; `tests/unit/test_docs_reference.py` fails when a listing reads one more.
+LISTING_SETTINGS = (
+    "mcp_toolset",
+    "mcp_schema_profile",
+    "mcp_code_tools",
+    "mcp_code_upload_tools",
+    "mcp_always_load_tools",
+    "mcp_reply_max_chars",
+    "search_top_k_max",
+    "knowledge_fetch_max_items",
+    "knowledge_links_traverse_max_seeds",
+    "live_query_max_calls",
+    "live_result_max_bytes",
+    "live_handle_ttl_s",
+)
+
+
+async def _tools_arrays(listings: tuple[_Listing, ...]) -> list[list[dict[str, Any]]]:
+    """The `tools` array `tools/list` answers each connection with, built once each as
+    the transport builds it (`mcp._listing_params`, `mcp_auth`'s two headers). The
+    settings and the repository scope are put back as they were. The loading header
+    has no value to put back: it is set for every listing, in the copy of the caller's
+    context `asyncio.run` gives this coroutine, so the caller's own never changes."""
+    from server.code.domain.scope import reset_code_scope, set_code_scope
+    from server.settings import settings
+    from server.transport.mcp_schemas import plugin_profile, set_tool_loading
+    from server.transport.mcp_tools import _tools_descriptor
+
+    defaults = _loaded_defaults()
+    saved = {name: getattr(settings, name) for name in LISTING_SETTINGS}
+    try:
+        for name in LISTING_SETTINGS:
+            setattr(settings, name, getattr(defaults, name))
+        arrays: list[list[dict[str, Any]]] = []
+        for listing in listings:
+            settings.mcp_code_tools = listing.code_tools
+            settings.mcp_code_upload_tools = listing.upload_tools
+            scope = set_code_scope("org/repository" if listing.bound else None)
+            set_tool_loading("on-demand" if listing.on_demand else None)
+            profile = plugin_profile(listing.profile, listing.mode)
+            try:
+                arrays.append(
+                    await _tools_descriptor(toolset=listing.toolset, schema_profile=profile)
+                )
+            finally:
+                reset_code_scope(scope)
+        return arrays
+    finally:
+        for name, value in saved.items():
+            setattr(settings, name, value)
+
+
+def _json_bytes(value: object) -> int:
+    """The UTF-8 length of `value` as compact JSON, the encoding of an HTTP body."""
+    return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+def _kb(size: int) -> str:
+    return f"{size / 1000:.1f}"
+
+
+def render_mcp_footprint() -> str:
+    """The size of each listing: its tools, the bytes of its `tools` array and a quarter
+    of them as tokens. The sentence above the tables also counts the default listing as
+    `tests/unit/test_mcp_listing_budget.py` does (the wrapped array with non-ASCII
+    characters escaped, over four) and as `loom.mcp.listing_tokens` does
+    (`estimate_value`)."""
+    import asyncio
+
+    from server.observability.token_estimate import estimate_value
+
+    listings = FOOTPRINT_LISTINGS + FOOTPRINT_VARIANTS
+    arrays = asyncio.run(_tools_arrays(listings))
+    sizes = [_json_bytes(tools) for tools in arrays]
+    labels = [f"Default: {listings[0].label}", *(listing.label for listing in listings[1:])]
+    rows = [
+        f"| {label} | {len(tools)} | {size:,} | {_kb(size)} | {size // 4:,} |"
+        for label, tools, size in zip(labels, arrays, sizes, strict=True)
+    ]
+    head = ["| Listing | Tools | Bytes | KB | Tokens |", "| --- | ---: | ---: | ---: | ---: |"]
+    cut = len(FOOTPRINT_LISTINGS)
+    default, size = arrays[0], sizes[0]
+    budgeted = len(json.dumps({"tools": default}, separators=(",", ":"))) // 4
+    out = [
+        f"The default listing is {len(default)} tools, {size:,} bytes ({_kb(size)} KB) and "
+        f"{size // 4:,} tokens. The budget test counts it as {budgeted:,} tokens and "
+        f"`estimate_value` as {estimate_value(default):,}.\n",
+        *head,
+        *rows[:cut],
+        "\nOther combinations of the selectors:\n",
+        *head,
+        *rows[cut:],
+    ]
+    return "\n".join(out) + "\n"
+
+
 RENDERERS: dict[str, Callable[[], str]] = {
     "operations": render_operations,
     "workers": render_workers,
@@ -1003,6 +1177,7 @@ RENDERERS: dict[str, Callable[[], str]] = {
     "admin_routes": render_admin_routes_table,
     "journalled_removals": render_journalled_removals,
     "journalled_fields": render_journalled_fields,
+    "mcp_footprint": render_mcp_footprint,
 }
 
 
