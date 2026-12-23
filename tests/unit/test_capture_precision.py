@@ -1738,9 +1738,8 @@ def test_the_settings_say_whether_the_local_server_is_free(
 async def test_capture_timeout_s_bounds_every_post(
     tmp_path: Path, env_file: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """--capture-timeout-s is the timeout of each POST the run sends (the health GET keeps
-    HEALTH_TIMEOUT_S), for a model on a CPU that answers after the default: fails when a
-    POST keeps the default."""
+    """--capture-timeout-s is the timeout of each POST the run sends, for a model on a CPU
+    that answers after the default: fails when a POST keeps the default."""
     seen: list[float] = []
     real = cp.apost_json
 
@@ -2044,7 +2043,7 @@ async def test_pipeline_error_withholds(
 
 
 def test_max_usd_counts_in_flight() -> None:
-    meter = cp.CostMeter(6.0, EXTRACTOR, str, spent_usd=5.0, answered=10)
+    meter = cp.CostMeter(6.0, EXTRACTOR, lambda name: name, spent_usd=5.0, answered=10)
     meter.in_flight = 1
     assert meter.fits_one_more()  # 5.0 + 2 x 0.5 = 6.0
     meter.in_flight = 2
@@ -2052,7 +2051,7 @@ def test_max_usd_counts_in_flight() -> None:
 
 
 def test_cost_meter_prices_cached_tokens_apart_through_the_price_table() -> None:
-    meter = cp.CostMeter(6.0, EXTRACTOR, str)
+    meter = cp.CostMeter(6.0, EXTRACTOR, lambda name: name)
     meter.record({"tokens_in": 1_000_000, "cached_tokens_in": 600_000, "tokens_out": 100_000})
     first = turn_cost_usd(
         EXTRACTOR, input_tokens=400_000, output_tokens=100_000, cache_read_tokens=600_000
@@ -2063,7 +2062,7 @@ def test_cost_meter_prices_cached_tokens_apart_through_the_price_table() -> None
 
 
 def test_cost_meter_prices_a_reply_under_the_model_it_names() -> None:
-    meter = cp.CostMeter(6.0, EXTRACTOR, str)
+    meter = cp.CostMeter(6.0, EXTRACTOR, lambda name: name)
     meter.record({"tokens_in": 1000, "tokens_out": 100, "llm_model": LLM})
     assert meter.spent_usd == pytest.approx(
         turn_cost_usd(LLM, input_tokens=1000, output_tokens=100)

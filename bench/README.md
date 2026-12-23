@@ -898,7 +898,9 @@ captures' replies only: the conflict resolver judges writes in a worker, on
 it.
 
 **Timeouts.** Each POST the run sends may take `--capture-timeout-s` (default 300 seconds),
-an inline capture's included; a capture on a model on a CPU can need far more.
+an inline capture's included; a capture on a model on a CPU can need far more. With
+`--deferred` the run polls each batch for at most 900 seconds whatever the flag says, so a
+slow model runs inline.
 
 **Before and after a change.** Two runs of one model at temperature are not comparable
 rate by rate: one item's majority flip moves a rate by 6 to 12.5 points. A change is judged

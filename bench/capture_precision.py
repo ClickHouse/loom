@@ -1857,7 +1857,8 @@ async def _health(client: httpx.AsyncClient, url: str) -> dict[str, Any]:
 def billed_as(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]) -> str:
     """The price-table name the server bills a call on `model` under: LOCAL_MODEL_PRICE ($0)
     when the server runs it on its `local` provider and the settings mark that server free
-    (`local_llm_free`), else `named_price`'s. What the settings cannot show: bench/README.md."""
+    (`local_llm_free`), else `named_price`'s. A local root set at runtime is not in these
+    settings (bench/README.md, Cost)."""
     main = str(health.get("llm_model") or "")
     provider = provider_of(model, main, str(health.get("llm_provider") or ""))
     if provider == "local" and settings.get("local_llm_free"):
@@ -1865,13 +1866,14 @@ def billed_as(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]
     return named_price(provider, model)
 
 
-def unpriced(model: str, billed: str) -> SetupError:
-    """The refusal for a model the price table cannot price, naming the name it is billed
-    under when that is not its own: a metered model named `local` bills as
-    `<provider>:local`, while the table lists `local` itself."""
-    return SetupError(
-        MSG_UNPRICED.format(model=model if billed == model else f"{billed} ({model})")
-    )
+def require_priced(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]) -> None:
+    """SetupError unless the price table prices `model` under the name the server bills it
+    by. The refusal names that name when it is not the model's own: a metered model named
+    `local` bills as `<provider>:local`, while the table lists `local` itself."""
+    billed = billed_as(model, health, settings)
+    if not is_priced_for(billed, embedding=False):
+        shown = model if billed == model else f"{billed} ({model})"
+        raise SetupError(MSG_UNPRICED.format(model=shown))
 
 
 def hosted_models(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
@@ -1883,17 +1885,18 @@ def hosted_models(health: Mapping[str, Any], settings: Mapping[str, Any]) -> lis
     Empty when the server's own model is not billed as local."""
     if billed_as(str(health.get("llm_model") or ""), health, settings) != LOCAL_MODEL_PRICE:
         return []
-    named = {
-        "LOOM_MEMORY_EXTRACT_VERIFY_MODELS": settings.get("memory_extract_verify_models"),
-        "LOOM_LLM_FALLBACK_MODEL": settings.get("llm_fallback_model"),
-    }
-    return [
-        f"{model} ({env})"
-        for env, value in named.items()
-        if (text := str(value or "")) != "(off)"
-        for model in (m.strip() for m in text.split(","))
-        if model and billed_as(model, health, settings) != LOCAL_MODEL_PRICE
-    ]
+    hosted = []
+    for env, key in (
+        ("LOOM_MEMORY_EXTRACT_VERIFY_MODELS", "memory_extract_verify_models"),
+        ("LOOM_LLM_FALLBACK_MODEL", "llm_fallback_model"),
+    ):
+        named = str(settings.get(key) or "")
+        if named == "(off)":  # the snapshot's empty value
+            continue
+        for model in (m.strip() for m in named.split(",")):
+            if model and billed_as(model, health, settings) != LOCAL_MODEL_PRICE:
+                hosted.append(f"{model} ({env})")
+    return hosted
 
 
 def check_server(
@@ -1977,8 +1980,7 @@ async def run_live(
         health = await _health(client, url)
         settings = check_server(url, health, read_settings)
         model = str(health.get("llm_model") or "")
-        if not is_priced_for(billed := billed_as(model, health, settings), embedding=False):
-            raise unpriced(model, billed)
+        require_priced(model, health, settings)
         if hosted := hosted_models(health, settings):
             raise SetupError(MSG_HOSTED_MODELS.format(url=url, models=", ".join(hosted)))
         post = _make_post(client, url, args.token, args.capture_timeout_s)
@@ -2008,10 +2010,8 @@ async def run_live(
             # The extraction may run on a model of its own: one the table cannot price would
             # count at $0 against the cap.
             extraction = str(preflight.get("llm_model") or "")
-            if extraction and not is_priced_for(
-                billed := billed_as(extraction, health, settings), embedding=False
-            ):
-                raise unpriced(extraction, billed)
+            if extraction:
+                require_priced(extraction, health, settings)
             meter.record(preflight, case_capture=False)
             runs = [
                 run.run_case(case, r, plan.scopes[(case.id, r)], plan.bodies[(case.id, r)])
