@@ -15373,7 +15373,7 @@ in ClickHouse as before.
      operator step, and a rollback needs none.
      `tests/unit/test_same_text_write_time.py` checks N's side.
 
-672. **Receipt seals, removal markers and signed checkpoints**
+674. **Receipt seals, removal markers and signed checkpoints**
      (`351_audit_chain_receipts.sql`, five columns with defaults on
      `loom.audit_checkpoints` and a new table; `audit_chain.AUDIT_CHAIN_MIGRATION`): N
      writes a removal marker into `loom.audit_removal_markers` before every read receipt
