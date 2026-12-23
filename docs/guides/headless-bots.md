@@ -516,7 +516,8 @@ person and no `audience` asked, it exchanges a person assertion signed by the bo
 and keeps no grant. The same `DelegationRequired` comes back for anyone the group consent
 does not cover, a member who opted out included, and for a person whose own consent binds
 audiences; their approval then gives a consent of their own, which `token_for` uses first
-from then on. A group consent binds no audience, so `token_for(person, audience=...)`
+from then on. A member who approves a consent bound to audiences gets it from the group
+path for about 20 minutes after, even once they revoke that consent. A group consent binds no audience, so `token_for(person, audience=...)`
 never exchanges a person assertion: with no grant it raises `DelegationRequired` with a
 link that asks for that audience. A login handle that is no address is never exchanged
 this way.

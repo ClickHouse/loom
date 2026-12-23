@@ -174,10 +174,10 @@ async def test_a_consent_bound_to_a_group_ends_and_refuses_the_persons_group_con
     world: World,
 ) -> None:
     """A group consent's token for ada is refused once she approves a consent of her own
-    bound to the group, at the revocation list's refresh rather than at its expiry; the
-    person-assertion exchange then reads her consent from the store
-    (`consent.binding_consent`) and answers her, byte for byte, as it answers bob, whom no
-    group consent covers. Her own consent's code redeems a token bound to the group, which
+    bound to the group, at the revocation list's refresh rather than at its expiry. The
+    store's binding consent for her (`consent.binding_consent`) is that consent, and the
+    person-assertion exchange answers her, byte for byte, as it answers bob, whom no group
+    consent covers. Her own consent's code redeems a token bound to the group, which
     the revocation leaves standing."""
     from server.auth import consent, revocation
 
@@ -190,6 +190,8 @@ async def test_a_consent_bound_to_a_group_ends_and_refuses_the_persons_group_con
     assert (await call_op(w, token, "memory.search", search)).status_code == 200
 
     code = await _approved(w, bot, [f"group:{group}"])
+    found = await consent.binding_consent(w.org, bot, [w.ada])
+    assert found is not None and found.audiences == (f"group:{group}",), found
     await revocation.refresh()
     assert revocation.is_revoked(consent.opt_out_id(w.org, bot, w.ada))
     ended = await call_op(w, token, "memory.search", search)

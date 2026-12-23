@@ -104,7 +104,8 @@ their subject, in one decision statement. The token's consent is the covering on
 last. An unknown address, a person no consent covers and a member who opted out all get
 the same `invalid_grant` with `reason: delegation_required`, with a consent link when the
 bot sent the fields one needs: the bot cannot probe addresses for membership, and only the
-`loom.auth.delegation` outcomes (`person_unknown`, `not_member`, `opted_out`) tell them
+`loom.auth.delegation` outcomes (`person_unknown`, `not_member`, `opted_out`, and for the
+cases under [Audiences](#audiences) `audience_not_permitted` and `inactive`) tell them
 apart. The person's own consent wins: the SDKs exchange a stored refresh grant first, and
 try a person assertion only with none and when no audience is asked, since a group consent
 binds none.
