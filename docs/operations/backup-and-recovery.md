@@ -352,13 +352,15 @@ workers off on an address no client is configured for, as above.
 
 ## Verifying the audit log after a restore
 
-`python dev/verify_audit_chain.py [--org X] [--ts-since YYYY-MM-DD] [--json]` recomputes
-every `audit_log` row's content hash and exits 1 on a mismatch, 2 when it could not
-verify (bad arguments, no target, a failed query), 0 otherwise (zero rows is a pass). A
-mismatch report names the row by partition, timestamp and request id, never its actor,
-subject or namespace. The `audit_verifier` worker runs the same per-row check on a
-schedule. The check is per-row tamper detection, not a hash chain over rows; the hourly
-checkpoints are chained separately ([audit](../features/observability/audit.md)).
+`loom compliance verify-chain [--from DATE] [--to DATE] [--all] [--json]` recounts every
+audit checkpoint window of the range (the audit rows and the read receipts), checks each
+signed note and link, and recomputes every `audit_log` row's content hash. It exits 1 on
+a break, 2 when it could not read the chain (bad arguments, no database, a failed query,
+an unreadable key history), 0 otherwise. It prints one state per window, never a count,
+digest, org, namespace or person. The `audit_verifier` worker runs the same checks on a
+schedule ([verifying offline](../features/observability/audit.md#verifying-offline)).
+The notes verify after a reseal restore: a reseal moves the audit key's private part and
+keeps every public part, retired keys included.
 
 ## Undoing changes inside a namespace
 
@@ -1180,7 +1182,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
-  `355_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
+  `360_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
   the last `loom` command of such a build stopped, or its last server when no such command
   ran after it (the file's `receipts_from`, below), and refuses a time later than now. The
   file holds every refusal fingerprint, the tombstone of each delete, clear and blacklist
@@ -1190,7 +1192,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   tombstone. It also names each erasure but a session's that the store completed and whose
   request is older than the ledger it reads, with its scope and its latest completion, by
   its `erasure.completed` receipt, which a saga writes before its completed row (a build
-  before migration 355 wrote it best effort after), or by its ledger row in the day before
+  before migration 360 wrote it best effort after), or by its ledger row in the day before
   the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
   and a refusal names no key: an expiry or a supersession of a key keeps a value its
   identity deleted under another key, and no time tells them apart (a `memory.clear`
@@ -1321,13 +1323,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 354 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 359 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga, and every build to 354 wrote any other saga's receipt the same way, so an
+  the saga, and every build to 359 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have no
   receipt once the ledger drops its row. The file holds erasures from the last beat of a
-  process of any build to 354 in `loom.instances`, which keeps it for good, plus the time
-  it may have run on after it, or from when migration `355_erasure_receipts.sql` was
+  process of any build to 359 in `loom.instances`, which keeps it for good, plus the time
+  it may have run on after it, or from when migration `360_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
   each saga it completes before its completed row. A `loom` command of such a build beats

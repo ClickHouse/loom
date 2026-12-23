@@ -13,7 +13,7 @@ ClickHouse Loom Lite is the local memory server for one person on one machine, w
 
 Use it when every coding-agent session on that machine should share memory linked to code, a code index, document search, decision records and run history, and you do not want a database container. A team runs the [full server](self-hosted-clickhouse.md).
 
-The package is not on PyPI yet. It is coming soon: it is published only once the engine release it pins is on PyPI. Until then, run the [full server](../getting-started/quickstart.md). The design is in [Loom Lite](../architecture/loom-lite.md) and the [package README](https://github.com/ClickHouse/loom/blob/main/lite/README.md).
+The package is not on PyPI yet. Publication waits for the pinned chdb-core and Pillow releases on PyPI. Until then, run the [full server](../getting-started/quickstart.md). The design is in [Loom Lite](../architecture/loom-lite.md) and the [package README](https://github.com/ClickHouse/loom/blob/main/lite/README.md).
 
 There is no published benchmark of Lite as a separate system. The numbers on the [results](../benchmarks/results.md) page are runs of the server.
 
@@ -31,7 +31,7 @@ Do not pick Loom Lite for a team or more than one process. It binds `127.0.0.1`,
       "name": "How do I run ClickHouse Loom on one machine with no Docker?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Use it when every coding-agent session on that machine should share memory linked to code, a code index, document search, decision records and run history, and you do not want a database container. A team runs the full server. The package is not on PyPI yet. It is coming soon: it is published only once the engine release it pins is on PyPI. Until then, run the full server. The design is in Loom Lite and the package README. There is no published benchmark of Lite as a separate system. The numbers on the results page are runs of the server."
+        "text": "Use it when every coding-agent session on that machine should share memory linked to code, a code index, document search, decision records and run history, and you do not want a database container. A team runs the full server. The package is not on PyPI yet. Publication waits for the pinned chdb-core and Pillow releases on PyPI. Until then, run the full server. The design is in Loom Lite and the package README. There is no published benchmark of Lite as a separate system. The numbers on the results page are runs of the server."
       }
     },
     {

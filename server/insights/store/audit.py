@@ -3,24 +3,30 @@
 The row_hash is per-row (SHA-256 of the canonical row), not a chain. This repo
 does not compute it — that lives in `server.observability.audit`; appends go
 through the audit writer. Reads here: trace by request_id, recent events by
-(org, namespace), and the audit-verifier worker's span pages.
+(org, namespace), and the span pages the audit verifier and `loom compliance
+verify-chain` walk (`verify_pages`).
 
 Checkpoints (loom.audit_checkpoints) are the one thing this repo writes: the
-verifier seals closed windows through `insert_checkpoint` and recounts them
-through `window_stats`; its progress and requeue rows are audit rows (`audit.emit_strict`).
+verifier seals closed windows through `insert_checkpoint` and `window_stats`, and
+recounts them through `window_stats_many`; its progress and requeue rows are audit rows
+(`audit.emit_strict`). The receipt stream a checkpoint also seals is read in
+`audit_markers`.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
-from server.insights.domain.audit_checkpoints import Checkpoint
+from server.insights.domain import audit_chain
+from server.insights.domain.audit_checkpoints import EMPTY_DIGEST, Checkpoint, rows_digest_sql
 
 
 class AuditRow(BaseModel):
@@ -156,6 +162,7 @@ async def list_page(
     event_type: str | None = None,
     actors: list[str] | None = None,
     since: datetime | None = None,
+    until: datetime | None = None,
     before: tuple[datetime, str, str | None] | None = None,
     write: tuple[datetime, str] | None = None,
     document: tuple[list[str], list[str]] | None = None,
@@ -188,6 +195,9 @@ async def list_page(
         # clickhouse-connect binds naive datetimes as client-local; pin UTC.
         where += " AND ts >= {since:DateTime64(3)}"
         params["since"] = since if since.tzinfo is not None else since.replace(tzinfo=UTC)
+    if until is not None:
+        where += " AND ts < {until:DateTime64(3)}"
+        params["until"] = until if until.tzinfo is not None else until.replace(tzinfo=UTC)
     if before is not None:
         cur_ts, cur_rid, cur_hash = before
         # Keyset via tuple comparison.
@@ -286,6 +296,40 @@ async def verify_page(
     )
 
 
+def row_key(r: Mapping[str, Any]) -> list[Any]:
+    """A row's place in a span walk, the keyset `verify_page` reads after: the sort key
+    (`ts` in epoch milliseconds, a naive one read as UTC), then request_id and row_hash."""
+    ts: datetime = r["ts"]
+    return [
+        str(r["org"]),
+        str(r["namespace"]),
+        str(r["event_type"]),
+        round(as_aware_utc(ts).timestamp() * 1000),
+        str(r["request_id"]),
+        hash_text(r["row_hash"]),
+    ]
+
+
+async def verify_pages(
+    span: tuple[int, int],
+    *,
+    rows: Callable[[], int],
+    after: list[Any] | None = None,
+    ch: _CHClient | None = None,
+) -> AsyncGenerator[tuple[list[dict[str, Any]], bool]]:
+    """The rows of the span [a, b) (epoch seconds) in sort-key order after the keyset
+    `after`, one `verify_page` at a time, each page with whether it ends the span: a page
+    is at most `rows()` rows, asked before each read, and one shorter than asked is the
+    span's last. A `rows()` of 0 stops the walk before the span ends."""
+    while (limit := rows()) > 0:
+        page = await verify_page(span, after=after, limit=limit, ch=ch)
+        last = len(page) < limit
+        yield page, last
+        if last:
+            return
+        after = row_key(page[-1])
+
+
 async def latest_progress(event_type: str, *, ch: _CHClient | None = None) -> str | None:
     """The subject of the newest `event_type` row under org '-', namespace '-' (the
     verifier's progress); None when there is none."""
@@ -371,8 +415,6 @@ async def window_stats(
 ) -> tuple[int, str]:
     """(row_count, rows_digest) of the log rows in [window_start, window_end).
     The digest is the ClickHouse mirror of insights.domain.audit_checkpoints.rows_digest."""
-    from server.insights.domain.audit_checkpoints import EMPTY_DIGEST, rows_digest_sql
-
     ch = ch or _default_client()
     row = await ch.query_one(
         f"""
@@ -388,32 +430,141 @@ async def window_stats(
     return n, digest or EMPTY_DIGEST
 
 
-async def latest_checkpoints(limit: int, *, ch: _CHClient | None = None) -> list[Checkpoint]:
-    """The most recent `limit` checkpoints, oldest first."""
+# Each window's (row_count, rows_digest) over [ws, we): a row's window is the 1-based index
+# of the first of `ends` after it.
+_WINDOWS_STATS = f"""
+    SELECT arrayFirstIndex(e -> ts < e, {{ends:Array(DateTime)}}) AS w, count() AS n,
+           {rows_digest_sql("row_hash")} AS digest
+    FROM loom.audit_log
+    WHERE ts >= toDateTime64({{ws:DateTime}}, 3, 'UTC')
+      AND ts <  toDateTime64({{we:DateTime}}, 3, 'UTC')
+    GROUP BY w
+"""
+
+
+async def window_stats_many(
+    windows: Sequence[Checkpoint], *, ch: _CHClient | None = None
+) -> dict[datetime, tuple[int, str]]:
+    """`window_stats` of each of `windows` (sorted), by window start: one statement per run
+    of contiguous windows whose sealed row counts fit `ONE_PASS_MAX` (`audit_chain.runs`),
+    so a recount reads the log once rather than once a window; a window sealed past it
+    alone."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        """
-        SELECT window_start, window_end, row_count,
-               toString(rows_digest) AS rows_digest,
-               toString(prev_checkpoint_hash) AS prev_checkpoint_hash,
-               toString(checkpoint_hash) AS checkpoint_hash
-        FROM loom.audit_checkpoints
-        ORDER BY window_start DESC
-        LIMIT {lim:UInt32}
-        """,
-        params={"lim": int(limit)},
+    out: dict[datetime, tuple[int, str]] = {}
+    for run in audit_chain.runs(windows, audit_chain.ONE_PASS_MAX, lambda cp: cp.row_count):
+        params = {
+            "ws": run[0].window_start,
+            "we": run[-1].window_end,
+            "ends": [cp.window_end for cp in run],
+        }
+        found = {int(r["w"]): r for r in await ch.query_all(_WINDOWS_STATS, params=params)}
+        for i, cp in enumerate(run, 1):
+            r = found.get(i)
+            out[cp.window_start] = (
+                (int(r["n"]), str(r["digest"]) or EMPTY_DIGEST) if r else (0, EMPTY_DIGEST)
+            )
+    return out
+
+
+_CHECKPOINT_COLUMNS = (
+    "window_start, window_end, row_count, toString(rows_digest) AS rows_digest, "
+    "toString(prev_checkpoint_hash) AS prev_checkpoint_hash, "
+    "toString(checkpoint_hash) AS checkpoint_hash, receipt_count, receipts_digest, note, key_id, "
+    "receipts_chain"
+)
+
+
+def _checkpoint(r: dict[str, Any]) -> Checkpoint:
+    return Checkpoint(
+        window_start=r["window_start"],
+        window_end=r["window_end"],
+        row_count=int(r["row_count"]),
+        rows_digest=str(r["rows_digest"]).rstrip("\x00"),
+        prev_checkpoint_hash=str(r["prev_checkpoint_hash"]).rstrip("\x00"),
+        checkpoint_hash=str(r["checkpoint_hash"]).rstrip("\x00"),
+        receipt_count=int(r["receipt_count"]),
+        receipts_digest=str(r["receipts_digest"]),
+        note=str(r["note"]),
+        key_id=str(r["key_id"]),
+        receipts_chain=str(r["receipts_chain"]),
     )
-    return [
-        Checkpoint(
-            window_start=r["window_start"],
-            window_end=r["window_end"],
-            row_count=int(r["row_count"]),
-            rows_digest=str(r["rows_digest"]).rstrip("\x00"),
-            prev_checkpoint_hash=str(r["prev_checkpoint_hash"]).rstrip("\x00"),
-            checkpoint_hash=str(r["checkpoint_hash"]).rstrip("\x00"),
-        )
-        for r in reversed(rows)
-    ]
+
+
+async def latest_checkpoints(
+    limit: int, *, before: datetime | None = None, ch: _CHClient | None = None
+) -> list[Checkpoint]:
+    """The most recent `limit` checkpoints, of the windows starting before `before` when
+    given, oldest first."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"lim": int(limit)}
+    where = ""
+    if before is not None:
+        where, params["before"] = "WHERE window_start < {before:DateTime}", before
+    rows = await ch.query_all(
+        f"""
+        SELECT {_CHECKPOINT_COLUMNS}
+        FROM loom.audit_checkpoints
+        {where}
+        ORDER BY window_start DESC
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+    return [_checkpoint(r) for r in reversed(rows)]
+
+
+async def checkpoints_between(
+    start: datetime,
+    end: datetime | None,
+    *,
+    limit: int | None = None,
+    ch: _CHClient | None = None,
+) -> list[Checkpoint]:
+    """The checkpoints of the windows starting in [start, end) (no end: every later one),
+    oldest first, at most `limit`."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"start": start}
+    bound = cap = ""
+    if end is not None:
+        bound, params["end"] = "AND window_start < {end:DateTime}", end
+    if limit is not None:
+        cap, params["lim"] = "LIMIT {lim:UInt32}", int(limit)
+    rows = await ch.query_all(
+        f"""
+        SELECT {_CHECKPOINT_COLUMNS}
+        FROM loom.audit_checkpoints
+        WHERE window_start >= {{start:DateTime}} {bound}
+        ORDER BY window_start
+        {cap}
+        """,
+        params=params,
+    )
+    return [_checkpoint(r) for r in rows]
+
+
+async def chain_position(window_start: datetime, *, ch: _CHClient | None = None) -> int:
+    """The 1-based position in the chain of the window starting at `window_start`: one
+    past the windows sealed before it, a window sealed twice counted once."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        "SELECT uniqExact(window_start) AS n FROM loom.audit_checkpoints "
+        "WHERE window_start < {ws:DateTime}",
+        params={"ws": window_start},
+    )
+    return int((row or {}).get("n") or 0) + 1
+
+
+async def receipts_chain_before(window_start: datetime, *, ch: _CHClient | None = None) -> str:
+    """The newest receipt chain of a window starting before `window_start` ('' for none):
+    the one the receipt chain at that window links to (`audit_chain.receipt_links`)."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        "SELECT receipts_chain FROM loom.audit_checkpoints "
+        "WHERE window_start < {ws:DateTime} AND receipts_chain != '' "
+        "ORDER BY window_start DESC LIMIT 1",
+        params={"ws": window_start},
+    )
+    return str((row or {}).get("receipts_chain") or "")
 
 
 async def insert_checkpoint(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:

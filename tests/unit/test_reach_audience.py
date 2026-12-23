@@ -8,10 +8,11 @@ import asyncio
 from collections.abc import Collection, Iterable
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import aliases, machines, reach, sharing
+from server.auth import aliases, bot_flags, machines, reach, sharing
 from server.auth.bot_flags import BotFlags
 from server.auth.directory import ClassificationUnavailable
 from server.code.domain.index import repos
@@ -582,12 +583,14 @@ def test_a_token_of_another_org_learns_nothing_of_its_groups_or_people(
 
     monkeypatch.setattr(sharing, "groups_with_members", _groups)
     monkeypatch.setattr(aliases, "verified_owner", _owner)
+    monkeypatch.setattr(bot_flags, "for_subject", AsyncMock(return_value=bot_flags.NO_FLAGS))
     payload = SimpleNamespace(org=ORG, audience=audience)
 
     def _audience(org: str) -> reach.Reach:
         caller = principal("viewer", org=org)
         op = OPERATIONS_BY_NAME["search.query"]
-        return asyncio.run(gates.audience(op, caller, payload, None, transport="http"))
+        resolved, _ = asyncio.run(gates.audience(op, caller, payload, None, transport="http"))
+        return resolved
 
     resolved = _audience("other")
     assert resolved.audience is reach.SELF and resolved.org == ORG and not reads

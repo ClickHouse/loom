@@ -183,7 +183,7 @@ column does not invalidate old rows.
 `audit.list`, `erasure.export` and `namespace.snapshot` return an `erasure.failed` or
 `erasure.abandoned` row's subject with its failure reason cut to the step and the error's
 kind, so a hash recomputed from those rows can differ from the stored one.
-`dev/verify_audit_chain.py` checks the stored rows.
+`loom compliance verify-chain` checks the stored rows.
 
 ## Per-row hashes and checkpoints
 
@@ -196,23 +196,104 @@ design is in [security architecture](../../architecture/security.md)):
    `LOOM_AUDIT_CHECKPOINT_GRACE_SECONDS` (10 min), the `audit_verifier` worker seals it in
    `loom.audit_checkpoints`: the row count, a SHA-256 over the sorted row hashes, and a
    `checkpoint_hash` that includes the previous checkpoint's hash.
-2. Every pass recounts the last `LOOM_AUDIT_CHECKPOINT_VERIFY_WINDOWS` (24) sealed windows
-   and re-checks the links.
+2. The same checkpoint seals the window's [read receipts](../../architecture/read-receipts.md#the-audit-chain),
+   both receipt tables, as a count and a digest over each receipt's record hash, and
+   carries a note signed with the deployment's audit key.
+3. Every pass recounts the last `LOOM_AUDIT_CHECKPOINT_VERIFY_WINDOWS` (24) sealed windows
+   and re-checks the links and the notes. Their receipts are recounted in runs of contiguous
+   windows holding up to 2,000,000 receipts, the newest four runs a pass, so contiguous
+   windows are all recounted while they hold at most 4,000,000 receipts. Past that the
+   older windows are recounted on their audit rows alone and counted in
+   `receipt_recounts_skipped`, and `loom compliance verify-chain` checks every window.
 
 One worker seals, so the chain has a single writer and the request path pays nothing. A
 deletion shows only after its window is sealed, and only while the window is recounted.
 
-A recount is classified by `classify` in `server/insights/domain/audit_checkpoints.py`:
+### The receipt stream
 
-| Finding        | Means                                                                               | Tampering?              |
-| -------------- | ----------------------------------------------------------------------------------- | ----------------------- |
-| `deletion`     | fewer rows than sealed                                                              | yes                     |
-| `modification` | same count, different digest                                                        | yes                     |
-| `chain`        | a checkpoint's own hash does not recompute, or it does not point at its predecessor | yes                     |
-| `late_insert`  | more rows than sealed: a backfill or a very late async insert                       | not by itself; reported |
+A receipt's record hash is a SHA-256 over every column both receipt tables hold, each
+value named and prefixed by its length, its time as Unix seconds; a value holding its
+type's zero (`''`, `0`, an empty list) is left out, so a column added with that default
+leaves every stored receipt's hash as it was (`server/insights/domain/audit_chain.py`).
+The receipt stream starts with the first window that starts at or after the time
+migration `355_audit_chain_receipts.sql` was applied, and only once every live process
+runs it: no older build is left that deletes a receipt without the marker below. A
+window sealed before then has no receipt seal (`receipts_digest` is empty) and is
+recounted on its audit rows alone. So is a window whose receipts could not be read when
+it was sealed, after a failed read in one statement was tried again a hash bucket at a
+time (the pass counts it in `receipt_seals_failed`), and a recounted window whose
+receipts could not be read (`receipt_recounts_failed`); each failure is logged as one of
+the pass: the receipt stream never holds up the audit chain.
+`loom compliance verify-chain` names a window from the receipt stream's start that holds
+no receipt seal `unsealed`: no seal protects its receipts.
 
-An empty window is sealed too, with the digest of the empty string, so a row inserted
-into it later is a mismatch.
+Receipts leave lawfully in three ways, and each leaves a marker in
+`loom.audit_removal_markers`:
+
+- **`erased`** and **`revoked`**: every statement that deletes receipts first writes one
+  marker per receipt it removes, with the receipt's time and record hash, its reason and
+  the id of what removed it (`removal_id`). An erasure's step (a namespace's, a user's, a
+  person's) writes `erased`, under the erasure's id, after the step's count found any, and
+  an org's deletion writes `erased` with an empty removal id; the purge of a rolling
+  source whose credential was revoked writes `revoked`, under the source's id and the time
+  the revocation was learned (`<source id>@<learned_at>`), as its
+  `knowledge.source.copies_purged` row names them. Each writes one insert per slice of
+  consecutive hours holding at most 2,000,000 such receipts, an hour holding more a slice
+  of its own. The seal and the recount read the live receipts and those hashes as one set,
+  so a removal leaves the window's figures as they were sealed. A failed marker insert, a
+  receipt stamped before its slice's first insert that the read after the slice's last
+  insert (of up to three, seconds apart) still finds with no marker, or a migration ledger
+  that names no start for the receipt stream, fails the step or the purge pass before
+  anything is deleted.
+- **`expired`**: each pass writes, per stream whose retention is set
+  (`LOOM_RETENTION_AUDIT_LOG_DAYS`, `LOOM_RETENTION_READ_RECEIPTS_DAYS`), a marker at the
+  last sealed window end at or before one day past its retention's cut. A window ending
+  at or before the newest one is covered: retention may drop its records, so a recount
+  that finds fewer reads as lawful.
+
+The verifier deletes the `erased` and `revoked` markers of the windows the receipt
+stream's expiry coverage has reached, as it advances the coverage: a recount there reads
+fewer records as lawful without them. Otherwise, with the verifier off, a marker stays
+until its TTL, the longest retention `LOOM_RETENTION_READ_RECEIPTS_DAYS` accepts plus two
+days. A marker is one row of some 100 bytes per removed receipt. An expired marker is
+kept.
+
+### Signed checkpoints
+
+Once every live process runs migration 355 and the
+[audit key](../../architecture/security.md#audit-key) is loaded, each checkpoint carries
+a note in the signed-note format over its window, its position in the chain, its
+`checkpoint_hash`, its receipt seal and its `receipts_chain`, and the id of the key that
+signed it. `checkpoint_hash` chains the audit fields of every earlier window, and
+`receipts_chain`, a SHA-256 over the window's receipt seal and the newest receipt chain
+before it, chains their receipt seals the same way, so a note vouches for both streams of
+every window before it: a receipt seal blanked or rewritten breaks a link that a later
+note signs. Notes verify with the key's public half, retired keys included. A window
+sealed while an older build still served, or while the key could not be loaded, has no
+note: it is `unsigned`, and `covered` once a later signed checkpoint chains over it
+through intact links of both chains. A window the older build sealed holds no receipt
+chain, and the chain goes on past it. A failed signing call leaves the window unsigned
+and never stops sealing. When the key's history cannot be read, the recount leaves every
+note unchecked, never a break, and counts them in `loom.audit.notes_unchecked`.
+
+### What a recount finds
+
+A recount is classified by `classify_window` in `server/insights/domain/audit_chain.py`,
+each stream on its own:
+
+| Finding        | Means                                                                                                        | Tampering?              |
+| -------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------- |
+| `deletion`     | fewer records than sealed, with no marker that accounts for them; the break names its stream                 | yes                     |
+| `modification` | same count, different digest; or, from `verify-chain`, an audit row whose content no longer matches its hash | yes                     |
+| `chain`        | a checkpoint's own hash does not recompute, or its link to its predecessor breaks, in either chain           | yes                     |
+| `signature`    | a note that does not verify under the key it names, or whose text is not this window's                       | yes                     |
+| `late_insert`  | more records than sealed: a backfill or a very late async insert                                             | not by itself; reported |
+
+A window with none of these is `verified`, with the lawful removals it holds (`erased`,
+`revoked`, `expired`; when a sealed receipt is present as its marker alone, the reasons
+the window's markers give), or `unsigned`; `verify-chain` also names a window `covered` or `unsealed`
+(above). An empty window is sealed too, with the digest of the empty string, so a row
+inserted into it later is a mismatch.
 
 ## The verifier worker
 
@@ -253,7 +334,9 @@ it, the publisher queues its window (`audit.verify_requeue`), so it is verified 
 the watermark passed it.
 
 The pass outcome (`rows_checked`, `breaks`, `windows_sealed`, `windows_verified`,
-`windows_closed`, `checkpoint_breaks`, `new_breaks`, `behind`) is recorded in
+`windows_closed`, `checkpoint_breaks`, `new_breaks`, `behind`, `windows_unsigned`,
+`notes_unchecked`, `receipts_sealed`, `receipt_seals_failed`, `receipt_recounts_failed`,
+`receipt_recounts_skipped`) is recorded in
 `loom.worker_status` like every worker's, with `lag_seconds`, `pending_windows` and
 `windows_closed` kept on a private pass too; see [workers](../../reference/workers.md).
 
@@ -371,14 +454,49 @@ SELECT * FROM loom.agent_events WHERE request_id = '<id>';
 
 ### Verifying offline
 
-`dev/verify_audit_chain.py` recomputes every row hash in a window with the worker's
-`row_matches_hash`. Exit 0 = all pass, 1 = mismatch, 2 = could not verify. A mismatch is
-named by partition, `ts`, `request_id` and stored hash, never by actor, subject or
-namespace.
+`loom compliance verify-chain` checks the chain with database access, as the server's
+operator CLI (it reads the server's `LOOM_CH_*` settings). For every checkpoint of its
+range it recounts both streams as the worker does, checks each note under the audit key's
+history and each link, and recomputes every audit row's hash, which catches a row
+rewritten in place with its stored hash kept. The first checkpoint after the range must
+follow the range's last through both links and its note at the next position, so
+checkpoints deleted from the range's end are a `chain` break of its last window. A range
+that holds no checkpoint reads no window, or one `chain` line over the range when the
+checkpoint after it does not follow the one before it. It prints the range, then one
+line per window that is not `verified`, a tally of every window, and the limit below. No
+line holds a row count, digest, org, namespace or person.
 
 ```bash
-python dev/verify_audit_chain.py --org acme --ts-since <YYYY-MM-DD> --json
+loom compliance verify-chain --from 2026-12-01 --to 2026-12-07
 ```
+
+```text
+Checked 2026-12-01T00:00:00Z..2026-12-08T00:00:00Z
+2026-12-01T12:00:00Z..2026-12-01T13:00:00Z unsigned
+2026-12-01T13:00:00Z..2026-12-01T14:00:00Z deletion (receipts)
+168 windows: 166 verified, 1 unsigned, 1 deletion
+Deleting the newest checkpoints is detectable only against an earlier report of this command.
+```
+
+`--to` defaults to now and `--from` to seven days before it; a date `--from` starts at
+that day's 00:00Z and a date `--to` covers its whole day. `--all` prints every window,
+`verified` ones included (`… verified (erased)`). `--json` prints one object with the
+same windows (`start`, `end`, `state`, `stream`, `lawful`), the `tally`, the
+`first_break` (null with none) and the `newest_checkpoint_note`.
+
+Exit 0 when every window is `verified`, `unsigned`, `covered` or `unsealed`; 1 on a break
+(`deletion`, `modification`, `late_insert`, `chain`, `signature`), the first named on
+stderr; 2 when the chain cannot be read (bad arguments, no database, a failed query, an
+unreadable key history while a checkpoint it checks carries a note). The command reads
+every org's rows of its range, so its time grows with the deployment.
+
+### Exporting an evidence pack
+
+An org admin exports the audit rows, read receipts and erasure receipts their own reads
+return for a window as a signed zip, and anyone checks it offline with
+`loom compliance verify`: see [evidence pack](./evidence-pack.md). The pack proves its
+files unaltered since export; `verify-chain` above proves the stored rows were not edited
+before it.
 
 ## Read receipts
 
@@ -524,7 +642,35 @@ All settings are in the [configuration reference](../../reference/configuration.
   closed, and again only when its window is queued (a recount above the rows it hashed, a
   row Postgres published late); the checkpoint recount covers the last 24 sealed windows.
   An edit made after both is not re-examined by the worker. Run
-  `dev/verify_audit_chain.py` over the older partitions.
+  `loom compliance verify-chain` over the older windows.
+- **The newest checkpoints.** Deleting the newest checkpoints, with their windows' rows,
+  leaves a shorter chain that still verifies: it is detectable only against an earlier
+  report of `verify-chain`, which every report says. So is a rewrite that blanks the note
+  of every window from the one rewritten to the newest and recomputes each later link:
+  those windows read `unsigned`, and `covered` once the next window is signed, where an
+  earlier report named them `verified`.
+- **Markers are Loom's own record.** A removal marker is a row Loom writes in ClickHouse,
+  so `erased`, `revoked` and `expired` report what Loom recorded; a writer with ClickHouse write
+  access could add one. With a retention shorter than the recounted windows (a
+  `LOOM_RETENTION_AUDIT_LOG_DAYS` of 1 under hourly windows), expiry coverage reaches
+  recounted windows, and a deletion there reads as `expired`.
+- **A raised retention lags its parts.** Expiry coverage follows the retention in force
+  now, while a part written before `LOOM_RETENTION_READ_RECEIPTS_DAYS` or
+  `LOOM_RETENTION_AUDIT_LOG_DAYS` was raised keeps the expiry it recorded until its next
+  merge or a `MATERIALIZE TTL`. A window such a part held, dropped between the old and the
+  new cut, reads as `deletion` in `verify-chain` until the coverage reaches it, as many
+  days after the raise as the raise added. A `MATERIALIZE TTL` on the table right after a
+  raise keeps parts from dropping at the old expiry.
+- **Marking is bounded by an hour of a scope's receipts.** Each slice's marker insert and
+  the read that checks it run under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`, 300 s by
+  default). A slice holds at most 2,000,000 receipts unless one hour of the deleted scope
+  holds more, and an hour too large to mark within the deadline fails the step or the
+  purge pass before anything is deleted, on every retry, until the deadline is raised. A slice's statements
+  read the scope's receipts of the months it touches, so a scope whose month holds many
+  slices is read once per slice.
+- **A rollback deletes unmarked.** After a rollback to a build without the markers, its
+  erasures and revocation purges delete receipts with no marker; once rolled forward, a recount reports those
+  windows `deletion (receipts)`.
 - **A late insert is not tampering.** A backfill into an old window is reported as
   `late_insert`.
 - **No TTL by default.** Audit rows expire only under a retention window:
@@ -540,6 +686,7 @@ All settings are in the [configuration reference](../../reference/configuration.
 
 ## Related
 
+- [Evidence pack](./evidence-pack.md): a signed export of the trail, verified offline.
 - [Telemetry](./telemetry.md): the ledger, metrics and query attribution.
 - [Cost and usage](./cost-and-usage.md).
 - [Security architecture](../../architecture/security.md).

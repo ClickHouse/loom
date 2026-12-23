@@ -95,9 +95,13 @@ class ValidationError(LoomServerError):
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`
     `nothing_to_approve` when the bot holds no namespace the person can read, or none of
-    those shown any more, and nothing was written; `delegation.consent_link` with `field`
-    `return_url` and `reason` `link_too_long` for a `platform_user_hint`, return URL and
-    client state that make a link longer than a sign-in carries.
+    those shown any more, and nothing was written; `delegation.consent_link` with `reason`
+    `link_too_long` for a `platform_user_hint`, return URL, client state and audiences
+    that make a link longer than a sign-in carries, with `field` `audiences` when the link
+    fits without them and `return_url` otherwise, and with `field` `audiences` and
+    `reason` `consent_audience_kind` for a person audience, which a consent never binds, or
+    `audience_unresolved` for an audience that is no group of the org, `everyone` or
+    `public`, or for a group with no member.
     `delegation.admin_consent.set` answers it with `field` `bot` and `reason`
     `not_delegation_bot` for a bot not registered to read as people or `no_ceiling` for
     one that reads no namespace, `field` `expires_at` and `reason` `expires_at` for an end
@@ -198,6 +202,12 @@ class ValidationError(LoomServerError):
     before or after its rounding up to a whole second), and with `page_expired` for a
     continuation sent later than the continuation lifetime after its page: start again
     from the first page.
+    `compliance.export` and its pack route answer it with `reason` `window_invalid` for a
+    window that ends at or before it starts once `until` is clamped to now,
+    `window_too_wide` with `days` and `max_days` for one longer than
+    `compliance_export_max_window_days`, and `pack_too_large` with `sections` and
+    `max_bytes` when the estimate passes `compliance_export_max_bytes`: narrow the window or
+    drop sections. A pack that grows past it while it streams stops there instead.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
@@ -946,7 +956,8 @@ class PreconditionFailedError(LoomServerError):
     new link. `delegation.consent_link` answers it with `reason:
     "no_public_address"` on a server that names no address of its own
     (`public_base_url`, `oauth_issuer`), where a link would be a path no person can open:
-    an operator sets one.
+    an operator sets one. `compliance.export` and its pack route answer it with `reason:
+    "export_running"` while another export of the org streams: one runs per org at a time.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1724,7 +1735,9 @@ class OverloadedError(LoomServerError):
     whose start or part lease another upload holds (`retry_after_s` 1); a result a code
     op builds at one indexed head (a map, a drafted document, a bundle, a diagram, a rename
     plan) while a shipped index is half applied to an entry another Loom instance indexes
-    (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built).
+    (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built);
+    `compliance.export` and its pack route while a live replica lacks the export table
+    (`reason: "rollout_incomplete"`, `retry_after_s` 30).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1965,6 +1978,11 @@ class BackendUnavailableError(LoomServerError):
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
     A call of a bot with a daily cost quota answers it with `reason: "bot_spend_unread"` and
     a 5 s wait when the bot's spend could not be read: nothing ran.
+    `compliance.export` and its pack route answer it with `reason: "evidence_unavailable"`
+    and a 5 s wait when no audit key is active, a section's estimate or first read failed
+    (`section` names it), the export lease could not be read, or, on the route, the
+    export's audit row could not be written, the lease was lost or the steps before the
+    stream ran out of time: no pack was written; resend the call.
 
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be
@@ -2257,10 +2275,12 @@ class AssistantUnavailableError(LoomServerError):
     """The native assistant cannot answer: it is disabled, lacks a provider, model, price or
     credentials, has a zero answer ceiling, or uses a route Loom refuses while the inference
     gateway is required. Those routes are Bedrock, Vertex, and a local model at a host
-    LOOM_INFERENCE_GATEWAY_HOSTS does not list. With auth off the assistant also refuses while
-    the revocation list or signing keyring its answer tokens are checked against is not fresh,
-    retryable since each clears once the process next reads its own table, loom.revoked_tokens
-    or loom.signing_keys, from ClickHouse or, under the Postgres authority, from Postgres.
+    LOOM_INFERENCE_GATEWAY_HOSTS does not list. It also refuses a default
+    `assistant_reasoning_effort` on a provider that takes none (`effort_unsupported`). With
+    auth off the assistant also refuses while the revocation list or signing keyring its
+    answer tokens are checked against is not fresh, retryable since each clears once the
+    process next reads its own table, loom.revoked_tokens or loom.signing_keys, from
+    ClickHouse or, under the Postgres authority, from Postgres.
     `detail.reason` names the refusal; `/v1/health` reports a configured assistant that
     cannot answer."""
 

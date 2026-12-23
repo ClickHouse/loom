@@ -122,6 +122,15 @@ class AssistantSettings(BaseModel):
     # Share of assistant_max_context_bytes the caller's earlier messages may fill, counted
     # in UTF-8 bytes; a request's history_budget_chars may only lower it.
     assistant_history_share: Annotated[float, LIVE] = Field(default=0.3, ge=0.05, le=0.8)
+    # Tool calls of one model turn sent at once; they share the answer's cost allowance and
+    # are kept in call order. 1 sends them one at a time.
+    assistant_parallel_tool_calls: Annotated[int, LIVE] = Field(default=4, ge=1, le=16)
+    # Reasoning effort of an answer whose request names none ("" sends none), a default and
+    # not a limit; refused as effort_unsupported on any provider but anthropic or openai.
+    assistant_reasoning_effort: Literal["", "low", "medium", "high"] = ""
+    # Let the anthropic provider clear old tool results once a request's input tokens pass
+    # an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts.
+    assistant_provider_compaction: Annotated[bool, LIVE] = False
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
@@ -1044,6 +1053,10 @@ class AuthSettings(BaseModel):
     # Membership checks one caller may make: a burst of this many, then this many a minute, split
     # across server copies (at least one each); past it 429. An unreadable limiter refuses.
     identity_members_in_per_minute: Annotated[int, LIVE] = Field(default=60, ge=1, le=6000)
+
+    # Removal entries of one org a read loads to decide which labelled rows to hide. Past
+    # it every row that carries a removal is hidden from every reader (fails closed).
+    label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
@@ -6263,6 +6276,14 @@ class ObservabilitySettings(BaseModel):
     # Seconds between audit verifier passes while closed windows wait to be verified
     # (a catch-up), instead of `audit_verifier_interval_seconds`.
     audit_verifier_behind_interval_seconds: int = Field(default=60, ge=1)
+    # Most days one evidence pack (`compliance.export`) covers; a wider window is refused
+    # with its size and this one, 1 to 1096.
+    compliance_export_max_window_days: Annotated[int, LIVE] = Field(default=366, ge=1, le=1096)
+    # Most bytes one evidence pack holds, estimated before it starts and counted while it
+    # streams; a larger pack is refused or cut short, 64 MiB to 20 GiB.
+    compliance_export_max_bytes: Annotated[int, LIVE] = Field(
+        default=2_147_483_648, ge=67_108_864, le=21_474_836_480
+    )
 
     # OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and
     # `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same
@@ -8421,8 +8442,8 @@ class StorageSettings(BaseModel):
     # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
     # commit queued behind a migration's ALTER waits. A memory with more revisions is a
     # page of its own, and a user page also scans the consolidated heads of those
-    # namespaces. It also bounds a page of a user erasure's verifier rewrite
-    # (`pg_verified_by.scrub`): the heads of any writer, and as many commits, that one
+    # namespaces. It also bounds a page of a user erasure's principal rewrite
+    # (`pg_memory_principals.scrub`): the heads of any writer, and as many commits, that one
     # transaction rewrites while holding those heads' locks, so a commit of one of them
     # waits for that page, and each page is followed by a wait for the publishers that
     # may still send a row it rewrote.
@@ -8510,6 +8531,14 @@ def retention_cache_cap_s() -> int:
     `namespace_retention_cache_ttl_s`, whatever its value now. A restamp's eligibility
     delay counts on it."""
     return _upper_bound(StorageSettings, "namespace_retention_cache_ttl_s")
+
+
+def receipt_retention_cap_days() -> int:
+    """The longest read receipts can be kept: the upper bound of
+    `retention_read_receipts_days`, whatever its value now. A removal marker of the audit
+    chain outlives it, so a retention raised after an erasure or a revocation purge still
+    finds the marker."""
+    return _upper_bound(StorageSettings, "retention_read_receipts_days")
 
 
 def alias_max_cap() -> int:
@@ -9230,6 +9259,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # account lock, the row read and one insert. Not measured.
     "collection.settings_set": 800,
     "collection.move": 80,
+    # An evidence pack's plan: a count over each section's window, up to 1096 days.
+    "compliance.export": 2000,
     "conflicts.allowlist_list": 80,
     "conflicts.allowlist_remove": 80,
     "conflicts.list": 80,

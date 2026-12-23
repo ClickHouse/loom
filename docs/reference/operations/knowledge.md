@@ -2287,6 +2287,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `reads_as` | `dict[str, list[str]] \| None` | `None` | Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name (user:&lt;email> or group:&lt;name>), so a bot that declares a label reads, on its… |
 | `dry_run` | `bool` | `False` | With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping, and write nothing. |
 | `preview_sha256` | `str` | `''` | With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. |
+| `recheck_after_s` | `int \| None` | `None` | Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read past which it is rechecked live before it is served, and withheld when the source… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -2312,6 +2313,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `backfill_days` | `int \| None` | Slack only: how many days before each channel was added its threads are read, as in force after the call; None for other kinds. |
 | `read_floor_days` | `int \| None` | Slack only: the backfill window in days after the call, or the source retention when shorter, which counts back from today, not from a channel's read_from; each channel's read_floor is the day it reads back to. |
 | `notice` | `str` | The notice as it reads after the update, so a client can tell when it changed: the one a slack source posts in each channel, or the one a recording source's widened scope needs, as add answers it; '' otherwise, and when it could not be… |
+| `hint` | `str` | Slack only: the step left after a call that turned decision mining on while read channels wait for a notice that names it (status `mining_pending_notice` in `channels`): post `notice` in each, then confirm them with confirm_channels; ''… |
 | `optout_reaction` | `str \| None` | Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other kinds. |
 | `card` | `SourceCardSummary \| None` | The source's card as stored after the call, with this call's lint advice; null when the call set no card field. |

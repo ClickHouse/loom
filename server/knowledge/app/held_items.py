@@ -183,9 +183,10 @@ async def _listable(
 ) -> list[tuple[tuple[str, str], HeldItemOut]]:
     """The rows of `rows` at their document's live revision that the admin may read, each
     with its position; one head read per page, and one admission check on a mirror. A
-    copy a read withholds (`copy_freshness`) is left out as a document that holds none."""
+    copy a read withholds (`copy_freshness`) is left out as a document that holds none,
+    and so is a head the label condition leaves out."""
     uris = await copy_freshness.served(src.org, home, sorted({str(r["source_uri"]) for r in rows}))
-    heads = await documents_repo.head_labels(src.org, home, uris) if uris else {}
+    heads = await documents_repo.admitted_heads(src.org, home, uris)
     readable = await _readable(src, plan, home, sorted(heads))
     out: list[tuple[tuple[str, str], HeldItemOut]] = []
     for r in rows:
@@ -288,7 +289,7 @@ async def _confirm_required(
     """The refusal of an unconfirmed release or purge: what the call would act on, never
     the value."""
     uri = str(row["source_uri"])
-    head = (await documents_repo.head_labels(src.org, _home(src), [uri])).get(uri) or {}
+    head = (await documents_repo.admitted_heads(src.org, _home(src), [uri])).get(uri) or {}
     after = " Earlier versions of this document are deleted for good." if action == "purge" else ""
     return ValidationError(
         f"Confirm the {action} of this held value: send confirm={row['item_id']}.{after}",

@@ -22,6 +22,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind refuses a `page` call, which names no symbol, path, issue,
     # fix or text, as it refuses any such bisect: it runs none.
     "code.bisect_candidates": {"page": ""},
+    # A server a release behind builds a task briefing's `page` by searching again, and
+    # names `page` in `ignored_args`: the answer is the first page of another briefing.
+    "code.context_pack": {"page": ""},
     # A read that asked for the reading order: an older server answers the stored order,
     # and names `order` in `ignored_args`.
     "code.review_brief": {"order": ""},
@@ -58,6 +61,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind writes the decision without its depends_on edges, and
     # supersedes none of the decisions `supersedes` names.
     "decision.record": {"depends_on": "", "supersedes": ""},
+    # A server a release behind signs a link for the person alone, which binds no token to
+    # an audience, and answers no `audiences`.
+    "delegation.consent_link": {"audiences": "audiences"},
     # A server a release behind answers every erasure the caller may see, as though each
     # were the person's, and names `person_email` in `ignored_args`.
     "erasure.list": {"person_email": ""},

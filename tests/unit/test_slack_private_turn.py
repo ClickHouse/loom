@@ -307,6 +307,9 @@ def test_a_channel_list_holds_its_human_members_confirmed_emails(
     assert docs.items[0][2]["permissions"] == want
     entry = _own(world, src)["slack_channels"][SECRET]
     assert (entry["acl_state"], entry["members_count"]) == ("ok", "6")
+    # Nothing of the mirror is mined, so its members were told no model reads it: turning
+    # the source's mining on would leave the channel waiting for the notice that says so.
+    assert entry["mining_notice"] == "not_named"
     # A turn that read every channel's members and wrote every list records the listing
     # row in the mirror, from the turn's start.
     assert mirror.listings == [(MIRROR, src.source_id)]

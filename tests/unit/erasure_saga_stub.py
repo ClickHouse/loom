@@ -82,6 +82,10 @@ class _TraceCH:
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
+        if "loom._migrations" in sql:  # the receipt stream's start, which the markers need
+            return {"applied_at": datetime(2026, 1, 1)}
+        if " AS unmarked " in sql:  # every receipt the step deletes is marked
+            return {"unmarked": 0}
         if "groupArray((token, started_at, finished))" in sql:  # no graph projection in flight
             return {"now": datetime(2026, 12, 1), "keys": []}
         if " AS keys" in sql:
@@ -141,9 +145,28 @@ class _TraceCH:
         if sql.startswith("SELECT DISTINCT namespace, source_uri FROM loom.documents"):
             rewrote = any(" UPDATE published_by = if(" in done for done in self.executed)
             return [] if rewrote else [_AnyRow()]
+        # The history of the memories naming the user: one another writer holds, of which
+        # the user wrote a version and settled a conflict, so the principal step rewrites
+        # its writer and its marker.
+        if "AS mid, min(version) AS first" in sql:
+            return [
+                {
+                    "ns": "a",
+                    "mid": "00000000-0000-0000-0000-0000000000a1",
+                    "first": 1,
+                    "by_first": False,
+                    "by_head": False,
+                    "wrote": True,
+                    "wrote_at": datetime(2026, 1, 1),
+                    "resolved": True,
+                    "resolved_at": datetime(2026, 1, 1),
+                }
+            ]
         if (m := _KEY_READ.search(sql)) and m.group(1) in _KEYS:
             key = _KEYS[m.group(1)]
             return [{"k": [1 if t.startswith("UInt") else "x" for t in key.types]}]
+        if "toStartOfHour(ts) AS h" in sql:  # one hour holds the receipts to mark
+            return [{"h": datetime(2026, 12, 1), "n": 1}]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
             return [_AnyRow()]
         if sql.startswith("SELECT _partition_id"):  # one partition holds the scope's rows

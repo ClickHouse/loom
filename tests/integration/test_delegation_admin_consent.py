@@ -6,7 +6,7 @@ request; a member's opt-out and the admin's revoke end the tokens issued, and a 
 consent still serves a member who opted out; the audit rows hold ids alone; each admin
 answer is cut to the admin's view; erasing the admin who revoked a consent, or the member
 who opted out, deletes their rows; and the admin ops answer as for a missing bot or
-consent to anyone without the reach, and are not served on MCP."""
+consent to anyone without the reach, and setting and revoking one are not served on MCP."""
 
 from __future__ import annotations
 

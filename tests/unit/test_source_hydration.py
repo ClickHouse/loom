@@ -34,7 +34,7 @@ def world(monkeypatch):
     pools = {"semantic": [item(0)], "lexical": [item(0)]}
     calls = []
 
-    async def recheck(_plan, retained, *, discovery):
+    async def recheck(_plan, retained, *, discovery, live=True):
         calls.append("check")
         return retained
 
@@ -126,8 +126,16 @@ async def test_document_hydration_requests_chunks_without_embedding_eligibility(
     out = await app.hydrate(plan, pools, model="test-model", discovery=False, embedded_only=False)
     assert out["semantic"][0].row["content"] == "checked content"
     assert app.store.chunks.call_args.kwargs == {"embedded_only": False}
-    # A read by address keeps a copy search would leave out, at both checks.
-    assert [c.kwargs for c in app.recheck.call_args_list] == [{"discovery": False}] * 2
+    # A read by address keeps a copy search would leave out, at both checks, and asks
+    # the copies' sources unless it holds a stream (`live`).
+    assert [c.kwargs for c in app.recheck.call_args_list] == [
+        {"discovery": False, "live": True}
+    ] * 2
+    app.recheck.reset_mock()
+    await app.hydrate(plan, pools, model="test-model", discovery=False, live=False)
+    assert [c.kwargs for c in app.recheck.call_args_list] == [
+        {"discovery": False, "live": False}
+    ] * 2
 
 
 async def test_missing_exact_chunk_is_omitted_without_fetching_its_replacement(world, monkeypatch):

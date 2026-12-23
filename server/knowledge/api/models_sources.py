@@ -640,7 +640,10 @@ class KnowledgeSourceChannel(BaseModel):
     # ok, channel_private, channel_external, archived, not_in_channel or
     # channel_not_found; on a source that reads private channels, channel_public (the
     # channel turned public) or not_a_channel (a group direct message) in place of
-    # channel_private.
+    # channel_private; mining_pending_notice for a read channel of a source that mines
+    # whose members were not told that a model reads it: it is read, none of its documents
+    # is mined until an admin confirms a notice that says so (confirm_channels), and
+    # `pending_since` holds since when it waits.
     status: str = "ok"
     # When reading started (add or read_again), ISO UTC; threads whose first message is up
     # to backfill_days earlier are read too. '' in a probe's answer.
@@ -666,7 +669,7 @@ class KnowledgeSourceChannel(BaseModel):
     follow: str = ""
     # With `follow`: when the follow or propose item first found the channel, when it
     # began to wait for its notice, and the confirmation it is read from, ISO UTC; ''
-    # otherwise.
+    # otherwise. `pending_since` is also set with status mining_pending_notice.
     followed_since: str = ""
     pending_since: str = ""
     confirmed_at: str = ""
@@ -1540,6 +1543,11 @@ class KnowledgeSourceAccessRule(BaseModel):
     # Whether the source's own bound is above that cap, so reads apply the cap; once a
     # platform admin raises the cap above it, the source's own bound applies again.
     capped: bool = False
+    # For a source that takes one (shared or connected, its copies read per item), the
+    # seconds after its listing past which a copy is rechecked live before it is served,
+    # and withheld when the source gives no answer; 0 when off. None for a source that
+    # takes none, which is offered no age.
+    recheck_after_s: int | None = None
 
 
 class KnowledgeSourceWorker(BaseModel):
@@ -2342,7 +2350,10 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     target, the copies whose list names it (`reads_as_preview`) and the `preview_sha256`
     that confirms it; the change without that hash answers 409 PRECONDITION_FAILED
     `preview_required`, and with one that no longer matches it `preview_changed`. A change
-    that only removes targets needs none."""
+    that only removes targets needs none.
+    `recheck_after_s` sets, for a namespace admin and sent with no other change, the age
+    of a per-item copy's access list past which a read asks the source live before
+    serving the copy, and withholds it when the source gives no answer."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -2552,6 +2563,15 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "required when it adds a target; it holds while the source and the mapping sent are "
         "unchanged.",
     )
+    recheck_after_s: int | None = Field(
+        None,
+        ge=0,
+        description="Namespace admins only, sent with no other change, on a shared or "
+        "connected source whose copies are read per item: seconds after a copy's access "
+        "list was read past which it is rechecked live before it is served, and withheld "
+        "when the source gives no answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. "
+        "0 turns it off; null leaves it as stored.",
+    )
 
 
 # Why a user target the source already maps admits nothing: Loom knows it as a person
@@ -2646,6 +2666,11 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     # one a slack source posts in each channel, or the one a recording source's widened
     # scope needs, as add answers it; '' otherwise, and when it could not be built.
     notice: str = ""
+    # Slack only: the step left after a call that turned decision mining on while read
+    # channels wait for a notice that names it (status `mining_pending_notice` in
+    # `channels`): post `notice` in each, then confirm them with confirm_channels; ''
+    # otherwise.
+    hint: str = ""
     optout_reaction: str | None = Field(
         default=None,
         description="Slack only: the opt-out reaction this call stored, '' when it cleared "

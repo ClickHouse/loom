@@ -428,7 +428,7 @@ async def test_the_cli_resume_reopens_from_the_fresh_census_and_reports_what_ran
     async def fake_list(*, org=None, ch=None):
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
         return dict(_OPERATOR_RESIDUE)
 
     async def fake_counts(*, ch=None):
@@ -525,7 +525,7 @@ async def test_the_cli_resume_also_reopens_what_the_ledgers_census_found(monkeyp
     async def fake_list(*, org=None, ch=None):
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
         return {"loom.memory": 3, "loom.shared": 0}, {"postgres": ConnectionError("down")}
 
     async def fake_run_saga(**kw):

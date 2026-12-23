@@ -117,6 +117,17 @@ def test_other_clients_errors_and_textonly_results_are_unchanged() -> None:
     assert single_channel(img, "codex") is img
 
 
+@pytest.mark.parametrize("name", ["codex", "Codex", "codex-mcp-client"])
+def test_an_sdk_call_keeps_its_text_whatever_agent_it_names(name: str) -> None:
+    """The SDKs' toolset helper hands its model a result's text alone, so a call that
+    declares the `sdk` caller type keeps it, from an Agent named as Codex is too."""
+    r = _resp(content=[{"type": "text", "text": "answer"}], structuredContent={"a": 1})
+    agent = _client_name_to_agent(name)
+    assert single_channel(r, agent, caller_type="sdk") is r
+    pointed = single_channel(r, agent, caller_type="agent")
+    assert pointed["result"]["content"] == [{"type": "text", "text": STRUCTURED_POINTER}]
+
+
 # ---- 4. profile.append extends the section it read ----
 
 from unittest.mock import AsyncMock, patch  # noqa: E402

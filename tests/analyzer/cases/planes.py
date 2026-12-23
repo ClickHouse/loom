@@ -3383,7 +3383,7 @@ async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         shared_only=c["shared_only"],
         **filters,
     )
-    where, common = _common_where(query)
+    where, common = await _common_where(query)
     params = common | chunk_terms.token_params(tokens) | {"idfs": [1.0, 2.0], "avgdl": 10.0}
     scope: dict[str, Any] = {
         "tokens": len(tokens),

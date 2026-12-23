@@ -87,6 +87,7 @@ from server.memory.store.entities import (
     read_unentitied_rows,
 )
 from server.memory.store.history import (
+    copy_traces,
     earliest_version_in_namespace,
     fetch_version_rows,
     find_history_target,
@@ -304,6 +305,7 @@ __all__ = [
     "CONTAINS_PREDICATE",
     "copy_hashes",
     "close_writer_records",
+    "copy_traces",
     "count_by_namespace",
     "decision_keys_for_runs",
     "decision_record_versions",

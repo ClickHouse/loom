@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MyNamespaceEntry, WhoAmI } from "../api";
+import type { MineRows, MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { invalidateShared } from "../lib/sharedReads";
 import { NamespacePicker } from "./NamespacePicker";
@@ -111,6 +111,17 @@ describe("NamespacePicker: picking a namespace takes it up", () => {
     await waitFor(() => expect(markNamespaceSeen).toHaveBeenCalledWith("dev", "legacy"));
     await waitFor(() => expect(stored("legacy")?.is_new).toBe(true));
     expect(stored("legacy")?.in_sessions).toBeUndefined();
+  });
+
+  it("keeps what list_mine said beside its rows through a pick and a failed mark", async () => {
+    useStore.setState({ myNamespaces: Object.assign([...rows], { token_roles_read: false }) });
+    vi.mocked(markNamespaceSeen).mockRejectedValueOnce(new Error("503"));
+    const flag = () => (useStore.getState().myNamespaces as MineRows | null)?.token_roles_read;
+    open();
+    fireEvent.click(await rowButton("billing"));
+    expect([stored("billing")?.is_new, flag()]).toEqual([false, false]);
+    await waitFor(() => expect(stored("billing")?.is_new).toBe(true));
+    expect(flag()).toBe(false);
   });
 
   it("marks nothing for a namespace a token inherits: its creator takes it up", async () => {

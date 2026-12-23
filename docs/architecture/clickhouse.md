@@ -1688,18 +1688,18 @@ token's org and the namespaces the gate admitted, both partition-key columns, an
 keyed read applies the leg's scope again on `chunks`: only its rows are returned. A
 wrong or stale index row can cost recall or a fallback; it cannot add a row.
 
-| The namespace's method is `hnsw` and                              | Ranked by   | `vector_index_skipped` | `degraded` |
-| ----------------------------------------------------------------- | ----------- | ---------------------- | ---------- |
-| the build is not `ready`, or is of another reset, model or width  | brute force | `building`             | no         |
-| the indexes' rescoring estimates reach the bound                  | brute force | `merging`              | no         |
-| the request is filtered, or a source of the namespace is withheld | brute force | `filtered`             | no         |
-| the vector statement's `LIMIT` is over 125                        | brute force | `page_size`            | no         |
-| the request sent `brute_force`                                    | brute force | `requested`            | no         |
-| the stamp is stale or older than a beat below the migration       | brute force | `unverified`           | note       |
-| the search's read of the state or of the fleet fails              | brute force | `unverified`           | note       |
-| a statement failed or passed its limit, or the page is not whole  | brute force | `failed`               | note       |
-| this process saw such a failure in the last 30 s                  | brute force | `failed`               | note       |
-| both statements returned a whole page                             | the index   | none                   | no         |
+| The namespace's method is `hnsw` and                                                                       | Ranked by   | `vector_index_skipped` | `degraded` |
+| ---------------------------------------------------------------------------------------------------------- | ----------- | ---------------------- | ---------- |
+| the build is not `ready`, or is of another reset, model or width                                           | brute force | `building`             | no         |
+| the indexes' rescoring estimates reach the bound                                                           | brute force | `merging`              | no         |
+| the request is filtered, a source of the namespace is withheld, or the caller's reads leave rows of it out | brute force | `filtered`             | no         |
+| the vector statement's `LIMIT` is over 125                                                                 | brute force | `page_size`            | no         |
+| the request sent `brute_force`                                                                             | brute force | `requested`            | no         |
+| the stamp is stale or older than a beat below the migration                                                | brute force | `unverified`           | note       |
+| the search's read of the state or of the fleet fails                                                       | brute force | `unverified`           | note       |
+| a statement failed or passed its limit, or the page is not whole                                           | brute force | `failed`               | note       |
+| this process saw such a failure in the last 30 s                                                           | brute force | `failed`               | note       |
+| both statements returned a whole page                                                                      | the index   | none                   | no         |
 
 When the state read a write shares (`state.indexed_namespaces`) fails, no
 namespace is known to have an index: the search scans and names none in
@@ -2422,8 +2422,9 @@ carried). It is visible to the next `FINAL` read, keeps prior versions in `memor
 Only automatic retirement without permanent refusal has a restore window. Physical removal
 is for erasure, documents removed for privacy and the decisions mined from them, stale
 vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
-chunk versions of imported documents, and an instance transfer's stored bundle and older
-versions.
+chunk versions of imported documents, an instance transfer's stored bundle and older
+versions, and the audit chain's markers of removed receipts once expiry covers their
+windows.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -2662,6 +2663,16 @@ versions.
   stored bundle an erasure reached, and the worker's pass over what a run cut off left. A
   part is up to 4 MiB, so the bundle is never rewritten in place.
 
+- **The audit verifier** deletes the `erased` and `revoked` markers of
+  `loom.audit_removal_markers` in the windows the receipt stream's expiry coverage has
+  reached, as it advances that coverage (`drop_covered_removed` in
+  `server/insights/store/audit_markers.py`): a recount
+  there reads fewer receipts as lawful without them. It counts them first by the table's
+  key and sends a lightweight `DELETE FROM` only when there is one, not waited for
+  (`lightweight_deletes_sync = 0`). The markers' TTL, two days past the longest receipt
+  retention the setting accepts, removes them when the verifier does not
+  ([the receipt stream](../features/observability/audit.md#the-receipt-stream)).
+
 - **The privacy purges** delete every version and copy of a document removed for privacy
   (`knowledge_document_purge`, `server/knowledge/store/document_purge.py`) and of the
   decisions mined from it (`server/memory/store/decision_purge.py`)
@@ -2756,11 +2767,19 @@ versions.
   erasure. The other tables are narrow and keep `ALTER TABLE … DELETE`: its rewrite is
   cheap, and the bytes leave when it finishes. The saga polls each mutation by an embedded
   tag, and a residue census checks the result.
-- **A user erasure's verifier rewrite** (`verified_by.scrub`) is an `ALTER TABLE … UPDATE`
-  of `verified_by` alone on `loom.memory` and `loom.memory_versions`, over the rows of
-  any writer in the org that name the user as their verifier. It keeps each row's
-  version, so a `FINAL` read serves the same row with `<erased>` as its verifier, and the
-  census counts the rows that still name the user.
+- **A user erasure's principal rewrite** (`memory_principals.scrub`) is a set of
+  `ALTER TABLE … UPDATE`s on `loom.memory` and `loom.memory_versions`. One sets
+  `verified_by` and `locked_by` over the rows of any writer in the org that name the user
+  as their verifier or lock holder, each column rewritten only where it names them. The
+  others set `actor` on the versions the user wrote of the memories not their own, and
+  `source_trace` (`replaceRegexpAll`, the rest of the trace kept) on the versions whose
+  `resolve:` marker names them: a mutation takes no subquery, so the step reads those
+  memories from `loom.memory_versions` first (`memory_names`, with the heads and the
+  journal under the Postgres authority) and binds them as `(namespace, memory_id)` pairs,
+  as many to a statement as its URL carries (`ch_params.URL_PARAM_BYTES`: a mutation's
+  parameters ride its URL). Each keeps each row's version, so a `FINAL` read serves the
+  same row with `<erased>` in place of the user, and the census counts the rows that
+  still name the user.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
@@ -3116,7 +3135,7 @@ client is gone only when the statement is read-only: the driver sets
 `cancel_http_readonly_queries_on_client_close`, which applies at `readonly` 1 or 2. A read
 sent without `readonly` runs on to its class deadline after its slot was released. A read of
 the block is sent with `readonly = 2`, the level at which a statement still carries its own
-settings, and is gone from `system.processes` within a second of the cut, logged with code 394. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's patch-part probe, whose reading every search uses. The key-axis probe runs as a task of its own with an empty context, so no block reaches it. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
+settings, and is gone from `system.processes` within a second of the cut, logged with code 394. A streamed read whose generator other tasks resume and close carries `STOPS_WHEN_CUT` in its own settings instead, since no block can span it: the evidence pack's monthly read summary. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's patch-part probe, whose reading every search uses. The key-axis probe runs as a task of its own with an empty context, so no block reaches it. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
 whether `n` slots are free and no statement waits for one. The reads of a search's taken-up
 namespaces use both ([`namespace_scope: taken_up`](../features/memory/search-and-ask.md#filters-and-scope)):
 they start only with room, and the dense read of each namespace stops when it is cut.

@@ -14,6 +14,7 @@ from server.auth import scim, scim_routes
 from server.auth.jwt import AuthUnavailable, mint_token, verify_token
 from server.core import cell
 from server.identity.app import scim_groups
+from server.observability.metrics import auth_refusal_reason
 from server.settings import settings
 from tests.unit.test_scim_groups import store as store
 
@@ -148,3 +149,22 @@ def test_groups_availability_failure_cannot_use_an_admin_fallback(client, identi
     monkeypatch.setattr(scim_groups, "authenticate_token", AsyncMock(side_effect=forbidden))
     response = client.get("/scim/v2/Groups", headers={"Authorization": "Bearer org-admin"})
     assert response.status_code == 503 and response.headers["Retry-After"] == "5"
+
+
+@pytest.mark.parametrize("path", ["/scim/v2/ServiceProviderConfig", "/scim/v2/Groups"])
+def test_a_scim_token_that_cannot_be_checked_yet_counts_once_as_unavailable(
+    client, identity, monkeypatch, path
+):
+    """Fails when the 503 for a SCIM token this process cannot check yet is left out of
+    `loom.auth.refusals`, counted twice, or counted under another transport."""
+    counted = []
+    for module in (scim_routes, scim_groups):
+        monkeypatch.setattr(
+            module,
+            "record_auth_refusal",
+            lambda e, **kw: counted.append((auth_refusal_reason(e), kw["transport"])),
+        )
+    identity[0] = None
+    response = client.get(path, headers={"Authorization": f"Bearer {OWN}"})
+    assert response.status_code == 503 and response.headers["Retry-After"] == "5"
+    assert counted == [("unavailable", "scim")]

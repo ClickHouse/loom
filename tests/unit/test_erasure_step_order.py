@@ -388,7 +388,16 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
-    ("read_receipts.delete", ((L, "loom.read_receipts"), (L, "loom.read_receipts_private"))),
+    # each delete after the audit chain's erased markers for its receipts
+    (
+        "read_receipts.delete",
+        (
+            ("OTHER", "INSERT"),
+            (L, "loom.read_receipts"),
+            ("OTHER", "INSERT"),
+            (L, "loom.read_receipts_private"),
+        ),
+    ),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     (
@@ -673,6 +682,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DISCUSSION_TURNS_USER,
     *_ITEM_LINKS,
     _ARCHIVE_IMPORTS_USER,
+    # The user's name blanked on the evidence pack exports they made: no live row names
+    # them here, so no older version is deleted.
+    ("compliance_exports.scrub", (("OTHER", "INSERT"),)),
     # The user's email aliases, then their name off the aliases they entered for others,
     # under the org's alias lease.
     (
@@ -689,7 +701,19 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("delegation_consents.delete", _SILENT),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
-    ("verified_by.scrub", ((U, "loom.memory"), (U, "loom.memory_versions"))),
+    # The checks and locks naming the user on any memory, then the versions they wrote of
+    # the memories not their own and the markers of the conflicts they settled.
+    (
+        "memory_principals.scrub",
+        (
+            (U, "loom.memory"),
+            (U, "loom.memory_versions"),
+            (U, "loom.memory"),
+            (U, "loom.memory_versions"),
+            (U, "loom.memory"),
+            (U, "loom.memory_versions"),
+        ),
+    ),
     (
         "source_rules.blank_requester",
         ((U, "loom.knowledge_source_rules"), (U, "loom.knowledge_source_changes")),
@@ -737,7 +761,16 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
-    ("read_receipts.delete", ((L, "loom.read_receipts"), (L, "loom.read_receipts_private"))),
+    # each delete after the audit chain's erased markers for its receipts
+    (
+        "read_receipts.delete",
+        (
+            ("OTHER", "INSERT"),
+            (L, "loom.read_receipts"),
+            ("OTHER", "INSERT"),
+            (L, "loom.read_receipts_private"),
+        ),
+    ),
     (
         "code_search_trace.delete",
         (

@@ -84,6 +84,7 @@ _DATA_TABLES = frozenset(
         "loom.code_unit_risk",
         "loom.code_unit_signal",
         "loom.collections",
+        "loom.compliance_exports",
         "loom.conflict_allowlist",
         "loom.consolidation_runs",
         "loom.connected_accounts",

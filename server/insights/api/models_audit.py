@@ -41,6 +41,7 @@ class AuditListInput(ReplyResume):
         " unset: every actor.",
     )
     since: datetime | None = None  # only rows ts >= since
+    until: datetime | None = None  # only rows ts < until
     # At most this many rows per page, newest first; 1 to 500.
     limit: int = Field(default=_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT)
     cursor: str | None = None  # opaque token from prior page

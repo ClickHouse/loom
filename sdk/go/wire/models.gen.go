@@ -507,6 +507,7 @@ type AssistantAskInput struct {
 	AnswerChars        Optional[int64]     `json:"answer_chars,omitempty"`
 	TurnKey            Optional[string]    `json:"turn_key,omitempty"`
 	HistoryBudgetChars Optional[int64]     `json:"history_budget_chars,omitempty"`
+	Effort             *string             `json:"effort,omitempty"`
 	IncludePerItem     json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
@@ -572,6 +573,7 @@ type AssistantCompletion struct {
 	Model          string         `json:"model"`
 	RequestID      string         `json:"request_id"`
 	TurnKeyChecked Optional[bool] `json:"turn_key_checked,omitempty"`
+	EffortApplied  *bool          `json:"effort_applied,omitempty"`
 	Outcome        string         `json:"outcome"`
 }
 
@@ -646,6 +648,7 @@ type AuditListInput struct {
 	EventType       Optional[string]   `json:"event_type,omitempty"`
 	Actor           Optional[[]string] `json:"actor,omitempty"`
 	Since           Optional[string]   `json:"since,omitempty"`
+	Until           Optional[string]   `json:"until,omitempty"`
 	Limit           *int64             `json:"limit,omitempty"`
 	Cursor          Optional[string]   `json:"cursor,omitempty"`
 	Fields          Optional[[]string] `json:"fields,omitempty"`
@@ -2332,6 +2335,9 @@ type CodeCompilerTier struct {
 type CodeContextPackInput struct {
 	Audience         Optional[string] `json:"audience,omitempty"`
 	ReplyChars       Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset      Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset  Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet         Optional[string] `json:"reply_set,omitempty"`
 	IncludeLessons   *bool            `json:"include_lessons,omitempty"`
 	LessonNamespaces *[]string        `json:"lesson_namespaces,omitempty"`
 	Org              *string          `json:"org,omitempty"`
@@ -2343,6 +2349,7 @@ type CodeContextPackInput struct {
 	Task             *string          `json:"task,omitempty"`
 	TokenBudget      *int64           `json:"token_budget,omitempty"`
 	Sections         *[]string        `json:"sections,omitempty"`
+	Page             *string          `json:"page,omitempty"`
 	IncludePerItem   json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -5170,6 +5177,34 @@ type CompletableEntry struct {
 	Description *string `json:"description,omitempty"`
 }
 
+// ComplianceExportInput is the request to compliance.export.
+type ComplianceExportInput struct {
+	Org      string    `json:"org"`
+	Since    string    `json:"since"`
+	Until    string    `json:"until"`
+	Sections *[]string `json:"sections,omitempty"`
+	ReadRows *bool     `json:"read_rows,omitempty"`
+}
+
+// ComplianceExportOutput is the response from compliance.export.
+type ComplianceExportOutput struct {
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	Org            string             `json:"org"`
+	Since          string             `json:"since"`
+	Until          string             `json:"until"`
+	Role           string             `json:"role"`
+	Scope          *string            `json:"scope,omitempty"`
+	ScopeStatement string             `json:"scope_statement"`
+	Sections       []SectionEstimate  `json:"sections"`
+	EstimatedBytes int64              `json:"estimated_bytes"`
+	MaxBytes       int64              `json:"max_bytes"`
+	KeyID          string             `json:"key_id"`
+	Stream         StreamPlan         `json:"stream"`
+}
+
 // ConfirmIn is a model used by Loom operations.
 type ConfirmIn struct {
 	Section      string                 `json:"section"`
@@ -7810,6 +7845,7 @@ type DelegationConsentLinkInput struct {
 	ReturnURL        string           `json:"return_url"`
 	ClientState      *string          `json:"client_state,omitempty"`
 	CodeChallenge    string           `json:"code_challenge"`
+	Audiences        *[]string        `json:"audiences,omitempty"`
 }
 
 // DelegationConsentLinkOutput is the response from delegation.consent_link.
@@ -7820,6 +7856,7 @@ type DelegationConsentLinkOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	URL         string             `json:"url"`
 	ExpiresAt   string             `json:"expires_at"`
+	Audiences   *[]string          `json:"audiences,omitempty"`
 }
 
 // DelegationGrantInput is the request to delegation.grant.
@@ -7886,17 +7923,19 @@ type DelegationRevokeOutput struct {
 
 // DelegationRow is a model used by Loom operations.
 type DelegationRow struct {
-	ConsentID  string   `json:"consent_id"`
-	Bot        string   `json:"bot"`
-	Person     string   `json:"person"`
-	Kind       *string  `json:"kind,omitempty"`
-	Group      *string  `json:"group,omitempty"`
-	OptedOut   *bool    `json:"opted_out,omitempty"`
-	Namespaces []string `json:"namespaces"`
-	GrantedAt  string   `json:"granted_at"`
-	ExpiresAt  string   `json:"expires_at"`
-	LastUsedAt *string  `json:"last_used_at"`
-	Renewable  bool     `json:"renewable"`
+	ConsentID     string    `json:"consent_id"`
+	Bot           string    `json:"bot"`
+	Person        string    `json:"person"`
+	Kind          *string   `json:"kind,omitempty"`
+	Group         *string   `json:"group,omitempty"`
+	OptedOut      *bool     `json:"opted_out,omitempty"`
+	Namespaces    []string  `json:"namespaces"`
+	Audiences     *[]string `json:"audiences,omitempty"`
+	AudienceNames *[]string `json:"audience_names,omitempty"`
+	GrantedAt     string    `json:"granted_at"`
+	ExpiresAt     string    `json:"expires_at"`
+	LastUsedAt    *string   `json:"last_used_at"`
+	Renewable     bool      `json:"renewable"`
 }
 
 // DemonstrationRow is a model used by Loom operations.
@@ -12380,6 +12419,7 @@ type KnowledgeSourceAccessRule struct {
 	Limits              *[]string       `json:"limits,omitempty"`
 	PermissionLagBoundS Optional[int64] `json:"permission_lag_bound_s,omitempty"`
 	Capped              *bool           `json:"capped,omitempty"`
+	RecheckAfterS       Optional[int64] `json:"recheck_after_s,omitempty"`
 }
 
 // KnowledgeSourceAddInput is the request to knowledge.source.add.
@@ -13336,6 +13376,7 @@ type KnowledgeSourceUpdateInput struct {
 	ReadsAs              Optional[map[string][]string]         `json:"reads_as,omitempty"`
 	DryRun               *bool                                 `json:"dry_run,omitempty"`
 	PreviewSHA256        *string                               `json:"preview_sha256,omitempty"`
+	RecheckAfterS        Optional[int64]                       `json:"recheck_after_s,omitempty"`
 	IncludePerItem       json.RawMessage                       `json:"include_per_item,omitempty"`
 }
 
@@ -13366,6 +13407,7 @@ type KnowledgeSourceUpdateOutput struct {
 	BackfillDays     Optional[int64]                      `json:"backfill_days,omitempty"`
 	ReadFloorDays    Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice           *string                              `json:"notice,omitempty"`
+	Hint             *string                              `json:"hint,omitempty"`
 	OptoutReaction   Optional[string]                     `json:"optout_reaction,omitempty"`
 	RecordingLinks   *bool                                `json:"recording_links,omitempty"`
 	Card             Optional[SourceCardSummary]          `json:"card,omitempty"`
@@ -24565,6 +24607,12 @@ type SearchTraceLogRow struct {
 	Operation      *string   `json:"operation,omitempty"`
 }
 
+// SectionEstimate is a model used by Loom operations.
+type SectionEstimate struct {
+	Section string `json:"section"`
+	Bytes   int64  `json:"bytes"`
+}
+
 // SeenDecision is a model used by Loom operations.
 type SeenDecision struct {
 	Namespace string `json:"namespace"`
@@ -25886,6 +25934,12 @@ type StoredFindingDay struct {
 	RulesSkipped []string         `json:"rules_skipped"`
 	Rose         []string         `json:"rose"`
 	RuleChanged  []string         `json:"rule_changed"`
+}
+
+// StreamPlan is a model used by Loom operations.
+type StreamPlan struct {
+	Path *string                    `json:"path,omitempty"`
+	Body map[string]json.RawMessage `json:"body"`
 }
 
 // SuccessorRef is a model used by Loom operations.

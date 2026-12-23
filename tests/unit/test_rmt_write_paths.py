@@ -32,6 +32,7 @@ OWNERS = {"code", "memory", "platform"}
 WRITE_PATHS: dict[str, tuple[str, str]] = {
     "provider_configuration": ("builder", "test_provider_configuration.py"),
     "collections": ("builder", "test_sharing.py"),
+    "compliance_exports": ("builder", "test_repository_column_sets_match_schema.py"),
     "connected_accounts": ("builder", "test_connected_account_contracts.py"),
     "principal_groups": ("builder", "test_sharing.py"),
     "sso_links": ("builder", "test_sso_links.py"),

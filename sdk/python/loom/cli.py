@@ -1,8 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
-erasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |
-rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
-git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
+compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
+agent-use | rename-plan | lookup | suites | definitions | ontology | learnings | stewardship |
+tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -229,6 +229,7 @@ from loom import (
     cli_agent_use,
     cli_audit,
     cli_catch_up,
+    cli_compliance,
     cli_copy_rule,
     cli_corrections,
     cli_curator,
@@ -269,12 +270,11 @@ from loom import (
     ops,
 )
 from loom._not_applied import AUDIENCE_HEADER
-from loom._toolsets import TOOLSET_MAX_CHARS
 from loom.cli_declaration import agent_options, answer_hint, scope
 from loom.cli_default_namespace import take_identity
 from loom.cli_docs import _escaped
 from loom.errors import AuthInsufficient, BackendUnavailable, NotAppliedError
-from loom.ops import OPS
+from loom.ops import OPS, TOOLSET_MAX_CHARS
 from loom.run import run_header
 from loom.transport import HEADER_VALUE_RULE, is_header_value
 
@@ -303,6 +303,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("worklist", cli_worklist),
     ("holds", cli_holds),
     ("audit", cli_audit),
+    ("compliance", cli_compliance),
     ("erasure", cli_erasure),
     ("sources", cli_sources),
     ("live", cli_live),

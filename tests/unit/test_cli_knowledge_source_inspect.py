@@ -747,6 +747,15 @@ def test_the_confirm_bound_is_the_ops() -> None:
     assert CONFIRM_CHANNELS == MAX_CONFIRM_CHANNELS
 
 
+def test_the_mining_status_is_the_ops() -> None:
+    """Fails when update and inspect look for another status of a channel waiting for the
+    mining notice than the op answers."""
+    from server.cli.knowledge_source import MINING_PENDING_NOTICE
+    from server.knowledge.domain import slack
+
+    assert MINING_PENDING_NOTICE == slack.MINING_PENDING_NOTICE
+
+
 def test_a_slack_source_prints_its_channels_and_its_window(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -894,6 +903,44 @@ def test_a_slack_source_names_its_offers_with_the_waiting_ones_and_the_app_step_
     err = capsys.readouterr().err
     assert f"#eng-web (C0000ENG4) waits for its notice since {since}" in err
     assert SETTLE_UNOFFERED in err and SETTLE_UNREAD not in err
+
+
+def test_a_slack_source_counts_its_channels_waiting_for_the_mining_notice(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a read channel waiting for the notice that names mining is not counted,
+    named, or confirmed by the printed command, or is said to be settled by removing the
+    app."""
+    import shlex
+
+    from server.cli.knowledge_source_inspect import SETTLE_UNMINED, SETTLE_UNREAD
+    from server.core.hashing import sha256_text
+    from server.knowledge.api.models_sources import KnowledgeSourceChannel
+    from tests.unit.test_cli_knowledge_source import _command
+
+    since = "2026-12-14T09:00:00+00:00"
+    unmined = [
+        KnowledgeSourceChannel(
+            id=f"C0000MIN{n}", name=f"eng-{n}", status="mining_pending_notice", pending_since=since
+        )
+        for n in (1, 2)
+    ]
+    read = KnowledgeSourceChannel(id="C0000READ", name="eng-api", read_from=since)
+    notice = "Loom now reads the public messages of this channel, and a model reads them."
+    entry = _plain(kind="slack", name="notes", channels=[read, *unmined], notice=notice)
+    _answers(monkeypatch, 200, entry)
+    assert _run(INSPECT) == 0
+    err = capsys.readouterr().err.strip().split("\n")
+    assert err[:3] == [
+        "Waiting for the mining notice: 2 channels",
+        f"#eng-1 (C0000MIN1) waits for the mining notice since {since}",
+        f"#eng-2 (C0000MIN2) waits for the mining notice since {since}",
+    ]
+    said, _, command = err[3].partition("Post the notice in each, then run: ")
+    again = _command(shlex.split(command)[1:])
+    assert said == "" and again.confirm_channel == ["C0000MIN1", "C0000MIN2"]
+    assert again.notice_sha256 == sha256_text(notice)
+    assert err[4:] == [SETTLE_UNMINED] and SETTLE_UNREAD not in err
 
 
 def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(

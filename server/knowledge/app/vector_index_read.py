@@ -14,7 +14,10 @@ and the rows its indexes rescore for that many candidates stay under the bound. 
 filter is applied to the rows a graph returned, which gives short, wrong pages, and a
 source prefix is a sort-key range, which turns ClickHouse's index off: the scan filters
 before it ranks. The copies a read leaves out (`copy_freshness`) are such a filter, so a
-namespace that holds a withheld source, or whose stamps could not be read, is scanned.
+namespace that holds a withheld source, or whose stamps could not be read, is scanned; so
+is one whose rows the label condition leaves out for the caller (`LabelScope.leaves_out`),
+every namespace while the org's removals are unread. Both take the reason `filtered`, so
+a reader cannot tell rows hidden from it apart from a withheld copy.
 
 **The read.** The candidate statement returns the nearest index rows of the request's
 indexed namespaces with their exact distances, each flagged when its version is
@@ -44,6 +47,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from server.core import label_scope
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
@@ -158,11 +162,15 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return Plan((), dict.fromkeys(sorted(asked), vi.SKIP_UNVERIFIED))
-    # The term that leaves withheld documents out is a filter on the rows a graph
-    # returned: the namespaces it names, a withheld copy's or a native source's withheld
-    # past its deletion bound, are scanned. The leg's WHERE reads the same kept answers.
+    # The term that leaves withheld documents out, and the label condition's removals, are
+    # filters on the rows a graph returned: the namespaces they name, a withheld copy's, a
+    # native source's withheld past its deletion bound or one whose rows the label
+    # condition leaves out, are scanned. The leg's WHERE reads the same kept answers and the
+    # same scope.
     held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
-    narrowed = held.namespaces
+    label = await label_scope.scope(q.org, q.namespaces)
+    narrowed = set(held.namespaces)
+    narrowed.update(namespace for namespace in q.namespaces if label.leaves_out(namespace))
     skipped: dict[str, str] = {}
     indexed: list[str] = []
     # The state read for the search says which namespaces have the method now.
@@ -252,7 +260,7 @@ async def _whole_page(
     nearest, more = nearest_unretired(candidates, limit + CANDIDATE_SPARE_KEYS)
     scoped = dataclasses.replace(q, namespaces=namespaces)
     # A read that counts and serves none takes every copy, whatever its state.
-    where, params = search.cut_where(scoped) if keys_only else await search._where(scoped, ch)
+    where, params = await (search.cut_where(scoped) if keys_only else search._where(scoped, ch))
     # The keyed read ranks nothing: it takes no query vector and no limit of the leg. The
     # rewrite leg's measures each chunk from the query.
     measured, bound = source_candidates.query_distance_column(q.measured_from)

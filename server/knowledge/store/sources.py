@@ -99,6 +99,7 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     PASSED_STATUSES,
     READS_AS,
+    RECHECK_AFTER_S,
     REMOVAL_MARK,
     STATE_KEY_PREFIX,
     SYNC_STATE_CONSUMER,
@@ -113,6 +114,7 @@ from server.knowledge.domain.sources import (
     items_from_config,
     json_object,
     options_in,
+    recheck_after,
     retired,
     state_key,
     stored_config,
@@ -449,6 +451,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         discover_org_wide=discovers_org_wide(stored),
         reads_as=mapping or {},
         reads_as_unread=mapping is None,
+        recheck_after_s=recheck_after(native),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -1081,14 +1084,15 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         else {}
     )
     if src.credential_mode != "crawl":
-        # A crawl source's options are its selectors alone: it is mirrored, never mined
-        # or tagged.
+        # A crawl source's options are its selectors alone: it is mirrored, never mined,
+        # tagged or rechecked live (`takes_recheck`).
         stored = {
             **({"mine_decisions": False} if not src.mine_decisions else {}),
             **({"repo": src.repo} if src.repo else {}),
             **({"kind_options": src.kind_options} if src.kind_options else {}),
             **({"rate_budget": src.rate_budget} if src.rate_budget else {}),
             **({READS_AS: src.reads_as} if src.reads_as else {}),
+            **({RECHECK_AFTER_S: src.recheck_after_s} if src.recheck_after_s else {}),
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True
@@ -1603,12 +1607,16 @@ async def read_states(
 
 
 # The members of a Slack source's sync state that the waiting-channel read takes: its
-# channel entries, the confirmations given for them, and its config copy, whose window a
-# confirmation's notice names.
-_FOLLOW_MEMBERS = ("slack_channels", "follow_confirmed", "slack_config")
+# channel entries, the confirmations given for them and for the mining notice, and its
+# config copy, whose window a confirmation's notice names; and, as text, when its mining
+# was last turned on.
+_FOLLOW_MEMBERS = ("slack_channels", "follow_confirmed", "slack_config", "mining_confirmed")
+_FOLLOW_TEXT = ("mining_on_at",)
 _FOLLOW_STATES = (
     "SELECT state_key, "
     + ", ".join(f"JSONExtractRaw(detail, '{m}') AS {m}" for m in _FOLLOW_MEMBERS)
+    + ", "
+    + ", ".join(f"JSONExtractString(detail, '{m}') AS {m}" for m in _FOLLOW_TEXT)
     + f" FROM {STATE_TABLE} FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} "
     "AND state_key IN {keys:Array(String)}"
@@ -1618,28 +1626,36 @@ _FOLLOW_STATES = (
 async def read_follow_states(
     org: str, namespace: str, sources: Mapping[str, str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]]:
-    """{name: {slack_channels, follow_confirmed, slack_config}} of the sources that have a
-    sync state, `sources` being {name: source id}, a member {} when absent: what the count
-    of the channels waiting for their notice reads on every badge poll. ClickHouse answers
-    these members alone, not the rest of `detail` (its maps by document among it); a
-    Postgres head's `detail` holds no map by document, so `read_states` serves it."""
+    """{name: {slack_channels, follow_confirmed, slack_config, mining_confirmed,
+    mining_on_at}} of the sources that have a sync state, `sources` being {name: source
+    id}, an object member {} and a text one '' when absent: what the count of the channels
+    waiting for their notice reads on every badge poll. ClickHouse answers these members
+    alone, not the rest of `detail` (its maps by document among it); a Postgres head's
+    `detail` holds no map by document, so `read_states` serves it."""
     if not sources:
         return {}
     if pg.enabled():
         states = await read_states(org, namespace, sources)
         details = {name: json_object(state["detail"]) for name, state in states.items()}
-        return {
-            name: {m: detail.get(m) or {} for m in _FOLLOW_MEMBERS}
-            for name, detail in details.items()
-        }
+        return {name: _follow_members(detail) for name, detail in details.items()}
     keys = {state_key(n): n for n in sources}
     rows = await (ch or _default_client()).query_all(
         _FOLLOW_STATES, params={"org": org, "ns": namespace, "keys": list(keys)}
     )
     return {
-        keys[str(r["state_key"])]: {m: json_object(str(r.get(m) or "")) for m in _FOLLOW_MEMBERS}
+        keys[str(r["state_key"])]: _follow_members(
+            {m: json_object(str(r.get(m) or "")) for m in _FOLLOW_MEMBERS}
+            | {m: r.get(m) for m in _FOLLOW_TEXT}
+        )
         for r in rows
     }
+
+
+def _follow_members(detail: Mapping[str, Any]) -> dict[str, Any]:
+    """The members `read_follow_states` answers of a sync state's `detail`: an object
+    member {} and a text one '' when absent or of another type."""
+    objects = {m: v if isinstance(v := detail.get(m), dict) else {} for m in _FOLLOW_MEMBERS}
+    return objects | {m: v if isinstance(v := detail.get(m), str) else "" for m in _FOLLOW_TEXT}
 
 
 # The member of a sync state a source's removal writes, which the governance pass's link

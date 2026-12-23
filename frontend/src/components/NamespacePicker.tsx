@@ -6,7 +6,7 @@ import { markNamespaceSeen } from "../api";
 import type { PickerDialogOpen } from "./NamespacePickerList";
 import { invalidateShared } from "../lib/sharedReads";
 import { savePick, useStore } from "../lib/state";
-import { WILDCARD_NAMESPACE } from "../lib/namespace";
+import { WILDCARD_NAMESPACE, sameAnswer } from "../lib/namespace";
 import { Loading } from "./ui/Loading";
 import { PopoverTrigger } from "./ui/Menu";
 import { useClamped } from "./ui/useClamped";
@@ -75,7 +75,12 @@ export function NamespacePicker() {
     const takesUp = picked?.in_sessions === false && !picked.inherited;
     if (myNamespaces && picked && (picked.is_new || takesUp)) {
       const taken = { ...picked, is_new: false, ...(takesUp ? { in_sessions: true } : {}) };
-      setMyNamespaces(myNamespaces.map((r) => (r === picked ? taken : r)));
+      setMyNamespaces(
+        sameAnswer(
+          myNamespaces,
+          myNamespaces.map((r) => (r === picked ? taken : r)),
+        ),
+      );
       markNamespaceSeen(identity.org, ns)
         .then(() => invalidateShared("mine:"))
         // A visit that was not recorded took nothing up: the row this pick wrote says what it
@@ -83,7 +88,12 @@ export function NamespacePicker() {
         .catch(() => {
           const now = useStore.getState();
           if (now.myNamespaces?.includes(taken)) {
-            now.setMyNamespaces(now.myNamespaces.map((r) => (r === taken ? picked : r)));
+            now.setMyNamespaces(
+              sameAnswer(
+                now.myNamespaces,
+                now.myNamespaces.map((r) => (r === taken ? picked : r)),
+              ),
+            );
           }
         });
     }

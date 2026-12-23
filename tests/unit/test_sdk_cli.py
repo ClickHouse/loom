@@ -270,15 +270,14 @@ def test_a_code_or_tracker_call_gets_no_default_namespace(wire, capsys, monkeypa
 
 def test_the_cli_defaults_the_namespace_of_the_ops_mcp_fills() -> None:
     """Fails when `loom call` fills the namespace of an op MCP leaves to the caller (a
-    tracker op, `arg_check.asks_namespace`, or a code op) or leaves one MCP fills."""
+    tracker or code op, `arg_check.fills_namespace`) or leaves one MCP fills."""
     import typing
 
-    from server.transport.arg_check import asks_namespace
+    from server.transport.arg_check import fills_namespace
 
     for op, spec in ops.OPS.items():
         takes = "namespace" in typing.get_type_hints(getattr(ops, spec.input))
-        mcp_fills = takes and not (asks_namespace(op) or op.startswith("code."))
-        assert cli._takes_default_namespace(op) == mcp_fills, op
+        assert cli._takes_default_namespace(op) == (takes and fills_namespace(op)), op
 
 
 @pytest.mark.parametrize("org", ["*", None], ids=["star-org", "no-org"])
@@ -2107,10 +2106,13 @@ def test_no_sdk_command_shadows_a_server_command(
     added: tuple[str, ...], shadowed: set[str]
 ) -> None:
     """The server's `loom` hands a command named in SDK_COMMANDS to the SDK before it
-    builds its own parser: a server command of the same name would never run. The second
-    case adds a server command's name, which the check must find."""
-    from server.cli.login import SDK_COMMANDS
+    builds its own parser: a server command of the same name would never run. A family
+    both packages hold (`SHARED_FAMILIES`) is routed by its subcommand instead
+    (`runs_sdk_command`). The second case adds a server command's name, which the check
+    must find."""
+    from server.cli.login import SDK_COMMANDS, SHARED_FAMILIES
 
     server_commands = _server_commands()
-    assert server_commands and server_commands & {*SDK_COMMANDS, *added} == shadowed
+    sdk_only = {*SDK_COMMANDS, *added} - SHARED_FAMILIES
+    assert server_commands and server_commands & sdk_only == shadowed
     assert {name for name, _ in cli.FAMILIES} <= set(SDK_COMMANDS)

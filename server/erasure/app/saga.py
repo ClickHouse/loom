@@ -244,7 +244,7 @@ SESSION_CARRIED_STEPS = frozenset(
 # The first schema whose builds write every saga's receipt before its completed row, and
 # a session saga's start before its ledger rows, failing the request, or the saga, when
 # one is not written (`begin_erasure`, `audit.receipt`).
-RECEIPTS_MIGRATION = 355  # tests/unit/test_erasure_session_scope.py ties it to the file
+RECEIPTS_MIGRATION = 360  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:
@@ -405,10 +405,10 @@ async def begin_erasure(
     # Before the saga's first write, so a restore past this point erases the scope again.
     await governance_journal.record(_erasure_change(input, erasure_id, row["actor"]))
     session = input.scope_type == "session"
-    if pg.enabled():
-        # First, so a ClickHouse restore cannot lose an erasure ClickHouse never recorded.
-        await erasure_pg_ledger.record(row)
     try:
+        if pg.enabled():
+            # First, so a ClickHouse restore cannot lose an erasure ClickHouse never recorded.
+            await erasure_pg_ledger.record(row)
         if session:
             # Before its checkpoint, so no session delete runs without a lasting record:
             # the ledger drops the saga's rows 7 days after its request, and
@@ -425,8 +425,11 @@ async def begin_erasure(
         if pg.enabled():
             # The request fails: its open ledger row goes, or a reconcile after a
             # ClickHouse restore would find it and run an erasure its caller was told had
-            # failed. Not marked ended: the insert may have landed, and a saga the
-            # recovery worker then resumes records the row again (`run_saga`).
+            # failed. Not marked ended: the checkpoint's insert may have landed, and a saga
+            # the recovery worker then resumes records the row again (`run_saga`). The
+            # delete follows whichever write raised: the ledger write is one statement
+            # sent alone, which reports a commit whose answer was lost as not committed
+            # (`pg.execute`).
             await _forget_ledger_row(input.org, erasure_id)
         raise
 
@@ -1203,8 +1206,9 @@ def _carried_steps() -> list[str]:
 
 
 async def _forget_ledger_row(org: str, erasure_id: str) -> None:
-    """The open Postgres ledger row of a request that failed before its first checkpoint,
-    deleted; never raises, since the request's own error is what it reports."""
+    """The open Postgres ledger row of a request whose registration failed, at its ledger
+    write or its first checkpoint, deleted; never raises, since the request's own error is
+    what it reports."""
     try:
         await erasure_pg_ledger.forget(org, erasure_id)
     except Exception as e:  # noqa: BLE001 — the request already fails with its own error

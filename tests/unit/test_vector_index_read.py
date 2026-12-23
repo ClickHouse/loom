@@ -211,9 +211,9 @@ async def test_a_ready_stamped_namespace_is_read_through_the_index(clock: Manual
         "max_execution_time": 1,
     }
     sql, params, _ = ch.of("keyed")
-    assert "FROM loom.chunks WHERE org = {org:String} AND namespace IN {nss:Array(String)}" in sql
+    assert "FROM loom.chunks WHERE org = {org:String} AND (namespace = {ls_t0:String})" in sql
     assert "embedding_dim > 0" in sql and "loom.chunk_supersessions" in sql
-    assert params["org"] == ORG and params["nss"] == ["docs"] and params["model"] == MODEL
+    assert params["org"] == ORG and params["ls_t0"] == "docs" and params["model"] == MODEL
     assert params["keys"] == sorted(("docs", f"doc://{d}", 0, 1) for d in "abc")
     assert "q" not in params and "top_k" not in params
     assert [(h.source_uri, h.distance) for h in hits] == [
@@ -1035,3 +1035,35 @@ async def test_a_namespace_with_a_withheld_source_is_scanned_as_a_filtered_reque
     assert left_out.sql({}) in sql
     assert params["nss"] == ["docs"]
     assert degradations.current() == [] and len(vector_index_read._skips) == 0
+
+
+async def test_a_namespace_the_label_condition_narrows_is_scanned(clock: ManualClock) -> None:
+    """Fails when a namespace whose rows the label condition leaves out is read through its
+    index: the condition would cut the graph's page short and put the namespace's index
+    out of use for every reader, so the scan ranks it under the condition, and a namespace
+    beside it with nothing left out keeps its index. Fails too when the search or the
+    index status names the namespace by anything but `filtered`, the reason a withheld
+    copy takes: a namespace ranked by brute force with no reason, or with a reason of its
+    own, would tell the caller that it holds rows the caller cannot read."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"docs": ("r#0:default_label",)})
+
+    label_scope.install(loader)
+    _hold(_state(), _state("wiki"))
+    near = [_candidate("doc://w", 0.3, namespace="wiki")]
+    ch = _CH(candidates=near, scan=[_scanned("doc://b", 0.2)])
+
+    hits, report = await _search(_q(namespaces=("docs", "wiki")), ch)
+
+    assert [(h.namespace, h.source_uri) for h in hits] == [("docs", "doc://b"), ("wiki", "doc://w")]
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FILTERED)]
+    assert report.ranked == {"docs": vi.BRUTE_FORCE, "wiki": vi.HNSW}
+    assert ch.of("candidates")[1]["idx"] == ["wiki"]
+    sql, params, _settings = ch.of("scan")
+    assert "hasAny(reach_removed" in sql and ["r#0:default_label"] in params.values()
+    assert degradations.current() == [] and len(vector_index_read._skips) == 0
+    status = vector_index_read.default_search_skip
+    assert await status(ORG, "docs", model=MODEL, width=WIDTH, ch=ch) == vi.SKIP_FILTERED  # type: ignore[arg-type]

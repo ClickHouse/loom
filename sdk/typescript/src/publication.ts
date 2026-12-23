@@ -22,6 +22,7 @@
  */
 
 import type { Agent, Body } from "./agent.js";
+import { byCodePoint, canonicalJson } from "./canonical-json.js";
 import type { OpInput } from "./client.js";
 import { sha256Hex } from "./digest.js";
 import { classed, LoomError } from "./errors.js";
@@ -145,33 +146,6 @@ export function contentSha256(content: string): Promise<string> {
   return textSha256(content);
 }
 
-/** Two strings in code point order, as the Python SDK sorts keys. */
-function byCodePoint(a: string, b: string): number {
-  const x = Array.from(a);
-  const y = Array.from(b);
-  for (let i = 0; i < Math.min(x.length, y.length); i++) {
-    const d = (x[i]?.codePointAt(0) ?? 0) - (y[i]?.codePointAt(0) ?? 0);
-    if (d !== 0) return d;
-  }
-  return x.length - y.length;
-}
-
-/** `value` as JSON with every object's keys in code point order and no spaces. */
-function canonical(value: unknown): string {
-  if (value !== null && typeof value === "object" && typeof (value as { toJSON?: unknown }).toJSON === "function") {
-    return canonical((value as { toJSON: () => unknown }).toJSON());
-  }
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (value !== null && typeof value === "object") {
-    const obj = value as Record<string, unknown>;
-    const keys = Object.keys(obj)
-      .filter((k) => obj[k] !== undefined)
-      .sort(byCodePoint);
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(obj[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
-}
-
 /**
  * Any other part's digest: SHA-256 of the body's JSON with keys in code point order and no
  * spaces, as UTF-8, without the identity fields. A non-integer number may be spelled otherwise
@@ -179,7 +153,7 @@ function canonical(value: unknown): string {
  */
 export function bodySha256(body: Record<string, unknown>): Promise<string> {
   const kept = Object.fromEntries(Object.entries(body).filter(([k]) => !IDENTITY.has(k)));
-  return textSha256(canonical(kept));
+  return textSha256(canonicalJson(kept));
 }
 
 /** The address of a publication's marker unless its writer names another. */

@@ -1355,6 +1355,11 @@ settings:
   # limiter refuses. [live]
   # identity_members_in_per_minute: 60
 
+  # Removal entries of one org a read loads to decide which labelled rows to hide. Past
+  # it every row that carries a removal is hidden from every reader (fails closed).
+  # [live]
+  # label_removals_max: 10000
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]
@@ -1445,6 +1450,20 @@ settings:
   # Share of assistant_max_context_bytes the caller's earlier messages may fill, counted
   # in UTF-8 bytes; a request's history_budget_chars may only lower it. [live]
   # assistant_history_share: 0.3
+
+  # Tool calls of one model turn sent at once; they share the answer's cost allowance
+  # and are kept in call order. 1 sends them one at a time. [live]
+  # assistant_parallel_tool_calls: 4
+
+  # Reasoning effort of an answer whose request names none ("" sends none), a default
+  # and not a limit; refused as effort_unsupported on any provider but anthropic or
+  # openai. [restart]
+  # assistant_reasoning_effort: ""
+
+  # Let the anthropic provider clear old tool results once a request's input tokens pass
+  # an eighth of assistant_max_context_bytes; citations still verify against Loom's
+  # receipts. [live]
+  # assistant_provider_compaction: false
 
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
@@ -6834,6 +6853,14 @@ settings:
   # catch-up), instead of `audit_verifier_interval_seconds`. [restart]
   # audit_verifier_behind_interval_seconds: 60
 
+  # Most days one evidence pack (`compliance.export`) covers; a wider window is refused
+  # with its size and this one, 1 to 1096. [live]
+  # compliance_export_max_window_days: 366
+
+  # Most bytes one evidence pack holds, estimated before it starts and counted while it
+  # streams; a larger pack is refused or cut short, 64 MiB to 20 GiB. [live]
+  # compliance_export_max_bytes: 2147483648
+
   # OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and
   # `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same
   # service, "otlp" ships to otel_exporter_otlp_endpoint (headers: comma-separated K=V),
@@ -7829,11 +7856,11 @@ settings:
   # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
   # commit queued behind a migration's ALTER waits. A memory with more revisions is a
   # page of its own, and a user page also scans the consolidated heads of those
-  # namespaces. It also bounds a page of a user erasure's verifier rewrite
-  # (`pg_verified_by.scrub`): the heads of any writer, and as many commits, that one
-  # transaction rewrites while holding those heads' locks, so a commit of one of them
-  # waits for that page, and each page is followed by a wait for the publishers that may
-  # still send a row it rewrote. [live]
+  # namespaces. It also bounds a page of a user erasure's principal rewrite
+  # (`pg_memory_principals.scrub`): the heads of any writer, and as many commits, that
+  # one transaction rewrites while holding those heads' locks, so a commit of one of
+  # them waits for that page, and each page is followed by a wait for the publishers
+  # that may still send a row it rewrote. [live]
   # pg_erasure_page_rows: 2000
 
   # --- timeouts, budgets and caches ---

@@ -16,6 +16,7 @@ repeating those. Every Agent has a client per wire-op group:
 and `.assistant` asks the Loom assistant (`stream` / `ask`).
 """
 
+from loom._canonical_json import canonical_json
 from loom._version import __version__
 from loom.agent import Agent
 from loom.assistant import (
@@ -64,7 +65,8 @@ from loom.retry import DEFAULT_RETRY_POLICY, RetryPolicy
 from loom.session import Resumed, Session
 from loom.sync import SyncAgent
 from loom.token import ROLE_RANK, TokenClaims, decode_token_claims
-from loom.tools import LOOM_TOOL_SPECS, AgentTools, tool_definitions
+from loom.tools import LOOM_TOOL_SPECS, AgentTools, ToolSource, tool_definitions
+from loom.toolset_tools import ToolsetTools
 from loom.transport import CallResult, RateLimit
 
 __all__ = [
@@ -121,10 +123,13 @@ __all__ = [
     "Session",
     "SyncAgent",
     "TokenClaims",
+    "ToolSource",
+    "ToolsetTools",
     "ValidationError",
     "WrongCell",
     "__version__",
     "asker_note",
+    "canonical_json",
     "choose_audience",
     "decode_token_claims",
     "login",

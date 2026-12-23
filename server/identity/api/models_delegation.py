@@ -12,12 +12,17 @@ group with no approval of theirs; a member opts out of it with `delegation.revok
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from server.core.principals import ID_PATTERN
+from server.core.read_envelope import AUDIENCE_MAX_CHARS
 from server.operations.reply_shape import ReplyResume
+
+# not a setting: the most audiences one consent binds, which a link's state carries
+# within what a sign-in carries (`consent.STATE_MAX`)
+CONSENT_AUDIENCES_MAX: Final = 8
 
 
 class DelegationConsentLinkInput(BaseModel):
@@ -52,11 +57,25 @@ class DelegationConsentLinkInput(BaseModel):
         pattern=r"^[A-Za-z0-9._~-]+$",
         description="The PKCE S256 challenge; the code's redemption presents the verifier.",
     )
+    audiences: list[
+        Annotated[str, StringConstraints(min_length=1, max_length=AUDIENCE_MAX_CHARS)]
+    ] = Field(
+        default_factory=list,
+        max_length=CONSENT_AUDIENCES_MAX,
+        description=(
+            "The audiences (group:<id>, everyone, public) each token of the consent is "
+            "bound to one of; default none, an unbound token."
+        ),
+    )
 
 
 class DelegationConsentLinkOutput(BaseModel):
     url: str = Field(description="The authorization page for the person to open.")
     expires_at: datetime = Field(description="When the link stops opening the page (UTC).")
+    audiences: list[str] = Field(
+        default_factory=list,
+        description="The audiences the link asks for, as each token will name them.",
+    )
 
 
 class DelegationGrantInput(BaseModel):
@@ -131,6 +150,17 @@ class DelegationRow(BaseModel):
     )
     namespaces: list[str] = Field(
         description="What it may read as the person, of what your view of the org reaches."
+    )
+    audiences: list[str] = Field(
+        default_factory=list,
+        description="The audiences each token of it is bound to one of; empty: none, unbound.",
+    )
+    audience_names: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Each of `audiences` in words: a group by its display name, never its id, or as "
+            "`a group whose name could not be read` when the group names could not be read."
+        ),
     )
     granted_at: datetime = Field(description="When it was approved (UTC).")
     expires_at: datetime = Field(description="When it ends unless renewed (UTC).")
