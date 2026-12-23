@@ -21,6 +21,7 @@ import httpx
 import pytest
 from loom.parity import replay
 from loom.parity.recording import read_id_map, read_recording
+from loom.parity.signals import CHECK_OPS
 
 from tests.unit.parity_fake import COVERAGE, FIXTURES, TOKENS, ParityServer
 
@@ -85,7 +86,7 @@ def srv(monkeypatch: pytest.MonkeyPatch) -> ParityServer:
 
 def queries() -> list[dict[str, Any]]:
     lines = (FIXTURES / "recording.jsonl").read_text().splitlines()
-    return [json.loads(line) for line in lines]
+    return [q for q in map(json.loads, lines) if q.get("kind") != "check"]
 
 
 def cell(report: dict[str, Any], phase: str, principal: str, cls: str) -> dict[str, Any]:
@@ -227,7 +228,8 @@ async def test_the_replay_sends_reads_alone_with_no_model_option(
     srv: ParityServer, tmp_path: Path
 ) -> None:
     await run(tmp_path)
-    assert set(srv.paths()) <= {WHOAMI, GET, SEARCH}
+    checks = {f"/v1/{op}" for op in CHECK_OPS}
+    assert set(srv.paths()) <= {WHOAMI, GET, SEARCH, "/v1/ops.capabilities", *checks}
     for body in srv.sent(SEARCH):
         assert body["rerank"] == "none" and body["namespace_scope"] == "this"
         assert body["top_k"] == 9
@@ -279,12 +281,14 @@ async def test_a_search_query_replay_reads_at_the_present_time(
     report, markdown = written(tmp_path)
     d = json.loads(report)
     assert "; searched through search.query at the present time;" in markdown
-    assert set(srv.paths()) == {WHOAMI, GET, QUERY}
-    for body in srv.sent(QUERY):
+    # The checks follow phase 2, from `ops.capabilities` on.
+    phases = [(p, b) for p, b, _ in srv.requests[: srv.paths().index("/v1/ops.capabilities")]]
+    assert {p for p, _ in phases} == {WHOAMI, GET, QUERY}
+    for body in (b for p, b in phases if p == QUERY):
         sent = (body["sections"], body["namespace_scope"], body["top_k"], body["coverage"])
         assert (*sent, body["dedupe"]) == (["knowledge"], "this", 9, "full", False)
         assert not {"known_as_of", "rerank", "literal"} & set(body)
-    assert not [b for b in srv.sent(GET) if "known_as_of" in b]
+    assert not [b for p, b in phases if p == GET and "known_as_of" in b]
     assert d["inputs"] == {**by_time["inputs"], "op": "search.query"}
     for key in ("phase1", "phase2", "identifiers", "reach", "gates"):
         assert d[key] == by_time[key], key
@@ -595,6 +599,7 @@ async def test_progress_goes_to_standard_error_and_json_to_standard_output(
     printed = capsys.readouterr()
     assert "parity: phase 1: 24 of 24 queries" in printed.err
     assert "parity: phase 2: 24 of 24 queries" in printed.err
+    assert "parity: checks: 6 of 6 checks" in printed.err
     assert not [q["query"] for q in queries() if q["query"] in printed.err]
     assert json.loads(printed.out) == json.loads(written(tmp_path)[0])
 

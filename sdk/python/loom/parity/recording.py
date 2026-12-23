@@ -1,5 +1,5 @@
-"""Read a parity recording (JSONL, one recorded query a line) and its id map (CSV, each
-baseline document's Loom address).
+"""Read a parity recording (JSONL, one recorded query or check a line) and its id map
+(CSV, each baseline document's Loom address).
 
 A refusal names the file, the line and the field, with a length or a code: never query or
 document text, which may be private.
@@ -16,9 +16,12 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar
 
 from loom.parity.thresholds import CLASSES
+
+if TYPE_CHECKING:
+    from loom.parity.signals import RecordedCheck
 
 RECORDING_MAX_QUERIES: Final = 100_000
 LINE_MAX_BYTES: Final = 1 << 20
@@ -96,6 +99,8 @@ class Recording:
     queries: tuple[RecordedQuery, ...]
     # The sha256 of the file's bytes.
     sha256: str
+    # The lines of kind `check`, in file order (`loom.parity.signals`).
+    checks: tuple[RecordedCheck, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,19 +285,36 @@ def _query(path: Path, n: int, obj: dict[str, Any], seen: dict[str, int]) -> Rec
 
 
 def read_recording(path: Path) -> Recording:
-    """The recording's queries in file order and the sha256 of its bytes. Unknown keys are
-    ignored, so a newer recorder's file reads here; `RecordingError` names the line of
-    anything else this replay cannot use."""
+    """The recording's queries and checks in file order and the sha256 of its bytes.
+    Unknown keys are ignored, so a newer recorder's file reads here; `RecordingError` names
+    the line of anything else this replay cannot use."""
+    # The check rules read this module's label rules, so it is imported here.
+    from loom.parity.signals import CHECKS_MAX, parse_check
 
     def read(p: Path) -> Recording:
         digest = hashlib.sha256()
         seen: dict[str, int] = {}
+        checked: dict[str, int] = {}
         queries: list[RecordedQuery] = []
+        checks: list[RecordedCheck] = []
         for n, obj in _lines(p, digest):
-            if len(queries) == RECORDING_MAX_QUERIES:
-                raise RecordingError(p, n, f"a recording holds at most {RECORDING_MAX_QUERIES}")
-            queries.append(_query(p, n, obj, seen))
-        return Recording(tuple(queries), digest.hexdigest())
+            if obj.get("kind") != "check":
+                if len(queries) == RECORDING_MAX_QUERIES:
+                    raise RecordingError(p, n, f"a recording holds at most {RECORDING_MAX_QUERIES}")
+                queries.append(_query(p, n, obj, seen))
+                continue
+            if len(checks) == CHECKS_MAX:
+                raise RecordingError(p, n, f"a recording holds at most {CHECKS_MAX} checks")
+            try:
+                check = parse_check(obj)
+            except ValueError as e:
+                raise RecordingError(p, n, str(e)) from e
+            if check.check_id in checked:
+                said = f"check id '{check.check_id}' is also on line {checked[check.check_id]}"
+                raise RecordingError(p, n, said)
+            checked[check.check_id] = n
+            checks.append(check)
+        return Recording(tuple(queries), digest.hexdigest(), tuple(checks))
 
     return _opened(path, read)
 

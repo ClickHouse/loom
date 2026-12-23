@@ -1,5 +1,6 @@
-"""Parity replay, coverage and retrieval phases: a baseline search system's recorded queries
-replayed against a loaded Loom deployment under read-only tokens, from the SDK package's one
+"""Parity replay, coverage and retrieval phases and the recorded checks: a baseline search
+system's recorded queries replayed against a loaded Loom deployment under read-only tokens,
+and each check row's figure compared with the baseline's, from the SDK package's one
 implementation (`loom.parity`). No ClickHouse access and no model call, but under `--op
 search.query` the server reranks with its default reranker, which may call a model, and
 both phases read at the present time without `known_as_of`.

@@ -130,6 +130,7 @@
   },
   "inputs": {
     "as_of": null,
+    "checks": 6,
     "classes": [
       "semantic",
       "identifier_only",
@@ -144,7 +145,7 @@
     "op": "knowledge.search",
     "queries": 24,
     "reach_measured": true,
-    "recording_sha256": "2149592525693ecb78c17b7bdb1ffeee71db077f4e44d2cf9f01b0ff3493149f",
+    "recording_sha256": "d95828e0b0a2a47f8ceda47855e01846bfb14e3c00c3d0397bb52df525319b78",
     "sample": null,
     "seed": 0,
     "selected": 24,
@@ -499,7 +500,7 @@
       "principal": "bot",
       "query_id": "s1",
       "request_ids": [
-        "parity-d088b2444b4e4d6eba4dc703"
+        "parity-ab2a5795e97aedad579481d4"
       ]
     },
     {
@@ -508,7 +509,7 @@
       "principal": "bot",
       "query_id": "s2",
       "request_ids": [
-        "parity-7b3ba0faff16f4c11ae0fec3"
+        "parity-6875398017ac81546c87f608"
       ]
     },
     {
@@ -517,7 +518,7 @@
       "principal": "person",
       "query_id": "s3",
       "request_ids": [
-        "parity-cdab9e6663a49140b0d316c8"
+        "parity-cdbc422486161d4eb9c0d8cd"
       ]
     },
     {
@@ -526,7 +527,7 @@
       "principal": "person",
       "query_id": "s4",
       "request_ids": [
-        "parity-3c49f43c6527509e609007ad"
+        "parity-fdd9b9023308cbb07b7c1458"
       ]
     },
     {
@@ -535,7 +536,7 @@
       "principal": "bot",
       "query_id": "i1",
       "request_ids": [
-        "parity-aaa71a763c923d42679bc8ab"
+        "parity-a0fc43e532a712d0a8bd69a6"
       ]
     },
     {
@@ -544,7 +545,7 @@
       "principal": "bot",
       "query_id": "i2",
       "request_ids": [
-        "parity-a636174ff9def3724b957f82"
+        "parity-24ec0826784907a837756f82"
       ]
     },
     {
@@ -553,7 +554,7 @@
       "principal": "person",
       "query_id": "i3",
       "request_ids": [
-        "parity-766fda56a7848f505bcd24e7"
+        "parity-c07091d1d4c4f27e1b4ec667"
       ]
     },
     {
@@ -562,7 +563,7 @@
       "principal": "person",
       "query_id": "i4",
       "request_ids": [
-        "parity-a52dbdbfd33a3acd7f80754d"
+        "parity-97d0f3d5bafe262ee24af45c"
       ]
     },
     {
@@ -571,7 +572,7 @@
       "principal": "bot",
       "query_id": "m1",
       "request_ids": [
-        "parity-cc899eaa873f07eaee60a8ab"
+        "parity-d6b6bc45ff1d27e8841abd1f"
       ]
     },
     {
@@ -580,7 +581,7 @@
       "principal": "bot",
       "query_id": "m2",
       "request_ids": [
-        "parity-b25efcaa5a79bc528ea962d9"
+        "parity-da8e2e18faff88ebabb9cfcf"
       ]
     },
     {
@@ -589,7 +590,7 @@
       "principal": "person",
       "query_id": "m3",
       "request_ids": [
-        "parity-361671cf3092d0a3363c9ee7"
+        "parity-d5593cdce1e67c6475df4fc4"
       ]
     },
     {
@@ -598,7 +599,7 @@
       "principal": "person",
       "query_id": "m4",
       "request_ids": [
-        "parity-dbc2036454bc344d138b9d1e"
+        "parity-5954338f64ba1ad2ecf5f26c"
       ]
     },
     {
@@ -607,7 +608,7 @@
       "principal": "bot",
       "query_id": "w1",
       "request_ids": [
-        "parity-dde05fb0c965f3950c04b301"
+        "parity-81d9a5e23775dde9aba31711"
       ]
     },
     {
@@ -616,7 +617,7 @@
       "principal": "bot",
       "query_id": "w2",
       "request_ids": [
-        "parity-f197d0098716e23a1ba74456"
+        "parity-24f1360545dd4fff3dc33a2a"
       ]
     },
     {
@@ -625,7 +626,7 @@
       "principal": "person",
       "query_id": "w3",
       "request_ids": [
-        "parity-0fbbce8ced28ccd315152b4e"
+        "parity-bc425508536bdcb9eadb658d"
       ]
     },
     {
@@ -634,7 +635,7 @@
       "principal": "person",
       "query_id": "w4",
       "request_ids": [
-        "parity-721c772ed2785b1e6abd10b6"
+        "parity-1dfab27edb3ea0eb94f91acb"
       ]
     },
     {
@@ -643,7 +644,7 @@
       "principal": "bot",
       "query_id": "f1",
       "request_ids": [
-        "parity-f2d87600646164172a5e26ea"
+        "parity-61122e43f2e0eef5b7c1d2b6"
       ]
     },
     {
@@ -652,7 +653,7 @@
       "principal": "bot",
       "query_id": "f2",
       "request_ids": [
-        "parity-18aa2b3724f25ba3dba532d8"
+        "parity-ed9e3ce8d6d7a6180e976ce4"
       ]
     },
     {
@@ -668,7 +669,7 @@
       "principal": "person",
       "query_id": "f4",
       "request_ids": [
-        "parity-4b8f3a686b591cc9bd988c29"
+        "parity-4949278b11d1978053aee369"
       ]
     },
     {
@@ -677,7 +678,7 @@
       "principal": "bot",
       "query_id": "c1",
       "request_ids": [
-        "parity-f8b47bb2c5384e9ff0bc9830"
+        "parity-de22adfee83b190e94f8bd27"
       ]
     },
     {
@@ -686,8 +687,8 @@
       "principal": "bot",
       "query_id": "c2",
       "request_ids": [
-        "parity-b3cba4b8fc68c638c398f8e1",
-        "parity-83ecd32082c246da9bbd4893"
+        "parity-6f27ee212016d49fc57289a6",
+        "parity-f7d5e5572f1aa95604b86cd9"
       ]
     },
     {
@@ -696,7 +697,7 @@
       "principal": "person",
       "query_id": "c3",
       "request_ids": [
-        "parity-c57dfcb5d1e72e5655067f58"
+        "parity-7771ea91b452083fd37d6522"
       ]
     },
     {
@@ -705,7 +706,7 @@
       "principal": "person",
       "query_id": "c4",
       "request_ids": [
-        "parity-0d69f5899b3f8d78e88aa865"
+        "parity-6541fe658f3478873c5a6ae3"
       ]
     }
   ],
@@ -719,5 +720,182 @@
       "principal": "person"
     }
   ],
+  "signals": {
+    "rows": [
+      {
+        "as_of": "2026-11-02T10:00:00.000Z",
+        "check_id": "exposure-1",
+        "error": "",
+        "figures": {
+          "baseline": 6,
+          "delta": -1,
+          "loom": 5,
+          "ratio": 0.8333
+        },
+        "op": "search.query",
+        "principal": "person",
+        "request_ids": [
+          "parity-7f6b1c46ce7f6f1b2d001edf"
+        ],
+        "signal": "exposure",
+        "state": "compared"
+      },
+      {
+        "as_of": "live",
+        "check_id": "facets-1",
+        "error": "",
+        "figures": {
+          "agreement": 0.8,
+          "values_only_baseline": 1,
+          "values_only_loom": 1
+        },
+        "op": "knowledge.query",
+        "principal": "person",
+        "request_ids": [
+          "parity-7bdceedf6d9218bdeace73ff"
+        ],
+        "signal": "facets",
+        "state": "compared"
+      },
+      {
+        "as_of": "2026-11-02T10:00:00.000Z",
+        "check_id": "links-1",
+        "error": "",
+        "figures": {
+          "by_relation": {
+            "blocks": {
+              "baseline": 2,
+              "delta": 0,
+              "loom": 2
+            },
+            "cites": {
+              "baseline": 1,
+              "delta": -1,
+              "loom": 0
+            },
+            "duplicates": {
+              "baseline": 0,
+              "delta": 1,
+              "loom": 1
+            },
+            "relates_to": {
+              "baseline": 3,
+              "delta": -1,
+              "loom": 2
+            }
+          },
+          "relations": 4,
+          "relations_equal": 1
+        },
+        "op": "knowledge.get",
+        "principal": "bot",
+        "request_ids": [
+          "parity-b6103a926403e2213f489d52"
+        ],
+        "signal": "links",
+        "state": "compared"
+      },
+      {
+        "as_of": "live",
+        "check_id": "named-read-1",
+        "error": "",
+        "figures": {
+          "baseline_only_rows": 0,
+          "baseline_rows": 2,
+          "digest_baseline": "4ddd276631527934835f44e0b29bbbe47b9df6e74cb24b3784ea57335310c23d",
+          "digest_loom": "4ddd276631527934835f44e0b29bbbe47b9df6e74cb24b3784ea57335310c23d",
+          "equivalent": true,
+          "loom_only_rows": 0,
+          "loom_rows": 2
+        },
+        "op": "live.query",
+        "principal": "bot",
+        "request_ids": [
+          "parity-91a92a539fa542c60a5ea078"
+        ],
+        "signal": "named_read",
+        "state": "compared"
+      },
+      {
+        "as_of": "live",
+        "check_id": "named-read-2",
+        "error": "",
+        "figures": {
+          "baseline_only_rows": 1,
+          "baseline_rows": 2,
+          "digest_baseline": "ba4029d402fafe9d45de72d546da9320cfdbf87ce2a3ef9ae2d6516669bd085c",
+          "digest_loom": "2b3e5726891e04e0148b1a5b6b55ef75e9bbef9b80ce5446af0615f86ec420a5",
+          "equivalent": false,
+          "loom_only_rows": 1,
+          "loom_rows": 2
+        },
+        "op": "live.query",
+        "principal": "person",
+        "request_ids": [
+          "parity-c249098ce9b31b71741562a7"
+        ],
+        "signal": "named_read",
+        "state": "compared"
+      },
+      {
+        "as_of": "live",
+        "check_id": "persons-1",
+        "error": "",
+        "figures": {
+          "baseline_only": 2,
+          "loom_only": 1,
+          "matched": 2,
+          "precision": 0.6667,
+          "recall": 0.5
+        },
+        "op": "entity.history",
+        "principal": "bot",
+        "request_ids": [
+          "parity-28e069e1ae4dedbae7479d51"
+        ],
+        "signal": "persons",
+        "state": "compared"
+      }
+    ],
+    "summary": {
+      "exposure": {
+        "checks": 1,
+        "compared": 1,
+        "equal": 0,
+        "errors": 0,
+        "incomplete": 0
+      },
+      "facets": {
+        "agreement": 0.8,
+        "checks": 1,
+        "compared": 1,
+        "errors": 0,
+        "incomplete": 0
+      },
+      "links": {
+        "checks": 1,
+        "compared": 1,
+        "errors": 0,
+        "incomplete": 0,
+        "relations": 4,
+        "relations_equal": 1
+      },
+      "named_read": {
+        "checks": 2,
+        "compared": 2,
+        "equivalent": 1,
+        "errors": 0,
+        "incomplete": 0
+      },
+      "persons": {
+        "checks": 1,
+        "compared": 1,
+        "errors": 0,
+        "incomplete": 0,
+        "precision": 0.6667,
+        "recall": 0.5
+      }
+    }
+  },
   "verdict": "fail"
 }

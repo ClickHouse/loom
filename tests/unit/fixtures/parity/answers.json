@@ -1,4 +1,447 @@
 {
+  "capabilities": {
+    "build_commit": "",
+    "schema_version": "1",
+    "ops": [
+      {
+        "name": "entity.history",
+        "path": "/v1/entity.history",
+        "mcp_tool": "loom_entity_history",
+        "mcp_tier": "extended",
+        "required_role": "VIEWER",
+        "budget_p99_ms": 150,
+        "idempotent": true,
+        "audit": false,
+        "request_fields": [
+          "audience",
+          "namespace",
+          "only",
+          "org",
+          "prefix"
+        ]
+      },
+      {
+        "name": "knowledge.get",
+        "path": "/v1/knowledge.get",
+        "mcp_tool": "loom_fetch",
+        "mcp_tier": "extended",
+        "required_role": "VIEWER",
+        "budget_p99_ms": 30,
+        "idempotent": true,
+        "audit": false,
+        "request_fields": [
+          "audience",
+          "known_as_of",
+          "links",
+          "namespace",
+          "org",
+          "source_uri"
+        ]
+      },
+      {
+        "name": "knowledge.query",
+        "path": "/v1/knowledge.query",
+        "mcp_tool": "loom_knowledge_query",
+        "mcp_tier": "extended",
+        "required_role": "VIEWER",
+        "budget_p99_ms": 1500,
+        "idempotent": true,
+        "audit": false,
+        "request_fields": [
+          "aggregates",
+          "audience",
+          "datasets",
+          "group_by",
+          "namespace",
+          "org"
+        ]
+      },
+      {
+        "name": "knowledge.search",
+        "path": "/v1/knowledge.search",
+        "mcp_tool": "loom_knowledge_search",
+        "mcp_tier": "extended",
+        "required_role": "VIEWER",
+        "budget_p99_ms": 250,
+        "idempotent": true,
+        "audit": false,
+        "request_fields": [
+          "audience",
+          "known_as_of",
+          "namespace",
+          "org",
+          "query",
+          "rerank"
+        ]
+      },
+      {
+        "name": "live.query",
+        "path": "/v1/live.query",
+        "mcp_tool": "loom_query",
+        "mcp_tier": "extended",
+        "required_role": "VIEWER",
+        "budget_p99_ms": 500,
+        "idempotent": true,
+        "audit": false,
+        "request_fields": [
+          "audience",
+          "calls",
+          "org"
+        ]
+      },
+      {
+        "name": "search.query",
+        "path": "/v1/search.query",
+        "mcp_tool": "loom_search",
+        "mcp_tier": "core",
+        "required_role": "VIEWER",
+        "budget_p99_ms": 3500,
+        "idempotent": true,
+        "audit": false,
+        "request_fields": [
+          "audience",
+          "known_as_of",
+          "namespace",
+          "org",
+          "query",
+          "top_k"
+        ]
+      }
+    ]
+  },
+  "checks": {
+    "bot-viewer-token": {
+      "knowledge.get": [
+        {
+          "match": {
+            "source_uri": "doc:runbook-7"
+          },
+          "answer": {
+            "found": true,
+            "source_uri": "doc:runbook-7",
+            "graph": {
+              "nodes": [
+                {
+                  "address": "doc:runbook-7",
+                  "kind": "document",
+                  "namespace": "docs",
+                  "state": "live",
+                  "hop": 0
+                },
+                {
+                  "address": "doc:runbook-8",
+                  "kind": "document",
+                  "namespace": "docs",
+                  "state": "live",
+                  "hop": 1
+                },
+                {
+                  "address": "doc:runbook-9",
+                  "kind": "document",
+                  "namespace": "docs",
+                  "state": "live",
+                  "hop": 1
+                },
+                {
+                  "address": "doc:incident-4",
+                  "kind": "document",
+                  "namespace": "docs",
+                  "state": "live",
+                  "hop": 1
+                },
+                {
+                  "address": "doc:incident-5",
+                  "kind": "document",
+                  "namespace": "docs",
+                  "state": "live",
+                  "hop": 1
+                },
+                {
+                  "address": "doc:runbook-6",
+                  "kind": "document",
+                  "namespace": "docs",
+                  "state": "live",
+                  "hop": 1
+                }
+              ],
+              "edges": [
+                {
+                  "from": "doc:runbook-7",
+                  "to": "doc:runbook-8",
+                  "relation": "blocks",
+                  "direction": "out",
+                  "authority": "strong",
+                  "basis": "declared",
+                  "asserters": [
+                    "sync"
+                  ],
+                  "hop": 1
+                },
+                {
+                  "from": "doc:runbook-7",
+                  "to": "doc:runbook-9",
+                  "relation": "blocks",
+                  "direction": "out",
+                  "authority": "strong",
+                  "basis": "declared",
+                  "asserters": [
+                    "sync"
+                  ],
+                  "hop": 1
+                },
+                {
+                  "from": "doc:runbook-7",
+                  "to": "doc:incident-4",
+                  "relation": "relates_to",
+                  "direction": "out",
+                  "authority": "strong",
+                  "basis": "declared",
+                  "asserters": [
+                    "sync"
+                  ],
+                  "hop": 1
+                },
+                {
+                  "from": "doc:runbook-7",
+                  "to": "doc:incident-5",
+                  "relation": "relates_to",
+                  "direction": "out",
+                  "authority": "strong",
+                  "basis": "declared",
+                  "asserters": [
+                    "sync"
+                  ],
+                  "hop": 1
+                },
+                {
+                  "from": "doc:runbook-7",
+                  "to": "doc:runbook-6",
+                  "relation": "duplicates",
+                  "direction": "out",
+                  "authority": "strong",
+                  "basis": "declared",
+                  "asserters": [
+                    "sync"
+                  ],
+                  "hop": 1
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "entity.history": [
+        {
+          "match": {
+            "prefix": "on-call"
+          },
+          "answer": {
+            "matches": [
+              {
+                "name": "entity:person/Ada.Lovelace",
+                "display_name": "entity:person/Ada.Lovelace"
+              },
+              {
+                "name": "grace.hopper",
+                "display_name": "grace.hopper"
+              },
+              {
+                "name": "Grace.Hopper",
+                "display_name": "Grace.Hopper"
+              },
+              {
+                "name": "linus.t",
+                "display_name": "linus.t"
+              }
+            ]
+          }
+        }
+      ],
+      "live.query": [
+        {
+          "match": {
+            "calls": [
+              {
+                "op": "docs/quota-store/quota_by_zone",
+                "params": {
+                  "day": "2026-11-01"
+                }
+              }
+            ]
+          },
+          "answer": {
+            "request_id": "live-1",
+            "calls": [
+              {
+                "id": "c0",
+                "op": "docs/quota-store/quota_by_zone",
+                "status": "ok",
+                "columns": [
+                  [
+                    "zone",
+                    "String"
+                  ],
+                  [
+                    "quota",
+                    "Float64"
+                  ]
+                ],
+                "rows": [
+                  {
+                    "quota": 10.0,
+                    "zone": "zone-amber"
+                  },
+                  {
+                    "zone": "zone-cobalt",
+                    "quota": 7
+                  }
+                ],
+                "row_count": 2
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "person-viewer-token": {
+      "knowledge.query": [
+        {
+          "match": {
+            "namespace": "docs"
+          },
+          "answer": {
+            "columns": [
+              {
+                "name": "state",
+                "type": "string"
+              },
+              {
+                "name": "n",
+                "type": "number"
+              }
+            ],
+            "rows": [
+              [
+                "shipped",
+                5
+              ],
+              [
+                "in_review",
+                3
+              ],
+              [
+                "triage",
+                1
+              ]
+            ],
+            "complete": true,
+            "receipt": {
+              "snapshots": [
+                {
+                  "alias": "d",
+                  "source_uri": "doc:tickets.csv",
+                  "dataset_id": "tickets",
+                  "revision": 3,
+                  "snapshot_id": "snap-3",
+                  "row_count": 9,
+                  "rejected_rows": 0,
+                  "complete": true,
+                  "schema_state": "approved"
+                }
+              ],
+              "plan": {
+                "datasets": [
+                  {
+                    "alias": "d",
+                    "source_uri": "doc:tickets.csv",
+                    "dataset_id": "tickets"
+                  }
+                ]
+              },
+              "sql": "SELECT state, count() AS n FROM d GROUP BY state",
+              "params": {}
+            }
+          }
+        }
+      ],
+      "search.query": [
+        {
+          "match": {
+            "query": "release checklist"
+          },
+          "answer": {
+            "memory": {
+              "results": []
+            },
+            "knowledge": {
+              "results": [
+                {
+                  "source_uri": "doc:release-1"
+                },
+                {
+                  "source_uri": "doc:release-2"
+                },
+                {
+                  "source_uri": "doc:release-3"
+                },
+                {
+                  "source_uri": "doc:release-4"
+                },
+                {
+                  "source_uri": "doc:release-5"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "live.query": [
+        {
+          "match": {
+            "calls": [
+              {
+                "op": "docs/quota-store/quota_by_zone",
+                "params": {
+                  "day": "2026-11-02"
+                }
+              }
+            ]
+          },
+          "answer": {
+            "request_id": "live-2",
+            "calls": [
+              {
+                "id": "c0",
+                "op": "docs/quota-store/quota_by_zone",
+                "status": "ok",
+                "columns": [
+                  [
+                    "zone",
+                    "String"
+                  ],
+                  [
+                    "quota",
+                    "Float64"
+                  ]
+                ],
+                "rows": [
+                  {
+                    "zone": "zone-sienna",
+                    "quota": 3
+                  },
+                  {
+                    "zone": "zone-teal",
+                    "quota": 5
+                  }
+                ],
+                "row_count": 2
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
   "get": {
     "bot-viewer-token": {
       "chat": {

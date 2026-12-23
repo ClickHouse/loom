@@ -1,14 +1,18 @@
 """`loom parity run`: replay a baseline search system's recorded queries, and the documents
 it ranked for each, against a loaded Loom deployment under read-only tokens, and report
 coverage (phase 1) and recall@k, overlap@k and identifier parity (phase 2) per class and
-principal, judged against fixed thresholds.
+principal, judged against fixed thresholds. A recording's check rows compare one figure
+of a read (links, facet counts, persons, exposure, named-read rows) with the baseline's,
+reported and never judged.
 
   loom parity run --recording queries.jsonl --map idmap.csv --server https://loom.example.com
   loom parity run --recording queries.jsonl --map idmap.csv \\
       --principal-token bot=env:BOT_TOKEN --principal-token reference=env:REF_TOKEN
 
 With only the SDK installed, `python -m loom parity run` runs the same. It sends GET
-/v1/whoami for each token, then knowledge.get and knowledge.search, and nothing else: it
+/v1/whoami for each token, then knowledge.get and knowledge.search, then for the check
+rows ops.capabilities and each check's read (knowledge.get, knowledge.search,
+search.query, knowledge.query, entity.history or live.query), and nothing else: it
 writes nothing to the server and calls no model. With --op search.query it sends
 search.query in place of knowledge.search, which reranks with the server's default
 reranker, a model call for each query and namespace when that reranker is a model, and
