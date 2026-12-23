@@ -16812,7 +16812,61 @@ in ClickHouse as before.
      ClickHouse authority nothing changes. No gate holds the rollout, and the mixed-version
      gate does not check this rule.
 
-727. **A user erasure beside a legal hold waits at every held document that names an
+727. **A decision of a branch's inheritance keeps the registry row's `updated_at`** (no
+     migration; no stored form; no wire change). N's refresher writes a decided
+     `inherits_trunk_access` and a new `version`, and keeps every other column of the
+     branch's registry row as stored, `updated_at` among them, in ClickHouse and on the
+     Postgres head. N-1's writes the time of the decision into `updated_at`. The
+     registrar of either build orders a registry row's `updated_at` against its
+     directory row's to tell which row holds the newer access, so a row that N-1 decided
+     reads to it as written at the decision, until the row's next access change. A
+     `code.repo.set_access` on the branch writes both rows with the access it names.
+     Rollback: nothing stored differs in form.
+     `tests/unit/test_code_repo_decision_time.py` and `tests/unit/test_pg_code_repos.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+728. **A person erasure reads an included mirror by every stored version**
+     (`371_speaker_mirror_versions_gate.sql`, no statement;
+     `scopes.MIRROR_VERSIONS_MIGRATION`): in each mirror a `speaker` erasure includes,
+     N's saga reads every document any stored version of which names the person by
+     email, Slack id or upstream id, not only those whose head does. It records `erased`
+     one whose head no longer holds the person, or has none, and purges the versions
+     below its head, or every row under a deleted head that does not name them by a name
+     alone; the mirror line counts those too, and N's census counts such a document the
+     saga did not record and reopens `speaker.rewrite`. N-1 reads a mirror by its heads
+     alone: it leaves the versions below a head edited or deleted since the preview, and
+     its census counts none of them. So N's confirmation that includes a mirror line
+     answers 503 `OVERLOADED`, reason `rollout_incomplete`, until `machines.fleet_at`
+     says every live replica runs migration 371, which implies 327 (rule 607), erasing
+     nothing; and N stores such a scope with `mirror_versions: true`, a top-level key
+     N-1's parser refuses, as it refuses any key it does not know (rule 695). An N-1
+     replica that resumes a saga N started fails it before any step, having erased
+     nothing more, and N-1's `erasure.status` and `erasure.list` read the scope as
+     unreadable and show it to an org-wide admin only; N's
+     `loom erasure-re-verify --resume` finishes it, after a rollback once N serves
+     again. A scope with no included mirror holds no such key and runs on either build
+     alike. A scope N-1 stored with an included mirror parses on N: N resumes it reading
+     the mirror by every version from the step it resumes at, and its census, which ends
+     every run, counts what a step N-1 completed left there, so the next resume runs
+     that step again. When N-1 then runs `speaker.purge_versions` of such a saga, it
+     purges the documents N recorded `erased` there but leaves them out of the mirror
+     line's count, which a platform admin alone reads. N-1's release runner judges a
+     held mirror document N recorded `erased` by every match: once its hold is released
+     while N-1 serves, a head that names the person by a name alone is rewritten, or
+     removed for good when deleted, as is a deleted head written since the hold, where N
+     keeps the head and purges only the rows below it. It does nothing for a held
+     deleted head that holds no turn or participant of the person and that no `erased`
+     record names, such as one held for its title alone or one written during the hold
+     over a document held: the head and every row below it stay, where N removes the
+     first and purges below the second. The fence form of a speaker saga is unchanged,
+     so N-1's fences hold N's sagas as before. A saga a build before 371 completed with
+     a mirror included may have left such versions: once N serves alone,
+     `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
+     steps that own them again. `tests/unit/test_speaker_prepare_refusals.py`,
+     `tests/unit/test_speaker_scope.py` and `tests/unit/test_speaker_saga_steps.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+729. **A user erasure beside a legal hold waits at every held document that names an
      original of the user's upload records, and the release of a user's wait deletes the
      user's upload record of each original its documents name** (`steps_held.held_scope`
      and `steps_held.release_keys`; no migration, no stored form, no step name). N's
