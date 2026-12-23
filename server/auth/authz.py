@@ -1776,12 +1776,18 @@ async def _restricted_answer(
 
 async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
     """Granted role for (org, namespace, subject), or None, after a failed read too
-    (`read_grant_role`, which raises). The person's login handle and their verified email
-    are one principal: a grant under either spelling, in any case, counts."""
+    (`read_grant_role`, which raises). The person's login handle, their verified email and
+    the verified aliases that tie them are one principal: a grant under any of the
+    accounts' spellings (`subject_aliases`) or of those the person's grant map holds
+    (`grant_cache.GrantMap.held`, the only read that ties an alias), in any case, counts,
+    so this read admits by the rows the cached map does."""
     from server.auth.aliases import subject_aliases
+    from server.core.grant_cache import grant_map
 
     try:
-        return await read_grant_role(org, namespace, await subject_aliases(org, subject))
+        held = (await grant_map(org, subject)).held
+        spellings = dict.fromkeys([*await subject_aliases(org, subject), *held])
+        return await read_grant_role(org, namespace, list(spellings))
     except Exception as e:  # noqa: BLE001 — CH glitch treated as no grant (closed)
         # Don't fail auth open on a CH glitch — treat as no grant.
         # The scope is the request's: named as a refusal names it (`quoted_scope`).

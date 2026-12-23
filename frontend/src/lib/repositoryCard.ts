@@ -477,7 +477,7 @@ export function previewChanged(e: unknown): boolean {
   return e instanceof ApiError && e.status === 409 && e.detail.reason === "preview_changed";
 }
 
-/** The toast after an access change on `b`: a trunk call names how many branches took it. */
+/** The toast after an access change on `b`: a trunk call names how many branches it changed. */
 export function accessChangeSummary(
   b: Pick<CodeRepoSummary, "repo" | "branch">,
   out: Pick<CodeRepoSetAccessResult, "classification" | "join_policy" | "applied_to" | "inheritance_turned_off">,
@@ -490,7 +490,8 @@ export function accessChangeSummary(
   // A server without branch inheritance changed the trunk alone.
   if (out.applied_to === undefined) return `${head} — branches were not changed; repeat once the upgrade completes`;
   const n = out.applied_to.length;
-  const also = n ? ` and the ${n} ${n === 1 ? "branch that takes" : "branches that take"} its readers` : "";
+  // A restriction also changes a branch that keeps its own, stricter join rule.
+  const also = n ? ` and the ${n} ${n === 1 ? "branch" : "branches"} it changed` : "";
   return `${head} — the trunk${also}; ${follows}`;
 }
 

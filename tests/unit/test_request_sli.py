@@ -1335,6 +1335,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
         # The memory is readable without guidance about its supporting source.
         ("server/memory/app/use_guidance.py", "_readable_documents", never),
+        # A label removal whose namespace's grant cannot be read hides the rows that carry
+        # it, and marks the request the server's.
+        ("server/auth/namespace_labels.py", "_scope", cond),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
@@ -1801,7 +1804,7 @@ def test_an_org_rollup_is_marked_only_when_emptied_whole_for_want_of_a_read(
     )
 
     async def _member_scope(readable: list[str], read_fails: bool) -> tuple[bool, bool]:
-        async def _mine(org: str) -> list[str]:
+        async def _mine(org: str, **_: Any) -> list[str]:
             if read_fails:
                 fail_closed.note_unreadable()
             return readable
@@ -1916,7 +1919,7 @@ def test_the_member_scoped_org_rollups_mark_a_scope_emptied_by_a_failed_read(
 
     read_fails = {"value": False}
 
-    async def _mine(org: str) -> list[str]:
+    async def _mine(org: str, **_: Any) -> list[str]:
         if read_fails["value"]:
             fail_closed.note_unreadable()
         return []

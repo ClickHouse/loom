@@ -414,6 +414,21 @@ def _of_user(table: str, named: Mapping[str, str]) -> str:
     return f"(user_id = $2 OR {named[table]})" if table in named else "user_id = $2"
 
 
+def _user_args(
+    table: str,
+    org: str,
+    uid: str | None,
+    named_by: list[str],
+    named: Mapping[str, str],
+    bound: Mapping[str, Sequence[Any]] | None,
+) -> list[Any]:
+    """The arguments of `_of_user` for `table`: the org, the user id, and for a table of
+    `named` the spellings and the arguments its predicate binds after them (`bound`)."""
+    if table not in named:
+        return [org, uid]
+    return [org, uid, named_by, *(bound or {}).get(table, ())]
+
+
 async def forget_user(
     copy: Marker,
     org: str,
@@ -422,17 +437,19 @@ async def forget_user(
     spellings: Sequence[str],
     named: Mapping[str, str],
     encoded: Mapping[str, str],
+    bound: Mapping[str, Sequence[Any]],
 ) -> int:
     """`forget` every namespace in which the copy holds a row of `user_id`, or a row of any
-    writer whose `row` names the user beside its writer (`named`: the tables holding such
-    rows, a document head's people or a memory's verifier, each with its predicate over the
-    user's lower-cased `spellings` as `$3`), found under the org's lock, so a copy in flight
-    that read them is among them. Returns those rows deleted: the other rows of those
-    namespaces go only to be copied again. A namespace where the copy holds none of them is
-    not forgotten; the next pass that copies it brings its rows up to date. A spelling
-    Postgres cannot store is kept in base64 in a copied head, where no spelling matches it:
-    while the user has one, every row holding a name in base64 (`encoded`, per table of
-    `named` whose rows can) goes too, to be copied again, blanked, from ClickHouse."""
+    writer whose `row` names the user (`named`: the tables holding such rows, a document
+    head's people or a memory head's principals, each with its predicate over the user's
+    lower-cased `spellings` as `$3` and the arguments `bound` gives it after them), found
+    under the org's lock, so a copy in flight that read them is among them. Returns those
+    rows deleted: the other rows of those namespaces go only to be copied again. A
+    namespace where the copy holds none of them is not forgotten; the next pass that copies
+    it brings its rows up to date. A spelling Postgres cannot store is kept in base64 in a
+    copied head, where no spelling matches it: while the user has one, every row holding a
+    name in base64 (`encoded`, per table of `named` whose rows can) goes too, to be copied
+    again, blanked, from ClickHouse."""
     if pg.unstorable(org):
         return 0
     named_by = [s for s in spellings if not pg.unstorable(s)]
@@ -441,21 +458,18 @@ async def forget_user(
     # A user id Postgres cannot store was never copied, so no row holds it: NULL matches
     # none.
     uid = None if pg.unstorable(user_id) else user_id
+    found: dict[str, int] = {}
     async with _copy(copy, org) as conn:
-        rows = await conn.fetch(
-            " UNION ALL ".join(
+        for t in SCOPE_TABLES:
+            for r in await conn.fetch(
                 f"SELECT namespace, count(*) AS n FROM loom.{t} WHERE org = $1 "
-                f"AND {_of_user(t, named)} GROUP BY namespace"
-                for t in SCOPE_TABLES
-            ),
-            org,
-            uid,
-            named_by,
-        )
-        names = sorted({r["namespace"] for r in rows})
-        if names:
-            await _forget(conn, org, names)
-        return sum(int(r["n"]) for r in rows)
+                f"AND {_of_user(t, named)} GROUP BY namespace",
+                *_user_args(t, org, uid, named_by, named, bound),
+            ):
+                found[r["namespace"]] = found.get(r["namespace"], 0) + int(r["n"])
+        if found:
+            await _forget(conn, org, sorted(found))
+        return sum(found.values())
 
 
 # The primary key after `org` of each table an org's removal walks, with its types. A batch
@@ -578,14 +592,14 @@ async def residue(
     *,
     spellings: Sequence[str] = (),
     named: Mapping[str, str],
+    bound: Mapping[str, Sequence[Any]] | None = None,
     held: Sequence[tuple[str, str]] = (),
 ) -> dict[str, int]:
     """Rows of the scope the copy holds, per table (`copy:loom.<table>`), counted under the
     org's lock, so a copy in flight counts once it commits: for a user, a row whose `row`
-    names the user beside its writer too (`named`, per table, over their lower-cased
-    `spellings` as `$3`), as `forget_user` removes them; the rows of `held`, the
-    (namespace, address) of each document a legal hold keeps, never, as the erasure keeps
-    them in ClickHouse."""
+    names the user too (`named`, per table, over their lower-cased `spellings` as `$3` and
+    `bound`), as `forget_user` removes them; the rows of `held`, the (namespace, address)
+    of each document a legal hold keeps, never, as the erasure keeps them in ClickHouse."""
     arg: Any
     named_by = [s for s in spellings if not pg.unstorable(s)]
     # A value Postgres cannot store was never copied, so no row holds it, and a statement
@@ -606,13 +620,12 @@ async def residue(
     out: dict[str, int] = {}
     async with _copy(copy, org) as conn:
         for table in SCOPE_TABLES:
-            args = [org, arg]
             if scope_type == "namespace":
+                args = [org, arg]
                 where = "namespace = ANY($2::text[])"
             else:
+                args = _user_args(table, org, arg, named_by, named, bound)
                 where = _of_user(table, named)
-                if table in named:
-                    args.append(named_by)
             if kept and table in ADDRESS_TABLES:
                 n = len(args)
                 where += (

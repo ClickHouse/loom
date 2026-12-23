@@ -72,6 +72,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.callers": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),
@@ -183,6 +184,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.rename_plan": ("sdk_method",),
     "code.repo.add": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "code.repo.add_branch": (
@@ -232,6 +234,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.repos": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),
@@ -305,6 +308,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "collection.settings_set": (
         "sdk_method",
+        "dashboard",
+    ),
+    "compliance.export": (
+        "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "conflicts.allowlist_list": (
@@ -610,6 +618,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "grants.resolve": ("sdk_method",),
     "grants.revoke": (
         "sdk_method",
         "dashboard",

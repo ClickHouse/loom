@@ -32,6 +32,7 @@ _SERVICE_REFUSES = {
     "ephemeral": "--ephemeral",
     "ready_file": "--ready-file",
     "stop_on_stdin_close": "--stop-on-stdin-close",
+    "local_llm": "--local-llm",
     "move": "--move",
     "to_clickhouse": "--to-clickhouse",
     "to_postgres": "--to-postgres",

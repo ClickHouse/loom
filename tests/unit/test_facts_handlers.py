@@ -305,7 +305,7 @@ async def _first_hop(monkeypatch: pytest.MonkeyPatch, walk: Any) -> tuple[str, d
 
     ch = StubCH()
     monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
-    await facts_handlers._handle_facts_traverse_uncached(walk)
+    await facts_handlers._handle_facts_traverse_uncached(walk, follow=None)
     return ch.query_all_calls[0]
 
 
@@ -326,7 +326,8 @@ async def test_a_blank_relation_is_no_relation_to_the_walk_or_its_memo(
         )
         for relations in ([], [" ", ""])
     )
-    assert facts_handlers._traverse_key(blank) == facts_handlers._traverse_key(plain)
+    blank_key = facts_handlers._traverse_key(blank, follow=None)
+    assert blank_key == facts_handlers._traverse_key(plain, follow=None)
     assert await _first_hop(monkeypatch, blank) == await _first_hop(monkeypatch, plain)
 
 

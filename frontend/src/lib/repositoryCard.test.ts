@@ -582,19 +582,30 @@ describe("a trunk access change", () => {
     expect(keepsOwnReaders([kept, release, develop], "code-widgets-develop")).toEqual([]);
   });
 
-  it("says how many branches took it, and that an older server changed the trunk alone", () => {
+  it("says how many branches it changed, and that an older server changed the trunk alone", () => {
     const out = { classification: "standard" as const, join_policy: "approval" as const };
     expect(accessChangeSummary(trunk, { ...out, applied_to: ["a", "b"] }, true)).toBe(
-      "acme/widgets: standard, approval — the trunk and the 2 branches that take its readers; every process follows within a minute",
+      "acme/widgets: standard, approval — the trunk and the 2 branches it changed; every process follows within a minute",
     );
     expect(accessChangeSummary(trunk, { ...out, applied_to: ["a"] }, true)).toBe(
-      "acme/widgets: standard, approval — the trunk and the 1 branch that takes its readers; every process follows within a minute",
+      "acme/widgets: standard, approval — the trunk and the 1 branch it changed; every process follows within a minute",
     );
     expect(accessChangeSummary(trunk, { ...out, applied_to: [] }, true)).toBe(
       "acme/widgets: standard, approval — the trunk; every process follows within a minute",
     );
     expect(accessChangeSummary(trunk, out, true)).toBe(
       "acme/widgets: standard, approval — branches were not changed; repeat once the upgrade completes",
+    );
+  });
+
+  it("counts a branch a restriction reached under the branch's own stricter join rule", () => {
+    // The branch is restricted and keeps its `closed` rule: it takes none of the trunk's readers.
+    const out = { classification: "restricted" as const, join_policy: "approval" as const };
+    expect(accessChangeSummary(trunk, { ...out, applied_to: [kept.namespace] }, true)).toBe(
+      "acme/widgets: restricted, approval — the trunk and the 1 branch it changed; every process follows within a minute",
+    );
+    expect(accessChangeSummary(trunk, { ...out, applied_to: [taking.namespace, kept.namespace] }, true)).toBe(
+      "acme/widgets: restricted, approval — the trunk and the 2 branches it changed; every process follows within a minute",
     );
   });
 

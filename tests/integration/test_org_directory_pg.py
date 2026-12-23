@@ -17,7 +17,6 @@ import shutil
 import tempfile
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -1032,18 +1031,43 @@ async def test_a_restore_that_rewound_a_redeem_carries_the_claimed_row_back(
 
 async def test_org_admin_rows_grant_revoke_and_grant_again(first_cell: Any) -> None:
     await pg.execute("INSERT INTO loom.tenancy (org) VALUES ('acme') ON CONFLICT DO NOTHING")
+
+    async def stored() -> dict[str, Any]:
+        return dict(await pg.fetchrow("SELECT * FROM loom.org_admins WHERE org = 'acme'"))
+
     assert not await org_admins.is_admin("acme", "ann")
-    await org_admins.grant("acme", "ann")
+    assert await org_admins.grant("acme", "ann") is True  # a new row
     assert await org_admins.is_admin("acme", "ann")
     assert not await org_admins.is_admin("other", "ann")
-    revoked_at = await org_admins.revoke("acme", "ann")
-    assert revoked_at is not None
-    assert await org_admins.revoke("acme", "ann") == revoked_at  # a repeat keeps the time
+    granted = await stored()
+    assert await org_admins.grant("acme", "ann") is False  # live: left as it is
+    assert await stored() == granted
+    assert await org_admins.revoke("acme", "ann") is True
+    revoked = await stored()
+    assert revoked["subject"] == "ann" and revoked["revoked_at"] is not None  # kept, revoked
+    assert await org_admins.revoke("acme", "ann") is False  # an earlier call revoked it
+    assert await stored() == revoked  # a repeat keeps the time
     assert await org_admins.revoke("acme", "bob") is None
-    row = await pg.fetchrow("SELECT * FROM loom.org_admins WHERE org = 'acme'")
-    assert row["subject"] == "ann" and row["revoked_at"] == revoked_at  # kept, revoked
-    await org_admins.grant("acme", "ann")
+    assert await org_admins.grant("acme", "ann") is True  # revoked, made live again
     assert await org_admins.is_admin("acme", "ann")
+    assert (await stored())["granted_at"] > granted["granted_at"]
+
+
+async def test_two_grants_and_two_revokes_started_together_change_the_row_once(
+    first_cell: Any,
+) -> None:
+    """Each answer is its statement's own: of two calls started together, one made the
+    account an org admin and one revoked it, whichever read the row first."""
+    await pg.execute("INSERT INTO loom.tenancy (org) VALUES ('acme') ON CONFLICT DO NOTHING")
+    for live in (True, False, True):
+        change = org_admins.grant if live else org_admins.revoke
+        assert sorted(await asyncio.gather(*(change("acme", "ann") for _ in range(4)))) == [
+            False,
+            False,
+            False,
+            True,
+        ]
+        assert await org_admins.is_admin("acme", "ann") is live
 
 
 async def test_two_org_admins_removing_each_other_leave_the_org_one(first_cell: Any) -> None:
@@ -1081,7 +1105,7 @@ async def test_two_org_admins_removing_each_other_leave_the_org_one(first_cell: 
     refused = [r for r in results if isinstance(r, PreconditionFailedError)]
     assert len(refused) == 1, results
     assert refused[0].extra["reason"] == "last_org_admin"
-    assert sum(isinstance(r, datetime) for r in results) == 1, results
+    assert sum(r is True for r in results) == 1, results
     assert len(await org_admins.admins("acme")) == 1
 
 

@@ -1154,6 +1154,9 @@ even if the answer is empty or abstains. A clear named definition, caller or imp
 question skips default recall and leaves that attempt available. Mixed requests for
 saved memory, decisions, conventions or lessons still qualify, as do conceptual tasks.
 Use `on` when recall on each qualifying prompt, including named code questions, is wanted.
+A recall leaves out the records the session was already shown; a compaction drops them from
+the context, so after one they can come again. A subagent has its own list: what the main
+conversation was shown can come at the subagent's start.
 Whether a prompt qualifies, names a definition or asks for saved memory is read from the same
 text as the code pointers' search: the inside of an `<issue>` block, or the request line's
 value of a prompt that opens as labelled lines. A request there that opens `Use only the
@@ -1170,7 +1173,7 @@ about the present and is no cue, nor is "the last time" in "store the last time 
 logged in". Such a prompt, the first included, asks for the turns on
 at most three prompts a session, searched without the cue's own words. They come only when
 a turn holds one of the prompt's rarer words, and follow the memories inside the same
-block: whole lines within the same 1,600 characters, none the session has already seen.
+block: whole lines within the same 1,600 characters, none the session was already shown.
 Under `first` a later prompt with a cue asks for the turns alone; under `on` a cue past the
 third gets its memories only. A prompt without a cue never asks for past turns. With
 recording off, the turns memory extraction kept are still searched, and the primer's

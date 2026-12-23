@@ -1,6 +1,7 @@
 """What the knowledge plane lists in a namespace's worklist: the open problem reports,
 the regression suites whose draft cases wait, the Slack channels waiting for their
-notice and the ones a propose item offered, to its admins, the corrections that stopped
+notice (the one that names decision mining among them) and the ones a propose item
+offered, to its admins, the corrections that stopped
 or whose change plan waits for review and the agents' document drafts waiting for a
 person, to its writers, and the document sections that may be stale, to every reader,
 each with the open drafts of its document to a writer."""
@@ -23,8 +24,10 @@ from server.knowledge.domain.drafts import OpenRow
 from server.knowledge.domain.marks import section_address
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.domain.sections import SectionLookup, from_record
+from server.knowledge.domain.slack import MINING_PENDING_NOTICE
 from server.knowledge.domain.sources import (
     follow_item,
+    mines,
     propose_item,
     served,
     slack_mirrored,
@@ -206,12 +209,14 @@ async def channels_waiting(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
     """The namespace's Slack channels a follow item matched that wait for their notice,
-    one entry a channel (`_channels`), the longest waiting first. One confirmed for a
-    notice that changed since still waits, as the source's details show it. A source of
-    private channels whose copies live in the namespace's mirror keeps its channels'
-    state there, where they are read (`slack_sources.follow_states`); its admins confirm
-    them, so they are named here."""
-    return await _channels(org, namespace, limit, _FOLLOWED)
+    and the read channels of a source that mines that wait for a notice that names mining
+    (state `mining_pending_notice`, `slack_sources.mining_waiting`), one entry a channel
+    (`_channels`), the longest waiting first. One confirmed for a notice that changed
+    since still waits, as the source's details show it. A source of private channels
+    whose copies live in the namespace's mirror keeps its channels' state there, where
+    they are read (`slack_sources.follow_states`); its admins confirm them, so they are
+    named here."""
+    return await _channels(org, namespace, limit, _FOLLOWED, mining=True)
 
 
 async def channels_proposed(
@@ -255,10 +260,11 @@ _PROPOSED = _Waiting(
 
 
 async def _channels(
-    org: str, namespace: str, limit: int, waiting: _Waiting
+    org: str, namespace: str, limit: int, waiting: _Waiting, *, mining: bool = False
 ) -> tuple[int, bool, list[Entry]]:
-    """The namespace's Slack channels of one `waiting` kind: the whole count, and at most
-    `limit` of them, the longest waiting first. The kind's listing role already asked the
+    """The namespace's Slack channels of one `waiting` kind, with `mining` the channels
+    waiting for a notice that names mining too: the whole count, and at most `limit` of
+    them, the longest waiting first. The kind's listing role already asked the
     caller for admin, the role that confirms one. A channel a confirmation settled is left
     out at once, before the next sync turn writes its entry, while the confirmed notice
     still reads as it did: the notice is built, from the namespace title and the source's
@@ -269,16 +275,21 @@ async def _channels(
     message."""
     # A confirmation another replica just wrote leaves the list on the next read.
     with own_write_reads():
+        slack = [
+            s
+            for s in await sources_store.list_sources(org, namespace)
+            if s.kind == "slack" and (served(s) or slack_mirrored(s))
+        ]
         found = [
             (s, slack_follow.FollowItem.of(item))
-            for s in await sources_store.list_sources(org, namespace)
-            if s.kind == "slack"
-            and (served(s) or slack_mirrored(s))
-            and (item := waiting.item(s.items)) is not None
+            for s in slack
+            if (item := waiting.item(s.items)) is not None
         ]
-        if not found:
+        mined = [s for s in slack if mining and mines(s)]
+        if not found and not mined:
             return 0, False, []
-        states = await slack_sources.follow_states(org, namespace, [s for s, _ in found])
+        read = {s.source_id: s for s in [*(s for s, _ in found), *mined]}
+        states = await slack_sources.follow_states(org, namespace, list(read.values()))
         rows = []
         for s, rules in found:
             detail = states.get(s.source_id, {})
@@ -288,9 +299,16 @@ async def _channels(
                 else ""
             )
             rows += [
-                (at, s.name, cid, name)
+                (at, s.name, cid, name, waiting.state)
                 for since, cid, name in waiting.listed(detail, rules, digest)
                 if (at := parse_iso_aware(since)) is not None
+            ]
+        for s in mined:
+            unmined = slack_sources.mining_waiting(s, states.get(s.source_id, {}))
+            rows += [
+                (at, s.name, cid, w.name, MINING_PENDING_NOTICE)
+                for cid, w in unmined.items()
+                if (at := parse_iso_aware(w.since)) is not None
             ]
     rows.sort()
     entries = [
@@ -303,11 +321,11 @@ async def _channels(
             # The channel id the confirmation takes.
             ref=cid,
             revision=None,
-            state=waiting.state,
+            state=state,
             label=f"#{name or cid}"[:LABEL_CHARS],
             waiting_since=to_naive_utc(at),
         )
-        for at, source, cid, name in rows[:limit]
+        for at, source, cid, name, state in rows[:limit]
     ]
     return len(rows), False, entries
 

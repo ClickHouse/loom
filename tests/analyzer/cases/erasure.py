@@ -50,6 +50,22 @@ _ROWS = rows_by_substring(
         "AS applied_at FROM loom._migrations": [{"applied_at": datetime(2026, 1, 1)}],
         "SELECT toStartOfHour(ts) AS h": [{"h": datetime(2026, 1, 1), "n": 1}],
         "count() AS unmarked": [{"unmarked": 0}],
+        # One memory another writer holds that the user wrote a version of and settled a
+        # conflict over before the census, so the writer's and the resolver's counts and
+        # rewrites render, bounded and not.
+        "AS mid, min(version) AS first": [
+            {
+                "ns": "n",
+                "mid": _ID,
+                "first": 1,
+                "by_first": 0,
+                "by_head": 0,
+                "wrote": 1,
+                "wrote_at": datetime(2025, 6, 1),
+                "resolved": 1,
+                "resolved_at": datetime(2025, 6, 1),
+            }
+        ],
         # The index table's step finds one partition, so its drop renders. Before
         # "count()", which its read also holds.
         "SELECT _partition_id AS partition_id": [{"partition_id": "0a1b", "n": 1}],
@@ -315,10 +331,11 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
         # The namespaces whose retraction claims the user's label scrub takes.
         await steps_ledgers.usage_label_namespaces(ORG, ["alice"], ch=ch)
-        # The attestations an older build's erasure left, and their bounded rewrite.
-        await steps_memory.count_verifier(ORG, ["alice"], before=cut, ch=ch)
+        # The checks, locks and writes an older build's erasure left, and their bounded
+        # rewrite.
+        await steps_memory.count_principals(ORG, ["alice"], before=cut, ch=ch)
         with erasure_mutations.saga_scope("erasure-corpus"):
-            await steps_memory.scrub_verifier_by_user(ORG, ["alice"], before=cut, ch=ch)
+            await steps_memory.scrub_principals_by_user(ORG, ["alice"], before=cut, ch=ch)
     await erasure_ledger.list_failed_requests(org=ORG, ch=ch)
     await erasure_ledger.list_failed_requests(ch=ch)
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), org=ORG, ch=ch)

@@ -201,6 +201,20 @@ A delivered term's row says **Delivered to agents**. Under the heading, the list
 
 **Try a prompt**, under the list, shows what agents would be told for a prompt as the first prompt of a session, and with a file path what an agent then gets when it opens that file; **Repository** asks which repository the path is in when the terms' code refs name more than one. The answer is one summary line, each exact block, the terms in it with how each matched, and the terms left out with why. Loom does not record which terms a coding-agent plugin delivered on a person's machine, so Try a prompt is the way to see what it would deliver. It reads no memory, so a governed definition that would win for a term without code refs is not shown.
 
+## A term's history
+
+Every save and confirmation of a term writes an audit row whose subject names the term's kind and name, never its text. `audit.list` with `term_kind` (`entity_type`, `relation_verb` or `attribute`), and `term_name` with it, reads those rows alone, newest first: the rows of `namespace.register_ontology` and `namespace.confirm_ontology`, matched on the exact stored name, a `/` in it included. In one namespace, a term's rows lie in one range of the audit log's sort key per event type, so the read needs no time bound. `term_name` without `term_kind` is refused with `reason` `term_kind_missing`, since an entity type and a relation can share a name, and a term beside `document`, `document_source` or `document_day` with `term_beside_document`, since no row is about both.
+
+```bash
+loom audit term entity_type/customer --namespace billing
+loom audit term customer --namespace billing
+loom audit term 'entity_type/Sales Order' --scope org
+```
+
+`loom audit term` prints `AT ACTOR EVENT SUMMARY`, the summary one sentence per row: "Added customer (entity type)", "Changed …", "Retired …", "Restored …", "Accepted …" for a pending term accepted, "Rejected …" for a term retired before it was ever accepted, a draft rejected from Tune among them (one accepted once, moved back to pending and retired reads "Retired …"), "Confirmed customer (entity type) still holds", and "Checked customer (entity type): nothing was stale" for a confirmation of a term with nothing flagged, which writes nothing but its audit row. `KIND/NAME` and `NAME --kind KIND` name the same term. In a namespace read the name takes its kind and stored spelling from the namespace's terms, as `show` does, so `entity_type/Customers` reads the history of `customer`. A name with a kind that no term has is matched as written, and a NAME without a kind that no term has exits 2. `--scope org` reads every namespace of the org you can read, adds a `NAMESPACE` column, reads no terms and so needs a kind, and matches the name as written. With no row it prints "No audit events for customer", in a namespace read with when the term was last saved and by whom, and exits 1. `--limit N` (default 100) bounds the rows, and `--json` prints them. The Python SDK takes `agent.audit.list(term_kind=..., term_name=...)`.
+
+In the dashboard, the Audit log takes the term in its address (`?term=entity_type/customer`) and shows it as a **Term** chip that removes the filter. Under a term the page reads the whole history, so the time window is unavailable, and each row reads as the same sentence. A term with no row says so, and in a namespace read when it was last saved and by whom; an org admin's page reads the whole org and names no one namespace's entry. A server a release behind ignores the filter: the page says so, and the list holds every event, not only the term's.
+
 ## Following a transitive relation
 
 A relation marked transitive can be followed from an entity in one direction, through the facts recorded in memories (`facts.traverse` with `closure`, [entity graph](entity-graph.md#following-one-transitive-relation)). It walks facts, not code imports: for code dependencies use `code.impact` or `code.callers`.
@@ -218,7 +232,7 @@ What checkout reaches by depends_on (facts recorded in memories):
     pricing  via: checkout -depends_on-> cart -depends_on-> pricing
 ```
 
-A closure walks 4 hops unless `--max-hops` says fewer, and lists at most 400 entities unless `--max-nodes` says otherwise (up to 5000); "Stopped at N nodes" says when that bound ended it. `--as-of` follows the facts valid at that time, and `--json` prints the answer. A relation not marked transitive is refused with the command that marks it, and a server that cannot follow one relation makes the command print "this server cannot follow one relation yet" and exit 1.
+A closure walks 4 hops unless `--max-hops` says fewer, and lists at most 400 entities unless `--max-nodes` says otherwise (up to 5000); "Stopped at N nodes" says when that bound ended it. `--as-of` follows the facts valid at that time, and `--json` prints the answer. An alias of the relation walks as its name does, and its inverse walks the other way; every hop reads the facts stored under the name and each alias, not those stated under the inverse. A relation not marked transitive is refused with the command that marks it ([every cause](entity-graph.md#following-one-transitive-relation)), and a server that cannot follow one relation makes the command print "this server cannot follow one relation yet" and exit 1.
 
 On the dashboard, the Graph's **Follow one relation** lists the namespace's transitive relations and draws the closure from the walked seed.
 
@@ -250,10 +264,10 @@ Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `
 
 `facts.traverse` with `closure` refuses with 422 `VALIDATION_FAILED` too:
 
-| Reason                       | When                                                                                                                                                       |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `closure_needs_one_relation` | `relations` names no relation or several, or `labeled` is true                                                                                             |
-| `relation_not_transitive`    | the relation is not an accepted relation marked transitive; `detail.relation` names it, and the message gives the cause and its command with `--namespace` |
+| Reason                       | When                                                                                                                                                                                                                                                                                                      |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `closure_needs_one_relation` | `relations` names no relation or several, or `labeled` is true                                                                                                                                                                                                                                            |
+| `relation_not_transitive`    | the relation names no accepted relation marked transitive, by its name, an alias or its inverse, that a closure can follow; `detail.relation` names it, and the message gives the cause and any command that changes it, with `--namespace` ([causes](entity-graph.md#following-one-transitive-relation)) |
 
 The refusals of `namespace.confirm_ontology`:
 

@@ -13,21 +13,8 @@ from server.core import request_tail, shielded
 from server.core.errors import AssistantUpstreamError
 from server.core.quotes import quote_in
 from server.llm import traits
+from server.llm.billing import Usage
 from server.settings import settings
-
-
-@dataclass
-class Usage:
-    input: int
-    output: int
-    cache_read: int = 0
-    cache_write_5m: int = 0
-    cache_write_1h: int = 0
-    reasoning: int | None = None
-
-    @property
-    def total_input(self) -> int:
-        return self.input + self.cache_read + self.cache_write_5m + self.cache_write_1h
 
 
 @dataclass

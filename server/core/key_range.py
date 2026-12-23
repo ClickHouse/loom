@@ -66,6 +66,12 @@ def after_key_sql(columns: Sequence[str], types: Sequence[str]) -> str:
     return _compare_by_column(columns, [f"a{i}" for i in range(len(columns))], ">", types)
 
 
+def after_named_sql(columns: Sequence[str], names: Sequence[str], types: Sequence[str]) -> str:
+    """`after_key_sql` with its bound named `names`, so one statement holds several
+    bounds (one per `UNION ALL` arm)."""
+    return _compare_by_column(columns, names, ">", types)
+
+
 def after_key_params(after: Sequence[Any]) -> dict[str, Any]:
     """The values `after_key_sql` binds, from the cursor's key."""
     return {f"a{i}": v for i, v in enumerate(after)}

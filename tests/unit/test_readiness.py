@@ -393,6 +393,7 @@ def test_boot_registers_every_check(monkeypatch) -> None:
         "revocation",
         "keyring",
         "sealing_root",
+        "label_scope",
         "grant_watermark",
         "tracker_registry",
         "code_registry",
@@ -402,6 +403,7 @@ def test_boot_registers_every_check(monkeypatch) -> None:
         "config_drift",
         "sandbox",
         "model_work_gate",
+        "governance_journal",
     }
     # The two ClickHouse reads and the sealing configuration gate startup; no Postgres
     # check is registered.

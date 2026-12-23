@@ -777,7 +777,8 @@ namespace, in groups of at most 500 keys:
    and on every call, and every record id from the record history; under Postgres also
    the record ids of the extractor's decision heads in `records` and of its rows in the
    namespace's pending `record.publish` jobs, since a record whose send is pending is in
-   no ClickHouse table yet.
+   no ClickHouse table yet. Then the names only the group's rows hold leave the entity
+   alias map (below).
 2. Inside the rule-256 fence a forget takes (the namespace's gate and every stripe), the
    Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers,
    usage counters and content keys of every id, in one transaction with the commit's lock
@@ -806,6 +807,31 @@ namespace, in groups of at most 500 keys:
 A transfer job whose payload carries one of the ids loses it in the same Postgres
 transaction, every pair in one statement (`jobs.scrub_memories`). The keys' proposals go
 with the by-id references, every version.
+
+A decision's entities put its names in the alias map (`entity_canonical_map`), its
+blocking keys (`entity_name_keys`) and `entity_degree`. Before its fence, a group reads
+the names its rows hold (their entities, every version, and the names of their link and
+type rows) and prunes those no other row holds and no person decision names, by the
+statements of a user erasure's `entity_names.prune` (`steps_memory.prune_names`): a
+mention mapped onto one is mapped as itself, then every map row, blocking key, degree row
+and one-time pass entry naming one is deleted and counted again. A row left raises before
+any of the group's rows go, so the next call reads the names again. Neither a row of an
+id the group read nor a link or type row whose memory row `loom.memory` no longer holds,
+whatever its writer, holds a name: such a link row waits for the mutation of a delete,
+of an earlier group, call or writer. Under Postgres a link row whose id has a live head
+still holds, since a row whose publication is pending is in no ClickHouse table yet.
+
+Inside the fence, before the deletes, the group reads its names again, since a write that
+landed after the prune (a re-record, an outcome, the entity extractor's tags) may have
+added one; the fence holds back any later write. Once the deletes ran, the group prunes
+the names of both reads again. Two purges of different keys in one namespace whose rows
+held a name together each keep it in their first prune, as the other's rows still hold
+it; the later of their second prunes finds neither set holding it and removes it. Each
+prune first waits for the namespace's graph projections in flight, which write their
+names after their row, and both run outside the fence, whose deadline has no room for
+the mutations they await. A second prune that raises leaves the group's keys unconfirmed;
+its rows are gone by then, so the next call prunes only the names their history and
+link rows, while their mutations run, still give it.
 
 `memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so their
 deletes are `ALTER TABLE ... DELETE` mutations that nothing waits for, sent by a group

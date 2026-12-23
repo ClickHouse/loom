@@ -19,6 +19,7 @@ import pytest
 from server.erasure.store import ledger as erasure_ledger
 from server.insights.store import audit as audit_repo
 from server.memory import store as memory_repo
+from server.memory.domain.temporal_sql import HOLDS_VALUE_SQL
 from server.memory.store.rows import EMBEDDING_KEY_COLUMNS
 from server.memory.store.sql import _INDEX_SET_MAX_KEYS
 
@@ -77,20 +78,23 @@ async def test_find_embedding_stubs_filters_and_bounds_by_attempts() -> None:
 
 @pytest.mark.asyncio
 async def test_find_unentitied_memories_filters_searchable_types() -> None:
-    """Entity extraction is only meaningful for semantic/procedural/
-    preference memories. Episodic is session-scoped and never extracted.
-    The repo uses argMax(empty(entities), version) in HAVING — no FINAL,
+    """Entity extraction reads semantic, procedural and preference memories and decisions
+    (a decision an agent recorded has none of its own). Episodic is session-scoped and
+    never extracted. The repo uses argMax(empty(entities), version) in HAVING — no FINAL,
     relies on argMax to read latest-version state per memory_key."""
     ch = StubCH()
-    ch.query_all_returns.append([])
+    key = dict.fromkeys(("org", "namespace", "agent", "user_id", "session_id", "memory_key"), "k")
+    ch.query_all_returns += [[key], []]
     await memory_repo.find_unentitied_memories(batch_size=25, ch=ch, exclude_orgs=frozenset())
-    sql, _ = ch.query_all_calls[0]
-    # Column reference is `m.entities` under the JOIN alias; the tombstoned
-    # check is a separate HAVING clause — both signals must agree on
-    # "latest version".
-    assert "argMax(empty(m.entities), version) = 1" in sql
-    assert "argMax(m.tombstoned_at IS NULL, version) = 1" in sql
-    assert "memory_type IN ('semantic', 'procedural', 'preference')" in sql
+    (keys_sql, _), (rows_sql, _) = ch.query_all_calls
+    # Column reference is `m.entities` under the table alias.
+    assert "argMax(empty(m.entities), version) = 1" in keys_sql
+    # A head deleted, superseded or rejected, or labelled high, costs no model call in
+    # either phase.
+    assert f"argMax({HOLDS_VALUE_SQL}, version) = 1" in keys_sql
+    assert f"WHERE {HOLDS_VALUE_SQL}" in rows_sql
+    for sql in (keys_sql, rows_sql):
+        assert "memory_type IN ('semantic', 'procedural', 'preference', 'decision')" in sql
 
 
 # ----------------------------------------------------------------------

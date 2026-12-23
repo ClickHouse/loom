@@ -45,6 +45,7 @@ from server.identity.api import ops_skills as skills
 from server.insights.api import ops_agents as agents
 from server.insights.api import ops_analysis as analysis
 from server.insights.api import ops_audit as audit
+from server.insights.api import ops_compliance as compliance
 from server.insights.api import ops_cost as cost
 from server.insights.api import ops_mentor as mentor
 from server.insights.api import ops_ops as ops
@@ -157,6 +158,7 @@ _OPERATION_MODULES = (
     kinds,
     demonstrate,
     audit,
+    compliance,
     namespace,
     ontology,
     mentor,

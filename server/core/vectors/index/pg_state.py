@@ -33,6 +33,7 @@ Last, the module holds the Postgres side of the boot's copy of the ClickHouse ta
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Sequence
 from datetime import datetime
@@ -57,6 +58,7 @@ from server.core.vectors.index.domain import (
     build_rows,
     fill_wait_ms,
     index_state,
+    writable_slot,
 )
 
 _INSERT = (
@@ -449,6 +451,32 @@ async def write_build(
     `keep`, with Postgres's clock under each key of `stamp`."""
     await _write_layered(
         WRITE_BUILD, org, namespace, value, detail=detail, keep=keep, stamp=stamp, actor=actor
+    )
+
+
+@functools.cache
+def _write_slot_sql(slot: str) -> str:
+    return _layered(writable_slot(slot))
+
+
+async def write_slot(
+    org: str,
+    namespace: str,
+    slot: str,
+    value: str,
+    *,
+    detail: str,
+    keep: Sequence[str] = (),
+    stamp: Sequence[str] = (),
+    actor: str,
+) -> None:
+    """The namespace's `slot` row, in the layers of `write_build`; a slot of the index's
+    own (`vi.SLOTS`) has its own writer."""
+    statement = _write_slot_sql(slot)
+    if pg.unstorable(org) or pg.unstorable(namespace):
+        return
+    await pg.execute(
+        statement, org, namespace, value, encoded(detail), list(keep), list(stamp), _actor(actor)
     )
 
 

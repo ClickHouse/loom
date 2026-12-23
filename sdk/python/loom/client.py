@@ -840,6 +840,25 @@ class CollectionOps:
         )
 
 
+class ComplianceOps:
+    """The `compliance.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def export(
+        self, body: _ops.ComplianceExportBody | None = None, /, **options: Any
+    ) -> _ops.ComplianceExportOutput:
+        """`compliance.export`."""
+        return cast(
+            "_ops.ComplianceExportOutput",
+            await self._agent.call("compliance.export", body, **options),
+        )
+
+
 class ConflictsOps:
     """The `conflicts.*` operations."""
 
@@ -1661,6 +1680,14 @@ class GrantsOps:
         return cast(
             "_ops.GrantsPendingForMeOutput",
             await self._agent.call("grants.pending_for_me", body, **options),
+        )
+
+    async def resolve(
+        self, body: _ops.GrantsResolveBody | None = None, /, **options: Any
+    ) -> _ops.GrantsResolveOutput:
+        """`grants.resolve`."""
+        return cast(
+            "_ops.GrantsResolveOutput", await self._agent.call("grants.resolve", body, **options)
         )
 
     async def revoke(
@@ -5499,6 +5526,7 @@ _GROUPS: dict[str, Any] = {
     "calibration": CalibrationOps,
     "code": CodeOps,
     "collection": CollectionOps,
+    "compliance": ComplianceOps,
     "conflicts": ConflictsOps,
     "connection": ConnectionOps,
     "consolidations": ConsolidationsOps,
@@ -5564,6 +5592,7 @@ class OpsClient:
     calibration: CalibrationOps
     code: CodeOps
     collection: CollectionOps
+    compliance: ComplianceOps
     conflicts: ConflictsOps
     connection: ConnectionOps
     consolidations: ConsolidationsOps

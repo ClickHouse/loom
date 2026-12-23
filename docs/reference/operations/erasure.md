@@ -67,7 +67,7 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 
 ## `erasure.request`
 
-Erase the rows about a user or namespace (the audit trail is kept).
+Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
 
 `POST /v1/erasure.request` · MCP `loom_erasure_request` · role `writer` · idempotent · audited · stable
 

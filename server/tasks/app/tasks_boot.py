@@ -26,8 +26,11 @@ out, and the chunk's cursor counts:
 
 A question's `q_` columns are computed from its brief, as a create's are. Other text
 Postgres cannot store (a NUL, a lone surrogate) becomes U+FFFD, and such a task's key is
-blanked when its key or poster held it. Once every chunk has passed, the finish truncates
-the KeeperMap and moves `loom.task_seq` above every version and event seq ClickHouse holds,
+blanked when its key or poster held it. A key is blanked too when the task's org, inbox,
+poster and key take more than Postgres indexes (`pg.unstorable_key`), as a create refuses
+them; a task whose org, inbox and poster alone take that much can fail the copy, past
+Postgres's own index entry limit. Once every chunk has passed, the finish truncates the
+KeeperMap and moves `loom.task_seq` above every version and event seq ClickHouse holds,
 before the step's pass is recorded.
 """
 
@@ -179,6 +182,11 @@ def _copied(row: TaskRow, keepers: dict[tuple[str, str], str]) -> dict[str, Any]
     if key in keepers and keepers[key] != task_id:
         task["idempotency_key"] = ""
     if {"from_subject", "idempotency_key"} & set(replaced):
+        task["idempotency_key"] = ""
+    if task["idempotency_key"] and pg.unstorable_key(
+        [str(task.get(c) or "") for c in pg_tasks.KEY_COLUMNS]
+    ):
+        log.warning("%s: task %s: its key is longer than Postgres indexes", STEP, task_id)
         task["idempotency_key"] = ""
     task["escalated_at"] = _escalated_at(row)
     task["ended_at"] = row["updated_at"] if row["status"] in TERMINAL else None

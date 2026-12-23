@@ -143,6 +143,9 @@ class ValidationError(LoomServerError):
     `reason` `bound_above_cap`, `setting` and `limit` for a `permission_lag_bound_s`
     above the deployment's cap: send a bound within `limit` seconds, or have a platform
     admin raise the setting.
+    `knowledge.get` with `links` answers it with `reason` `relation_unknown` and `field`
+    `links.relations` for a relation the namespace does not register, naming the ones it
+    does; nothing was read.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
     `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
     for one without the field its kind names its item by or with one its kind does not
@@ -202,6 +205,15 @@ class ValidationError(LoomServerError):
     before or after its rounding up to a whole second), and with `page_expired` for a
     continuation sent later than the continuation lifetime after its page: start again
     from the first page.
+    `compliance.export` and its pack route answer it with `reason` `window_invalid` for a
+    window that ends at or before it starts once `until` is clamped to now,
+    `window_too_wide` with `days` and `max_days` for one longer than
+    `compliance_export_max_window_days`, and `pack_too_large` with `sections` and
+    `max_bytes` when the estimate passes `compliance_export_max_bytes`: narrow the window or
+    drop sections. A pack that grows past it while it streams stops there instead.
+    `audit.list` answers it with `reason` `term_kind_missing` and `field` `term_name` for a
+    `term_name` sent without `term_kind`, and with `term_beside_document` and `field`
+    `term_kind` for a term sent beside `document`, `document_source` or `document_day`.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
@@ -231,7 +243,9 @@ class ValidationError(LoomServerError):
     `audience_unresolved` and `field` `audience` for an audience that names no group of
     the org with a member, no person of the org, or whose membership could not be read,
     in the same words for each, and for one that is no audience at all: post nothing
-    under it."""
+    under it. `webhook.register` answers it with `reason` `egress_refused` for a URL whose
+    host the outbound host allowlist does not list while `outbound_hosts_mode` is
+    `enforce`."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -950,7 +964,8 @@ class PreconditionFailedError(LoomServerError):
     new link. `delegation.consent_link` answers it with `reason:
     "no_public_address"` on a server that names no address of its own
     (`public_base_url`, `oauth_issuer`), where a link would be a path no person can open:
-    an operator sets one.
+    an operator sets one. `compliance.export` and its pack route answer it with `reason:
+    "export_running"` while another export of the org streams: one runs per org at a time.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1583,6 +1598,15 @@ class ReadsLlmFreeError(LoomServerError):
     status_code = 409
 
 
+class LLMDisabledError(LoomServerError):
+    """409 — the op needs a server-side LLM, which `LOOM_LLM_PROVIDER=none` turns off.
+    Resending never succeeds; an operator who sets an LLM provider ends it. The LLM
+    client factories raise it, so no client exists under `none`."""
+
+    code = "LLM_DISABLED"
+    status_code = 409
+
+
 class GrantWouldDowngradeError(LoomServerError):
     """409 — `grants.create` asked for a role below the subject's current
     active grant on that namespace. The grants table is a
@@ -1730,7 +1754,9 @@ class OverloadedError(LoomServerError):
     whose start or part lease another upload holds (`retry_after_s` 1); a result a code
     op builds at one indexed head (a map, a drafted document, a bundle, a diagram, a rename
     plan) while a shipped index is half applied to an entry another Loom instance indexes
-    (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built).
+    (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built);
+    `compliance.export` and its pack route while a live replica lacks the export table
+    (`reason: "rollout_incomplete"`, `retry_after_s` 30).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1896,6 +1922,9 @@ class BackendUnavailableError(LoomServerError):
     refuses every new login, so the message also says to raise it.
     `knowledge.access.explain` answers it when a grant, an org admin row, an access list, a
     membership or a directory row that decides its answer could not be read: resend the call.
+    `grants.resolve` answers it with `reason: "grant_directory_unread"` and `retryable: true`
+    when the namespace's grants or the account directory that ties a person's spellings could
+    not be read: no spelling was answered as ungranted, so resend the call.
     `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait
     when the namespace's team vocabulary could not be read, never an empty block: resend
     the call.
@@ -1971,6 +2000,11 @@ class BackendUnavailableError(LoomServerError):
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
     A call of a bot with a daily cost quota answers it with `reason: "bot_spend_unread"` and
     a 5 s wait when the bot's spend could not be read: nothing ran.
+    `compliance.export` and its pack route answer it with `reason: "evidence_unavailable"`
+    and a 5 s wait when no audit key is active, a section's estimate or first read failed
+    (`section` names it), the export lease could not be read, or, on the route, the
+    export's audit row could not be written, the lease was lost or the steps before the
+    stream ran out of time: no pack was written; resend the call.
 
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be
@@ -2426,6 +2460,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "EGRESS_REFUSED": ("configuration", False),
     "INTEGRATION_NOT_CONFIGURED": ("configuration", False),
     "MODEL_CALLS_DISABLED": ("configuration", False),
+    "LLM_DISABLED": ("configuration", False),
     "NO_SIGNING_KEY": ("configuration", False),
     # Nothing that must be sealed is stored until an operator sets a sealing root.
     "NO_ROOT_SECRET": ("configuration", False),

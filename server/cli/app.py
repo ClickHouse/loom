@@ -23,13 +23,19 @@ from server.cli.doctor import (
     _cmd_report,
     _version,
 )
+from server.cli.governance_journal import _add_governance_journal_parser
 from server.cli.hygiene import _add_namespace_hygiene_parsers, _add_namespaces_adopt_parser
 from server.cli.import_brain import _add_brain_import_parser
 from server.cli.import_clickgap import _add_clickgap_import_parser
 from server.cli.import_native_memory import _add_native_import_parser
 from server.cli.import_recall import _add_recall_import_parser
 from server.cli.install import _INSTALL_HELP, _add_install_flags, _cmd_install
-from server.cli.login import SDK_COMMANDS, add_login_parsers, run_sdk_command
+from server.cli.login import (
+    VERIFY_CHAIN,
+    add_login_parsers,
+    run_sdk_command,
+    runs_sdk_command,
+)
 from server.cli.maintenance import (
     _add_activity_trivia_parser,
     _add_memory_repair_parsers,
@@ -349,6 +355,7 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_namespace_hygiene_parsers,
     _add_reconcile_parser,
     _add_restore_cleanup_parser,
+    _add_governance_journal_parser,
     _add_authority_parser,
     _add_org_usage_parser,
     _add_router_parser,
@@ -365,19 +372,15 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
 
 def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else argv
-    if raw[:2] == ["compliance", "verify-chain"]:
-        # Routed before the SDK's names, which may come to hold `compliance`: this command
-        # reads the server's ClickHouse, so it takes the checkout's .env as every server
-        # command does.
-        from server.cli import compliance_chain
-        from server.cli._entrypoint import _load_dotenv_like_the_container
-
-        _load_dotenv_like_the_container()
-        return compliance_chain.main(raw[2:])
-    if raw and raw[0] in SDK_COMMANDS:
+    if runs_sdk_command(raw):
         # Before the checkout's .env, which describes the server and would
         # otherwise override the user's own session (LOOM_API_KEY, LOOM_BASE_URL).
         return run_sdk_command(raw)
+    if raw[:2] == VERIFY_CHAIN:
+        # Parsed alone, without building every server command's parser.
+        from server.cli import compliance_chain
+
+        return compliance_chain.main(raw[2:])
     parser = argparse.ArgumentParser(
         prog="loom",
         description="Loom — vendor-neutral agent memory plane on ClickHouse. `compliance` "

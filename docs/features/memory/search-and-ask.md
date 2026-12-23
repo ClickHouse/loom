@@ -115,7 +115,9 @@ to every other read: a search also skips the spelling-fix embedding and runs no
 namespace reranker (a reranker is a model call, so only one the request names runs, and never
 `builtin:openai`), `memory.ask` answers 409 `READS_LLM_FREE` unless it asks with
 `allow_synthesis=false`, and `memory.brief` returns its evidence with no answer
-([LLM-free reads](../../architecture/llm-architecture.md#llm-free-reads)).
+([LLM-free reads](../../architecture/llm-architecture.md#llm-free-reads)). Under
+`LOOM_LLM_PROVIDER=none` a search makes no LLM call either, and keeps its embedding legs
+and any reranker that is not an LLM.
 
 ### Filters and scope
 
@@ -656,6 +658,10 @@ search's hits, with no `explanation` or `score_components`: `memory.search` with
 | `record`         | Answered from typed records.                      |
 | `precedent`      | Answered from a recorded decision precedent.      |
 
+A server with no server-side LLM (`LOOM_LLM_PROVIDER=none`) answers `retrieval_only` where
+it would synthesize, with `abstain_reason: "llm_disabled"` when the request asked for an
+answer; it reads no budget and calls no model ([no server-side LLM](../../architecture/llm-architecture.md#no-server-side-llm)).
+
 Superseded rows leave synthesis and sentences restating a retired value are masked
 (`superseded_dropped`, `stale_sentences_masked`); `include_superseded=true` keeps them as
 former values. A question whose premise no memory records is answered with that fact
@@ -716,10 +722,16 @@ unless `order="asc"`. It needs one of `entity`, `tags` or `memory_key_prefix`;
 there is more.
 
 `memory.related` finds rows that share entities with a known `memory_key`, ranked by the
-number shared (`min_overlap`, default 1). It depends on entity extraction
+number shared (`min_overlap`, default 1). It leaves out the rows a search leaves out by
+default for their status or their time: a superseded, rejected, proposed or duplicate
+row, and one past its `expires_at` or `valid_to`. It depends on entity extraction
 (`LOOM_ENTITY_EXTRACT_ENABLED`, on by default). A source row with no entities answers
-`results=[]` with `reason="source_has_no_entities"`. For multi-hop walks use the
-[entity graph](../entity-graph.md).
+`results=[]` with `reason="source_has_no_entities"`. Decisions are among the rows it
+finds: a mined decision holds the names its quotes write, and the `entity_extractor`
+worker tags a recorded one ([entity graph](../entity-graph.md#how-the-graph-is-built)). A
+decision hit carries `origin`, `confirmation` and `check_flags`, as the point reads serve
+them ([where a decision came from](../tasks-and-decisions.md#where-a-decision-came-from)).
+For multi-hop walks use the [entity graph](../entity-graph.md).
 
 ## `memory.recall`
 

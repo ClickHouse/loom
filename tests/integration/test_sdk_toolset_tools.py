@@ -5,10 +5,10 @@ The helper's definitions are the connection's `tools/list` in order, and its has
 server's `listing_hash`. A call's text is the raw `tools/call` text at the same
 `reply_chars`, a long document read through `loom_fetch` and its `next` calls joins to the
 stored text, a write routed through `loom_op` on `context` is refused with the toolset
-that serves it, a search over 200 namespaces fans out past its limit and lists no vector
-entry at the default coverage view, the ledger rows of the calls name the Agent, its
-namespace, its run, the scope and the turn, and the connection's `reply_chars` bounds a
-call that asks for more.
+that serves it and changes nothing while a viewer's read is served, a search over 200
+namespaces fans out past its limit and lists no vector entry at the default coverage
+view, the ledger rows of the calls name the Agent, its namespace, its run, the scope and
+the turn, and the connection's `reply_chars` bounds a call that asks for more.
 """
 
 from __future__ import annotations
@@ -25,7 +25,12 @@ import pytest
 
 from server.transport.mcp_schemas import listing_hash
 from tests.integration._eventually import eventually
-from tests.integration._resources import past_rate_limit, past_rate_limit_sync, unique_org
+from tests.integration._resources import (
+    past_rate_limit,
+    past_rate_limit_sync,
+    settled_audit_rows,
+    unique_org,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -185,24 +190,6 @@ async def test_a_long_document_read_through_next_joins_to_the_stored_text(tenant
     assert pages[-1]["complete"] is True
 
 
-async def test_a_write_on_context_is_refused_with_the_toolset_that_serves_it(
-    tenant: Tenant,
-) -> None:
-    from loom.errors import LoomError
-
-    planted = {"op": "memory.set", "arguments": {"memory_key": "planted", "value": "x"}}
-    async with _agent(tenant) as agent:
-        async with agent.tools(toolset="context") as tools:
-            refusal = await tools.execute("loom_op", dict(planted))
-        assert "core+context" in refusal
-        async with agent.tools(toolset="context", raise_errors=True) as raising:
-            with pytest.raises(LoomError) as raised:
-                await raising.execute("loom_op", dict(planted))
-        assert raised.value.code == "UNKNOWN_OP"
-    got = tenant.post("memory.get", {"agent": "toolset-bot", "memory_key": "planted"})
-    assert not got.get("found")
-
-
 async def test_a_search_over_200_namespaces_fans_out_past_its_limit(
     tenant: Tenant, mint_test_token: Any
 ) -> None:
@@ -222,6 +209,77 @@ async def test_a_search_over_200_namespaces_fans_out_past_its_limit(
     # No leg reports a vector entry in any view yet; a default view that listed one per
     # namespace would grow with the fan-out.
     assert [leg["leg"] for leg in legs if "vector" in leg] == []
+
+
+# Writes of every kind, and the assistant's question, which is not idempotent: each with
+# arguments it would run with on a connection that routes it.
+_REFUSED = {
+    "memory.set": {"memory_key": "planted", "value": "x"},
+    "memory.delete": {"memory_key": "kept"},
+    "knowledge.source.exclude": {"name": "notes", "add": [DOC]},
+    "grants.revoke": {"subject": "reader@example.com"},
+    "namespace.register": {"description": "renamed"},
+    "assistant.ask": {"question": "what is the deploy window?"},
+}
+
+
+async def test_a_viewers_read_is_served_and_every_write_and_ask_is_refused_unchanged(
+    tenant: Tenant, ch_client: Any, mint_test_token: Any
+) -> None:
+    """Through the helper on `context`: a viewer's `insights.query` through `loom_op` is
+    served as an MCP client of the connection reads it, and a writer's writes and question
+    each answer the refusal that names `core+context` (raised with `raise_errors`) while
+    the memory, the grants and the audit log stay as they were."""
+    from loom.errors import LoomError
+
+    kept = tenant.post(
+        "memory.set", {"agent": "toolset-bot", "memory_key": "kept", "value": "the window holds"}
+    )
+    admin = mint_test_token(
+        org=tenant.org, namespaces=[tenant.ns], roles=["admin"], subject="toolset-admin"
+    )
+    admin_tenant = Tenant(tenant.base, tenant.org, tenant.ns, admin)
+    granted = {"subject": "reader@example.com", "role": "viewer"}
+    admin_tenant.post("grants.create", granted)
+    grants_before = admin_tenant.post("grants.list", {})["rows"]
+    audit_before = await settled_audit_rows(ch_client, tenant.org)
+
+    viewer_token = mint_test_token(
+        org=tenant.org, namespaces=[tenant.ns], roles=["viewer"], subject="toolset-viewer"
+    )
+    viewer = Tenant(tenant.base, tenant.org, tenant.ns, viewer_token)
+    sql = {"sql": "SELECT 1 AS one"}
+    async with _agent(viewer) as agent, agent.tools(toolset="context") as tools:
+        served = await tools.execute("loom_op", {"op": "insights.query", "arguments": sql})
+    answer = _answer(served)
+    assert "error" not in answer, served[:400]
+    assert ([c["name"] for c in answer["columns"]], answer["row_count"]) == (["one"], 1)
+    # The helper fills in the Agent's namespace, which the raw call names: one left to
+    # the token's default would answer with a note of the namespace it landed in.
+    sent = {"op": "insights.query", "arguments": {**sql, "namespace": tenant.ns}}
+    assert served == await viewer.text("loom_op", sent, "toolset=context")
+
+    async with _agent(tenant) as agent:
+        async with agent.tools(toolset="context") as tools:
+            for op, arguments in _REFUSED.items():
+                refusal = await tools.execute("loom_op", {"op": op, "arguments": arguments})
+                assert "core+context" in refusal, (op, refusal)
+        async with agent.tools(toolset="context", raise_errors=True) as raising:
+            for op, arguments in _REFUSED.items():
+                with pytest.raises(LoomError) as raised:
+                    await raising.execute("loom_op", {"op": op, "arguments": arguments})
+                assert raised.value.code == "UNKNOWN_OP", op
+
+    after = tenant.post("memory.get", {"agent": "toolset-bot", "memory_key": "kept"})
+    assert (after["found"], after["value"], after["version"]) == (
+        True,
+        "the window holds",
+        kept["version"],
+    )
+    planted = tenant.post("memory.get", {"agent": "toolset-bot", "memory_key": "planted"})
+    assert not planted.get("found")
+    assert admin_tenant.post("grants.list", {})["rows"] == grants_before
+    assert await settled_audit_rows(ch_client, tenant.org) == audit_before
 
 
 async def test_the_ledger_rows_name_the_agent_its_run_the_scope_and_the_turn(

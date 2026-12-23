@@ -927,8 +927,8 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
         constants = {
             t.id: n.value.value
             for n in tree.body
-            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
-            for t in n.targets
+            if isinstance(n, ast.Assign | ast.AnnAssign) and isinstance(n.value, ast.Constant)
+            for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
             if isinstance(t, ast.Name)
         }
         for fn in ast.walk(tree):
@@ -978,7 +978,7 @@ def _site_key(site: vcr.Site) -> tuple[str, str, str, str, str]:
     return (site.file, site.function, site.resolved, table, site.column)
 
 
-_UNPROBED = (*vcr.SECOND_LABEL_READS, *vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS)
+_UNPROBED = (*vcr.SECOND_LABEL_READS, *vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS, *vcr.CHECKED_READS)
 
 
 def test_every_codes_first_call_has_exactly_one_entry() -> None:
@@ -1060,7 +1060,7 @@ def _built_where() -> dict[str, str]:
     from server.knowledge.app.search import HybridSearchQuery, _common_where
 
     knowledge = HybridSearchQuery("o", ("n",), "m", [0.1], 5)
-    return {"knowledge_scan": " AND ".join(_common_where(knowledge)[0])}
+    return {"knowledge_scan": " AND ".join(asyncio.run(_common_where(knowledge))[0])}
 
 
 def test_each_read_filter_binds_only_the_scope_and_holds_the_sites_predicates() -> None:

@@ -415,6 +415,9 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
             if "FROM loom.audit_keys" in sql:
                 assert args == ("",)
                 return []  # no audit key here
+            if "FROM loom.governance_journal_keys" in sql:
+                assert args == ("",)
+                return []  # no governance journal month key here
             # Read in key order from past the cursor: one page holds every row.
             assert args == ("", "") and f"LIMIT {secrets._PG_BATCH}" in sql
             if "FROM loom.code_repos" in sql:
@@ -450,6 +453,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
         "loom.provider_configuration.envelope": 0,
         "loom.provider_configuration.progress": 0,
         "loom.audit_keys.sealed_private": 0,
+        "loom.governance_journal_keys.sealed_key": 0,
     }
     assert await secrets.reseal_postgres(dry_run=True) == (resealed, {key: ["beta/c-2"]})
     assert written == {} and marked == []

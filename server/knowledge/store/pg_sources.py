@@ -373,6 +373,29 @@ def _mapping(
     return labels, (stored_reads_as(options) or {}) if with_principals else {}
 
 
+async def kinds_of(
+    org: str, names: Sequence[tuple[str, str]], ids: Sequence[str]
+) -> list[tuple[str, str, str, str]]:
+    """`(namespace, name, source_id, kind)` of each registration one of `names` or `ids`
+    names, active or not."""
+    held = [(ns, name) for ns, name in names if _held(ns, name)]
+    wanted = _names(ids)
+    if not (held or wanted) or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT namespace, name, source_id::text AS source_id, kind FROM {TABLE} "
+        "WHERE org = $1 AND ((namespace, name) IN (SELECT * FROM unnest($2::text[], $3::text[])) "
+        "OR source_id::text = ANY($4::text[]))",
+        org,
+        [ns for ns, _ in held],
+        [name for _, name in held],
+        wanted,
+    )
+    return [
+        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["kind"])) for r in found
+    ]
+
+
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
     ids = _names(connection_ids)
     if not ids or not _held(org, namespace):

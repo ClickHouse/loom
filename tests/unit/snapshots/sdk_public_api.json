@@ -213,12 +213,15 @@
           "event_type",
           "actor",
           "since",
+          "until",
           "limit",
           "cursor",
           "fields",
           "document",
           "document_source",
-          "document_day"
+          "document_day",
+          "term_kind",
+          "term_name"
         ],
         "reads": [
           "since",
@@ -723,6 +726,15 @@
             ]
           }
         },
+        "compliance": {
+          "class": "ComplianceOps",
+          "methods": {
+            "export": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "conflicts": {
           "class": "ConflictsOps",
           "methods": {
@@ -1107,6 +1119,10 @@
               "options"
             ],
             "pending_for_me": [
+              "body",
+              "options"
+            ],
+            "resolve": [
               "body",
               "options"
             ],
@@ -3260,6 +3276,27 @@
         ]
       }
     },
+    "compliance": {
+      "class": "ComplianceClient",
+      "methods": {
+        "export": [
+          "path",
+          "plan",
+          "org",
+          "since",
+          "until",
+          "sections",
+          "read_rows"
+        ],
+        "plan": [
+          "org",
+          "since",
+          "until",
+          "sections",
+          "read_rows"
+        ]
+      }
+    },
     "conflicts": {
       "class": "ConflictsClient",
       "methods": {
@@ -3662,6 +3699,15 @@
             "schema_status": [
               "params"
             ],
+            "security_canary_remove": [
+              "body"
+            ],
+            "security_canary_results": [
+              "body"
+            ],
+            "security_canary_run": [
+              "body"
+            ],
             "settings_history": [
               "body"
             ],
@@ -3844,6 +3890,9 @@
           "limit",
           "max_pages"
         ],
+        "resolve": [
+          "subjects"
+        ],
         "revoke": [
           "subject"
         ]
@@ -3925,7 +3974,8 @@
           "draft_id",
           "machine_authored",
           "fields",
-          "fresh"
+          "fresh",
+          "links"
         ],
         "get_many": [
           "items",

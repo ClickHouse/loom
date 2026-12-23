@@ -12,6 +12,8 @@ import {
 } from "../api/models";
 import { ModelsSettings } from "./ModelsSettings";
 import { ApiError } from "../lib/errors";
+import { invalidateShared, sharedHealth } from "../lib/sharedReads";
+import { axeViolations } from "../test/axe";
 
 vi.mock("../api/models", async (original) => ({
   ...(await original<typeof import("../api/models")>()),
@@ -28,6 +30,7 @@ const status: ModelStatus = {
   source: "dashboard",
   llm_provider: "openai",
   llm_model: "gpt-test",
+  environment_llm_provider: "openai",
   embedding_provider: "openai",
   embedding_model: "text-embedding-test",
   embedding_dimensions: 3072,
@@ -41,7 +44,25 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getModelStatus).mockResolvedValue(status);
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  invalidateShared();
+  vi.unstubAllGlobals();
+});
+
+/** Stubs fetch and reads `/v1/health` twice through the page's shared cache, which asks the
+ *  server once inside its minute; returns a count of the server's health reads. */
+async function readHealthTwice(): Promise<() => number> {
+  const fetchHealth = vi.fn(
+    async (_input: RequestInfo | URL) => new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
+  );
+  vi.stubGlobal("fetch", fetchHealth);
+  const reads = () => fetchHealth.mock.calls.filter(([input]) => input === "/v1/health").length;
+  await sharedHealth();
+  await sharedHealth();
+  expect(reads()).toBe(1);
+  return reads;
+}
 
 it("shows the environment-managed Vertex AI model without a dashboard save form", async () => {
   vi.mocked(getModelStatus).mockResolvedValue({
@@ -61,13 +82,46 @@ describe("Environment configuration reset", () => {
       vi.mocked(getModelStatus).mockResolvedValue({ ...status, source: "environment", version: "1791195706575122050" });
       return { config_id: "reset-id", state: "active" };
     });
+    const healthReads = await readHealthTwice();
     render(<ModelsSettings />);
     fireEvent.click(await screen.findByRole("button", { name: "Use environment configuration" }));
     expect(resetModelConfiguration).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Confirm environment configuration" }));
     await waitFor(() => expect(resetModelConfiguration).toHaveBeenCalledWith(status.version));
     await screen.findByText(/server environment/);
+    // The next page reads whether the server runs LLM jobs again.
+    await sharedHealth();
+    expect(healthReads()).toBe(2);
     expect(screen.queryByRole("button", { name: "Use environment configuration" })).toBeNull();
+  });
+
+  it("names none and the drain step only when the reset puts none in force", async () => {
+    const confirmation = async (environment: ModelStatus["environment_llm_provider"], llm = status.llm_provider) => {
+      cleanup();
+      vi.mocked(getModelStatus).mockResolvedValue({
+        ...status,
+        environment_llm_provider: environment,
+        llm_provider: llm,
+      });
+      render(<ModelsSettings />);
+      fireEvent.click(await screen.findByRole("button", { name: "Use environment configuration" }));
+      return screen.getByText(/Remove dashboard overrides/).parentElement as HTMLElement;
+    };
+    const none = await confirmation("none");
+    expect(none).toHaveTextContent(
+      "This server's environment sets LOOM_LLM_PROVIDER=none: once applied, extraction, entity tagging, conflict " +
+        "resolution and answer synthesis turn off, and extraction windows still waiting are stored without " +
+        "extraction and not extracted later. Let the extraction queue drain first (loom memory extractions " +
+        "shows 0 waiting in each namespace).",
+    );
+    expect(await axeViolations(none)).toEqual([]);
+    // Neither another provider nor a server that does not send the field asks for the drain.
+    for (const environment of ["openai", undefined]) {
+      expect(await confirmation(environment)).not.toHaveTextContent(/LOOM_LLM_PROVIDER|drain/);
+    }
+    // An embedding-only save over none: none is in force already, and the reset changes only the embedder.
+    expect(await confirmation("none", "none")).not.toHaveTextContent(/LOOM_LLM_PROVIDER|drain/);
+    expect(resetModelConfiguration).not.toHaveBeenCalled();
   });
 
   it("does not offer reset during an incomplete embedding rebuild", async () => {
@@ -176,9 +230,13 @@ describe("Saving", () => {
       vi.mocked(getModelStatus).mockResolvedValue({ ...status, version: "1791195706575122050" });
       return { config_id: "saved-id", state: "active" };
     });
+    const healthReads = await readHealthTwice();
     render(<ModelsSettings />);
     fireEvent.click(await screen.findByRole("button", { name: "Test & apply" }));
     await screen.findByText("Saved. Loom is using the new configuration.");
+    // The next page reads whether the server runs LLM jobs again.
+    await sharedHealth();
+    expect(healthReads()).toBe(2);
   });
 });
 

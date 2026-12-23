@@ -22,7 +22,7 @@ from typing import Any, NamedTuple
 
 from server.core import ch_params, org_registry
 from server.core.error_summary import error_summary
-from server.core.errors import BACKEND_NOT_NOW
+from server.core.errors import BACKEND_NOT_NOW, LLMDisabledError
 from server.core.pg import PostgresUnavailableError
 from server.llm import customer
 from server.memory.app.observe_replay import _extract_replay, replay_messages
@@ -336,15 +336,19 @@ async def _distill_session(
         if va is not None:
             observation_date = va.date().isoformat()
 
+    # No replay starts under none: the session stays ready for an LLM.
+    if settings.llm_disabled():
+        raise LLMDisabledError("LOOM_LLM_PROVIDER=none: the session waits for an LLM")
     written = await _extract_replay(session, msgs, observation_date)
     # The transition events and the two session notes, from the same observations,
     # before they are marked DONE. Fail-open: the facts are already written, and a
-    # failed note is a count, not a lost pass.
+    # failed note is a count, not a lost pass. A note none keeps from its model is such
+    # a failure (`_distill_extras` records the LLMDisabledError).
     # A call the switch holds (`customer.HOLDS`: switched off since the session was
     # picked, or a copy too old to read) propagates instead: the sources stay
     # un-DONE and the whole session is distilled again once the org is back on.
-    # Its events and hints are keyed by the session and its facts deduplicated by
-    # hash, so the rerun replaces them rather than adding copies.
+    # Its events and hints are keyed by the session, so the rerun replaces them; its
+    # facts are extracted again, and only one worded as before is dropped by its hash.
     context = await _load_session_context(session, ch=get_client_for_context())
     extras = await _distill_extras(session, readable, context=context)
 
@@ -531,7 +535,9 @@ async def run_pass(
         # flight that half to finish: a cut session is distilled again from the start.
         stop_at = time.monotonic() + pass_deadline_seconds("observe_extract") / 2
         for session in sessions:
-            if time.monotonic() >= stop_at:
+            # LOOM_LLM_PROVIDER=none reached mid-pass: no session is taken for a model
+            # that will not answer.
+            if time.monotonic() >= stop_at or settings.llm_disabled():
                 break
             if not org_registry.takes_work(str(session["org"]), refused):
                 continue
@@ -553,6 +559,8 @@ async def run_pass(
                 result.observations_consumed += distilled.observations
                 result.events_written += distilled.events
                 result.failures.extend(distilled.extra_failures)
+            except LLMDisabledError:
+                break  # no failure and no wait: no observation is marked done
             except Exception as e:
                 log.exception(
                     "observe_extract failed for %s/%s/%s",

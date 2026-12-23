@@ -353,6 +353,37 @@ def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
     assert "not allowed with" in capsys.readouterr().err
 
 
+def test_turning_mining_on_prints_the_notice_and_the_command_for_the_waiting_channels(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an update that turned mining on, with read channels waiting for the
+    notice that names it, does not print the hint, the channels, the notice and the
+    command that confirms them pinned to that notice; or prints any of it otherwise."""
+    import shlex
+
+    from server.core.hashing import sha256_text
+
+    notice = "Loom now reads the public messages of this channel, and a model reads them."
+    channels = [
+        {"id": "C0000MIN1", "name": "eng-1", "status": "mining_pending_notice"},
+        {"id": "C0000READ", "name": "eng-api", "status": "ok"},
+    ]
+    hint = "Post this notice in each listed channel, then confirm them."
+    answer = {"name": "notes", "notice": notice, "channels": channels, "hint": hint}
+    _answers(monkeypatch, 200, answer)
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "notes", "--mining"]
+    assert _run(update) == 0
+    err = capsys.readouterr().err.strip().split("\n")
+    assert err[:2] == [hint, "#eng-1 (C0000MIN1)"]
+    assert notice in err
+    again = _command(shlex.split(err[-1])[1:])
+    assert again.confirm_channel == ["C0000MIN1"] and again.members_notified
+    assert again.notice_sha256 == sha256_text(notice)
+    _answers(monkeypatch, 200, answer | {"hint": ""})
+    assert _run(update) == 0
+    assert capsys.readouterr().err == ""
+
+
 def test_remove_without_confirm_sends_nothing(
     calls: list[Any], capsys: pytest.CaptureFixture[str]
 ) -> None:

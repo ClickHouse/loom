@@ -507,6 +507,22 @@ _INSTEAD: dict[str, str] = {
     "audit.reads": operator_read(
         "on the dashboard's Audit log → Reads tab", "the CLI's `loom call` with this operation"
     ),
+    "compliance.export": operator_read(
+        "on the dashboard's Audit log → Evidence pack tab",
+        "`loom compliance export --from <date> --to <date>`",
+    ),
+    # Each erases the namespace it removes, and no call here starts an erasure wider than
+    # one session: the row names where its admin does it.
+    "collection.delete": person_decision(
+        "on the dashboard's Documents page, where an admin of the collection picks Delete "
+        "collection in its menu",
+        "the CLI's `loom call` with this operation",
+    ),
+    "code.repo.remove": person_decision(
+        "on the dashboard's Repositories page, where a maintainer picks Remove branch on a "
+        "branch or Retire… on the Access tab",
+        "the CLI's `loom call` with this operation",
+    ),
     "deployment.status": operator_read(
         "on the dashboard's Stores and moves page", "`loom deployment status`"
     ),
@@ -774,6 +790,18 @@ _PERSON_FIELD_INSTEAD = {
         "--name <source> --confirm <source> --delete-documents --reason privacy` (the server "
         "CLI). The same call without delete_documents is served: it retires the source and "
         f"keeps a namespace source's documents. {_NO_WORKAROUND}"
+    ),
+    "scope_type": (
+        "A person asks for an erasure wider than one session, an org admin for a user id, "
+        "several namespaces or one person's words across several namespaces, and a "
+        "namespace's admin for that namespace or one person's words in it: in the dashboard "
+        "(Holds and erasures → Erasures → Erase data, for a namespace, a user id or a "
+        "person's words) or with `loom erasure request --user-id <id>`, `loom erasure "
+        "request --namespace <ns>` (repeated for several namespaces), or `loom erasure "
+        "speaker preview --namespace <ns> --email <email> --save <file>` then `loom erasure "
+        "speaker erase --preview-file <file>` (the SDK CLI). The same call with scope_type "
+        "session is served: it erases one session's raw turns in one namespace. "
+        f"{_NO_WORKAROUND}"
     ),
 }
 

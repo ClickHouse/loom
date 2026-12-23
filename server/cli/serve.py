@@ -65,6 +65,9 @@ def _cmd_lite(args: argparse.Namespace) -> int:
         print(f"loom lite: {misplaced}", file=sys.stderr)
         return 2
     if args.restore_cleanup:
+        if args.local_llm:
+            print("loom lite: --local-llm goes without --restore-cleanup", file=sys.stderr)
+            return 2
         return lite.restore_cleanup(args)
     if args.move:
         return lite.move(args)
@@ -217,6 +220,8 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
 
 def _add_serve_and_migrate_parsers(sub: Any) -> None:
     """The `serve`, `lite` and `migrate` subcommands."""
+    from server.cli.local_llm_preset import CHOICES
+
     p_serve = sub.add_parser("serve", help="Boot the control plane (uvicorn).")
     p_serve.add_argument(
         "--host", default=None, help="Address to bind (default: LOOM_BIND_HOST, 127.0.0.1)"
@@ -322,6 +327,14 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         action="append",
         default=None,
         help="With --export: only this namespace (repeat; default: every one)",
+    )
+    p_lite.add_argument(
+        "--local-llm",
+        choices=CHOICES,
+        help="Run Loom's model jobs on the Ollama of this machine: ollama writes the "
+        "local-LLM preset into the data directory's loom.env over any LLM it chooses; off "
+        "never offers it (without the option: LOOM_LOCAL_MODELS, whose ollama writes only "
+        "on a new directory's first start with no LLM chosen)",
     )
     p_lite.set_defaults(func=_cmd_lite)
     _add_lite_service(p_lite)

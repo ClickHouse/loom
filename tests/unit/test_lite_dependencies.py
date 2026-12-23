@@ -1,11 +1,14 @@
 """Loom Lite's pinned dependencies (lite/hatch_build.py): the lock's pins for the
 server's extras, and an extra with wheels on some platforms only, under its marker.
 The hook imports hatchling, which the test environment does not install, so a stub
-stands in for its base class."""
+stands in for its base class. The server's Pillow, which the lock builds from source
+for the local-embedder extra, is here too: its pin, and the headers a workflow job
+installs before it installs that extra."""
 
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 import tomllib
 import types
@@ -13,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from server.core import paths
 from tests.unit.workflow_expressions import expression_value
@@ -74,6 +78,35 @@ def test_pillow_source_is_scoped_to_the_local_embedder() -> None:
         f"Pillow @ {source['url']} --hash={pillow['sdist']['hash']}"
         in renderer.read_text().splitlines()
     )
+
+
+def _runs(job: dict[str, Any]) -> list[str]:
+    return [str(s.get("run", "")) for s in job.get("steps", [])]
+
+
+def test_a_job_that_installs_the_local_embedder_installs_pillows_headers_first() -> None:
+    """The lock builds Pillow from source for this extra: on a runner without the JPEG and
+    zlib headers the install fails before a test runs."""
+    # The Debian packages the build compiles against (docs/development/local-development.md).
+    headers = {"libjpeg-dev", "zlib1g-dev"}
+    # The extra by name, with every extra, and in a requirement's brackets.
+    extra = re.compile(
+        r"--extra[ =]local-embedder|--all-extras|[\w.]\[[\w, -]*local-embedder[\w, -]*\]"
+    )
+    installing, unprepared = [], []
+    for workflow in sorted((paths.REPO_ROOT / ".github/workflows").glob("*.yml")):
+        for name, job in yaml.safe_load(workflow.read_text())["jobs"].items():
+            script = "\n".join(_runs(job))
+            install = extra.search(script)
+            if install is None:
+                continue
+            installing.append(f"{workflow.name}: {name}")
+            # What the job runs before the install of the extra, in the same step too.
+            before = script[: install.start()]
+            if "apt-get install" not in before or not headers <= set(before.split()):
+                unprepared.append(f"{workflow.name}: {name}")
+    assert installing, "no job is read: add the spelling a job installs the extra with"
+    assert unprepared == []
 
 
 def test_lite_checks_both_pypi_pins_before_publication(
@@ -143,16 +176,9 @@ def test_manual_lite_integration_only_needs_the_engine(
     assert output.read_text().split()[-2:] == ["published=unknown"] * 2
 
 
-def _runs(job: dict[str, Any]) -> list[str]:
-    return [str(s.get("run", "")) for s in job["steps"]]
-
-
 def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships() -> None:
     import ast
-    import re
     from fnmatch import fnmatch
-
-    import yaml
 
     workflow = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/lite.yml").read_text())
     jobs = workflow["jobs"]
@@ -188,6 +214,7 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
         "server/cli/lite_service.py",
         "server/cli/_lite_windows.py",
         "server/cli/serve.py",
+        "server/cli/local_llm_preset.py",
         "server/core/file_lock.py",
     ):
         assert re.search(selector, path), path
@@ -210,8 +237,6 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
 
 
 def test_only_lite_its_npx_launcher_and_the_python_sdk_wait_for_the_engine() -> None:
-    import yaml
-
     jobs = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/release.yml").read_text())["jobs"]
     # Preflight warns. Lite's engine check holds the wheels and their consumers.
     assert "python3 scripts/gates/lite_engine.py --report" in _runs(jobs["preflight"])

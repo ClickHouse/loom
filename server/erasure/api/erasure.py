@@ -57,6 +57,8 @@ NAMESPACE_LIST_MAX = 500
 
 
 class ErasureRequestInput(BaseModel):
+    """Erase one scope's rows everywhere Loom keeps them (the audit trail is kept)."""
+
     org: str
     # What `scope_value` names: `user_id` (the rows filed under one user id, the end user an
     # agent or an end-user token named, across the org's namespaces, org admin only; what a
@@ -65,8 +67,7 @@ class ErasureRequestInput(BaseModel):
     # `namespace` (one namespace, admin on it), `namespace_list` (several, org admin only) or
     # `session` (one session's raw turns and its queued extraction, admin on its namespace)
     # or `speaker` (one person's turns in meetings and chats, from a speaker preview: admin
-    # on its one namespace, org admin for several). Over MCP, a later minor release refuses
-    # `speaker`; the other routes keep it (docs/operations/upgrades.md#the-speaker-erasure-request).
+    # on its one namespace, org admin for several). MCP serves `session` only.
     scope_type: ScopeType
     # The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or
     # {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ...,
@@ -92,13 +93,15 @@ class ErasureRequestInput(BaseModel):
     # `namespace_list` erasure of throwaway namespaces may skip them; a
     # `user_id` or single `namespace` erasure never can (right to be
     # forgotten spans the backends). Kept in the ledger's scope_value, so a
-    # resumed saga honours it.
-    external: bool = True
+    # resumed saga honours it. A session saga runs no backend, so MCP, which serves that
+    # scope alone, lists neither this field nor the two a speaker scope takes.
+    external: bool = Field(default=True, json_schema_extra=MCP_HIDDEN)
     preview_sha256: str = Field(
         default="",
         pattern=r"^([0-9a-f]{64})?$",
         description="For scope_type speaker: the preview_sha256 erasure.speaker_preview "
         "answered for this selection; required there, refused for every other scope.",
+        json_schema_extra=MCP_HIDDEN,
     )
     reference: str = Field(
         default="",
@@ -110,6 +113,7 @@ class ErasureRequestInput(BaseModel):
         max_length=64,
         description="For scope_type speaker: the removal request this erasure answers; it "
         "reads taken until the erasure finishes. Refused for every other scope.",
+        json_schema_extra=MCP_HIDDEN,
     )
 
     @model_validator(mode="after")
