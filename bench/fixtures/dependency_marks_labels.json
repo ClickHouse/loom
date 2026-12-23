@@ -863,14 +863,14 @@
    "repository": "https://github.com/golang/tools.git",
    "head": "d0483fd67e762fc4b10453bf266a5980040e3439",
    "commits": 2000,
-   "notes": 799,
+   "notes": 798,
    "notes_refused": 0
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
    "head": "749c0d0d2c6b6c9813ca587ddf606f1afdede9a1",
    "commits": 1000,
-   "notes": 1499,
+   "notes": 1496,
    "notes_refused": 0
   }
  ]

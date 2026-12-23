@@ -9,8 +9,8 @@ that did not write the code labels the sample.
     notes    Writes notes to replay for a repository whose own cannot be published: --size
              paragraphs, drawn with a fixed --seed, of the messages of the last --commits
              first-parent commits of --rev, each a note of its commit's time. Only a
-             paragraph counts that names something in the product code its commit changed,
-             and those are the note's files.
+             paragraph counts that names something in a file its commit changed, tests left
+             out, and those are the note's files.
     replay   One repository. Takes the last --commits first-parent commits of --rev, indexes
              the oldest whole, brings the index forward --every commits at a time and at each
              of these steps writes the notes of --export last written since the step before
@@ -29,9 +29,8 @@ A label is `true` when, reading the note and the diff, the change could make the
 incomplete, so that a reader does well to look at the code first, and `false` otherwise.
 
 --export is the answer of `namespace.snapshot` for the notes' namespace, or what `notes`
-wrote. Only its active notes of no single user are written. A snapshot does not carry the files
-a note was written with, so one of its notes is linked only by the names its text marks as code.
---git-dir is a full clone, which the replay only reads.
+wrote. Only its active notes of no single user are written, each with the `files` its export row
+holds. --git-dir is a full clone, which the replay only reads.
 
 The replay writes to the ClickHouse of --env-file, in namespaces named after --run, and leaves
 its rows there: give it a migrated ClickHouse of its own, and a new --run for each replay.
@@ -79,7 +78,8 @@ _TRAILER = re.compile(r"[A-Z][\w-]*: \S")
 
 def stated(message: str) -> list[str]:
     """The paragraphs of a commit message, each as one line: not its title, the title of a
-    commit squashed into it, its trailers or an indented block."""
+    commit squashed into it, a paragraph of `Word: text` lines (its trailers) or an indented
+    block."""
     out = []
     for block in re.split(r"\n\s*\n", message.strip())[1:]:
         lines = block.splitlines()
@@ -87,6 +87,12 @@ def stated(message: str) -> list[str]:
         if not (title or block[0].isspace() or all(_TRAILER.match(line) for line in lines)):
             out.append(" ".join(block.split()))
     return out
+
+
+def _reached(times: Iterable[int]) -> list[int]:
+    """When each commit of a history, oldest first, was made, from its commit times: one may
+    carry an earlier time than the commit before it."""
+    return list(accumulate(times, max))
 
 
 async def notes(args: argparse.Namespace) -> list[Json]:
@@ -107,12 +113,20 @@ async def notes(args: argparse.Namespace) -> list[Json]:
         await gitrepo.resolve_commit(git_dir, args.rev),
     )
     commits = [entry.split("\x1f") for entry in log.split("\x1e")[1:]]
-    pool = [(*commit, n, text) for commit in commits for n, text in enumerate(stated(commit[2]))]
+    made = _reached(int(time) for _, time, *_ in reversed(commits))
+    pool = [
+        (sha, at, changed, n, text)
+        for (sha, _, message, changed), at in zip(commits, reversed(made), strict=True)
+        for n, text in enumerate(stated(message))
+    ]
     random.Random(args.seed).shuffle(pool)
     out: list[Json] = []
-    for sha, time, _, changed, n, text in pool:
+    for sha, at, changed, n, text in pool:
         names = [bare_name(m.name) for m in mentions(text)]
-        paths = [p for p in changed.split("\n") if p.startswith(prefixes) and not is_test_path(p)]
+        # git puts an empty line around a commit's paths
+        paths = [
+            p for p in changed.split("\n") if p and p.startswith(prefixes) and not is_test_path(p)
+        ]
         if not (names and paths):
             continue
         files = await gitrepo.grep_paths(
@@ -129,7 +143,7 @@ async def notes(args: argparse.Namespace) -> list[Json]:
                 "value": json.dumps(text),
                 "tags": [],
                 "files": files,
-                "created_at": datetime.fromtimestamp(int(time), UTC).isoformat(),
+                "created_at": datetime.fromtimestamp(at, UTC).isoformat(),
                 "updated_at": None,
             }
         )
@@ -189,8 +203,7 @@ def score(labelled: Mapping[str, Any]) -> Json:
 def by_commit(notes: Iterable[Json], times: Sequence[int]) -> list[list[Json]]:
     """The notes of an export to write at each commit of a history, oldest first, whose
     commit times are `times`: each at the last commit made by the time it was written."""
-    # a commit may carry an earlier time than the one before it
-    reached = list(accumulate(times, max))
+    reached = _reached(times)
     due: list[list[Json]] = [[] for _ in times]
     for note in notes:
         if note["status"] != "active" or note["user_id"] != "-":
@@ -210,7 +223,8 @@ class Replay:
         self.code, self.notes = f"code-{args.run}", f"notes-{args.run}"
         self.tag = repo_tag(args.remote)
         self.prefixes = tuple(args.prefix) or ("",)
-        self.heads: list[Json] = []  # of the notes written so far
+        # of the memories written so far, by id: `memory.set` merges notes of much the same text
+        self.heads: dict[str, Json] = {}
         self.marks: dict[tuple[str, ...], Json] = {}
         self.refused = 0
 
@@ -332,7 +346,9 @@ class Replay:
         await code_links.link_memories(heads, result, refused=())
         if result.errors:
             raise SystemExit(f"the notes were not linked: {result.errors}")
-        self.heads += [h | {"memory_id": h["mid"], "content_sha256": h["sha"]} for h in heads]
+        self.heads |= {
+            h["mid"]: h | {"memory_id": h["mid"], "content_sha256": h["sha"]} for h in heads
+        }
 
     async def _follow(self, commit: str) -> None:
         """Run the link pass until every link has its changed callees computed at `commit`."""
@@ -358,7 +374,7 @@ class Replay:
         from server.code.domain.anchor import local_name
         from server.memory.app.code_state import page_states
 
-        states = await page_states(ORG, self.heads, within_s=None)
+        states = await page_states(ORG, list(self.heads.values()), within_s=None)
         paths: dict[str, set[str]] = defaultdict(set)
         for shown in states.values():
             for change in shown.deps:
@@ -367,8 +383,8 @@ class Replay:
             since: await renamed_from(ORG, self.code, since, commit, sorted(some)) or {}
             for since, some in paths.items()
         }
-        for head in self.heads:
-            if (state := states.get(head["mid"])) is None:
+        for memory_id, head in self.heads.items():
+            if (state := states.get(memory_id)) is None:
                 continue
             for change in state.deps:
                 mark = {
@@ -465,7 +481,11 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--remote", required=True, help="the URL the repository is known by")
     run.add_argument("--rev", default="HEAD")
     run.add_argument("--prefix", action="append", default=[], help="index only below this path")
-    run.add_argument("--export", required=True, help="the notes: a namespace.snapshot answer")
+    run.add_argument(
+        "--export",
+        required=True,
+        help="the notes: a namespace.snapshot answer, or the file notes wrote",
+    )
     run.add_argument("--run", required=True, help="names this replay's namespaces")
     run.add_argument("--commits", type=int, default=500)
     run.add_argument("--every", type=int, default=10, help="commits between two steps")

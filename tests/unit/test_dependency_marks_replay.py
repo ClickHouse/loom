@@ -1,11 +1,15 @@
 """`bench/dependency_marks.py`: the notes drawn from commit messages, which note is written at
-which commit, the sample drawn from the marks, what its labels say, the published count, and one
-mark for a change whose file is renamed later, also where git no longer pairs the two files."""
+which commit, the steps of a replay, the sample drawn from the marks, what its labels say, the
+published count, and one mark for a change whose file is renamed later, also where git no longer
+pairs the two files."""
 
 from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,8 +18,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bench.dependency_marks import Replay, _parser, by_commit, notes, sample, score, stated
-from server.memory.app import code_state
+from server.code.app import memory_links
+from server.memory.app import code_links, code_state, write
 from server.memory.domain.code_change import DependencyChange
+from server.memory.store import code_links as link_store
 from tests.unit.git_repo import git
 from tests.unit.test_anchor_follow_subject import _Repo
 
@@ -113,6 +119,72 @@ def test_a_note_is_written_at_the_last_commit_made_by_then() -> None:
     ]
 
 
+def _commits(repo: _Repo, monkeypatch, times: Iterable[int], message: str) -> list[str]:
+    """A commit that changes `price_limit` at each of these times, all with this message."""
+    made = []
+    for time in times:
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"@{time} +0000")
+        repo.commit({"src/rules.py": f"def price_limit(n):\n    return n > {time}\n"})
+        git(repo.root, "commit", "-q", "--amend", "-m", message)
+        made.append(git(repo.root, "rev-parse", "HEAD").strip())
+    return made
+
+
+@pytest.mark.parametrize(("commits", "steps"), [(5, [0, 2, 4]), (6, [0, 2, 4, 5])])
+async def test_a_step_indexes_from_the_one_before_and_writes_the_notes_due_since(
+    tmp_path, monkeypatch, commits, steps
+) -> None:
+    times = range(10, 10 * commits + 1, 10)
+    history = _commits(_Repo(tmp_path, monkeypatch), monkeypatch, times, "c")
+    written = [
+        {"memory_key": f"at {time}", "status": "active", "user_id": "-", "updated_at": None}
+        | {"created_at": datetime.fromtimestamp(time, UTC).isoformat()}
+        for time in times
+    ]
+    export = tmp_path / "notes.json"
+    export.write_text(json.dumps({"memories": written}))
+    args = ["--git-dir", str(tmp_path / ".git"), "--remote", _REMOTE, "--export", str(export)]
+    run = Replay(
+        _parser().parse_args(
+            ["replay", *args, "--env-file", ".env", "--run", "r", "--every", "2", "--out", "o.json"]
+        )
+    )
+    monkeypatch.setattr(memory_links, "indexed_head", AsyncMock(return_value=""))
+    done: list[tuple[Any, ...]] = []
+    for part in ("_index", "_write", "_follow", "_collect"):
+
+        async def record(*given: Any, part: str = part) -> None:
+            done.append((part, *given))
+
+        monkeypatch.setattr(run, part, record)
+    out = await run.run()
+
+    expected: list[tuple[Any, ...]] = []
+    for before, at in pairwise([-1, *steps]):
+        expected += [
+            ("_index", history[before] if at else "", history[at]),
+            ("_write", written[before + 1 : at + 1]),
+            ("_follow", history[at]),
+            ("_collect", history[at]),
+        ]
+    assert done == expected
+    assert (out["head"], out["commits"]) == (history[-1], commits)
+
+
+async def test_notes_merged_into_one_memory_are_counted_once(monkeypatch) -> None:
+    head = {"mid": "m", "sha": "s"}
+    monkeypatch.setattr(
+        write, "handle_memory_set", AsyncMock(return_value=SimpleNamespace(memory_id="m"))
+    )
+    monkeypatch.setattr(link_store, "memory_heads", AsyncMock(return_value=[head]))
+    monkeypatch.setattr(code_links, "link_memories", AsyncMock())
+    run = Replay(argparse.Namespace(git_dir=".git", remote=_REMOTE, run="r", prefix=[]))
+    note = {"agent": "a", "value": '"A note"', "tags": [], "files": ["src/rules.py"]}
+    await run._write([note | {"memory_key": "first"}])
+    await run._write([note | {"memory_key": "again"}])
+    assert run.heads == {"m": head | {"memory_id": "m", "content_sha256": "s"}}
+
+
 async def test_a_mark_is_kept_once_with_its_diff_when_the_file_is_renamed(
     tmp_path, monkeypatch
 ) -> None:
@@ -122,7 +194,7 @@ async def test_a_mark_is_kept_once_with_its_diff_when_the_file_is_renamed(
     changed = repo.commit({"src/rules.py": text.replace("1", "2")})
     renamed = repo.commit({"src/rules.py": None, "src/limits.py": text.replace("1", "2")})
     run = Replay(argparse.Namespace(git_dir=repo.root / ".git", remote=_REMOTE, run="r", prefix=[]))
-    run.heads = [{"mid": "m", "agent": "a", "memory_key": "k", "value": '"A note"'}]
+    run.heads = {"m": {"mid": "m", "agent": "a", "memory_key": "k", "value": '"A note"'}}
 
     async def shown_at(path: str, commit: str) -> None:
         name = f"src.{path[4:-3]}::price_limit"
@@ -210,3 +282,20 @@ async def test_a_paragraph_that_names_code_its_commit_changed_is_a_note_about_th
     args.size = 2
     with pytest.raises(SystemExit, match="1 paragraphs name code"):
         await notes(args)
+    args.size, args.prefix = 1, []
+    (note,) = await notes(args)
+    assert note["files"] == ["docs/rules.py", "src/rules.py"]
+
+
+async def test_a_note_is_not_due_before_its_own_commit(tmp_path, monkeypatch) -> None:
+    # the third commit carries an earlier time than the second
+    times = [10, 20, 15, 30]
+    repo = _Repo(tmp_path, monkeypatch)
+    _, _, third, _ = _commits(repo, monkeypatch, times, _MESSAGE)
+    drawn = await notes(
+        _parser().parse_args(
+            ["notes", "--git-dir", str(repo.root / ".git"), "--size", "4", "--out", "notes.json"]
+        )
+    )
+    (note,) = [n for n in drawn if n["memory_key"] == f"commit/{third[:12]}/0"]
+    assert by_commit([note], times) == [[], [], [note], []]
