@@ -385,9 +385,10 @@ def assert_invisible(
             if seen.status_code != 200:
                 continue
             ours, theirs = dict(counts(seen.json())), dict(counts(held.json()))
-            sent = ours.pop(_MODEL_INPUT, 0), theirs.pop(_MODEL_INPUT, 0)
+            model_input = ours.pop(_MODEL_INPUT, 0), theirs.pop(_MODEL_INPUT, 0)
             assert ours == theirs, (principal.name, op, _differ(ours, theirs))
-            assert abs(sent[0] - sent[1]) <= _MODEL_INPUT_SLACK, (principal.name, op, sent)
+            gap = abs(model_input[0] - model_input[1])
+            assert gap <= _MODEL_INPUT_SLACK, (principal.name, op, model_input)
 
 
 def assert_unnamed(probe: Probe, principals: Iterable[Principal]) -> None:

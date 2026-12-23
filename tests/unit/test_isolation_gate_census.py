@@ -214,7 +214,7 @@ def violations(source: str) -> list[str]:
     return sorted(set(found))
 
 
-def test_the_isolation_files_write_no_store_and_run_no_loop_of_their_own() -> None:
+def test_the_isolation_files_hold_no_refused_shape() -> None:
     found = {path: violations((ROOT / path).read_text()) for path in FILES}
     assert found == {path: [] for path in FILES}, found
 
