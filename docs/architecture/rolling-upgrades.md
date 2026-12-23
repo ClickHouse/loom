@@ -17765,6 +17765,19 @@ in ClickHouse as before.
      servers reach no GitHub. `tests/unit/test_github_pulls_turn.py` checks N's side of
      an N-1 turn's listing and ignore lists.
 
+756. **An empty-query search lists by facet and link filters** (no migration; wire
+     change). N's `search.query` with a query that holds no word and no `contains` lists
+     newest first the documents that `facets`, `linked_to` or `not_linked` keep, and so
+     does N's `knowledge.search` under `order: "recent"`. N-1 refuses the same request
+     with 422 `ORDER_RECENT_NEEDS_A_WORD`, or names a field it does not read in
+     `ignored_args` and then refuses it for want of a filter, so neither build lists an
+     unfiltered corpus. A hit of N's listing says `matched_by: ["filter"]`, a value N-1
+     never sends. When `sources` or `kinds` select no source, N reads no declared field
+     and counts each asked field empty, where N-1, left no source that declares a field,
+     refuses each with `unknown_facet`. Nothing is stored, so a rollback needs no step
+     and brings the refusal back. `tests/unit/test_search_order_recent.py` checks N's
+     side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

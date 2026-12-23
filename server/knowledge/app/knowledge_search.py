@@ -846,6 +846,12 @@ class CheckedSearch:
                 return self._served()
 
 
+def _selects_nothing(sources: SourceSelection | None, namespaces: Sequence[str]) -> bool:
+    """Whether the source filter's selection `sources` leaves no document to read in
+    `namespaces`: no source selected, or none in a namespace the search reads."""
+    return sources is not None and not (sources.homes and namespaces)
+
+
 @dataclasses.dataclass(frozen=True)
 class SearchRequest:
     input: KnowledgeSearchInput
@@ -883,9 +889,8 @@ class SearchRequest:
     facets: facet_reads.FacetAsk = facet_reads.FacetAsk()
 
     def selects_nothing(self) -> bool:
-        """Whether the source filter leaves no document to read: no source selected, or
-        none in a namespace the search reads."""
-        return self.sources is not None and not (self.sources.homes and self.namespaces)
+        """Whether the source filter leaves no document to read (`_selects_nothing`)."""
+        return _selects_nothing(self.sources, self.namespaces)
 
     def kind_keys(self) -> tuple[str, ...]:
         """The keys `<kind>:<term>` of the source filter's key kinds and the query's terms
@@ -1337,7 +1342,9 @@ async def compile_facets(input: KnowledgeSearchInput, *, scope: SearchScope) -> 
     """Resolve `input`'s facet conditions and counted fields against the fields the
     sources of `scope` declare, those its source filter selected when it sent one
     (`facet_reads.resolve`), onto it (`input._facets`), so a caller refuses them before
-    any section reads and the search resolves them no second time."""
+    any section reads and the search resolves them no second time. A source filter that
+    selects nothing reads nothing, so no facet field is compared with what the sources
+    declare: each asked field counts empty."""
     input._facets = await facet_reads.resolve(
         input.org,
         scope.namespaces,
@@ -1345,6 +1352,7 @@ async def compile_facets(input: KnowledgeSearchInput, *, scope: SearchScope) -> 
         input.facet_counts,
         input.facet_values,
         sources=None if scope.sources is None else scope.sources.named(),
+        reads=not _selects_nothing(scope.sources, scope.namespaces),
     )
 
 

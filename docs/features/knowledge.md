@@ -5999,9 +5999,9 @@ key ([query shape](../architecture/clickhouse.md#vector-storage)).
 A request whose query holds no word, with no `contains` and no filter, is refused with 422
 `ORDER_RECENT_NEEDS_A_WORD`: `detail.admits` names the filters that let it list and
 `detail.list_op` names `knowledge.list`, which lists by date with none. `facet_counts`,
-`namespaces`, `lifecycle` and the document filters (`formats`, `block_types`,
-`source_classes`, `session_ids`) list nothing alone. Without `order: "recent"`, a
-search with an empty query is ranked by relevance.
+`namespaces`, `lifecycle`, `tags_every` and the document filters (`formats`,
+`block_types`, `source_classes`, `session_ids`, `date`) list nothing alone. Without
+`order: "recent"`, a search with an empty query is ranked by relevance.
 
 On `search.query` under a [code scope](#how-do-agents-search-documents-beside-their-code),
 the scoped repository's documents do not join a search ordered by date: their search

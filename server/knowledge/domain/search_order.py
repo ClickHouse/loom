@@ -32,12 +32,11 @@ LAST_VERSION = 2**64 - 1
 
 Order = Literal["relevance", "recent"]
 
-# The request fields that say which documents a search with no word in its query lists.
+# The filters that say which documents a search with no word in its query lists.
 # `facet_counts` counts and filters nothing, and `namespaces`, `sections`, `lifecycle`,
 # `tags_every` and the document filters (`formats`, `block_types`, `source_classes`,
 # `session_ids`, `date`) narrow what another filter names: none of them lists alone.
-LISTING_FILTERS: tuple[str, ...] = (
-    "contains",
+_FILTERS = (
     "sources",
     "kinds",
     "uri_prefix",
@@ -48,12 +47,14 @@ LISTING_FILTERS: tuple[str, ...] = (
     "linked_to",
     "not_linked",
 )
+# The request fields that let such a search list: an exact string or one of the filters.
+LISTING_FILTERS: tuple[str, ...] = ("contains", *_FILTERS)
 # The op that reads documents by date with none of them.
 LIST_OP = "knowledge.list"
 NEEDS_A_WORD = (
     "Put a word in the query, send contains for an exact string, or name a filter: "
-    "sources, kinds, uri_prefix, tags, since, until, facets, linked_to or not_linked. To "
-    "read documents by date without any of these, use knowledge.list."
+    f"{', '.join(_FILTERS[:-1])} or {_FILTERS[-1]}. To read documents by date without any "
+    "of these, use knowledge.list."
 )
 
 
@@ -99,8 +100,8 @@ def listing_filters(request: Listing) -> tuple[str, ...]:
 
 def needs_a_word() -> OrderRecentNeedsAWordError:
     """The one refusal both search ops raise for a listing with nothing to list by. Its
-    `admits` reads `LISTING_FILTERS`, so a filter added there is admitted and named with
-    no other change."""
+    `admits` and its message read `LISTING_FILTERS`, so a filter added there is admitted
+    and named with no other change."""
     return OrderRecentNeedsAWordError(NEEDS_A_WORD, list_op=LIST_OP, admits=list(LISTING_FILTERS))
 
 

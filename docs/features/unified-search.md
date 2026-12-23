@@ -877,14 +877,16 @@ filter (`sources`, `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`,
 whose `detail.admits` names those filters and whose `detail.list_op` names
 `knowledge.list`. `namespaces`, `sections`, `lifecycle`, `tags_every`, `facet_counts` and
 the document filters (`formats`, `block_types`, `source_classes`, `session_ids`, `date`)
-list nothing alone. Each section answers the order on its own terms:
+list nothing alone. Each section answers the order on its own terms, and checks the
+filters first: one that cannot apply `sources`, `kinds`, `facets`, `linked_to` or
+`not_linked` is skipped with `filtered_out`, whatever the query holds:
 
-| Section                  | Under `sources` or `kinds`          | No word in the query                                                   | `order: "recent"` with a word                          |
-| ------------------------ | ----------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------ |
-| Knowledge                | Applied                             | Lists every document the filters keep, newest first                    | The documents holding a word, newest first             |
-| Conversations            | `skipped`, `filtered_out`           | The turns holding `contains`, newest first; else `skipped`, `no_query` | The turns holding a word, by words alone, newest first |
-| Memory, profile, tracker | `skipped`, `filtered_out`           | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
-| Live                     | Only the selected sources are asked | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
+| Section                  | Under `sources`, `kinds`, `facets` or a link filter                                            | No word in the query                                                   | `order: "recent"` with a word                          |
+| ------------------------ | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------ |
+| Knowledge                | Applied                                                                                        | Lists every document the filters keep, newest first                    | The documents holding a word, newest first             |
+| Conversations            | `skipped`, `filtered_out`                                                                      | The turns holding `contains`, newest first; else `skipped`, `no_query` | The turns holding a word, by words alone, newest first |
+| Memory, profile, tracker | `skipped`, `filtered_out`                                                                      | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
+| Live                     | Only the selected sources are asked; `skipped`, `filtered_out` under `facets` or a link filter | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
 
 Ordered by date, the knowledge section reads by words alone, as `knowledge.search` does
 ([ordering by date](./knowledge.md#ordering-by-date)): no vector, no reranker, no

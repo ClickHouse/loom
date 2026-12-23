@@ -570,7 +570,7 @@ def test_a_field_that_names_no_listing_is_refused_alone() -> None:
         detail = refused.value.to_detail()
         assert detail["list_op"] == "knowledge.list", name
         assert {"facets", "linked_to", "not_linked"} <= set(detail["admits"]), name
-        for named in ("facets", "linked_to", "not_linked", "knowledge.list"):
+        for named in (*LISTING_FILTERS, "knowledge.list"):
             assert named in refused.value.message, (name, named)
         if name in KnowledgeSearchInput.model_fields:
             filters = search_order.listing_filters(_input(query="", **{name: value}))
@@ -583,23 +583,29 @@ async def test_facet_counts_of_a_listing_read_the_whole_filter_set(
 ) -> None:
     """A listing's facet counts read one query over its filters, the source filter's
     tags among them, whatever its page and `top_k`, and the answer says they cover the
-    filters. A source filter that selects nothing counts nothing and reads nothing.
-    Fails when the counts read the page or the ranked hits, leave the source filter out
-    or count a corpus the search did not read."""
+    filters. A source filter that selects nothing reads nothing, the declared fields
+    included: each asked field counts empty, and a field its namespaces' sources declare
+    is not refused for the namespaces the filter left. Fails when the counts read the
+    page or the ranked hits, leave the source filter out, count a corpus the search did
+    not read, or refuse a search that selects nothing as naming an undeclared field."""
     from server.knowledge.api.models_facets import FacetFieldCounts
     from server.knowledge.app import facet_reads, source_filter
     from server.knowledge.app.source_filter import SourceSelection
 
     ch = _world(monkeypatch, [_page_row("new", 9), _page_row("old", 3)])
     counted: list[HybridSearchQuery] = []
+    declared_in: list[list[str]] = []
     one = FacetFieldCounts(values=[], other_count=0, distinct_values=1, missing=0)
 
     async def counts(q: HybridSearchQuery, ask: Any, plan: Any) -> Any:
         counted.append(q)
         return {field: one for field in ask.count_fields}, None
 
-    async def resolve(*_a: Any, **_k: Any) -> facet_reads.FacetAsk:
-        return facet_reads.FacetAsk(count_fields=("component",), count_values=10)
+    async def declared(org: str, namespaces: Any) -> dict[str, frozenset[str]]:
+        # As the read answers: the fields of the sources registered in `namespaces`.
+        declared_in.append(list(namespaces))
+        keyword = frozenset({"keyword"})
+        return {"component": keyword, "state": keyword} if namespaces else {}
 
     selection = SourceSelection((), ("source:team-wiki",), frozenset({"n"}))
 
@@ -607,7 +613,7 @@ async def test_facet_counts_of_a_listing_read_the_whole_filter_set(
         return selection
 
     monkeypatch.setattr(facet_reads, "counts", counts)
-    monkeypatch.setattr(facet_reads, "resolve", resolve)
+    monkeypatch.setattr(facet_reads, "declared", declared)
     monkeypatch.setattr(source_filter, "resolve", selected)
     for top_k in (1, 50):
         out = await ks.handle_knowledge_search(
@@ -619,15 +625,45 @@ async def test_facet_counts_of_a_listing_read_the_whole_filter_set(
         (("source:team-wiki",), 1, []),
         (("source:team-wiki",), 1, []),
     ]
+    assert declared_in == [["n"], ["n"]]
     counted.clear()
+    declared_in.clear()
     selection = SourceSelection((), (), frozenset())
     ch.calls.clear()
     out = await ks.handle_knowledge_search(
-        _input(query="", sources=["team-wiki"], facet_counts=["component"])
+        _input(
+            query="",
+            sources=["team-wiki"],
+            facets={"state": "closed"},
+            facet_counts=["component", "state"],
+        )
     )
-    assert counted == [] and ch.statements(CUT) == []
+    assert counted == [] and declared_in == [] and ch.statements(CUT) == []
     empty = FacetFieldCounts(values=[], other_count=0, distinct_values=0, missing=0)
-    assert out.results == [] and out.facet_counts == {"component": empty}
+    assert out.results == [] and out.facet_counts == {"component": empty, "state": empty}
+
+
+def test_a_cursor_holds_to_the_facets_it_was_cut_for() -> None:
+    """A cursor's digest holds `facets` when the request sends them: other facets give
+    another digest, the order of the fields and of a set's values none, and unset or
+    empty facets the digest of a request without them, which a build that reads no
+    facets computes too. Fails when a later page continues under other facets, or a
+    cursor of a search without facets no longer reads across builds."""
+
+    def digest(**fields: Any) -> str:
+        return ks._cursor_digest(_input(**fields))
+
+    closed = digest(facets={"state": "closed", "component": ["api", "web"]})
+    assert closed == digest(facets={"component": ["web", "api"], "state": "closed"})
+    others = {
+        digest(facets={"state": "open", "component": ["api", "web"]}),
+        digest(facets={"state": "closed"}),
+        digest(),
+    }
+    assert closed not in others and len(others) == 3
+    # A listing, with no word in its query, binds them alike.
+    assert digest(query="", facets={"state": "closed"}) != digest(query="")
+    assert digest(facets={}) == digest() == digest(facets=None)
 
 
 def _copy(uri: str, day: int, *, original: str = "docs") -> Hydrated:
