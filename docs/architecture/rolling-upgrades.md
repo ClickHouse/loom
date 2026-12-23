@@ -17215,7 +17215,40 @@ in ClickHouse as before.
      the earlier build skips, and a lap under way resumes at its cursor once N serves
      again ([links](links.md#re-deriving-after-a-profile-change)).
 
-739. **A call's ledger row and the audit rows named here keep no hash of a text a secret's
+739. **A user erasure beside a legal hold waits at every held document that names an
+     original of the user's upload records, and the release of a user's wait deletes the
+     user's upload record of each original its documents name** (`steps_held.held_scope`
+     and `steps_held.release_keys`; no migration, no stored form, no step name). N's
+     record of held documents writes a wait row for each held document with a stored
+     version that names an original of the user's upload records, whoever wrote it, and
+     in an erasure's own run for a held head committed in Postgres and not yet published
+     that names one, or at whose address a version stored or not yet settled names one.
+     N's release runner of a user deletes the user's upload record of each original a
+     stored version of its documents names, but one that a document under an active hold
+     names, one a held head not yet published names, one a version stored or not yet
+     settled at such a head's address names, and one another document the user wrote
+     names; the bytes and the catalog row go where no live document, unexpired upload
+     or open job of another writer names them. A release runner of N, a user's or a
+     namespace's, leaves a document with a
+     delivery not yet settled at its address that names an original or an artifact to
+     the pass after the delivery lands. A parked delivery keeps the row `waiting` until
+     it is retried and lands or is deleted: the entry shows under `waiting_on_holds`
+     with a null `hold_id`, and `postgres.parked_knowledge_deliveries` of
+     `GET /v1/health?include=postgres` counts the delivery. A server of N-1 records a
+     wait for the held documents with a row of the user's alone, its user's runner
+     deletes the record of an original no other document of the namespace names and
+     reads no delivery at the address of a held head not yet published, and its runners
+     take a document whatever deliveries its address holds. Both builds store rows of
+     one form: a wait row N wrote at another writer's document is a row N-1's release
+     leg runs as any other and writes `done`. An erasure whose record step or whose
+     release pass a server of N-1 ran may hold no such row, or keep the record: once
+     every server runs N, the same request again records it, or with no hold left
+     deletes the record. A rollback needs no step of its own.
+     `tests/unit/test_held_statements.py`, `tests/unit/test_legal_holds_local_ch.py` and
+     `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+740. **A call's ledger row and the audit rows named here keep no hash of a text a secret's
      screen or the `high` tier withholds** (no migration, no statement; the stored forms
      are the `args` map of a `loom.agent_events` row, its `_sha256`, and the `subject` of
      the `loom.audit_log` rows named below): N builds the map and its digest without each
