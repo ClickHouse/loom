@@ -9,17 +9,19 @@ as through the per-system tools it calls today. Its arms:
 * `b`: the cohort's recorded Loom listing plus the per-system write and lookup tools it
   keeps, with the same techniques;
 * `aa`: `b` again on a sample of the items, to measure the noise band;
-* `b_rank`, `b_table`, `b_evidence`, `b_snippet`, `b_fanout`: `b` with one lever of the
-  read surface off (`agent_arms.ABLATIONS`): lexical ranking only, table replies, the
-  minimal answer fields, whole records instead of snippets, and no server-side fan-out.
+* `b_rank`, `b_table`, `b_evidence`, `b_snippet`, `b_fanout`, `b_decision_fields`: `b`
+  with one lever of the read surface off (`agent_arms.ABLATIONS`): lexical ranking only,
+  table replies, the minimal answer fields, whole records instead of snippets, no
+  server-side fan-out, and decision hits without their people fields.
 
 `plan` pins the run before any spend: the items, their strata and the frozen hold-out,
 the arms and trials, the margin (it has no default), the judge, the budget against the
-high estimate, and per cohort the hash of every input the run reads. `check` composes the
-plan again from its own arguments and refuses one that was edited, or that this checkout
-and these inputs no longer match, before any model call; with `--base-url` it also
-compares each cohort's recorded listing with the one its client fetches. A plan is
-refused whole: every refusal line prints, and the exit code is 2.
+high estimate, the goal cohorts the report gives verdicts whatever their spend, and per
+cohort the hash of every input the run reads. `check` composes the plan again from its
+own arguments and refuses one that was edited, or that this checkout and these inputs no
+longer match, before any model call; with `--base-url` it also compares each cohort's
+recorded listing with the one its client fetches. A plan is refused whole: every refusal
+line prints, and the exit code is 2.
 
 `run` replays the plan against a bench server. It refuses before any model request
 unless the plan passes `check` against the server's listings, the server's ledger
@@ -167,7 +169,7 @@ A5_MAIN_TOOLS_MAX: Final = 5
 DEFAULT_HOLD_OUT: Final = 0.3
 AA_SHARE: Final = 0.2  # the A/A sample: B again on this share of the items
 ITEM_ID_MAX: Final = 64  # so `<run>:<item>:<arm>:<trial>` stays a declared id
-PLAN_VERSION: Final = 3
+PLAN_VERSION: Final = 4
 # Planning bounds per request, not measurements: an agent request's prompt, a judge call's
 # prompt, and the calibration probes the label step judges (known-correct and as many
 # known-wrong).
@@ -712,6 +714,7 @@ def _compose(
         "arms": arms,
         "trials": args.trials,
         "arm_tags": {},
+        "goal_cohorts": sorted(set(args.goal_cohorts or ())),
         "gate": {
             "margin_pp": args.margin_pp,
             "judge_j": args.judge_j,
@@ -756,6 +759,11 @@ def plan_lines(plan: Mapping[str, Any], cutover: Mapping[str, Any]) -> list[str]
     if not ids:
         lines.append("plan: no item of the planned strata names a cohort of the cohort file")
     cohorts: Mapping[str, Any] = plan.get("cohorts") or {}
+    lines += [
+        f"plan: goal cohort {name} is not a cohort of the cohort file"
+        for name in plan.get("goal_cohorts") or ()
+        if name not in cohorts
+    ]
     for name, entry in cohorts.items():
         if name in cutover:
             lines += cutover_lines(name, entry, cutover[name])
@@ -872,6 +880,7 @@ READ_SURFACE_FLAGS: Final[dict[str, Callable[[Mapping[str, Any]], Any]]] = {
 _PLAN_ONLY_FLAGS: Final[dict[str, Callable[[Mapping[str, Any]], Any]]] = {
     "--judge-j": lambda p: (p.get("gate") or {}).get("judge_j"),
     "--time-sd": lambda p: (p.get("gate") or {}).get("time_sd_log_ratio"),
+    "--goal-cohorts": lambda p: p.get("goal_cohorts"),
 }
 # Per-tool maps a cohort entry carries beside the hash they detail: compared through
 # that hash, and read for the moved tools a refusal names.
@@ -1430,6 +1439,7 @@ def call_traces(prompt_id: str, call: ToolCall, loom: bool) -> list[CallTrace]:
         forced_field_refused=bool(trace.get("forced_field_refused")),
         expanded=tuple(trace.get("expanded") or ()),
         truncated=call.truncated,
+        fields_removed=int(trace.get("fields_removed") or 0),
     )
     started = call.ended_ms - call.latency_ms
     return [first] + [
@@ -2470,6 +2480,14 @@ def _names(allowed: Sequence[str]) -> Callable[[str], list[str]]:
     return parse
 
 
+def _cohort_names(text: str) -> list[str]:
+    """Comma-separated cohort names; `plan` refuses one the cohort file lacks."""
+    names = [n.strip() for n in text.split(",") if n.strip()]
+    if not names:
+        raise argparse.ArgumentTypeError("name at least one cohort")
+    return names
+
+
 def _number(low: float, high: float, *, low_open: bool, high_open: bool) -> Callable[[str], float]:
     def parse(text: str) -> float:
         try:
@@ -2542,6 +2560,12 @@ def parser() -> argparse.ArgumentParser:
         "--time-sd",
         type=_positive,
         help="the log-ratio sd of time to answer the baseline decomposition measured",
+    )
+    plan.add_argument(
+        "--goal-cohorts",
+        type=_cohort_names,
+        default=[],
+        help="cohorts the report gives cost and time verdicts whatever their share of spend",
     )
     plan.add_argument("--out", type=Path, required=True)
     plan.set_defaults(run=run_plan)

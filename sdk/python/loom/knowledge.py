@@ -1339,6 +1339,7 @@ class KnowledgeClient:
         include_turns: bool = False,
         coverage: Literal["summary", "full"] | None = None,
         machine_authored: MachineAuthored = "demote",
+        recheck_permissions: int = 0,
         **extra: Any,
     ) -> builtins.list[SearchHit]:
         """`uri_prefix` scopes the search to documents whose
@@ -1378,6 +1379,12 @@ class KnowledgeClient:
         raise ValueError, and nothing is sent: they shape the hits into a form
         `SearchHit` cannot hold, which `agent.call("knowledge.search", ...)` returns.
 
+        `recheck_permissions=N` asks the source, now, whether the caller may still read
+        each of the top N hits whose access is checked per item: a hit the caller can no
+        longer read is left out, and one whose recheck got no answer is served as last
+        synced; `search_page(...).coverage["recheck_unavailable"]` names those by `ref`.
+        It raises `NotAppliedError` when the server that answered does not know it.
+
         Returns the stored hits only: `search_page(..., order="relevance")` with
         the same arguments returns the rest of the answer, its `coverage` among it
         (`coverage="full"` asks for the full view)."""
@@ -1400,6 +1407,7 @@ class KnowledgeClient:
             include_turns=include_turns,
             coverage=coverage,
             machine_authored=machine_authored,
+            recheck_permissions=recheck_permissions,
             **extra,
         )
         return page.hits
@@ -1425,6 +1433,7 @@ class KnowledgeClient:
         include_turns: bool = False,
         coverage: Literal["summary", "full"] | None = None,
         machine_authored: MachineAuthored = "demote",
+        recheck_permissions: int = 0,
         **extra: Any,
     ) -> SearchPage:
         """One page of `search` with the cursor of the next: pass `next_cursor` back as
@@ -1439,8 +1448,10 @@ class KnowledgeClient:
         `match` or `contains`: its answer is not filtered by them. Raise
         `NotAppliedError` when it does not know `contains_whole`. `coverage` is the
         view of the answer's coverage block (`SearchPage.coverage`), the server's
-        `summary` when unset. Raise ValueError, before anything is sent, for `fields` or
-        a `format` other than `objects` in `**extra`, as `search` does."""
+        `summary` when unset. `recheck_permissions` above 0 is sent, as `search` says;
+        the hits served as last synced are in `coverage["recheck_unavailable"]`. Raise
+        ValueError, before anything is sent, for `fields` or a `format` other than
+        `objects` in `**extra`, as `search` does."""
         _typed_hits_only(extra)
         payload: dict[str, Any] = self._scope()
         payload.update({"query": query, "tags": tags or [], "top_k": top_k})
@@ -1471,6 +1482,8 @@ class KnowledgeClient:
             payload["coverage"] = coverage
         if machine_authored != "demote":
             payload["machine_authored"] = machine_authored
+        if recheck_permissions > 0:
+            payload["recheck_permissions"] = recheck_permissions
         payload.update(extra)
         if order == "recent":
             # The one mode an order by date is served in; the server's default is hybrid.

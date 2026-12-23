@@ -439,7 +439,8 @@ What a client gets with and without a plugin is in
   no audience: its `audience` is not looked up and does not address the call, so the gate
   refuses it on the namespace it names or the one filled in, in the words of a namespace
   that does not exist (`AUTH_INSUFFICIENT`), never `audience_unresolved`, whatever the
-  audience.
+  audience. `loom_erasure_speaker_preview` and `loom_erasure_export` are refused
+  `reason: grants_only` by name instead.
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on
@@ -772,64 +773,65 @@ does.
 
 #### `loom_search` on `context`
 
-| Option               | Listed | Does                                                                                              |
-| -------------------- | ------ | ------------------------------------------------------------------------------------------------- |
-| `query`              | yes    | Words or a question; empty lists documents newest first under `contains` or a filter.             |
-| `top_k`              | yes    | Most hits per section; past `search_top_k_max` it is served at that value and named in `applied`. |
-| `contains`           | yes    | Exact text every hit holds, in any case; the sections that cannot hold text are skipped.          |
-| `contains_whole`     | yes    | With `contains`, a match only as a whole identifier.                                              |
-| `match`              | yes    | `all` keeps document passages holding every query word.                                           |
-| `order`              | yes    | `relevance` or `recent`.                                                                          |
-| `since`              | yes    | Memory and documents dated at or after this ISO time.                                             |
-| `until`              | yes    | Memory and documents dated at or before this ISO time.                                            |
-| `date`               | yes    | The document date `since` and `until` compare: `modified` or `created`.                           |
-| `tags`               | yes    | Memory and documents carrying any one of these tags.                                              |
-| `page`               | yes    | The page of an earlier answer's `cut.next`.                                                       |
-| `sources`            | yes    | Documents from these sources, by name.                                                            |
-| `kinds`              | yes    | Documents from sources of these kinds.                                                            |
-| `sections`           | yes    | The corpora to search.                                                                            |
-| `exclude`            | yes    | Refs not to serve again.                                                                          |
-| `collapse_documents` | yes    | One knowledge hit per document.                                                                   |
-| `fields`             | yes    | Only these hit fields.                                                                            |
-| `bodies`             | yes    | What each memory hit carries: `excerpt`, `full`, `unit` or `none`.                                |
-| `snippet_chars`      | yes    | Each document hit's text cut around the match.                                                    |
-| `reply_chars`        | yes    | At most this many characters in the reply.                                                        |
-| `format`             | yes    | `table` sends each section's hits as columns and rows.                                            |
-| `live`               | yes    | Also search the asker's connected sources.                                                        |
-| `uri_prefix`         | hidden | Documents whose address starts with one of these prefixes.                                        |
-| `literal`            | hidden | `auto` also runs identifier-shaped query words as whole-identifier passes.                        |
-| `min_similarity`     | hidden | The knowledge similarity floor of this call; 0 turns it off.                                      |
-| `tags_every`         | hidden | Every one of `tags`, not any one.                                                                 |
-| `exclude_tags`       | hidden | Leave out memory and documents carrying any of these tags.                                        |
-| `kinds_first`        | hidden | Memory rows of these `kind:` tags first on the first page.                                        |
-| `namespace_scope`    | hidden | `this` or `all_mine`.                                                                             |
-| `namespaces`         | hidden | Only these namespaces; one the caller cannot read is counted, never named.                        |
-| `known_as_of`        | hidden | Answer from what was recorded by this ISO time.                                                   |
-| `as_of`              | hidden | Answer about what held on this ISO date, from memory.                                             |
-| `recipe`             | hidden | A memory retrieval preset.                                                                        |
-| `explain`            | hidden | Every section unwithheld, with each memory hit's ranking terms.                                   |
-| `live_deadline_ms`   | hidden | Milliseconds `live` may take.                                                                     |
-| `reviewed_only`      | hidden | Only memory a person other than its writer verified.                                              |
-| `include_scoped`     | hidden | Also memories kept for one session, branch or person.                                             |
-| `include_turns`      | hidden | Every cited turn of a meeting or chat document hit.                                               |
-| `coverage`           | hidden | `full` lists every leg, source and namespace.                                                     |
-| `lifecycle`          | hidden | How hits of archived sources rank.                                                                |
-| `dedupe`             | hidden | Fold copies of one passage into one hit.                                                          |
-| `prefer`             | hidden | Bounded ranking preferences.                                                                      |
-| `rewrite`            | hidden | Also rank by a model's hypothetical answer, where the deployment allows it.                       |
-| `search_mode`        | hidden | The knowledge leg's mode: `hybrid`, `semantic` or `lexical`.                                      |
-| `lexical_weight`     | hidden | The lexical leg's weight in hybrid fusion.                                                        |
-| `rerank`             | hidden | The knowledge section's reranker; `none` turns it off for this call.                              |
-| `narrow_spans`       | hidden | Each knowledge hit's two-sentence window nearest the query.                                       |
-| `collapse_sections`  | hidden | One knowledge hit per document section.                                                           |
-| `session_ids`        | hidden | Only documents written in these sessions.                                                         |
-| `source_classes`     | hidden | Only document passages of these classes.                                                          |
-| `formats`            | hidden | Only documents in these formats.                                                                  |
-| `block_types`        | hidden | Only document passages of these block types.                                                      |
-| `brute_force`        | hidden | Rank documents by brute force where an index is on.                                               |
-| `body_budget_tokens` | hidden | Tokens of whole memory values under `bodies: unit`.                                               |
-| `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.   |
-| `audience`           | hidden | Who will read the answer; serves only what both you and they may read.                            |
+| Option                | Listed | Does                                                                                              |
+| --------------------- | ------ | ------------------------------------------------------------------------------------------------- |
+| `query`               | yes    | Words or a question; empty lists documents newest first under `contains` or a filter.             |
+| `top_k`               | yes    | Most hits per section; past `search_top_k_max` it is served at that value and named in `applied`. |
+| `contains`            | yes    | Exact text every hit holds, in any case; the sections that cannot hold text are skipped.          |
+| `contains_whole`      | yes    | With `contains`, a match only as a whole identifier.                                              |
+| `match`               | yes    | `all` keeps document passages holding every query word.                                           |
+| `order`               | yes    | `relevance` or `recent`.                                                                          |
+| `since`               | yes    | Memory and documents dated at or after this ISO time.                                             |
+| `until`               | yes    | Memory and documents dated at or before this ISO time.                                            |
+| `date`                | yes    | The document date `since` and `until` compare: `modified` or `created`.                           |
+| `tags`                | yes    | Memory and documents carrying any one of these tags.                                              |
+| `page`                | yes    | The page of an earlier answer's `cut.next`.                                                       |
+| `sources`             | yes    | Documents from these sources, by name.                                                            |
+| `kinds`               | yes    | Documents from sources of these kinds.                                                            |
+| `sections`            | yes    | The corpora to search.                                                                            |
+| `exclude`             | yes    | Refs not to serve again.                                                                          |
+| `collapse_documents`  | yes    | One knowledge hit per document.                                                                   |
+| `fields`              | yes    | Only these hit fields.                                                                            |
+| `bodies`              | yes    | What each memory hit carries: `excerpt`, `full`, `unit` or `none`.                                |
+| `snippet_chars`       | yes    | Each document hit's text cut around the match.                                                    |
+| `reply_chars`         | yes    | At most this many characters in the reply.                                                        |
+| `format`              | yes    | `table` sends each section's hits as columns and rows.                                            |
+| `live`                | yes    | Also search the asker's connected sources.                                                        |
+| `uri_prefix`          | hidden | Documents whose address starts with one of these prefixes.                                        |
+| `literal`             | hidden | `auto` also runs identifier-shaped query words as whole-identifier passes.                        |
+| `min_similarity`      | hidden | The knowledge similarity floor of this call; 0 turns it off.                                      |
+| `tags_every`          | hidden | Every one of `tags`, not any one.                                                                 |
+| `exclude_tags`        | hidden | Leave out memory and documents carrying any of these tags.                                        |
+| `kinds_first`         | hidden | Memory rows of these `kind:` tags first on the first page.                                        |
+| `namespace_scope`     | hidden | `this` or `all_mine`.                                                                             |
+| `namespaces`          | hidden | Only these namespaces; one the caller cannot read is counted, never named.                        |
+| `known_as_of`         | hidden | Answer from what was recorded by this ISO time.                                                   |
+| `as_of`               | hidden | Answer about what held on this ISO date, from memory.                                             |
+| `recipe`              | hidden | A memory retrieval preset.                                                                        |
+| `explain`             | hidden | Every section unwithheld, with each memory hit's ranking terms.                                   |
+| `live_deadline_ms`    | hidden | Milliseconds `live` may take.                                                                     |
+| `reviewed_only`       | hidden | Only memory a person other than its writer verified.                                              |
+| `include_scoped`      | hidden | Also memories kept for one session, branch or person.                                             |
+| `include_turns`       | hidden | Every cited turn of a meeting or chat document hit.                                               |
+| `coverage`            | hidden | `full` lists every leg, source and namespace.                                                     |
+| `lifecycle`           | hidden | How hits of archived sources rank.                                                                |
+| `dedupe`              | hidden | Fold copies of one passage into one hit.                                                          |
+| `prefer`              | hidden | Bounded ranking preferences.                                                                      |
+| `rewrite`             | hidden | Also rank by a model's hypothetical answer, where the deployment allows it.                       |
+| `search_mode`         | hidden | The knowledge leg's mode: `hybrid`, `semantic` or `lexical`.                                      |
+| `lexical_weight`      | hidden | The lexical leg's weight in hybrid fusion.                                                        |
+| `rerank`              | hidden | The knowledge section's reranker; `none` turns it off for this call.                              |
+| `narrow_spans`        | hidden | Each knowledge hit's two-sentence window nearest the query.                                       |
+| `collapse_sections`   | hidden | One knowledge hit per document section.                                                           |
+| `session_ids`         | hidden | Only documents written in these sessions.                                                         |
+| `source_classes`      | hidden | Only document passages of these classes.                                                          |
+| `formats`             | hidden | Only documents in these formats.                                                                  |
+| `block_types`         | hidden | Only document passages of these block types.                                                      |
+| `brute_force`         | hidden | Rank documents by brute force where an index is on.                                               |
+| `body_budget_tokens`  | hidden | Tokens of whole memory values under `bodies: unit`.                                               |
+| `include_per_item`    | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.   |
+| `recheck_permissions` | hidden | Recheck live the caller's access to this many top per-item document hits.                         |
+| `audience`            | hidden | Who will read the answer; serves only what both you and they may read.                            |
 
 #### `loom_fetch` on `context`
 

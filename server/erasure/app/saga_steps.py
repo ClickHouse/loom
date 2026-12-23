@@ -570,8 +570,9 @@ async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_consents_by_user(org: str, user_id: str) -> int:
     """The consents naming the user under any of their spellings, as the person who gave
-    one or as the operator who revoked it: each unended one revoked, then every version
-    deleted. Returns the rows deleted."""
+    one or opted out of a group consent, the org admin who set a group consent, or the
+    operator who revoked one: each unended one revoked, then every version deleted.
+    Returns the rows deleted."""
     return await _delete_consents(
         org, CONSENT_PERSON, {"spellings": await folded_spellings(org, user_id)}
     )

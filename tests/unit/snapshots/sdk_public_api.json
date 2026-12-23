@@ -933,6 +933,18 @@
         "delegation": {
           "class": "DelegationOps",
           "methods": {
+            "admin_consent_list": [
+              "body",
+              "options"
+            ],
+            "admin_consent_revoke": [
+              "body",
+              "options"
+            ],
+            "admin_consent_set": [
+              "body",
+              "options"
+            ],
             "consent_link": [
               "body",
               "options"
@@ -4005,6 +4017,7 @@
           "include_turns",
           "coverage",
           "machine_authored",
+          "recheck_permissions",
           "extra"
         ],
         "search_page": [
@@ -4026,6 +4039,7 @@
           "include_turns",
           "coverage",
           "machine_authored",
+          "recheck_permissions",
           "extra"
         ],
         "synthesize": [

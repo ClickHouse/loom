@@ -87,8 +87,10 @@ def test_the_private_branch_is_read_only_for_a_view_that_holds_it() -> None:
     assert both.count("FROM loom.read_receipts ") == 1
     assert both.count("FROM loom.read_receipts_private ") == 1
     private = both.split("UNION ALL", 1)[1]
-    # A reserved name's rows, or a row the same scope admits.
-    assert f"(match(namespace, '^(acl|crs)-[0-9a-f]{{24}}$') OR (1 = 1{PLATFORM.where}))" in private
+    # A reserved name's rows (a mirror's, a code store's or a derived shadow's, which
+    # `is_private_answer` routes here), or a row the same scope admits.
+    reserved = "match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')"
+    assert f"({reserved} OR (1 = 1{PLATFORM.where}))" in private
 
 
 def test_each_branch_and_the_merge_sort_and_limit_in_one_keyset_order() -> None:

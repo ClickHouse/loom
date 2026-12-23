@@ -379,6 +379,22 @@ def _register_recording_stall_gauge(meter: Any, probe: Callable[[], CodeSeries] 
     )
 
 
+def _register_permission_recheck_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The share of permission rechecks that could not be checked live, by source kind.
+    No probe, no gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.permission_recheck_unavailable_ratio",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "permission_recheck_unavailable")],
+        description="Share of the last 15 minutes' live permission rechecks "
+        "(recheck_permissions) that could not be checked, so their hits were served as last "
+        "synced, by source kind; no point for a kind with fewer than 20 rechecks, nor "
+        "outside the process that holds the supervisor lease",
+        unit="1",
+    )
+
+
 def _register_agent_trust_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
     """The workload trusts' deployment totals. No probe, no gauges. Cached five minutes."""
     if probe is None:
@@ -1929,6 +1945,7 @@ def register_state_gauges(
     slack_follow_probe: Callable[[], CodeSeries] | None = None,
     requalify_probe: Callable[[], CodeSeries] | None = None,
     recording_stall_probe: Callable[[], CodeSeries] | None = None,
+    permission_recheck_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1944,6 +1961,9 @@ def register_state_gauges(
 
     `index_cache_probe` feeds the document index reads and their cache misses, per
     ClickHouse replica, from one `system.query_log` read on the lease holder.
+
+    `permission_recheck_probe` feeds the share of permission rechecks that failed, by
+    source kind, from the rechecks' audit rows, on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -1957,6 +1977,7 @@ def register_state_gauges(
         _register_slack_follow_gauge(meter, slack_follow_probe)
         _register_requalify_gauge(meter, requalify_probe)
         _register_recording_stall_gauge(meter, recording_stall_probe)
+        _register_permission_recheck_gauge(meter, permission_recheck_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)

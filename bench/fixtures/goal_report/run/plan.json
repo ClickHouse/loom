@@ -215,6 +215,7 @@
     "repeats": 3,
     "time_sd_log_ratio": 0.1
   },
+  "goal_cohorts": [],
   "hold_out_share": 0.2,
   "judge": {
     "harness": "longmemeval",

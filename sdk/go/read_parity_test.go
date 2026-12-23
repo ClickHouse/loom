@@ -67,6 +67,9 @@ var parityCalls = map[string]parityCall{
 	"credentials.list": typedCall(func(ctx context.Context, c *Client, in CredentialsListInput) (*CredentialsListOutput, error) {
 		return c.Credentials.List(ctx, WithInput(in))
 	}),
+	"delegation.admin_consent.list": typedCall(func(ctx context.Context, c *Client, in DelegationAdminConsentListInput) (*DelegationAdminConsentListOutput, error) {
+		return c.Delegation.AdminConsentList(ctx, WithInput(in))
+	}),
 	"delegation.list": typedCall(func(ctx context.Context, c *Client, in DelegationListInput) (*DelegationListOutput, error) {
 		return c.Delegation.List(ctx, WithInput(in))
 	}),

@@ -20,7 +20,8 @@ import pytest
 
 from bench import read_surface as rs
 from bench.agent_arms import definition_sha256, tools_sha256
-from bench.raw_sessions import plan_sha256
+from bench.goal_records import load_plan
+from bench.raw_sessions import plan_sha256, write_plan
 
 FIXTURES = Path(__file__).resolve().parents[2] / "bench" / "fixtures" / "read_surface"
 MODEL = "claude-sonnet-5-5"  # priced, so the estimate bounds the budget
@@ -486,6 +487,19 @@ def test_a_plan_names_its_judge_and_its_judged_set_size(tmp_path: Path) -> None:
     assert lines == [] and plan["gate"]["judge_j"] == 0.8 and plan["gate"]["judged_set_min"] == 391
     _, lines = _plan(FIXTURES, "--judge-j", "0.55")
     assert lines == ["plan: judge J 0.55 is below the 0.6 floor: no gate runs below it"]
+
+
+def test_a_plan_names_its_goal_cohorts_and_refuses_one_the_cohort_file_lacks(
+    tmp_path: Path,
+) -> None:
+    assert _ok_plan()["goal_cohorts"] == []
+    plan, lines = _plan(FIXTURES, "--goal-cohorts", "framework_agent,coding_agent,coding_agent")
+    assert lines == [] and plan["goal_cohorts"] == ["coding_agent", "framework_agent"]
+    assert _check(plan) == []
+    write_plan(plan, tmp_path / "plan.json")
+    assert load_plan(tmp_path / "plan.json").goal_cohorts == ("coding_agent", "framework_agent")
+    _, lines = _plan(FIXTURES, "--goal-cohorts", "coding_agent,decision_questions")
+    assert lines == ["plan: goal cohort decision_questions is not a cohort of the cohort file"]
 
 
 def test_check_command_prints_ok_or_every_refusal(
