@@ -2381,7 +2381,7 @@ def test_a_target_in_a_rolling_upgrade_deletes_nothing_and_its_line_says_so(
 ) -> None:
     """Fails when a prune the target holds back until every replica serves a withdrawal
     (503 `rollout_incomplete`) exits 0, is counted as pruned or kept, removes the copy,
-    or prints anything but the server's own reason."""
+    is sent again or without the field, or prints anything but the server's own reason."""
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
     serve = loom.post
     held = OverloadedError(
@@ -2395,6 +2395,7 @@ def test_a_target_in_a_rolling_upgrade_deletes_nothing_and_its_line_says_so(
         return await serve(op, body)
 
     monkeypatch.setattr(loom, "post", rolling)
+    loom.calls.clear()
     capsys.readouterr()
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 1
     out = capsys.readouterr()
@@ -2403,7 +2404,28 @@ def test_a_target_in_a_rolling_upgrade_deletes_nothing_and_its_line_says_so(
         f"{machines.ROLLOUT_INCOMPLETE}"
     ]
     assert "0 pruned (1 failed)" in out.out
+    sent = [body for op, body in loom.calls if op == "memory.delete_version"]
+    assert [(b["memory_key"], b["withdraw_version"]) for b in sent] == [("gone", True)]
     assert ("okf-sync", "-", "gone") in loom.rows and loom.refused == set()
+
+
+def test_a_run_with_no_copy_to_prune_passes_a_target_without_the_withdrawal(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a pruning import whose bundle still holds every copy sends a delete to
+    a target without `withdraw_version`, or exits 1 against it: only a run with a copy to
+    prune meets that refusal."""
+    entries = [_entry("a"), _entry("b")]
+    assert _run(_bundle(tmp_path / "1" / "b", entries)) == 0
+    loom.older_server = True
+    loom.calls.clear()
+    capsys.readouterr()
+    assert _run(_bundle(tmp_path / "2" / "b", entries), "--prune") == 0
+    out = capsys.readouterr()
+    assert out.err == ""
+    assert "0 written, 2 unchanged, 0 failed (" in out.out and ", 0 pruned" in out.out
+    assert [op for op, _body in loom.calls if op == "memory.delete_version"] == []
+    assert len(loom.rows) == 2
 
 
 @pytest.mark.parametrize(

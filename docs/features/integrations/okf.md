@@ -341,11 +341,12 @@ target is deleted there with `memory.delete` while its copy is live, or erased
 ([a text deleted at the target](#a-text-deleted-at-the-target)).
 
 A target that cannot withdraw deletes nothing. One whose `memory.delete_version` does not
-take `withdraw_version` answers each delete 422 `UNKNOWN_ARGUMENT`, and one in a rolling
-upgrade from such a release answers 503 `rollout_incomplete` until every replica runs
-the release that takes it. A run with a copy to prune counts each as a failed prune,
-prints why, sends its writes as usual and exits 1; the next run against an upgraded
-target prunes the copies ([guards](../../operations/okf-sync.md#guards)).
+take `withdraw_version` answers each delete 422 `UNKNOWN_ARGUMENT`. While a target is in
+a rolling upgrade from such a release, a replica on the release that takes the field
+answers each delete 503 `rollout_incomplete` until every replica runs it, and a replica
+still on the release before answers the 422. A run with a copy to prune counts each as a
+failed prune, prints why, sends its writes as usual and exits 1; the next run against an
+upgraded target prunes the copies ([guards](../../operations/okf-sync.md#guards)).
 [Copying a namespace to another Loom](../../operations/okf-sync.md) runs export and
 import on a schedule.
 
@@ -635,7 +636,9 @@ back over an edit made to it on this machine that keeps the trace ([Import](#imp
 Deletes reach the other machine only through `--prune`, which needs `--agent`: a machine
 that follows another imports every run, its first included, with the same agent, such as
 `loom import ~/loom-memory --agent from-laptop --prune`, and its copies are that agent's
-rows. A link removed on the machine it follows leaves it the same way, on the next
+rows. What arrives is the removal: the follower's copy is withdrawn and its text is not
+refused there ([Import](#import)).
+A link removed on the machine it follows leaves it the same way, on the next
 pruning import. A first import without `--agent` and later ones with it leave two copies
 of each row. Each export pushes only the memory one Loom holds, so several machines that
 write to one memory connect to one Loom server. Git keeps every exported version, and an erasure in
@@ -685,7 +688,7 @@ uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --js
 
 - **A bundle is a snapshot.** Changes made in Loom after the export are not in it until
   the next export; re-export before editing a stale bundle.
-- **Deletions travel only with `--prune`,** and only for rows and links the import wrote.
+- **Removals travel only with `--prune`,** and only for rows and links the import wrote.
   A row the prune keeps (locked, another writer's, or changed during the run) keeps the
   links at it until a run prunes it.
 - **A link can outlive a pruned row.** When a run prunes a row and does not retract a

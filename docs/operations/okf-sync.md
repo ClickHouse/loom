@@ -146,10 +146,10 @@ names no org with no `--org`, or an agent's run without a token.
   flight when the delete lands keeps its row; the exceptions are in the [memory
   architecture](../architecture/memory-architecture.md#lifecycle).
 - A public Loom whose `memory.delete_version` does not take `withdraw_version` answers
-  each delete 422 `UNKNOWN_ARGUMENT` and deletes nothing. The import prints, for each
-  copy, that the target is older than the client, counts it as a failed prune, sends its
-  writes as usual and exits 1. The first run after the public Loom is upgraded prunes the
-  copies.
+  each delete 422 `UNKNOWN_ARGUMENT` and deletes nothing. A run with a copy to prune
+  prints, for each copy, that the target is older than the client, counts it as a failed
+  prune, sends its writes as usual and exits 1. The first run after the public Loom is
+  upgraded prunes the copies.
 - While the public Loom is in a rolling upgrade from such a release, a replica on the
   release that takes the field answers each delete 503 `rollout_incomplete` until every
   replica runs it, and a replica still on the release before answers the 422. Neither
