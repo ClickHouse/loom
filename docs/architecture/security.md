@@ -1914,7 +1914,10 @@ and the organisation's admins. The team's namespace never holds it
   which the answer says (`recorded_conversation_note`).
 - **The move.** `memory.move_to_team` needs the writer role in both namespaces. The team's
   row, with the note's author, dates and expiry, and the note's tombstone go in one insert
-  over the rows they were built from, so a failure leaves both namespaces as they were. A
+  over the rows they were built from, so a failure leaves both namespaces as they were. The
+  team's row applies everywhere: a note kept for one session, branch or person loses that
+  limit, as [`memory.apply_everywhere`](memory-architecture.md#scoped-memories) lifts it, and
+  its `lineage:` tag, which names a session of the person's. Its `repo:` tags stay. A
   memory of the team's that already holds the text stands for the note, which is then
   retired alone, in an insert that checks that memory too. The team's blacklist, review
   rule, pins and conflict check judge the text as they judge a `memory.set`, by the note's

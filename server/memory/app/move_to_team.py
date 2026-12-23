@@ -130,8 +130,10 @@ def _already_there(held: MemoryRow) -> MemoryMoveToTeamOutput:
 
 def _team_row(note: MemoryRow, to: PrivateReach, memory_key: str) -> dict[str, Any]:
     """The team's memory: a copy with the note's author, dates and expiry, without its pin and
-    attestation, which were given in private. Its id follows from the note's and the key, so
-    a move sent twice writes one memory, and a note moved again under another key is another."""
+    attestation, which were given in private. It applies everywhere, since a session, branch
+    or person of the author's would hide it from the team. Its id follows from the note's and
+    the key, so a move sent twice writes one memory, and a note moved again under another key
+    is another."""
     copy = copied_memory_row(
         note,
         org=to.org,
@@ -146,6 +148,10 @@ def _team_row(note: MemoryRow, to: PrivateReach, memory_key: str) -> dict[str, A
         actor=note.actor,
     )
     kept = {c: getattr(note, c) for c in _KEPT}
+    # Without its lineage too: it names a session the author kept private.
+    kept["tags"] = [
+        t for t in fact_scope.kept_tags(copy["tags"]) if not t.startswith(fact_scope.LINEAGE_PREFIX)
+    ]
     if note.expire_reason == MOVED:  # what an earlier move left on a note restored since
         kept["expire_reason"] = ""
     return copy | kept | ATTESTATION_RESETS
@@ -153,7 +159,7 @@ def _team_row(note: MemoryRow, to: PrivateReach, memory_key: str) -> dict[str, A
 
 async def _team_holds(row: dict[str, Any], note: MemoryRow) -> MemoryRow | None:
     """The team's memory that holds the note's text under the key of `row`, or a pinned one
-    of any session that holds the key, and is served now wherever the note would be: in its
+    of any session that holds the key, and is served now wherever `row` would be: in its
     scope (`fact_scope.scope_key`) and in every repository it is for
     (`fact_scope.covers_repositories`). Any other memory there refuses the move with both; one
     superseded or rejected holds the key no more."""

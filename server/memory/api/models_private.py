@@ -11,14 +11,14 @@ from pydantic import BaseModel, Field
 
 class MemoryMoveToTeamInput(BaseModel):
     """Move the caller's own private note about `namespace` into that namespace, where
-    everyone who can read it sees the note with its author and its date. Earlier versions
-    stay private. The caller needs WRITER there and in their own namespace. A note that does
-    not exist and a token whose private notes are not read answer alike (404
-    RESOURCE_NOT_FOUND). When the team already holds the key with another text, or with the
-    same text where the note would not be served (another repository, one session or
-    branch), nothing moves and the 409 KEY_TAKEN shows both; a pinned memory that
-    contradicts the note refuses the move too (409 PINNED_CONFLICT). Sending the same move
-    again answers `already_there`."""
+    everyone who can read it sees the note with its author and its date. A note kept for one
+    session, branch or person applies everywhere there. Earlier versions stay private. The
+    caller needs WRITER there and in their own namespace. A note that does not exist and a
+    token whose private notes are not read answer alike (404 RESOURCE_NOT_FOUND). When the
+    team already holds the key with another text, or with the same text for another repository
+    or for one session, branch or person, nothing moves and the 409 KEY_TAKEN shows both; a
+    pinned memory that contradicts the note refuses the move too (409 PINNED_CONFLICT).
+    Sending the same move again answers `already_there`."""
 
     org: str
     # The team's namespace, which the note was saved about.

@@ -508,6 +508,33 @@ async def test_a_move_keeps_the_author_and_the_dates(
     assert not [r for r in logged if r["namespace"] == TEAM and KEY in str(r["subject"])]
 
 
+@pytest.mark.parametrize(
+    ("line", "kept"),
+    [
+        ({"only_for": "session", "session_id": "S-1"}, []),
+        (
+            {"tags": ["scope:branch", "branch:x", "repo:aaaaaaaaaa"]},
+            ["branch:x", "repo:aaaaaaaaaa"],
+        ),
+        ({"tags": ["scope:person", "person:0123456789abcdef"]}, []),
+    ],
+    ids=["session", "branch", "person"],
+)
+async def test_a_moved_note_applies_everywhere(
+    team: _Team, line: dict[str, Any], kept: list[str]
+) -> None:
+    """A teammate who is on no line of the author's is served it, and the team learns no
+    session of the author's. The same text kept to that line again finds it in the team."""
+    await team.note(**line)
+    await team.ok("ann", "memory.move_to_team", memory_key=KEY)
+    assert (await team.head(TEAM)).tags == kept
+    pack = await team.ok("bob", "context.pack", agent="b", query=TEXT)
+    assert TEXT in pack["rendered"]
+    await team.note(memory_key="again", **line)
+    out = await team.ok("ann", "memory.move_to_team", memory_key="again", new_key=KEY)
+    assert out["already_there"]
+
+
 async def test_a_move_sent_again_answers_the_first(team: _Team) -> None:
     await team.note()
     first = await team.ok("ann", "memory.move_to_team", memory_key=KEY)
