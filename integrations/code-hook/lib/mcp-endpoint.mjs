@@ -1,7 +1,7 @@
 // Claude Code's single endpoint also determines where its hooks call HTTP ops.
 import { withoutTrailing } from "./end-strip.mjs";
 
-const CURATED = new Set(["core", "coding", "atomic", "tasks", "tracker"]);
+const CURATED = new Set(["core", "coding", "atomic", "tasks", "tracker", "context"]);
 const WHOLE = new Set(["readonly", "assistant", "all"]);
 const DEFAULT_ENDPOINT_SUFFIX = "/mcp?toolset=coding&schema_profile=plugin";
 
@@ -20,6 +20,26 @@ export class EndpointError extends Error {
   }
 }
 
+/** A toolset value as the server reads it (`toolset_parts`, `is_toolset`): its canonical
+ *  `+` form, or null for a missing or unknown value. A `+`, a space (a URL's decoded `+`)
+ *  and a comma all join parts. */
+export function parseToolset(value) {
+  const parts = [
+    ...new Set(
+      String(value || "")
+        .toLowerCase()
+        .split(/[+ ,]+/)
+        .map(trimSpace)
+        .filter(Boolean),
+    ),
+  ];
+  const known =
+    parts.length === 1
+      ? CURATED.has(parts[0]) || WHOLE.has(parts[0])
+      : parts.length > 1 && parts.every((p) => CURATED.has(p));
+  return known ? parts.join("+") : null;
+}
+
 /** A complete endpoint, its control-plane base and the explicitly requested roster.
  *  Missing/unknown toolsets use the server's setting, which the client cannot infer. */
 export function parseEndpoint(value) {
@@ -33,20 +53,6 @@ export function parseEndpoint(value) {
       throw new EndpointError();
     const names = [...url.searchParams.keys()];
     if (new Set(names).size !== names.length) throw new EndpointError();
-    const raw = url.searchParams.get("toolset");
-    const parts = [
-      ...new Set(
-        String(raw || "")
-          .toLowerCase()
-          .split(/[+ ,]+/)
-          .map(trimSpace)
-          .filter(Boolean),
-      ),
-    ];
-    const known =
-      parts.length === 1
-        ? CURATED.has(parts[0]) || WHOLE.has(parts[0])
-        : parts.length > 1 && parts.every((p) => CURATED.has(p));
     // As the server reads it (`plugin_profile`): only the `plugin` profile takes
     // a `mode`, trimmed and in any case, and a URL that names a one-plane profile
     // itself names no profile.
@@ -57,7 +63,7 @@ export function parseEndpoint(value) {
     return {
       url: text,
       base: url.origin + url.pathname.slice(0, -4),
-      toolset: known ? parts.join("+") : null,
+      toolset: parseToolset(url.searchParams.get("toolset")),
       schemaProfile,
       mode,
     };

@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
@@ -25,6 +25,9 @@ from server.memory.store.rows import next_version, version_over
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "run_id")
 KEY = (*IDENTITY, "block_key")
 COLUMNS = (*KEY, "content", "char_limit", "created_at", "updated_at", "version")
+# The columns the first boot copies from ClickHouse: a block's label too, which a write
+# here keeps (`write` sets none of them).
+COPIED = (*COLUMNS, *label_scope.HEAD_COLUMNS)
 
 # The version of the placeholder a write inserts for a missing block, which no committed row
 # holds: a copied block is stored at version 1 at least.
@@ -184,21 +187,40 @@ async def session_blocks(
     return await _newest(where, args, scope, limit)
 
 
+# The copy's insert. Each block's label lists ride as one jsonb array per block: an array of
+# arrays must be rectangular.
+_COPY = (
+    f"INSERT INTO loom.working_memory ({', '.join(COPIED)}) "
+    "SELECT org, namespace, agent, user_id, session_id, run_id, block_key, content, "
+    "char_limit, created_at, updated_at, version, "
+    "ARRAY(SELECT jsonb_array_elements_text(inputs)), label_set_id, "
+    "ARRAY(SELECT jsonb_array_elements_text(removed)), derived_from_run "
+    "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
+    "$7::text[], $8::text[], $9::int[], $10::timestamptz[], $11::timestamptz[], "
+    "$12::bigint[], $13::jsonb[], $14::bigint[], $15::jsonb[], $16::text[]) "
+    "AS c(org, namespace, agent, user_id, session_id, run_id, block_key, content, "
+    "char_limit, created_at, updated_at, version, inputs, label_set_id, removed, "
+    "derived_from_run) ON CONFLICT DO NOTHING"
+)
+
+
 async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
-    """Insert copied rows, each kept as it is if its block is already stored; the rows
-    inserted. Every key and text is storable, and the times naive UTC."""
+    """Insert copied rows with their labels, each kept as it is if its block is already
+    stored; the rows inserted. Every key and text is storable, and the times naive UTC."""
     if not rows:
         return 0
     columns = [[r[c] for r in rows] for c in KEY + ("content",)]
+    labels = [label_scope.carried(r) for r in rows]
     status = await conn.execute(
-        f"INSERT INTO loom.working_memory ({', '.join(COLUMNS)}) "
-        "SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], "
-        "$6::text[], $7::text[], $8::text[], $9::int[], $10::timestamptz[], "
-        "$11::timestamptz[], $12::bigint[]) ON CONFLICT DO NOTHING",
+        _COPY,
         *columns,
         [int(r["char_limit"]) for r in rows],
         [as_aware_utc(r["created_at"]) for r in rows],
         [as_aware_utc(r["updated_at"]) for r in rows],
         [int(r["version"]) for r in rows],
+        [label["input_namespaces"] for label in labels],
+        [label_scope.as_bigint(label["label_set_id"]) for label in labels],
+        [label["reach_removed"] for label in labels],
+        [label["derived_from_run"] for label in labels],
     )
     return int(status.split()[-1])

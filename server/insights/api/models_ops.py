@@ -233,6 +233,13 @@ class OpsCapabilitiesOutput(BaseModel):
     # any X-Loom-Audience header the same way, and assistant.ask answers such a bot that
     # names no audience 400 audience_required first.
     assistant_audience: Literal["unsupported", "enforced"] = "unsupported"
+    # Additive: `enforced` once every live process labels a write with the namespaces its
+    # caller read and serves labelled rows only to readers of them; `pending` before.
+    write_labels: Literal["pending", "enforced"] = "pending"
+    # Additive: which reads commit their read receipts before the reply and are refused
+    # when they cannot: `off`, `bots` (a read a bot makes or is behind) or `all`. None
+    # (absent: an older build): unknown, which a client must not read as `off`.
+    audit_reads_required: Literal["off", "bots", "all"] | None = None
 
 
 # ============================================================

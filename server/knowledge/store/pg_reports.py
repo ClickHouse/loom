@@ -33,8 +33,8 @@ from typing import Any, NamedTuple, get_args
 from server.core import pg
 from server.core.errors import OverloadedError
 from server.knowledge.domain.reports import (
-    COLUMNS,
     OPEN_STATES,
+    PG_COLUMNS,
     SAGA_COMPLETED,
     ReportPage,
     TargetKind,
@@ -57,7 +57,7 @@ _TYPES = {
     "created_at": "timestamptz",
     "updated_at": "timestamptz",
 }
-HEADS = HeadTable(TABLE, KEY, COLUMNS, words=WORDS, types=_TYPES, person_keys=row_person_keys)
+HEADS = HeadTable(TABLE, KEY, PG_COLUMNS, words=WORDS, types=_TYPES, person_keys=row_person_keys)
 refuse_unstorable = HEADS.refuse_unstorable
 copyable = HEADS.copyable
 insert_new = HEADS.insert_new
@@ -67,7 +67,7 @@ copied = HEADS.copied
 copy_columns = HEADS.copy_columns
 copy = HEADS.copy
 
-_SELECT = ", ".join(COLUMNS)
+_SELECT = ", ".join(PG_COLUMNS)
 _LATEST_MANY = (
     f"SELECT {_SELECT} FROM {TABLE} WHERE org = $1 AND namespace = $2 "
     "AND report_id = ANY($3::text[])"
@@ -124,7 +124,7 @@ _TARGETED = "target_kind <> ''"
 _KINDS: tuple[str, ...] = get_args(TargetKind)  # what a targeted report's target_kind holds
 _TAKEN = "kind = 'remove' AND state = 'taken'"
 # A queue row holds every column but `search`, as the ClickHouse list's does.
-_LIST_COLUMNS = ", ".join(c for c in COLUMNS if c != "search")
+_LIST_COLUMNS = ", ".join(c for c in PG_COLUMNS if c != "search")
 # What a fold reads of each walked row: its group, what it counts, what it filters on and
 # the walk's order.
 _FOLD_COLUMNS = (

@@ -1219,8 +1219,9 @@ _DOCUMENT_TEXT = (
     "protected_channel",
     "change_note",
     "published_by",
+    "derived_from_run",
 )
-_DOCUMENT_LISTS = ("tags", "hidden_visible", "hidden_reviewed")
+_DOCUMENT_LISTS = ("tags", "hidden_visible", "hidden_reviewed", "input_namespaces", "reach_removed")
 _DOCUMENT_BYTES = " + ".join(
     [f"length({c})" for c in _DOCUMENT_TEXT]
     + [f"arraySum(arrayMap(t -> length(t), {c}))" for c in _DOCUMENT_LISTS]
