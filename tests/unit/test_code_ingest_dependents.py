@@ -1793,3 +1793,65 @@ async def test_a_round_records_its_symbols_past_a_lagging_replica(monkeypatch) -
             owed={},
         )
     assert seen == [{"src/a.cpp": [["kept", "idK"]]}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skip", [0, 1])
+async def test_an_earlier_record_runs_at_the_revision_whose_writes_it_holds(
+    monkeypatch, skip: int
+) -> None:
+    """Before a commit writes, the record an earlier step left runs at the commit the
+    index holds (`base_sha`); a resumed slice's record is the commit's own rounds, and
+    runs at the commit."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    repo = _Repo()
+    repo.symbols = {"src/a.cpp": []}
+    await d.owe(repo, "o", "n", {"src/a.cpp": [["gone", "idG"]]})
+    base = "b" * 40
+    revisions: list[str] = []
+
+    async def fake_run(repo_, org, ns, **kw):
+        revisions.append(kw["commit_sha"])
+        return None, None
+
+    class _Git:
+        @staticmethod
+        async def diff_files(git_dir, base_sha, sha):
+            return []
+
+        @staticmethod
+        async def commit_subject(git_dir, sha):
+            return ""
+
+        show_file = object()
+
+    async def nothing(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ingest_commit, "_refresh_unit_risk", nothing)
+    with patch("server.code.app.index.dependents.run_for_commit", new=fake_run):
+        await ingest_commit._ingest_commit(
+            repo,
+            "o",
+            "n",
+            "/g",
+            base,
+            SHA,
+            embedder=SimpleNamespace(model_name="m"),
+            llm=None,
+            describe=False,
+            prefixes=("src/",),
+            result=ingest_budget.CodeIngestResult(),
+            build_pack=None,
+            estimate_tokens=None,
+            build_row=None,
+            gitrepo=_Git,
+            ingest_file=object(),
+            tombstone_file=object(),
+            skip=skip,
+        )
+    assert revisions == [SHA if skip else base]
+    assert _owed(repo) == {}

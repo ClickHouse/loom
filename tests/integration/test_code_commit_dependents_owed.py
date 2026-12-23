@@ -26,6 +26,7 @@ pytestmark = pytest.mark.asyncio
 _LIB = b"namespace DB {\nint other() { return 1; }\n}\n"
 _LIB_HELPER = b"namespace DB {\nint other() { return 1; }\nint helper() { return 2; }\n}\n"
 _CALLER = b"namespace DB {\nint run0() { return helper(); }\n}\n"
+_CALLER_FUTURE = b"namespace DB {\nint run0() { return future(); }\n}\n"
 
 
 class _Killed(BaseException):
@@ -283,4 +284,92 @@ async def test_a_commit_waits_while_an_earlier_record_cannot_be_settled(env) -> 
     assert landed is True and result.errors == []
     assert await _released(repo, cfg, helper_id) == (0, ["helper"])
     assert await _git_head(repo, cfg) == revert
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
+
+
+async def _removal_whose_step_fails(repo: Any, cfg: Any, work: Path, first: str) -> str:
+    """Binds `helper`, then removes it with `run_for_commit` failing once: the caller's
+    edge into the removed `helper` stays and the record is left for the next step."""
+    from server.code.app.index import dependents
+
+    bound = _commit(work, {"src/lib.cpp": _LIB_HELPER})
+    landed, result = await _step(repo, cfg, first, bound)
+    assert landed is True and result.errors == []
+    assert await _bound(repo, cfg) == (1, [])
+    removal = _commit(work, {"src/lib.cpp": _LIB})
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(dependents, "run_for_commit", _fails)
+        landed, result = await _step(repo, cfg, bound, removal)
+    assert landed is True and any("dependents: RuntimeError" in e for e in result.errors)
+    assert set(await dependents.read_owed(repo, cfg.org, cfg.namespace)) == {"src/lib.cpp"}
+    return removal
+
+
+async def test_an_earlier_record_reads_its_dependents_at_the_commit_the_index_holds(env) -> None:
+    """The next commit changes the caller; the earlier record runs first and must read
+    the caller as the index holds it, not as the next commit leaves it: when the record
+    then cannot be settled, nothing of the next commit's tree is in the index."""
+    from server.code.app.index import dependents
+
+    repo, cfg, work, first = env
+    removal = await _removal_whose_step_fails(repo, cfg, work, first)
+    later = _commit(work, {"src/caller0.cpp": _CALLER_FUTURE})
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(dependents, "settle_owed", _fails)
+        landed, result = await _step(repo, cfg, removal, later)
+    assert landed is False and any("dependents: RuntimeError" in e for e in result.errors)
+    assert await _git_head(repo, cfg) == removal
+    misses = await repo.live_call_misses_for_path(cfg.org, cfg.namespace, "src/caller0.cpp")
+    assert [m["callee_name"] for m in misses] == ["helper"], "the caller as `removal` has it"
+
+    landed, result = await _step(repo, cfg, removal, later)  # the next pass
+
+    assert landed is True and result.errors == []
+    misses = await repo.live_call_misses_for_path(cfg.org, cfg.namespace, "src/caller0.cpp")
+    assert [m["callee_name"] for m in misses] == ["future"]
+    assert await _git_head(repo, cfg) == later
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
+
+
+async def test_a_resumed_slice_runs_its_own_record_at_the_commit(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sliced commit whose step was killed resumes: the record holds that commit's own
+    rounds, so its step reads the dependents at the commit, and releases the caller."""
+    from server.code.app.index import dependents, gitrepo, pass_commit
+    from server.code.app.index.pass_stream import SLICE_KEY
+    from server.settings import settings
+
+    repo, cfg, work, first = env
+    bound = _commit(work, {"src/lib.cpp": _LIB_HELPER})
+    landed, result = await _step(repo, cfg, first, bound)
+    assert landed is True and await _bound(repo, cfg) == (1, [])
+    (helper,) = await repo.symbols_by_name(cfg.org, cfg.namespace, "DB::helper")
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    removal = _commit(work, {"src/lib.cpp": _LIB, "src/zz.cpp": b"int zz() { return 0; }\n"})
+
+    async def killed(*_a: Any, **_k: Any) -> Any:
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(pass_commit, "resolve_dependents", killed)
+        with pytest.raises(_Killed):
+            await _step(repo, cfg, bound, removal)
+    assert str(await repo.get_state(cfg.org, cfg.namespace, SLICE_KEY)) == f"{bound}..{removal}:1"
+    read_at: list[str] = []
+    show_file = gitrepo.show_file
+
+    async def spy(git_dir: str, sha: str, path: str, **kw: Any) -> Any:
+        if path == "src/caller0.cpp":
+            read_at.append(sha)
+        return await show_file(git_dir, sha, path, **kw)
+
+    monkeypatch.setattr(gitrepo, "show_file", spy)
+    landed, result = await _step(repo, cfg, bound, removal)  # resumes past lib.cpp
+
+    assert landed is True and result.errors == []
+    assert read_at and set(read_at) == {removal}, "the resumed record runs at its commit"
+    assert await _released(repo, cfg, helper["symbol_id"]) == (0, ["helper"])
+    assert await _git_head(repo, cfg) == removal
     assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}

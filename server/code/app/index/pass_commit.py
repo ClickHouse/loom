@@ -83,13 +83,15 @@ async def _ingest_commit(
             # An earlier step's record runs first, as the retirement scan settles its own
             # ahead of the scan: a path this commit changes again keeps the older record,
             # so a name added and removed in between would never reach the delta. Until it
-            # runs, the commit fails and waits for the next pass.
+            # runs, the commit fails and waits for the next pass. It runs at the revision
+            # whose writes it records: this commit's when it resumes a slice, else the
+            # commit the index holds, so a dependent is never read from a tree not landed.
             await _resolve_owed(
                 repo,
                 org,
                 ns,
                 git_dir,
-                sha,
+                sha if skip else base_sha,
                 owed,
                 embedding_model=embedder.model_name,
                 gitrepo=gitrepo,
