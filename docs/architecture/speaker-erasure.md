@@ -469,7 +469,7 @@ string neither empty nor `*`. A scope that fails them, as a scope a later build 
 with a key or an identifier kind this build does not know fails them, names no
 namespace: both ops show it to org-wide admins alone, by their role and whatever their
 view, as `{}`, and to no namespace admin. A later build that changes what a scope holds
-below those parts bumps `v` ([rolling upgrades](rolling-upgrades.md), rule 681); the
+below those parts bumps `v` ([rolling upgrades](rolling-upgrades.md), rule 682); the
 rest of a scope Loom writes through the parser. The list reads the scope once for its
 checks, namespaces and identifier counts. The list lists no saga at all while the
 restricted namespaces or the repository registry cannot be read, so then it lists no
