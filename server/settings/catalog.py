@@ -10912,11 +10912,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.restore": {"decisions": 3000},
     # "unresolved": a list with each source's unresolved-reference report: one admin
     # check, the namespace's holder namespaces (cached a minute), a reach check per holder,
-    # one aggregate over the namespace's check rows with FINAL (cached a minute per readable
-    # set) and the check worker's cursor. The uncached aggregate at 10 million check rows in
-    # one namespace, on a 16-core node: p99 280 ms from one merged part, 640 ms across six
-    # unmerged ones; 900 ms on 8 threads. ClickHouse gives a query a thread per GiB of free
-    # memory, so a node with less runs it slower.
+    # then one aggregate over the namespace's check rows with FINAL (cached a minute per
+    # readable set) beside a keyed read of the check worker's cursor. Priced for a node on
+    # which ClickHouse runs a statement on 8 threads or more: 8 cores and 8 GiB of free
+    # server memory, since it gives a query one thread per GiB of it
+    # (`max_threads_min_free_memory_per_thread`). At 10 million check rows in one
+    # namespace, a list that misses both caches (the holder read, then the aggregate)
+    # measured p99 230 ms from one merged part, 410 ms with five recheck parts beside it
+    # and 640 ms across six unmerged parts on 16 threads; 300, 540 and 830 ms on 8. On 4
+    # threads six unmerged parts take 1,550 ms, past the budget.
     "knowledge.source.list": {"unresolved": 1500},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in

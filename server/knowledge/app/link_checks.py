@@ -672,16 +672,19 @@ async def fill_unresolved(
     names = tuple(s.name for s in found if s.access == NAMESPACE_ACCESS)
     if not names:
         return None
+    holders = await _holders(org, namespace)
     readable = await authz.readable_among(
-        org, {*await _holders(org, namespace), namespace}, unverified="unresolved_reach_unverified"
+        org, {*holders, namespace}, unverified="unresolved_reach_unverified"
     )
     samples = int(settings.knowledge_unresolved_samples_max)
-    reports = await _reports((org, namespace, names, tuple(readable), samples))
-    # One keyed read, not cached: the report says it is complete on the first list after
-    # the worker's first walk of the namespace ends. The check time is the rotation's last
-    # lap, which no caller's reach changes.
+    # The worker's cursor, read beside the reports: one keyed read, not cached, so the
+    # report says it is complete on the first list after the worker's first walk of the
+    # namespace ends. The check time is the rotation's last lap, which no caller's reach
+    # changes.
     cur: Cursor[dict[str, Any]] = Cursor(cursor_key(org, namespace), {}, namespace=CURSOR_NS)
-    state = await cur.read()
+    reports, state = await asyncio.gather(
+        _reports((org, namespace, names, tuple(readable), samples)), cur.read()
+    )
     complete, lap = walked(state), lapped_at(state)
     for s, entry in zip(found, entries, strict=True):
         if s.access == NAMESPACE_ACCESS:

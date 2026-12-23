@@ -2,14 +2,15 @@
 the admin check, the reach checks and the check worker's cursor patched. A defect these
 fail on: a report for a caller who is not a namespace admin, or a statement run for one;
 an answer without `applied`, or a plain entry that gains an `unresolved` key; a holder
-whose grant cannot be verified counted as readable; a report on a mirrored source; a
-source with no check rows left without its zeros; groups past the bound not marked
-`truncated`; the samples setting not passed to the statement; holders past the scan bound
-kept silently; `complete` read from anything but the worker's finished first walk; a
-check time read from anything but the rotation's last lap, which no reach changes; a
-cached report served to a caller with other reach, or a reach check skipped on a cache
-hit; the holder read run again within its minute, or shared across namespaces; lists that
-miss the cache at once each running the read; a cache past its byte bound."""
+whose grant cannot be verified counted as readable, or left unnoted; a report on a
+mirrored source; a source with no check rows left without its zeros; groups past the
+bound not marked `truncated`; the samples setting not passed to the statement; holders
+past the scan bound kept silently; `complete` read from anything but the worker's
+finished first walk; a check time read from anything but the rotation's last lap, which
+no reach changes; a cached report served to a caller with other reach, or a reach check
+skipped on a cache hit; the holder read run again within its minute, or shared across
+namespaces; lists that miss the cache at once each running the read; a cache past its
+byte bound."""
 
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ from server.knowledge.domain.link_checks import (
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import link_checks as store
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
@@ -270,10 +272,13 @@ async def test_every_report_of_one_answer_carries_the_cursors_complete(
 async def test_a_holder_whose_grant_cannot_be_verified_counts_as_unread(checks: _Checks) -> None:
     checks.holders = ["ops", "sales", "support"]
     checks.reach = {"ops": None, "sales": False}
-    await _fill([_source("tracker_a")])
+    with degradations.scoped() as notes:
+        await _fill([_source("tracker_a")])
     [asked] = checks.reports
     assert asked["readable"] == [ENG, "support"]
     assert sorted(checks.reach_asked) == [ENG, "ops", "sales", "support"]
+    # one note, which names no namespace
+    assert notes == ["identity: unresolved_reach_unverified"]
 
 
 async def test_the_callers_own_namespace_is_judged_with_no_foreign_holder(

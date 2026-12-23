@@ -2157,15 +2157,15 @@ used in its outcome, and the metrics `loom.link_target_checks` and
 report of the links its items assert whose target the admin cannot read
 (`link_checks.fill_unresolved`, statements in `server/knowledge/store/link_checks.py`):
 
-| Field          | Meaning                                                                                           |
-| -------------- | ------------------------------------------------------------------------------------------------- |
-| `links`        | the source's links the worker has checked                                                         |
-| `unresolved`   | those whose target no namespace the admin reads holds                                             |
-| `unresolvable` | those in a scheme the source declares unresolvable, counted apart and never looked up             |
-| `groups`       | by relation, scheme and container, the most unresolved first, 50 at most, each with its counts    |
-| `truncated`    | the source has more groups than `groups` lists; the totals count them all                         |
-| `checked_at`   | when the worker last ended a recheck lap of the namespace; null for a source with no checked link |
-| `complete`     | false while the worker's first walk of the namespace's links runs                                 |
+| Field          | Meaning                                                                                                                         |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `links`        | the source's links the worker has checked                                                                                       |
+| `unresolved`   | those whose target no namespace the admin reads holds                                                                           |
+| `unresolvable` | those in a scheme the source declares unresolvable, counted apart and never looked up                                           |
+| `groups`       | by relation, scheme and container, the most unresolved first, 50 at most, each with its counts                                  |
+| `truncated`    | the source has more groups than `groups` lists; the totals count them all                                                       |
+| `checked_at`   | when the worker last ended a recheck lap of the namespace; null before its first lap ends and for a source with no checked link |
+| `complete`     | false while the worker's first walk of the namespace's links runs                                                               |
 
 **Reach.** A target counts as resolved only when a namespace the admin reads holds it. The
 holder namespaces any check row of the namespace names, 1,000 at most, and the admin's

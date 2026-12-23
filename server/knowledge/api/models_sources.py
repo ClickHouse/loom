@@ -351,7 +351,8 @@ _ADMIN_FIELDS = (
     "rate",
     "rate_budget",
 )
-# A list entry's: also the unresolved-reference report, on a list with `unresolved` alone.
+# Left out of a list entry when None: the admin fields, and the unresolved-reference report
+# a list adds only with `unresolved`.
 _ENTRY_ADMIN_FIELDS = (*_ADMIN_FIELDS, "unresolved")
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
@@ -2194,8 +2195,8 @@ class KnowledgeSourceUnresolved(BaseModel):
     # Whether the source has more groups than `groups` lists; the totals count them all.
     truncated: bool = False
     # When the check worker last ended a lap of looking up again the namespace's links no
-    # namespace held; the same for every source of the namespace, and null for a source
-    # with no checked link.
+    # namespace held; the same for every source of the namespace. Null for a source with no
+    # checked link, or before the worker's first recheck lap of the namespace ends.
     checked_at: AwareDatetime | None = None
     # False while the check worker's first walk of the namespace's links runs: links not
     # checked yet are in no count, so an empty report does not mean every link resolves.
