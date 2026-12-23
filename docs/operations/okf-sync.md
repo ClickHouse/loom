@@ -38,8 +38,13 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   proposal is sent once: while the proposal is pending and holds the concept, each run
   counts it as unchanged and names its key among the writes that wait for an
   administrator, and a concept that changed is sent to it as a proposal, whoever runs the
-  import. After a rejection the next run under the review rule proposes the concept again,
-  once. [Import](../features/integrations/okf.md#import) names more of the concepts a run
+  import. A rejection at the public Loom stands until the concept's content changes: a
+  concept whose copy was rejected there, as a proposal or with `memory.reject`, is not
+  sent while the bundle holds the same content. The run prints
+  `skipped <path>: rejected at the target`, the last line counts it apart,
+  `0 failed, 1 rejected at the target`, and the count fails no run
+  ([a copy rejected at the target](../features/integrations/okf.md#a-copy-rejected-at-the-target)).
+  [Import](../features/integrations/okf.md#import) names more of the concepts a run
   sends again.
 - **One `memory.set` per new or changed concept**, through the conflict, blacklist and
   audit checks of any other write, with the token as its actor. A row the source marked
@@ -181,13 +186,15 @@ row is audited (`memory.sensitive_read`), so with high rows under the import's i
 quiet run still adds one audit row per high row on each side that reads it by key. A
 concept that a run sends again costs one `memory.set` on every run
 ([Import](../features/integrations/okf.md#import) names several kinds), and the public
-Loom embeds a searchable text before it refuses one for a previous deletion. For a
-namespace of N rows:
+Loom embeds a searchable text before it refuses one for a previous deletion. The import
+reads by key every concept of the bundle, also one the listing did not return (a new
+concept, or a copy rejected at the public Loom, which no listing returns): at most one
+more `memory.bulk_get` per 500 such concepts, on every run. For a namespace of N rows:
 
-| Side                 | Requests                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Export, private Loom | `memory.list` pages of 100 rows (`LOOM_MEMORY_LIST_VIEWER_LIMIT` caps a viewer token's page), one `memory.keys`, one `GET /v1/health` for the build commit, one `memory.bulk_get` per 500 rows of each (agent, user, session), and one `memory.export_evidence` page per 2,000 typed edges                                                                                                                                                                  |
-| Import, public Loom  | `memory.list` pages of 1,000 rows, one `memory.bulk_get` per 500 rows, and the edge pages again; then one `memory.set` per changed row, one `memory.link` per new edge, a `memory.bulk_get` per prune candidate (a row with an `okf:` trace whose key left the bundle, kept or not), a `memory.delete_version` per pruned row, one more `memory.export_evidence` page per 2,000 links the import's subject authored, and a `memory.link` per retracted link |
+| Side                 | Requests                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Export, private Loom | `memory.list` pages of 100 rows (`LOOM_MEMORY_LIST_VIEWER_LIMIT` caps a viewer token's page), one `memory.keys`, one `GET /v1/health` for the build commit, one `memory.bulk_get` per 500 rows of each (agent, user, session), and one `memory.export_evidence` page per 2,000 typed edges                                                                                                                                                                                    |
+| Import, public Loom  | `memory.list` pages of 1,000 rows, one `memory.bulk_get` per 500 concepts of the bundle, and the edge pages again; then one `memory.set` per changed row, one `memory.link` per new edge, a `memory.bulk_get` per prune candidate (a row with an `okf:` trace whose key left the bundle, kept or not), a `memory.delete_version` per pruned row, one more `memory.export_evidence` page per 2,000 links the import's subject authored, and a `memory.link` per retracted link |
 
 A 501-row namespace with one writer takes 16 requests in all (6 `memory.list` calls, 1
 `memory.keys`, 1 health read, 2 `memory.bulk_get` and 1 edge page on the export side; 1, 2

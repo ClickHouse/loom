@@ -183,6 +183,24 @@ class _FakeLoom:
             **row,
         }
 
+    def decide(self, key: str, decision: str) -> None:
+        """A review's decision on the proposal the import holds at `key`, as
+        memory.proposal_decide stores it: a version of the row with the status, which
+        still requires a review unless the decision accepts it."""
+        self.version += 1
+        status = {"accept": "active", "reject": "rejected", "reopen": "proposed"}[decision]
+        self.rows[("okf-sync", "-", key)].update(
+            status=status, requires_review=decision != "accept", version=self.version
+        )
+
+    def mark_wrong(self, agent: str, key: str) -> None:
+        """`memory.reject` of a served row: a version of it with the status. No review is
+        owed for it, so a later write over it is stored."""
+        self.version += 1
+        self.rows[(agent, "-", key)].update(
+            status="rejected", requires_review=False, version=self.version
+        )
+
     async def post(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         self.calls.append((op, body))
         # The server refuses a field its answer does not have (422).
@@ -218,7 +236,8 @@ class _FakeLoom:
                 "namespace_version": "1",
             }
         if op == "memory.bulk_get":
-            # bulk_get always answers a row's sensitivity, empty when it has none.
+            # bulk_get always answers a row's sensitivity, empty when it has none, and
+            # serves a rejected row by key, as it serves any row that is not deleted.
             got = {
                 k: {"sensitivity": "", **_project(r, body)}
                 for (a, s, k), r in self.rows.items()
@@ -252,11 +271,13 @@ class _FakeLoom:
             head = self.rows.get((body["agent"], body["session_id"], body["memory_key"])) or {}
             sent = [*body["tags"], *(retype.tags if retype else [])]
             status = "proposed" if self.reviewed or body.get("proposed") else "active"
+            # A proposal's row requires a review, which only a review's decision clears.
+            review = {"status": status, "requires_review": status == "proposed"}
             if head:
                 # The server's check at its commit: no write but a review's serves a
                 # pending or rejected proposal, or drops its review state (403).
                 try:
-                    enforce_review([{**head, "status": status}], {"head": head})
+                    enforce_review([{**head, **review}], {"head": head})
                 except AuthInsufficientError as e:
                     raise _refusal(op, 403, e) from None
             self.put(
@@ -271,7 +292,7 @@ class _FakeLoom:
                 valid_at=body.get("valid_at"),
                 valid_to=body.get("valid_to"),
                 tags=[*carry_state(sent, head.get("tags") or []), *labels],
-                status=status,
+                **review,
                 actor=self.actor,
                 entities=canonical_entities(body.get("entities") or []),
                 pinned=body.get("pinned", False),
@@ -769,28 +790,237 @@ def test_a_caller_the_review_rule_does_not_cover_leaves_a_pending_proposal(
     assert "0 written, 2 unchanged, 0 failed" in out[-1]
 
 
-def test_a_rejected_proposal_is_proposed_by_the_next_run_and_then_waits(
+_ONE_WAITS = (
+    "1 write is stored as a proposal and is served after an admin accepts it "
+    "(loom proposals list --namespace dst --org acme):"
+)
+_REJECTED_B = "  skipped semantic/b.md: rejected at the target"
+_B_CHANGED = "b fails when the part count passes 500."
+
+
+def _sets(loom: _FakeLoom) -> list[tuple[str, Any]]:
+    """Each memory.set sent: its key and whether it asked to be stored as a proposal."""
+    return [(b["memory_key"], b.get("proposed")) for op, b in loom.calls if op == "memory.set"]
+
+
+def test_a_rejected_proposal_that_holds_the_concept_is_skipped_named_and_counted(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the run after a rejection does not propose the concept again (no listing
-    returns a rejected row, so the concept reads as new), or when the run after that one
-    sends the pending proposal once more."""
+    """Fails when a run after a rejection sends the concept again (no listing returns a
+    rejected row, so it reads as new and is back in the review queue with one more
+    version), does not name its file, counts it as unchanged, written, stored as a
+    proposal or failed, names its key as waiting, or exits other than 0; on the run after
+    the rejection or on the one after that."""
     loom.reviewed = True
     root = _bundle(tmp_path / "b", [_entry("a"), _entry("b")])
     assert _run(root) == 0
-    loom.rows[("okf-sync", "-", "b")]["status"] = "rejected"  # an administrator's decision
+    loom.decide("b", "reject")
+    held = dict(loom.rows[("okf-sync", "-", "b")])
+    for _ in range(2):
+        loom.calls.clear()
+        capsys.readouterr()
+        assert _run(root) == 0
+        assert loom.writes() == []
+        printed = capsys.readouterr()
+        out = printed.out.splitlines()
+        assert printed.err == "" and out[-4:-1] == [_REJECTED_B, _ONE_WAITS, "  a"]
+        counts = "0 written, 1 unchanged, 0 failed, 1 rejected at the target ("
+        assert f"2 rows from the bundle into acme/dst: {counts}" in out[-1]
+        assert loom.rows[("okf-sync", "-", "b")] == held
+
+
+@pytest.mark.parametrize("covered", [True, False], ids=["under_the_rule", "not_under_it"])
+def test_a_rejected_proposal_whose_concept_changed_is_proposed_by_every_caller(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str], covered: bool
+) -> None:
+    """Fails when a concept that changed since its proposal was rejected is not sent (the
+    reviewer judged other content); when a caller the review rule does not cover (a
+    person, or anyone once the rule is off), whose plain write over a rejected proposal
+    the target refuses, fails the run instead of sending the concept as a proposal; or
+    when the run does not count it as stored as a proposal and name its key as waiting."""
+    loom.reviewed = True
+    assert _run(_bundle(tmp_path / "1", [_entry("a"), _entry("b")])) == 0
+    loom.decide("b", "reject")
+    loom.reviewed = covered
     loom.calls.clear()
     capsys.readouterr()
+    assert _run(_bundle(tmp_path / "2", [_entry("a"), _entry("b", value=_B_CHANGED)])) == 0
+    # Under the rule the target stores the plain write as a proposal. It refuses any other
+    # caller's, and the import then sends the concept as one.
+    assert _sets(loom) == ([("b", None)] if covered else [("b", None), ("b", True)])
+    row = loom.rows[("okf-sync", "-", "b")]
+    assert (row["status"], row["value"]) == ("proposed", _B_CHANGED)
+    printed = capsys.readouterr()
+    out = printed.out.splitlines()
+    assert printed.err == "" and out[-4:-1] == [_TWO_WAIT, "  a", "  b"]
+    assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed (" in out[-1]
+    assert "rejected at the target" not in printed.out
+
+
+def test_a_copy_marked_wrong_is_skipped_until_its_concept_changes(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a copy marked wrong at the target (`memory.reject`) returns as active on
+    a run of the unchanged bundle, is not named and counted apart, or fails the run; or
+    when the concept, once it changed, is not written over the copy as a served row: no
+    review is owed for a row `memory.reject` marked, so it is not sent as a proposal."""
+    assert _run(_bundle(tmp_path / "1", [_entry("a"), _entry("b")])) == 0
+    loom.mark_wrong("okf-sync", "b")
+    held = dict(loom.rows[("okf-sync", "-", "b")])
+    loom.calls.clear()
+    capsys.readouterr()
+    assert _run(_bundle(tmp_path / "2", [_entry("a"), _entry("b")])) == 0
+    assert loom.writes() == [] and loom.rows[("okf-sync", "-", "b")] == held
+    printed = capsys.readouterr()
+    assert printed.err == "" and _REJECTED_B in printed.out.splitlines()
+    assert "0 written, 1 unchanged, 0 failed, 1 rejected at the target (" in printed.out
+    assert "stored as" not in printed.out
+    assert _run(_bundle(tmp_path / "3", [_entry("a"), _entry("b", value=_B_CHANGED)])) == 0
+    assert _sets(loom) == [("b", None)]
+    row = loom.rows[("okf-sync", "-", "b")]
+    assert (row["status"], row["value"]) == ("active", _B_CHANGED)
+    printed = capsys.readouterr()
+    assert "1 written, 1 unchanged, 0 failed (" in printed.out
+    assert "rejected at the target" not in printed.out and "stored as" not in printed.out
+
+
+def test_a_refused_write_over_a_rejected_row_is_sent_once_as_a_proposal_and_no_other(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a caller the target refuses every write of (403) has a new concept sent
+    a second time as a proposal, has the changed concept over a rejected row sent more
+    than once as one, or does not get each concept counted as failed once with exit 1."""
+    assert _run(_bundle(tmp_path / "1", [_entry("b")])) == 0
+    loom.mark_wrong("okf-sync", "b")
+    loom.calls.clear()
+    capsys.readouterr()
+
+    serve = loom.post
+
+    async def forbidden(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op != "memory.set":
+            return await serve(op, body)
+        loom.calls.append((op, body))
+        raise _refusal(op, 403, AuthInsufficientError("no writer role in the namespace"))
+
+    monkeypatch.setattr(loom, "post", forbidden)
+    assert _run(_bundle(tmp_path / "2", [_entry("a"), _entry("b", value=_B_CHANGED)])) == 1
+    assert _sets(loom) == [("a", None), ("b", None), ("b", True)]
+    printed = capsys.readouterr()
+    assert printed.err.count("✗") == 2
+    assert "0 written, 0 unchanged, 2 failed (" in printed.out
+
+
+def test_a_reopened_proposal_is_counted_as_a_pending_one(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a proposal a reviewer rejected and then reopened is sent again, is still
+    named or counted as rejected at the target, or is not counted as unchanged and named
+    among the keys that wait for a review."""
+    loom.reviewed = True
+    root = _bundle(tmp_path / "b", [_entry("a"), _entry("b")])
     assert _run(root) == 0
-    assert [b["memory_key"] for op, b in loom.calls if op == "memory.set"] == ["b"]
-    assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in capsys.readouterr().out
-    assert loom.rows[("okf-sync", "-", "b")]["status"] == "proposed"
+    loom.decide("b", "reject")
+    assert _run(root) == 0
+    assert _REJECTED_B in capsys.readouterr().out.splitlines()
+    loom.decide("b", "reopen")
     loom.calls.clear()
     assert _run(root) == 0
     assert loom.writes() == []
-    out = capsys.readouterr().out.splitlines()
+    printed = capsys.readouterr().out
+    out = printed.splitlines()
     assert out[-4:-1] == [_TWO_WAIT, "  a", "  b"]
-    assert "0 written, 2 unchanged, 0 failed" in out[-1]
+    assert "0 written, 2 unchanged, 0 failed (" in out[-1]
+    assert "rejected at the target" not in printed
+
+
+def test_a_dry_run_names_a_rejected_copy_and_leaves_it_out_of_the_rows_it_would_write(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a dry run lists a concept whose copy was rejected at the target among
+    the rows it would write, does not print its line, or leaves it out of the counts."""
+    root = _bundle(tmp_path / "b", [_entry("a"), _entry("b")])
+    assert _run(root) == 0
+    loom.mark_wrong("okf-sync", "b")
+    loom.calls.clear()
+    capsys.readouterr()
+    assert _run(root, "--dry-run") == 0
+    printed = capsys.readouterr()
+    assert loom.writes() == [] and printed.err == ""
+    assert _REJECTED_B in printed.out.splitlines() and "semantic/b.md →" not in printed.out
+    assert "dry run: 0 of 2 rows (1 unchanged, 1 rejected at the target)" in printed.out
+
+
+def test_a_rejected_row_that_answers_for_another_key_is_not_the_concepts_copy(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a rejected row memory.bulk_get answers a key with in place of the row
+    asked for (`resolved_from`: a chunk id's parent fact) is read as the concept's
+    rejected copy, so the concept is skipped where the target holds no row of its key."""
+    root = _bundle(tmp_path / "b", [_entry("a")])
+    assert _run(root) == 0
+    loom.mark_wrong("okf-sync", "a")
+    loom.answered_by_another = {"a"}
+    loom.calls.clear()
+    capsys.readouterr()
+    assert _run(root) == 0
+    assert _sets(loom) == [("a", None)]
+    assert "rejected at the target" not in capsys.readouterr().out
+
+
+def test_prune_leaves_a_rejected_copy_whose_key_left_the_bundle(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--prune` deletes a rejected copy whose key left the bundle, or reads it
+    as a candidate: the row is the record of the rejection, and no listing returns it."""
+    loom.reviewed = True
+    assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
+    loom.decide("gone", "reject")
+    held = dict(loom.rows[("okf-sync", "-", "gone")])
+    loom.calls.clear()
+    capsys.readouterr()
+    assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
+    assert loom.writes() == [] and not any(_prune_read(op, b) for op, b in loom.calls)
+    assert loom.rows[("okf-sync", "-", "gone")] == held
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert "0 written, 1 unchanged, 0 failed" in last and ", 0 pruned" in last
+
+
+def test_a_row_rejected_since_the_export_is_not_read_as_changed_in_loom(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a row no import wrote that was marked wrong after the export counts as
+    changed in Loom since the export, which exits 1 and writes nothing: the row whose
+    file was edited is written, and the one whose file holds the same content is named
+    as rejected and not sent."""
+    for key in ("a", "b"):  # rows written in this Loom, not by an import
+        loom.put("claude", key, value=f"{key} holds", memory_type="semantic", confidence=1.0)
+        loom.rows[("claude", "-", key)].update(
+            source_trace="mcp:loom_memory_set",
+            tags=["lesson"],
+            content_sha256=sha256_value(f"{key} holds"),
+            updated_at="2026-09-01T00:00:00",
+        )
+    repo = tmp_path / "repo"
+    _export(repo)
+    for key in ("a", "b"):
+        loom.mark_wrong("claude", key)
+        loom.rows[("claude", "-", key)]["updated_at"] = "2026-09-02"  # the mark is a write
+    edited = repo / "semantic" / "a.md"
+    edited.write_text(edited.read_text().replace("a holds", "a holds twice"))
+    loom.calls.clear()
+    capsys.readouterr()
+    assert _run(repo, agent=None) == 0
+    assert _sets(loom) == [("a", None)]
+    held = {key: (row["status"], row["value"]) for (_a, _s, key), row in loom.rows.items()}
+    assert held == {"a": ("active", "a holds twice"), "b": ("rejected", "b holds")}
+    printed = capsys.readouterr()
+    assert "changed in Loom since the export" not in printed.err  # the lint names the edit
+    assert _REJECTED_B in printed.out.splitlines()
+    assert "1 written, 0 unchanged, 0 failed, 1 rejected at the target (" in printed.out
 
 
 def test_prune_deletes_only_rows_the_import_wrote(tmp_path: Path, loom: _FakeLoom) -> None:

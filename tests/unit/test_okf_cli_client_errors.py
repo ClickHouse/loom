@@ -49,7 +49,7 @@ async def _imported(handler: Any, *planned: tuple[okf_bundle.Concept, dict[str, 
     """The counts of an import of `planned` into a target that answers through `handler`."""
     c = _client(handler)
     try:
-        return await okf._import_concepts(c, "o", _ARGS, list(planned), {}, [])
+        return await okf._import_concepts(c, "o", _ARGS, list(planned), {}, {}, [])
     finally:
         await c.close()
 

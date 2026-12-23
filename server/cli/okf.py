@@ -31,7 +31,8 @@ Import is `memory.set` per concept (under the writer each file records, or `--ag
 to conflict detection. A concept whose live row or pending proposal already holds
 everything the set would write is skipped, as is an edge that is already live: re-sending
 them would count as reinforcement and write version and audit rows, so a
-scheduled sync stays a no-op until the source changes. `--prune` deletes the
+scheduled sync stays a no-op until the source changes. A concept whose copy was rejected
+at the target is not sent again until its content changes. `--prune` deletes the
 rows an earlier import wrote whose key has left the bundle, and retracts the caller's own
 row of each link an earlier import wrote that has left it, when the export marked its
 typed links complete. With
@@ -127,8 +128,21 @@ _LIVE_FIELDS = [
     "pinned",
 ]
 # What memory.list does not return, or blanks for a high row (its hash and entities are
-# served by key only); read with memory.bulk_get.
-_BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
+# served by key only).
+_UNLISTED_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
+# What memory.bulk_get is asked of each row the import may write: those, and the rest
+# `_unchanged` compares of a row no listing returns, a rejected one, with the status that
+# says so.
+_BULK_FIELDS = [
+    *_UNLISTED_FIELDS,
+    "memory_type",
+    "confidence",
+    "source_trace",
+    "valid_at",
+    "tags",
+    "pinned",
+    "status",
+]
 
 
 def _resolve_token(args: argparse.Namespace) -> str:
@@ -1248,12 +1262,14 @@ def _row_of(payload: dict[str, Any]) -> Row:
 
 async def _live_rows(
     client: _Client, org: str, args: argparse.Namespace, planned: set[Row], *, with_files: bool
-) -> dict[Row, dict[str, Any]]:
+) -> tuple[dict[Row, dict[str, Any]], dict[Row, dict[str, Any]]]:
     """The live rows and pending proposals the import may write in the target namespace, by
     (agent, user_id, session_id, memory_key): under `--agent`, that agent's; without it,
     every writer's. A `planned` row also carries every field memory.set writes that a read
     returns, `files` only `with_files`; the rest only what the listing returns, which is all
-    prune reads."""
+    prune reads. With them, the `planned` rows the target holds as rejected: no listing
+    returns one and the read by key does. They are kept apart, so nothing reads one as a
+    live row."""
     agent = args.agent or "*"
     user_id = (args.user_id or SENTINEL) if args.agent else "*"
     sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
@@ -1297,9 +1313,10 @@ async def _live_rows(
         offset += len(entries)
 
     # A server that predates `files` answers 422 for it, so only a bundle that has files asks.
-    fields = [*_BULK_FIELDS, "files"] if with_files else _BULK_FIELDS
+    files = ["files"] if with_files else []
+    rejected: dict[Row, dict[str, Any]] = {}
     by_writer: dict[tuple[str, str, str], list[str]] = {}
-    for a, u, sid, key in sorted(rows.keys() & planned):
+    for a, u, sid, key in sorted(planned):
         by_writer.setdefault((a, u, sid), []).append(key)
     for (a, u, sid), keys in by_writer.items():
         for i in range(0, len(keys), _BULK):
@@ -1312,14 +1329,18 @@ async def _live_rows(
                     "user_id": u,
                     "session_id": sid,
                     "memory_keys": keys[i : i + _BULK],
-                    "fields": fields,
+                    "fields": [*_BULK_FIELDS, *files],
                 },
             )
             for key, g in (got.get("results") or {}).items():
+                row = (a, u, sid, key)
                 if g.get("resolved_from"):
-                    continue  # another row answered (the listed one is gone): not its fields
-                rows[(a, u, sid, key)].update({f: g.get(f) for f in fields})
-    return rows
+                    continue  # another row answered (the row asked for is gone): not its fields
+                if row in rows:
+                    rows[row].update({f: g.get(f) for f in [*_UNLISTED_FIELDS, *files]})
+                elif g.get("status") == "rejected":
+                    rejected[row] = g
+    return rows, rejected
 
 
 def _when(v: Any) -> datetime | str | None:
@@ -1386,12 +1407,13 @@ def _moved_on(row: dict[str, Any], c: okf.Concept) -> bool:
 
 
 def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
-    """True when the row, live or a pending proposal, holds the content and metadata
-    memory.set would write. `content_sha256` covers the value only, so the metadata is
-    compared too. The row's status is not compared: only `memory.proposal_decide` moves
-    a fact out of its trial, so the import leaves a pending proposal that holds the
-    concept as it is and sends a changed concept to it as a proposal (`_set_body`),
-    whoever runs it. A row no import wrote (its trace is not `okf:`) is the concept coming
+    """True when the row, live, a pending proposal or a rejected one, holds the content
+    and metadata memory.set would write. `content_sha256` covers the value only, so the
+    metadata is compared too. The row's status is not compared: only
+    `memory.proposal_decide` moves a fact out of its trial, so the import leaves a pending
+    proposal that holds the concept as it is and sends a changed concept to it as a
+    proposal (`_set_body`), whoever runs it, and a rejection stands for the content it
+    judged. A row no import wrote (its trace is not `okf:`) is the concept coming
     home: the import's own marks, its trace, the class that trace implies and the `okf:`
     tags, are not compared, so an unedited round trip leaves the row as it was."""
     if payload.get("source_resource_id"):
@@ -1514,13 +1536,16 @@ async def _import_concepts(
     args: argparse.Namespace,
     planned: list[tuple[okf.Concept, dict[str, Any]]],
     live: dict[Row, dict[str, Any]],
+    rejected: dict[Row, dict[str, Any]],
     waiting: list[str],
 ) -> Counter[str]:
     """memory.set per changed or new concept (conflict detection, blacklist and audit
     apply); `--verify` re-attests human-verified concepts as the caller. A write the
     server stored as a proposal is counted apart from the written ones and its key joins
     `waiting`, as does the key of a pending proposal that already holds the concept. A
-    changed concept whose row is a pending proposal is written as one (`_set_body`)."""
+    changed concept whose row is a pending proposal is written as one (`_set_body`). A
+    concept whose `rejected` row holds it is not sent: the rejection stands until the
+    concept changes, and is counted apart."""
     n: Counter[str] = Counter()
     for c, payload in _in_write_order(planned):
         bundle_actor = okf.human_verified_actor(c)
@@ -1536,12 +1561,18 @@ async def _import_concepts(
                 file=sys.stderr,
             )
             continue
+        head = rejected.get(_row_of(payload))
+        if head is not None and _unchanged(payload, head, _exported_sha256(c)):
+            # The target judged this content: sending it again would undo that.
+            n["rejected"] += 1
+            print(f"  skipped {c.path}: rejected at the target")
+            continue
         if args.dry_run:
             _plan(c, _set_body(payload, row), waiting, bundle_actor if args.verify else "")
             n["written"] += 1
             continue
         try:
-            res = await client.post("memory.set", _set_body(payload, row))
+            res = await _send(client, _set_body(payload, row), over_rejected=head is not None)
         except RuntimeError as e:
             if (
                 row is not None
@@ -1653,6 +1684,20 @@ def _set_body(payload: dict[str, Any], row: dict[str, Any] | None) -> dict[str, 
     if row is not None and row.get("status") == "proposed":
         return {**payload, "proposed": True}
     return payload
+
+
+async def _send(client: _Client, body: dict[str, Any], *, over_rejected: bool) -> dict[str, Any]:
+    """memory.set of `body`. Over a rejected row no read says whether a review rejected a
+    proposal there or `memory.reject` marked a fact wrong, and the target does: it stores
+    the write over the fact, and refuses it (403) over the proposal, whose row still
+    requires a review. The concept, which changed since the rejection, is then sent as a
+    proposal: a new review of new content."""
+    try:
+        return await client.post("memory.set", body)
+    except _OpRefused as e:
+        if not over_rejected or e.code != "AUTH_INSUFFICIENT":
+            raise
+    return await client.post("memory.set", {**body, "proposed": True})
 
 
 def _plan(c: okf.Concept, body: dict[str, Any], waiting: list[str], attested_by: str) -> None:
@@ -1968,9 +2013,11 @@ def _print_import_summary(
     destination = _import_destination(args)
     would = " would be" if args.dry_run else ""
     moved = f", {n['moved_on']} changed in Loom since the export" if n["moved_on"] else ""
+    rejected = f", {n['rejected']} rejected at the target" if n["rejected"] else ""
     if args.dry_run:
         head = (
-            f"dry run: {n['written']} of {rows} rows ({n['unchanged']} unchanged{moved}), "
+            f"dry run: {n['written']} of {rows} rows "
+            f"({n['unchanged']} unchanged{rejected}{moved}), "
             f"{chunks} raw chunks and {digests} session digests would be written to {destination}"
         )
     else:
@@ -1990,7 +2037,7 @@ def _print_import_summary(
             head += f", {n['merged']} merged into another key"
         if n["forgotten"]:
             head += f", {n['forgotten']} refused by a previous deletion"
-        head += moved
+        head += rejected + moved
         head += (
             f" ({n['conflict']} flagged conflicted, {n['pending']} awaiting a conflict verdict, "
             f"{n['verified']} re-attested as caller"
@@ -2135,7 +2182,7 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
         async with _Client(args, token) as client:
             live_edges: set[tuple[str, str, str]] = set()
             try:
-                live = await _live_rows(
+                live, rejected = await _live_rows(
                     client, org, args, keep, with_files=any("files" in p for _, p in planned)
                 )
                 if links and not args.no_links:
@@ -2156,7 +2203,7 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
                     ends = {row[3] for row in keep} | pruned_keys
                     marked = _links_marked_complete(files)
                     n.update(await _prune_links(client, org, args, ends, links, marked=marked))
-            n.update(await _import_concepts(client, org, args, planned, live, waiting))
+            n.update(await _import_concepts(client, org, args, planned, live, rejected, waiting))
             if not args.no_links:
                 n.update(await _import_links(client, org, args, links, unresolved, live_edges))
             if (ev_chunks or ev_digests) and not args.dry_run:
