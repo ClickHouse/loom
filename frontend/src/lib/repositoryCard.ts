@@ -395,7 +395,7 @@ export const INHERIT_NEEDS_GRANT = "Only an org admin with a direct admin grant 
  *  branch that takes the trunk's readers, and for a restriction also a branch set to take
  *  them that a stricter join rule alone keeps apart, which is restricted and keeps its rule. */
 export const TRUNK_CHANGE_REACHES =
-  "Applies to the trunk and every branch that takes its readers. Restricting the trunk also restricts a branch that only a stricter join rule keeps apart.";
+  "Applies to the trunk and every branch that takes its readers. Restricting the trunk also restricts a branch set to take its readers that only a stricter join rule keeps apart.";
 
 /** The repository's trunk among the listed rows: the one the server names its own
  *  `trunk_namespace`, whose access change reaches its branches (`TRUNK_CHANGE_REACHES`).

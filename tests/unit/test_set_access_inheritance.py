@@ -1088,11 +1088,15 @@ async def test_turning_inheritance_off_answers_the_access_it_read_under_its_clai
     [
         (("standard", "approval"), ("restricted", "approval"), ("restricted", "approval")),
         (("standard", "open"), ("standard", "approval"), ("standard", "approval")),
+        (("restricted", "approval"), ("standard", "approval"), ("restricted", "approval")),
+        (("standard", "approval"), ("standard", "open"), ("standard", "open")),
         (("standard", "approval"), ("standard", "approval"), ("standard", "approval")),
     ],
     ids=[
         "its-directory-row-alone-restricts",
         "its-directory-row-alone-holds-the-stricter-rule",
+        "its-registry-row-alone-restricts",
+        "its-registry-row-alone-holds-the-stricter-rule",
         "both-rows-hold-one-access",
     ],
 )
@@ -1108,12 +1112,16 @@ async def test_a_value_write_stores_the_access_the_branch_stands_with_by_both_ro
     the stricter join rule, the registry row would say a wider access than the branch
     stands with and be the newer of the two. Turned off, or on (through a confirmed
     preview where the branch stands restricted), the row stores the access the branch
-    stands with by both rows, which the call answers. A branch whose rows hold one
-    access is written with it."""
+    stands with by both rows, which the call answers: restricted where either row says
+    so, under the directory row's join rule, also where the registry row alone holds a
+    stricter one. A branch whose rows hold one access is written with it."""
     ns, value = (B3, inheritance.NO) if turned == "off" else (B1, inheritance.YES)
     world.classes[ns], world.policies[ns] = registry_row
-    # The classification snapshot reads the directory row.
-    world.directory[ns] = world.stale[ns] = directory_row
+    world.directory[ns] = directory_row
+    # The classification snapshot: restricted where the entry or the directory row is,
+    # under the directory row's join rule (`nc.branch_access`).
+    by_either = "restricted" if "restricted" in (registry_row[0], directory_row[0]) else "standard"
+    world.stale[ns] = (by_either, directory_row[1])
     world.classes[TRUNK] = stored[0]
     sent: dict[str, str] = {}
     if turned == "on" and stored[0] == "restricted":
@@ -1780,8 +1788,8 @@ def _own_claims(monkeypatch: pytest.MonkeyPatch, take: Any) -> None:
 
 
 class _Registry:
-    """The world's registry rows as the refresher's store reads and decides them, the
-    trunk's as the branch's."""
+    """The world's registry rows as the refresher's store reads and decides a branch's;
+    the trunk's row is read through `reg.live_row`, which the world answers."""
 
     def __init__(self, world: World) -> None:
         self.world = world

@@ -89,13 +89,15 @@ build that does not know it, reads 2.
 
 - `code.repo.add_branch` stores the call's `inherits_trunk_access`, true unless the call
   says otherwise. False closes the new branch to the trunk's readers from creation. True
-  stores 2, decided by the rule below against the trunk, in three cases
+  stores 2, decided by the rule below against the trunk, in four cases
   (`_branch_inheritance`): on a repository with no trunk yet; for a branch added from one
-  registered before its trunk (`newer_trunk`); and for a branch registered set apart from
-  its trunk, classified otherwise or under a stricter join rule. The trunk's readers then
-  read the branch only where the rule opens it, never on a restricted repository. Stored
-  1, a branch set apart would take the trunk's readers at the first change of its own
-  access that ends the difference, and that change asks for no preview. The add compares
+  registered before its trunk (`newer_trunk`); for a branch added from another branch
+  whose own value is not 1 (0, 2, or an operator entry that sets none); and for a branch
+  registered set apart from its trunk, classified otherwise or under a stricter join
+  rule. The trunk's readers then read the branch only where the rule opens it, never on
+  a restricted repository. A branch stored 1 takes the trunk's readers whenever it is
+  classified as the trunk is under a join rule no stricter, so 1 is stored only where
+  the trunk's readers already read the entry the branch is added from. The add compares
   the access it registers with the trunk's access as it stands by the trunk's two rows
   (`_standing`), read in order at the add. The access it registers is the entry's by its
   two rows, read under the entry's account claim, and restricted where the
@@ -232,10 +234,10 @@ Each write of the value stores the registry row with the branch's access as it s
 its two rows (`_standing`), read under the branch's account claim: restricted where
 either row says so, under the directory row's join rule. The call answers that access.
 The registry row is the newer of the two rows after the write, and the registrar brings
-a directory row to a registry row newer than it. A registry row written back with the
-access it stored would open or widen a branch that its directory row alone restricts or
-holds under a stricter join rule, as a narrowing leaves one when it stops between the
-two rows.
+a directory row to a registry row newer than it. Where the directory row alone restricts
+the branch, or alone holds a stricter join rule, as a narrowing leaves one when it stops
+between the two rows, the registry row written holds that restriction and that rule, and
+the registrar leaves the directory row as it is.
 
 Each write goes through the governance journal, as the refresher's do: turning it off is a
 restrictive record written before the change, and turning it on is a widening record

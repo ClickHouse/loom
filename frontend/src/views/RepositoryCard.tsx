@@ -1146,9 +1146,9 @@ export const RepositoryCard = memo(function RepositoryCard({
 
 // ---------------------------------------------------------------------------
 // The maintainer's access (classification, join policy), in Settings. The trunk's controls
-// reach every branch that takes its readers, and a restriction also a branch that only a
-// stricter join rule keeps apart (`TRUNK_CHANGE_REACHES`); a branch that keeps its own
-// readers has its own controls. Every write goes through one op, audited.
+// reach every branch that takes its readers, and a restriction also a branch set to take
+// them that only a stricter join rule keeps apart (`TRUNK_CHANGE_REACHES`); a branch that
+// keeps its own readers has its own controls. Every write goes through one op, audited.
 // ---------------------------------------------------------------------------
 
 type RepoClass = "standard" | "restricted";

@@ -1229,11 +1229,14 @@ there.
 
 - `code.repo.add_branch` takes `inherits_trunk_access`, true by default. Send false to
   keep the new branch's readers its own from creation. True leaves the branch undecided
-  on a repository with no trunk yet, from a branch added before its trunk, and where the
-  new branch is registered classified otherwise than its trunk or under a stricter join
-  rule, as a copy of a branch that keeps its own readers is. The same rule as for a
-  branch registered before the upgrade then decides it, and never opens it on a
-  restricted repository: an org admin turns it on there through the preview.
+  on a repository with no trunk yet, from a branch added before its trunk, from a branch
+  whose own `inherits_trunk_access` is not true (false, undecided, or an operator entry
+  that sets none), and where the new branch is registered classified otherwise than its
+  trunk or under a stricter join rule. So true on a copy of a branch that does not take
+  the trunk's readers, by its value, its classification or its join rule, leaves the copy
+  undecided. The same rule as for a branch registered before the upgrade then decides it,
+  and never opens it on a restricted repository: an org admin turns it on there through
+  the preview.
 - An operator entry takes `"inherits_trunk_access": true` or `false`. An entry that
   leaves it out takes its trunk's readers unless it is restricted or its join rule is
   stricter.
@@ -1332,12 +1335,12 @@ configured, records each write.
 trunk, and empty where the repository has no trunk, on a branch registered before its
 trunk, and on another entry on `master` or `main`. In the card's Settings, the trunk's
 controls say they reach every branch that takes the trunk's readers, and that restricting
-the trunk also restricts a branch that only a stricter join rule keeps apart. Opening a
-restricted trunk lists the branches that keep their own readers and stay as they are.
-Each branch that keeps its own
-readers has its own controls. Opening one of them asks for that branch's own namespace,
-typed. When opening or loosening the trunk fails on the server's side, the page says that
-a branch the change had not reached keeps its own readers, to be changed on its own row.
+the trunk also restricts a branch set to take its readers that only a stricter join rule
+keeps apart. Opening a restricted trunk lists the branches that keep their own readers
+and stay as they are. Each branch that keeps its own readers has its own controls.
+Opening one of them asks for that branch's own namespace, typed. When opening or
+loosening the trunk fails on the server's side, the page says that a branch the change
+had not reached keeps its own readers, to be changed on its own row.
 
 A change on a branch that sets it apart from its trunk, classified differently or with a
 stricter join rule, also turns its `inherits_trunk_access` off, and the answer says so in

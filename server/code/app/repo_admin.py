@@ -1728,7 +1728,8 @@ async def _taken_from(
     registry row (`reg.row_to_config`). It is joined by approval otherwise. The directory
     row is read in order and as a decision statement (`_directory_row`): a lagging or a
     short answer would register the branch wider than its entry. Whether the branch takes
-    its trunk's readers is decided for that access (`_branch_inheritance`)."""
+    its trunk's readers is decided for that access and the entry's own value
+    (`_branch_inheritance`)."""
     from server.core.ch import get_client
     from server.identity.app.namespace_classification import is_restricted
 
@@ -1757,7 +1758,7 @@ async def _taken_from(
         "base_namespace": src.namespace,
         "name_stem": reg.inherited_stem(src),
         "inherits_trunk_access": await _branch_inheritance(
-            src, input.inherits_trunk_access, access, by_rows
+            src, input.inherits_trunk_access, access, current
         ),
         **inherited_rules(src),
     }
@@ -1852,20 +1853,24 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
 
 
 async def _branch_inheritance(
-    src: code_repos.RepoConfig, asked: bool, access: tuple[str, str], by_rows: tuple[str, str]
+    src: code_repos.RepoConfig,
+    asked: bool,
+    access: tuple[str, str],
+    current: dict[str, Any] | None,
 ) -> int:
-    """The stored value of a branch added from `src` with the classification and join
-    policy `access`: as asked, except that true is undecided where the repository has no
-    trunk yet, where `src` was registered before its trunk and so takes none of its
-    readers (`newer_trunk`), and where `access` sets the branch apart from its trunk:
-    classified otherwise, or under a stricter join policy, than the trunk stands by its
-    two rows (`_standing`). Those are `by_rows` where `src` is the trunk, else read here in
-    order (`_trunk_standing`); a trunk removed since this process listed it counts as
-    none. The refresher then decides the branch by the rule against the trunk (no on a
-    restricted repository or under a stricter join policy), so a copy of a branch the
-    trunk's readers do not read opens to them only where that rule does. Stored yes, a
-    branch set apart would take the trunk's readers at the first change of its own
-    access that ends the difference, which asks for no preview."""
+    """The stored value of a branch added from `src`, whose registry row is `current`,
+    with the classification and join policy `access`: as asked, except that true is
+    undecided where the repository has no trunk yet; where `src` is a branch registered
+    before its trunk, whose readers it never takes (`newer_trunk`); where `src` is a
+    branch whose own value as it applies (`_held_inheritance`) is not yes: off,
+    undecided, or an operator entry that sets none; and where `access` sets the branch
+    apart from its trunk: classified otherwise, or under a stricter join policy, than
+    the trunk stands by its two rows, read here in order (`_trunk_standing`). A trunk
+    removed since this process listed it counts as none. The refresher decides an
+    undecided branch by the rule against the trunk: no on a restricted repository or
+    under a stricter join policy. A branch stored yes takes the trunk's readers whenever
+    it is classified as the trunk is under a join policy no stricter, so yes is stored
+    only where the trunk's readers already read `src`."""
     from server.core.ch import get_client
 
     if not asked:
@@ -1873,12 +1878,13 @@ async def _branch_inheritance(
     trunk = code_repos.repository_trunk(src, code_repos.configured_repos())
     if trunk is None:
         return inheritance.UNDECIDED
-    top: tuple[str, str] | None = by_rows
-    if trunk.namespace != src.namespace:
-        if code_repos.registered_before(src, trunk):
-            return inheritance.UNDECIDED
-        with sequential_reads():
-            top = await _trunk_standing(get_client(), trunk)
+    if trunk.namespace != src.namespace and (
+        code_repos.registered_before(src, trunk)
+        or _held_inheritance(src, current) != inheritance.YES
+    ):
+        return inheritance.UNDECIDED
+    with sequential_reads():
+        top = await _trunk_standing(get_client(), trunk)
     if top is None or access[0] != top[0] or inheritance.stricter(access[1], top[1]):
         return inheritance.UNDECIDED
     return inheritance.YES
@@ -2765,10 +2771,9 @@ async def _write_inheritance(
     once its preview, taken again there, is the one confirmed (`sent`), and with none
     sent the preview is answered. The registry row is written with the value and the
     branch's access as it stands by its two rows (`_standing`), to the write's end
-    within the claims (`_to_its_end`), and that access is answered. Written back as
-    stored, the row would be newer than a directory row that alone restricts the branch
-    or alone holds a stricter join rule, and the registrar brings a directory row to a
-    registry row newer than it."""
+    within the claims (`_to_its_end`), and that access is answered. The row is then the
+    newer of the two, which the registrar brings the directory row to, so it holds a
+    restriction where either row held one, under the directory row's join rule."""
     from server.core.ch import get_client
 
     value = inheritance.YES if want else inheritance.NO
