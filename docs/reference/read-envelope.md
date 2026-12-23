@@ -345,8 +345,9 @@ serve mirrored copies; the memory leg, the memories of one user (`user_id` other
 several namespaces or a repository group counts the lexical candidates of the namespaces
 the audience cut, at most 200 each, and its `code` leg is `partial` with `audience`
 whatever comes of the count; it names `code_index: audience_uncounted` in `degraded` when
-the count fails or does not finish inside the fan-out's deadline. Except for a
-symbol-shaped question or a refused `pattern`, the count is a lower bound on what the
+the search runs no lexical leg (`legs="vector"`), or when the count finds no free
+ClickHouse pool slot, fails or does not finish inside the fan-out's deadline. Except for
+a symbol-shaped question or a refused `pattern`, the count is a lower bound on what the
 search would have read there whenever the vector leg would fill its pool of 200, and
 otherwise for a search without `expand`
 ([audiences and code](../architecture/sharing.md#audiences-and-code)).

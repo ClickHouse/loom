@@ -428,23 +428,40 @@ class _Counts:
 class _Corpus:
     """Each namespace's chunks as their lexeme sets. Answers the corpus-statistics read as
     `code_corpus_stats` does and the withheld count as `lexical_candidate_counts` does,
-    and records the namespaces of each count statement and the tokens each namespace was
-    counted on."""
+    each after a short wait, and records the namespaces of each count statement, the
+    tokens each namespace was counted on, the query tags the calls ran under and the most
+    calls of each kind in flight at once."""
 
     def __init__(self, chunks: dict[str, list[frozenset[str]]]) -> None:
         self.chunks = chunks
         self.counted: dict[str, list[str]] = {}
         self.statements: list[list[str]] = []
+        self.tags: set[str] = set()
+        self.running = {"stats": 0, "counts": 0}
+        self.peak = {"stats": 0, "counts": 0}
+
+    async def _call(self, kind: str) -> None:
+        from server.core.ch import current_query_tag
+
+        self.tags.add(current_query_tag())
+        self.running[kind] += 1
+        self.peak[kind] = max(self.peak[kind], self.running[kind])
+        try:
+            await asyncio.sleep(0.01)
+        finally:
+            self.running[kind] -= 1
 
     async def stats(
         self, org: str, ns: str, tokens: list[str]
     ) -> tuple[dict[str, int], int, float]:
+        await self._call("stats")
         df = {t: sum(t in c for c in self.chunks[ns]) for t in tokens}
         return {t: n for t, n in df.items() if n}, len(self.chunks[ns]), 1.0
 
     async def counts(
         self, org: str, namespaces: list[str], model: str, tokens: list[str], **kw: Any
     ) -> dict[str, int]:
+        await self._call("counts")
         self.statements.append(list(namespaces))
         self.counted.update(dict.fromkeys(namespaces, tokens))
         return {
@@ -591,6 +608,7 @@ def test_a_long_question_is_counted_on_the_lexemes_each_withheld_lexical_leg_sea
     corpus = _long_question(monkeypatch, report_prose=report_prose)
     single = _Single({ns: _out(ns, 2) for ns in "ascb"})
     out, _ = _fan_under(_GROUP_G, _long_inp(query), single)
+    assert corpus.tags == {"code.search.audience_count"}
 
     # the leg keeps the three rarest lexemes of each namespace; the first 32 are all 14
     plan = query_trim.plan(_LONG, [], 3, {})
@@ -644,6 +662,127 @@ def test_a_corpus_statistics_read_that_fails_or_runs_out_of_time_leaves_the_coun
     assert notes == [f"code_index: audience_uncounted ({noted})"]
     assert corpus.statements == [] and len(out.results) == 2
     assert out.coverage is not None and out.coverage.withheld == {}
+
+
+def _fan_noting(inp: CodeSearchInput, single: _Single) -> tuple[CodeSearchOutput, list[str]]:
+    """The fan-out of `inp` under the group audience, and the notes it made."""
+    from server.observability import degradations
+
+    async def run() -> tuple[CodeSearchOutput, list[str]]:
+        degradations.begin()
+        with reach.bound(reach.Reach(org="acme", audience=_GROUP_G)):
+            out = await fo.fan_out(inp, single)
+        return out, degradations.current()
+
+    return asyncio.run(run())
+
+
+def _count_noting(inp: CodeSearchInput, withheld: list[str]) -> tuple[int | None, list[str]]:
+    """`_count_withheld` of `withheld` for `inp` alone, and the notes it made."""
+    from server.observability import degradations
+
+    async def run() -> tuple[int | None, list[str]]:
+        degradations.begin()
+        n = await fo._count_withheld("acme", inp, withheld, 2_000)
+        return n, degradations.current()
+
+    return asyncio.run(run())
+
+
+def test_a_search_that_runs_no_lexical_leg_is_not_counted_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a search with `legs="vector"` counts lexical candidates: it reads none,
+    and its vector leg can read fewer chunks than the count holds (a namespace still
+    embedding, a short vector shortlist)."""
+    counts = _Counts({"s": 200})
+    _narrowed(monkeypatch, {"a"}, counts)
+    single = _Single({"a": _out("a", 2)})
+    out, notes = _fan_noting(_inp(namespaces=["a", "s"], legs="vector"), single)
+    assert counts.calls == []
+    assert notes == ["code_index: audience_uncounted (the search runs no lexical leg)"]
+    assert out.coverage is not None and out.coverage.withheld == {}
+    assert [(leg.state, leg.reason) for leg in out.coverage.legs] == [("partial", "audience")]
+
+
+@pytest.mark.parametrize(
+    ("question", "room", "asked"),
+    [
+        ("short", 0, [1]),
+        ("long", 0, [6]),
+        ("long", 1, [6, 2]),
+    ],
+    ids=["one statement", "statistics reads", "count statements after the reads"],
+)
+def test_a_count_with_no_free_pool_slot_sends_nothing_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, question: str, room: int, asked: list[int]
+) -> None:
+    """Fails when a step of the count is sent without a free ClickHouse pool slot for each
+    statement it sends at once: it would queue ahead of the members' reads. Three
+    namespaces' statistics reads send up to two statements each."""
+    corpus = _long_question(monkeypatch)
+    widths: list[int] = []
+
+    def has_room(slots: int) -> bool:
+        widths.append(slots)
+        return len(widths) <= room
+
+    monkeypatch.setattr(fo, "pool_has_room", has_room)
+    single = _Single({"a": _out("a", 2)})
+    out, notes = _fan_noting(_long_inp(_LONG if question == "long" else "parse quota"), single)
+    assert widths == asked
+    # the reads ran only when the pool had room for them
+    assert corpus.statements == [] and (corpus.peak["stats"] > 0) == bool(room)
+    assert notes == ["code_index: audience_uncounted (no free ClickHouse pool slots)"]
+    assert out.coverage is not None and out.coverage.withheld == {}
+
+
+def test_the_count_runs_at_most_fanout_cap_reads_and_statements_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the statistics reads or the count statements of a repository group's
+    withheld members run more than `fanout_cap()` at once."""
+    from server.settings import settings
+
+    corpus = _long_question(monkeypatch)
+    monkeypatch.setattr(settings, "code_search_fanout_max_namespaces", 1)
+    n, notes = _count_noting(_long_inp(), ["s", "c", "b"])
+    assert (n, notes) == (19, [])
+    assert corpus.peak == {"stats": 1, "counts": 1}
+    assert sorted(corpus.statements) == [["b"], ["s", "c"]]
+
+
+def test_the_first_failed_statistics_read_stops_the_reads_still_running_or_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a statistics read that fails leaves the others running or still sends
+    those waiting for a slot: their statements would outlive the count."""
+    from server.code.store.index import CodeRepo
+    from server.settings import settings
+
+    corpus = _long_question(monkeypatch)
+    started: list[str] = []
+    stopped: list[str] = []
+
+    async def stats(org: str, ns: str, tokens: list[str]) -> tuple[dict[str, int], int, float]:
+        started.append(ns)
+        if ns == "c":
+            await asyncio.sleep(0.01)
+            raise RuntimeError("stats failed")
+        try:
+            await asyncio.sleep(5.0)
+        except asyncio.CancelledError:
+            stopped.append(ns)
+            raise
+        return await corpus.stats(org, ns, tokens)
+
+    monkeypatch.setattr(CodeRepo, "code_corpus_stats", staticmethod(stats))
+    monkeypatch.setattr(settings, "code_search_fanout_max_namespaces", 2)
+    n, notes = _count_noting(_long_inp(), ["s", "c", "b"])
+    assert (n, notes) == (None, ["code_index: audience_uncounted (RuntimeError)"])
+    # `s` was running and is stopped; `b`, waiting for a slot, is never sent
+    assert (started, stopped) == (["s", "c"], ["s"])
+    assert corpus.statements == []
 
 
 def test_a_count_that_fails_or_runs_out_of_time_leaves_the_read_served_and_says_so(

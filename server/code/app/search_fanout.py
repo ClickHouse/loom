@@ -22,15 +22,18 @@ speaks of.
 Under an audience that narrows what the caller reads, the list is authorized on the
 caller's own grants, then cut to the namespaces the audience reads, and only those are
 searched. The rest are counted, not searched: their lexical candidates, at most `_POOL`
-each, on the lexemes each one's lexical leg would search for the question alone (past
-`code_search_query_max_tokens` lexemes, its rarest lexemes there), one statement for the
-namespaces that search the same lexemes, inside the fan-out's deadline. The reply's
-coverage marks the code leg partly read and carries the count as `withheld.audience`,
-left out when it is zero or was not counted. docs/architecture/sharing.md ("Audiences
-and code") says when the count is a lower bound. A count that fails or does not finish
-in time is named in `degraded` (`code_index: audience_uncounted`), so a reply with no
-count says whether the count found none or went uncounted. A count names no namespace,
-row or score.
+each, on the lexemes each one's lexical leg would search for the question alone (while
+`code_search_query_max_tokens` is above 0, the rarest there of a question past it), one
+statement for the namespaces that search the same lexemes, inside the fan-out's deadline
+and under a query tag of their own. Each step of the count is sent only when the
+ClickHouse pool has a free slot for every statement it sends at once (`pool_has_room`),
+so it never queues ahead of a member's reads. The reply's coverage marks the code leg
+partly read and carries the count as `withheld.audience`, left out when it is zero or
+was not counted. docs/architecture/sharing.md ("Audiences and code") says when the count
+is a lower bound. A count not made (`legs="vector"` runs no lexical leg), not sent for
+want of a slot, failed or not finished in time is named in `degraded`
+(`code_index: audience_uncounted`), so a reply with no count says whether the count
+found none or went uncounted. A count names no namespace, row or score.
 
 The fan-out itself is not memoized and writes no trace row of its own: each
 per-namespace call goes through the ordinary handler and keeps its memo, its trace row
@@ -44,7 +47,7 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
@@ -57,7 +60,7 @@ from server.code.domain import deadline as code_deadline
 from server.code.domain.repo_groups import MAX_GROUP_MEMBERS
 from server.core import cut_deadline, request_work
 from server.core.background import gather_or_cancel
-from server.core.ch import stops_when_cut
+from server.core.ch import pool_has_room, set_query_tag, stops_when_cut
 from server.core.listed_names import quoted_name, quoted_names
 from server.core.read_envelope import LegCoverage, present_coverage
 from server.memory.domain.rerank_names import BUILTIN_PICK
@@ -81,6 +84,13 @@ log = logging.getLogger(__name__)
 
 # The abstain reason when the audience reads none of the namespaces named.
 _NONE_FOR_AUDIENCE = "the audience reads none of the namespaces named"
+# The query tag of the reads that count what an audience withheld.
+_COUNT_TAG = "code.search.audience_count"
+
+
+class _NoRoom(Exception):
+    """The ClickHouse pool has no free slot for each statement a step of the count would
+    send at once."""
 
 
 async def bounded[T](slots: asyncio.Semaphore, make: Callable[[], Awaitable[T]]) -> T:
@@ -90,11 +100,35 @@ async def bounded[T](slots: asyncio.Semaphore, make: Callable[[], Awaitable[T]])
         return await make()
 
 
-async def _capped[T](makes: Iterable[Callable[[], Awaitable[T]]]) -> list[T]:
+class _Skipped(Exception):
+    """A call `_capped` did not make, since another of its calls had failed."""
+
+
+async def _capped[T](makes: list[Callable[[], Awaitable[T]]], *, statements: int = 1) -> list[T]:
     """`make()` of each, in order, `fanout_cap()` at once and each made only once its slot
-    is free (`bounded`); the first to fail cancels the rest (`gather_or_cancel`)."""
+    is free. The first to fail cancels those running (`gather_or_cancel`), and a call
+    whose slot that failure freed is not made. Optional work: `_NoRoom`, with nothing
+    sent, unless the ClickHouse pool has a free slot for each statement they send at
+    once, `statements` per call (`pool_has_room`)."""
+    if not pool_has_room(min(fanout_cap(), len(makes)) * statements):
+        raise _NoRoom
     slots = asyncio.Semaphore(fanout_cap())
-    return await gather_or_cancel(*(bounded(slots, make) for make in makes))
+    failed = False
+
+    async def one(make: Callable[[], Awaitable[T]]) -> T:
+        nonlocal failed
+        async with slots:
+            # Set before the slot is released, so the waiter it wakes sees it; that
+            # waiter's error comes after the failure's, which is the one raised.
+            if failed:
+                raise _Skipped
+            try:
+                return await make()
+            except Exception:
+                failed = True
+                raise
+
+    return await gather_or_cancel(*(one(make) for make in makes))
 
 
 async def normalize(inp: CodeSearchInput) -> CodeSearchInput:
@@ -230,12 +264,19 @@ async def _count_withheld(
 ) -> int | None:
     """The lexical candidates of the `withheld` namespaces, at most `_POOL` each, counted
     on the lexemes each one's lexical leg would search for the question alone
-    (`_leg_tokens`). None when the count, its corpus-statistics reads included, fails or
-    does not finish inside `timeout_ms`: the reply is then served with no count and names
-    `code_index: audience_uncounted` in `degraded`. When the count is a lower bound:
-    docs/architecture/sharing.md, "Audiences and code"."""
+    (`_leg_tokens`). None when the search runs no lexical leg (`legs="vector"`), the pool
+    has no free slot for a step of the count, or the count, its corpus-statistics reads
+    included, fails or does not finish inside `timeout_ms`: the reply is then served with
+    no count and names `code_index: audience_uncounted` in `degraded`. When the count is
+    a lower bound: docs/architecture/sharing.md, "Audiences and code"."""
     from server.observability import degradations
 
+    if inp.legs == "vector":
+        # The one request that runs no lexical leg (`_route_before_legs`): what its vector
+        # leg reads is not counted, and a lexical count bounds none of it.
+        degradations.partial("code_index", "audience_uncounted", "the search runs no lexical leg")
+        return None
+    set_query_tag(_COUNT_TAG)
     seconds = max(0.001, timeout_ms / 1000.0)
     try:
         with stops_when_cut():
@@ -244,6 +285,11 @@ async def _count_withheld(
             )
     except TimeoutError as e:
         degradations.partial("code_index", "audience_uncounted", e)
+        return None
+    except _NoRoom:
+        # At debug level: a full pool skips the count on every narrowed search.
+        log.debug("code.search: no free pool slot for the audience's withheld count")
+        degradations.partial("code_index", "audience_uncounted", "no free ClickHouse pool slots")
         return None
     except Exception as e:  # noqa: BLE001 — a count that fails leaves the read served
         log.warning("code.search: the audience's withheld count failed: %s", type(e).__name__)
@@ -276,18 +322,20 @@ async def _lexical_candidates(
         "timeout_overflow_mode": "throw",
     }
     counts = await _capped(
-        partial(
-            repo.lexical_candidate_counts,
-            org,
-            names,
-            model,
-            list(tokens),
-            path_prefix=inp.path_prefix,
-            scope=scope,
-            cap=_POOL,
-            settings=limits,
-        )
-        for tokens, names in searched_by.items()
+        [
+            partial(
+                repo.lexical_candidate_counts,
+                org,
+                names,
+                model,
+                list(tokens),
+                path_prefix=inp.path_prefix,
+                scope=scope,
+                cap=_POOL,
+                settings=limits,
+            )
+            for tokens, names in searched_by.items()
+        ]
     )
     return sum(n for found in counts for n in found.values())
 
@@ -298,13 +346,15 @@ async def _leg_tokens(
     """The lexemes the lexical leg of each `withheld` namespace would search for the
     question alone, planned on the text the search reads (`_search_text`): the identifiers
     `expand` adds take a model call, which the count does not make. A question within
-    `code_search_query_max_tokens` is searched by its lexemes as they come, which takes no
-    read. A longer one is searched by its rarest lexemes in each namespace, which the leg
+    `code_search_query_max_tokens`, or any question while that setting is 0 or below, is
+    searched by its lexemes as they come, which takes no read. While the setting is above
+    0, a longer one is searched by its rarest lexemes in each namespace, which the leg
     picks from that namespace's corpus statistics (`_lexical_terms`): one
     `code_corpus_stats` call per namespace, `fanout_cap()` at once, for the lexemes the
     process does not hold. That call is one keyed statement, or three for a namespace the
-    hourly snapshot lacks, one of them a `uniqExactMerge` over each lexeme asked (at most
-    512, the tokenizer's cap)."""
+    hourly snapshot lacks, the last two at once, one of them a `uniqExactMerge` over each
+    lexeme asked: about 512, as the tokenizer stops after the identifier that reaches
+    512."""
     from server.code.app.search.lexical import _lexical_terms
     from server.code.app.search.pipeline import _search_text
     from server.code.domain.index import query_trim
@@ -314,7 +364,8 @@ async def _leg_tokens(
     if not trim.active:
         return dict.fromkeys(withheld, trim.tokens)
     picked = await _capped(
-        partial(_lexical_terms, repo, org, ns, trim.tokens, {}, trim) for ns in withheld
+        [partial(_lexical_terms, repo, org, ns, trim.tokens, {}, trim) for ns in withheld],
+        statements=2,
     )
     return {ns: tokens for ns, (tokens, _idfs) in zip(withheld, picked, strict=True)}
 
