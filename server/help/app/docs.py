@@ -2,10 +2,10 @@
 indexed once per process.
 
 The index is built by the first call that needs it (a search, or the assistant's check
-of the pages an answer names), in a worker thread so the event loop never waits on it,
-and kept for the life of the process: the docs are part of the build. A read without
-the index splits its one page and builds nothing. A page that cannot be read is left
-out; a build with no docs at all answers `available: false`."""
+of the op and setting names an answer writes), in a worker thread so the event loop
+never waits on it, and kept for the life of the process: the docs are part of the build.
+A read without the index splits its one page and builds nothing. A page that cannot be
+read is left out; a build with no docs at all answers `available: false`."""
 
 from __future__ import annotations
 
@@ -95,11 +95,9 @@ async def index() -> docs_index.Index | None:
     return _built if _tried else await asyncio.to_thread(_build)
 
 
-# The last pages read without the index: the reads of one `--help` name one page.
-@functools.lru_cache(maxsize=8)
 def _read_page(path: str) -> list[docs_index.Section] | None:
     """One page's sections, split from its file alone: an empty list for a page this
-    build does not ship or cannot read, None when it ships no docs."""
+    build does not ship, cannot read or cannot split, None when it ships no docs."""
     global _files
     if _files is None:
         _files = page_files(DOCS_DIR)
@@ -107,7 +105,15 @@ def _read_page(path: str) -> list[docs_index.Section] | None:
             log.warning("no documentation at %s: help answers unavailable", DOCS_DIR)
     if not _files:
         return None
-    file = _files.get(path)
+    return _split_shipped(path) if path in _files else []
+
+
+# The last pages read without the index: the reads of one `--help` name one page.
+@functools.lru_cache(maxsize=8)
+def _split_shipped(path: str) -> list[docs_index.Section]:
+    """The sections of the shipped page at `path`, kept: an empty list, with a warning,
+    for a page that cannot be read or split."""
+    file = (_files or {}).get(path)
     text = _text(path, file) if file is not None else None
     if text is None:
         return []
@@ -133,7 +139,7 @@ def reset() -> None:
     global _built, _tried, _files
     with _build_lock:
         _built, _tried, _files = None, False, None
-    _read_page.cache_clear()
+    _split_shipped.cache_clear()
 
 
 async def handle_help_search(inp: HelpSearchInput) -> HelpSearchOutput:

@@ -98,7 +98,6 @@ def slug(heading: str) -> str:
     return text.replace(" ", "-")
 
 
-@functools.lru_cache(maxsize=1 << 16)
 def _fold(term: str) -> str:
     """A light stem, the same for the pages and the query: `keys` folds to `key`,
     `sharing`, `shared` and `shares` to `shar`, `settings` and `setting` to `set`,
@@ -132,15 +131,22 @@ _STOP = frozenset(
 )
 
 
+@functools.lru_cache(maxsize=1 << 16)
+def _fold_shipped(word: str) -> str:
+    """`_fold` of a word of a page this build ships, kept: the pages repeat their words.
+    A query's words are folded without it, so the kept words are the build's own."""
+    return _fold(word)
+
+
 def term_counts(text: str) -> Counter[str]:
-    """How often each term of `text` occurs: its words, folded, and its whole
-    identifiers. The words are counted before they are folded, so each distinct word of
-    `text` is folded once."""
+    """How often each term of `text`, a page's text, occurs: its words, folded, and its
+    whole identifiers. The words are counted before they are folded, so each distinct
+    word of `text` is folded once."""
     lowered = text.lower()
     counts: Counter[str] = Counter()
     for word, n in Counter(_SPLIT.split(lowered)).items():
         if len(word) >= _MIN_TERM:
-            counts[_fold(word)] += n
+            counts[_fold_shipped(word)] += n
     counts.update(_IDENTIFIER.findall(lowered))
     return counts
 

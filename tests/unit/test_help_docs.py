@@ -299,6 +299,33 @@ def test_a_read_finds_its_page_after_an_index_that_failed_to_build(
     assert asyncio.run(docs.handle_help_get(read)) == before
 
 
+def test_a_page_whose_split_raises_is_not_found_and_fails_no_read(
+    shipped_docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a fault in splitting a page reaches the caller of a read, or when the
+    read answers one thing before a search and another after it."""
+
+    def broken(path, text):
+        raise ValueError("bad page")
+
+    monkeypatch.setattr(docs_index, "split_page", broken)
+    read = HelpGetInput(path="features/sharing.md")
+    before = asyncio.run(docs.handle_help_get(read))
+    assert (before.available, before.found) == (True, False)
+    assert not asyncio.run(docs.handle_help_search(HelpSearchInput(query="grant"))).available
+    assert asyncio.run(docs.handle_help_get(read)) == before
+
+
+def test_a_query_word_is_folded_without_being_kept() -> None:
+    """Fails when the words of a search's query are kept for the life of the process:
+    the kept folds hold words of the shipped pages alone."""
+    docs_index._fold_shipped.cache_clear()
+    assert docs_index.query_terms("embedding zebras") == ["embed", "zebra"]
+    assert docs_index._fold_shipped.cache_info().currsize == 0
+    assert docs_index.term_counts("embedding") == {"embed": 1}
+    assert docs_index._fold_shipped.cache_info().currsize == 1
+
+
 def test_a_read_answers_the_same_after_a_search_that_found_no_page_to_index(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
