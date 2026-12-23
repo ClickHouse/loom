@@ -27,7 +27,8 @@ _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 # `memory.set` is two terms, `LOOM_AUTH_REQUIRED` three.
 _SPLIT = re.compile(r"[\s!-/:-@\[-`{-}]+")
 # A whole identifier (`memory.set`, `loom_assistant_model`, `read_scope`) is a term too,
-# so an exact op or setting name finds the line that names it.
+# so an exact op or setting name finds the line that names it. The lookbehind starts a
+# match only where a word starts: a scan tries no match from inside a word.
 _IDENTIFIER = re.compile(r"(?<![a-z0-9])[a-z0-9]+(?:[._][a-z0-9]+)+")
 # A query term this short (`a`, `I`) says nothing about a page.
 _MIN_TERM = 2
@@ -341,5 +342,4 @@ __all__ = [
     "section_text",
     "slug",
     "split_page",
-    "term_counts",
 ]

@@ -227,6 +227,8 @@ def test_a_read_before_any_search_splits_its_page_and_builds_no_index(
     monkeypatch.setattr(docs_index, "build", lambda pages: builds.append(1) or real(pages))
     alone = [asyncio.run(docs.handle_help_get(read)) for read in _reads()]
     assert builds == []
+    # The two paths the build does not ship are never kept.
+    assert docs._split_shipped.cache_info().currsize == 1
     assert [(got.available, got.found) for got in alone] == [
         (True, True),
         (True, True),
@@ -299,19 +301,28 @@ def test_a_read_finds_its_page_after_an_index_that_failed_to_build(
     assert asyncio.run(docs.handle_help_get(read)) == before
 
 
-def test_a_page_whose_split_raises_is_not_found_and_fails_no_read(
-    shipped_docs, monkeypatch: pytest.MonkeyPatch
+def test_a_page_whose_split_raises_is_not_found_and_fails_no_other_read(
+    shipped_docs, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a fault in splitting a page reaches the caller of a read, or when the
-    read answers one thing before a search and another after it."""
+    """Fails when a fault in splitting a page reaches the caller of a read, goes
+    unlogged, or stops the read of another page; or when the read answers one thing
+    before a search and another after it."""
+    (shipped_docs / "features" / "other.md").write_text("# Other\n\nA second page.\n")
+    docs.reset()
+    real = docs_index.split_page
 
     def broken(path, text):
-        raise ValueError("bad page")
+        if path == "features/sharing.md":
+            raise ValueError("bad page")
+        return real(path, text)
 
     monkeypatch.setattr(docs_index, "split_page", broken)
     read = HelpGetInput(path="features/sharing.md")
-    before = asyncio.run(docs.handle_help_get(read))
+    with caplog.at_level("WARNING", logger="server.help.app.docs"):
+        before = asyncio.run(docs.handle_help_get(read))
     assert (before.available, before.found) == (True, False)
+    assert "help cannot split features/sharing.md: bad page" in caplog.text
+    assert asyncio.run(docs.handle_help_get(HelpGetInput(path="features/other.md"))).found
     assert not asyncio.run(docs.handle_help_search(HelpSearchInput(query="grant"))).available
     assert asyncio.run(docs.handle_help_get(read)) == before
 
@@ -373,7 +384,6 @@ def test_terms_are_counted_with_each_word_folded_and_each_identifier_whole() -> 
         "loom.memory_set": 1,
         "a.b": 1,
     }
-    # An identifier is found from the start of its first word, never from inside it.
     assert docs_index.term_counts("tracker.source.add") == {
         "tracker": 1,
         "sourc": 1,
