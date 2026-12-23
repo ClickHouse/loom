@@ -220,7 +220,8 @@ def test_501_targets_are_refused(corpus: HoldsWorld) -> None:
     ],
 )
 def test_targets_are_checked(corpus: HoldsWorld, target: HoldTargetInput, reason: str) -> None:
-    corpus.source("mirror", access="mirrored")
+    # Mirrored, but not by the sync (`mirror_synced`): a shared Notion source.
+    corpus.source("mirror", access="mirrored", kind="notion")
     corpus.source("worker", mode="worker")
     with pytest.raises(BadConfigError) as e:
         place(target, dry_run=True)

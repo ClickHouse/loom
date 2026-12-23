@@ -28,9 +28,15 @@ from server.insights.store.provider_views import capture_rebuild_views, rebind_r
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS
 
-# The rows a publication empties: what names an `ivf` scope's centroid generation, and
-# its coded copy's completeness.
-IVF_SLOTS = (methods.GENERATION_SLOT, methods.COPY_SLOT)
+# The rows a publication empties: what names an `ivf` scope's centroid generation, its
+# coded copy's completeness, and its upkeep's counts, split plan and recorded clusters,
+# each of which names cluster ids of the copy the publication replaced.
+IVF_SLOTS = (
+    methods.GENERATION_SLOT,
+    methods.COPY_SLOT,
+    methods.MAINTENANCE_SLOT,
+    methods.RECENTRE_SLOT,
+)
 # The rows a publication empties a search's hold before it swaps the tables: no search
 # reads a copy as complete once it is published empty.
 COPY_SLOTS = (methods.COPY_SLOT,)

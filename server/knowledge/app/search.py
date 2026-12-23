@@ -80,6 +80,10 @@ class HybridSearchQuery:
     # these namespaces carrying its tag, (namespace, `source:<name>`) or in a mirror
     # (mirror, `source-id:<id>`); empty = no such filter.
     source_homes: tuple[tuple[str, str], ...] = ()
+    # Only chunks holding one of these keys: the source filter's key kinds with the
+    # query's terms (`exact_keys.kind_keys`), bound as `kind_keys`, never as the
+    # exact-key leg's `query_keys`; empty = no such filter.
+    kind_keys: tuple[str, ...] = ()
     # Directory scope: keep chunks whose source_uri starts with any of these prefixes.
     # `source_uri` is the sort-key column after embedding_model, so each prefix is a
     # primary-key range, not a scan.
@@ -823,11 +827,12 @@ _CREATED = source_fields.created_sql("doc_metadata")
 
 
 def _source_filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
-    """The creation range and the source filter's homes of `q`, with their parameters. A
-    document with no creation time passes on purpose: the render leaves it out after the
-    access check and counts it, so the count holds only what the caller may read. The
-    source term (`documents.source_homes_term`) binds in as many parameters as it takes,
-    however many sources are selected."""
+    """The creation range and the source filter's homes and kind keys of `q`, with their
+    parameters. A document with no creation time passes on purpose: the render leaves it
+    out after the access check and counts it, so the count holds only what the caller
+    may read. The source term (`documents.source_homes_term`) binds in as many
+    parameters as it takes, however many sources are selected; the keys bloom index
+    prunes granules by the kind keys."""
     where: list[str] = []
     params: dict[str, Any] = {}
     for side, op in (("since", ">="), ("until", "<=")):
@@ -837,6 +842,9 @@ def _source_filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
             params[f"created_{side}"] = bound
     if homes := documents.source_homes_term(params, q.source_homes):
         where.append(homes)
+    if q.kind_keys:
+        where.append("hasAny(keys, {kind_keys:Array(String)})")
+        params["kind_keys"] = list(q.kind_keys)
     return where, params
 
 

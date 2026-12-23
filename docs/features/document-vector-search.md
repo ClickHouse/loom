@@ -309,28 +309,32 @@ A namespace whose method row says `ivf` is read through its coded copy, which th
 
 The status's `ivf` block holds the serving `generation` (0 while the copy is read as one
 cluster), `clusters`, `clusters_capped_by` (`router` or `sample_memory` when the
-clusters are fewer than the rows ask for), `probes`, `codes_multiplier`, `fresh_rows`,
-`checked_recall` and `checked_recall_strict` (ties not counted) as the check of the
-serving generation, or of a build under way or failed, measured them (null while a ready
-build serves no generation, as after a user erasure), the build's `phase` and a `detail`
-sentence when the copy is read as one cluster, when the build failed, or while it waits
-for ClickHouse to apply the deletes of the rows it moved. The command names the method
-`ivf` and prints the block on one line in place of the index's state:
+clusters are fewer than the rows ask for), `probes`, `codes_multiplier`, `fresh_rows`
+(the last hourly count taken since the generation was served, or the count at its serve
+before the first one), `recentre_due` (a split under way, a cluster past
+twice the target rows, a generation below the serving one not deleted yet, or a cluster
+a purge took rows from not re-centred yet), `checked_recall` and `checked_recall_strict`
+(ties not counted) as the check of the serving generation, or of a build under way or
+failed, measured them (null while a ready build serves no generation), the build's
+`phase` and a `detail` sentence when the copy is read as one cluster, when the build
+failed, or while it waits for ClickHouse to apply the deletes of the rows it moved. The
+command names the method `ivf` and prints the block on one line in place of the index's
+state, with `upkeep due` while `recentre_due` holds:
 
 ```text
 Method: ivf (Clusters of the coded copy)
 ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 0.975), fresh tier 1,200 rows; build ready.
 ```
 
-An erasure of a user deletes the centroids of each namespace it touched, as they can
-hold the erased vectors. Those namespaces' searches scan the coded copy as one cluster
-until the centroids are trained again from the rows left; past the threshold such a read
-mostly passes its time limit, so the searches are answered by the scan of the chunks
-until then. The centroids the copy back-fill trained for a namespace whose method is not
-`ivf` go the same way, and its copy is read as one cluster from then on. An erasure of a
-namespace deletes its centroids. Under a legal hold, the erasure and the release of the
-held documents delete the namespace's centroids too, and its build trains again from
-the documents the hold keeps
+An hourly pass moves the rows of no cluster into their nearest one once they reach
+`LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`, and splits a cluster past twice that in two, with
+no read missing a row meanwhile. An erasure moves each cluster an erased row was in to
+the mean of the rows left before it deletes them, and the other clusters keep theirs. A
+purge of document versions, or a write's delete of its own chunks, records the clusters
+it takes rows from, which the next erasure or hourly pass re-centres, so no centroid
+keeps an erased vector. An erasure also deletes the centroids the copy back-fill trained
+and no search uses yet for any other namespace it touched, whose copy is then read as
+one cluster; an erasure of a namespace deletes its centroids
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
 
 ## Warm and cold reads

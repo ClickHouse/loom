@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core import request_work
 from server.memory.api.models_demonstrate import (
     DemonstrationRow,
     MemoryDemonstrateInput,
@@ -29,6 +30,8 @@ async def handle_memory_demonstrate(input: MemoryDemonstrateInput) -> MemoryDemo
     search = await handle_memory_search(_example_search(input, per_key_fetch(want)))
     # one vote per example, however many sessions it was written in
     hits = one_per_key(list(search.results or []), input.namespace, want)
+    for h in hits:
+        request_work.note_served(str(getattr(h, "namespace", "") or input.namespace))
     if not hits:
         return MemoryDemonstrateOutput(
             query=input.query,

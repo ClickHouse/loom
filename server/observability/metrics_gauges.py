@@ -1153,6 +1153,19 @@ def _register_vector_budget_gauges(meter: Any) -> None:
         unit="{namespace}",
     )
 
+    def _fresh_cb(_options: Any) -> Any:
+        from server.core.vectors.index.budget import fresh_rows
+
+        return [Observation(n, attributes={"class": k}) for k, n in fresh_rows().items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector_ivf.fresh_rows",
+        callbacks=[_fresh_cb],
+        description="The largest fresh tier of a clustered coded copy at the last count: rows "
+        "of no cluster, which every search of the namespace reads, by vector class",
+        unit="{row}",
+    )
+
 
 def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
     """Invariants of the stored data, from the state probe."""

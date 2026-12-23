@@ -23,6 +23,7 @@ from server.memory.app.decision_trust import (
     trust_fields,
 )
 from server.memory.app.event_ref_reads import guidance_event_flags
+from server.memory.app.protected_marks import mark_protected
 from server.memory.app.search.dispute_mark import (
     MARK_TIMEOUT_S,
     Mark,
@@ -455,6 +456,14 @@ async def attach_search_guidance(
     # Never raises: an early exit leaves no failure unread.
     contradicted = asyncio.create_task(read_contradicted(input, timeout_s))
     trusting = asyncio.create_task(_hit_trust(input, hits, denied, timeout_s, parked=parked))
+    # Whichever version a hit served: the protection holds the memory.
+    protecting = asyncio.create_task(
+        mark_protected(
+            input.org,
+            [(hits[i], row) for i, row in evidence.items() if i in keys],
+            timeout_s=timeout_s,
+        )
+    )
     if usable:
         eligible = list(usable.values())
         # The event read bounds and catches itself: it never fails the others.
@@ -471,7 +480,7 @@ async def attach_search_guidance(
         # A governed definition has no head read here and may be the only hit to mark.
         marks = await marking
 
-    trust = await trusting
+    trust, _ = await asyncio.gather(trusting, protecting)
     kept = []
     for i, hit in enumerate(hits):
         if i in denied or (parked and _fact_row(hit) and not hit.governed and i not in authorized):
