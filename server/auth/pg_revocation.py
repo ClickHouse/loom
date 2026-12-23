@@ -41,7 +41,8 @@ _KINDS = (
     (IN_ORG_PREFIX, "in_org"),
 )
 # A revocation in one org and its cutoff are keyed `<org>/<subject>`, the org a DNS label:
-# the subject past the first `/` (the index `revoked_tokens_in_org_subject`).
+# the subject is past the first `/`. A read by subject walks the two kinds' range of the
+# primary key, which holds only subjects revoked in one org.
 _IN_ORG_SUBJECT = "substr(key, strpos(key, '/') + 1)"
 _IN_ORG_KINDS = "kind IN ('in_org', 'in_org_cutoff')"
 _PREFIX = {kind: prefix for prefix, kind in _KINDS}

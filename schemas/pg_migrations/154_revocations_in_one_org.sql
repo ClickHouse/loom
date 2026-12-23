@@ -7,9 +7,3 @@ ALTER TABLE loom.revoked_tokens ADD CONSTRAINT revoked_tokens_kind_check
     CHECK (kind IN (
         'subject_or_jti', 'cutoff', 'scim', 'org_admin', 'org_scim', 'in_org', 'in_org_cutoff'
     ));
-
--- A subject's revocations in every org, for a token of no one org and a listing by subject:
--- the org is a DNS label, so the subject is the key past its first '/'.
-CREATE INDEX IF NOT EXISTS revoked_tokens_in_org_subject
-    ON loom.revoked_tokens (substr(key, strpos(key, '/') + 1))
-    WHERE kind IN ('in_org', 'in_org_cutoff');

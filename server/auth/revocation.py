@@ -39,6 +39,7 @@ at boot and every `jwt_revocation_full_read_seconds`.
 from __future__ import annotations
 
 import asyncio
+import functools
 import heapq
 import logging
 import math
@@ -336,6 +337,7 @@ def scim_org(org: str) -> str:
     return org if pg.enabled() and not org_names.label_refusal(org) else ""
 
 
+@functools.lru_cache(maxsize=4096)  # every token check asks it of the token's org
 def subject_org(org: str) -> str:
     """The org a subject's revocation in `org` holds in alone: `org` when its name is a DNS
     label; '' for any other ('', `*`, `-`, a name kept from before the rule), whose
@@ -379,12 +381,12 @@ def _own_keys(subject: str, org: str) -> tuple[str, ...]:
     """The keys that revoke `subject` as its own row does: its own, SCIM's and, in `org`, its
     revocation in that org (`subject_org`) and, for an org `scim_org` names, that org's own
     SCIM's."""
-    keys = (subject, SCIM_PREFIX + subject)
+    keys = [subject, SCIM_PREFIX + subject]
     if subject_org(org):
-        keys += (in_org_key(org, subject),)
+        keys.append(in_org_key(org, subject))
     if scim_org(org):
-        keys += (org_scim_key(org, subject),)
-    return keys
+        keys.append(org_scim_key(org, subject))
+    return tuple(keys)
 
 
 def _anywhere(subject: str, org: str) -> list[str]:

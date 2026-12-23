@@ -840,7 +840,7 @@ def _print_revoked(
 
     held_in = in_org_of(str(row["jti"]))
     if args.json:
-        extra = {**counts, "already_revoked": kept} if counts else {}
+        extra: dict[str, Any] = {**counts, "already_revoked": kept} if counts else {}
         if held_in:
             extra["org"] = held_in
         print(json.dumps({**row, "jti": token_id, "matched_claim": kind, **extra}, default=str))
