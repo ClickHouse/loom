@@ -1264,10 +1264,10 @@ changes that keep one branch's claim busy hold back the trunk's narrowing until 
 stop. A call whose claim cannot be taken at all, or whose change of a branch does not
 finish in time, up to 20 seconds for each branch, answers 503 `BACKEND_UNAVAILABLE`,
 with `outcome_unknown: true` where the change was cut off at a write and may be in
-force: read the repository's access with `code.repos` before sending it again. Where a
-branch is the cause, the refusal names the
-trunk alone, whether or not `code.repos` lists that branch to you. A branch removed since
-the call found it is passed over. The audit row of a call that succeeds names every
+force. The call is safe to send again after either, and `code.repos` shows the access
+each branch holds meanwhile. Where a branch is the cause, the refusal names the trunk
+alone, whether or not `code.repos` lists that branch to you. A branch removed since the
+call found it is passed over. The audit row of a call that succeeds names every
 branch that call changed, and `audit.list` names to each reader only the branches
 `code.repos` lists to that reader, counting the others in `hidden_branches`. A refused
 call writes no audit row: the branches a narrowing change wrote before it was refused

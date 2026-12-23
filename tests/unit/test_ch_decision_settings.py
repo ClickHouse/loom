@@ -1178,7 +1178,8 @@ async def _page_entry_retirement(client: _SettingsRecorder) -> None:
 
 async def _branch_entry_directory_row(client: _SettingsRecorder) -> None:
     """The directory row of the entry a branch is added from, read for the access the
-    branch takes; the classification snapshot answers with no statement."""
+    branch takes; the classification snapshot answers with no statement, and the entry's
+    registry row is the caller's to read (none here)."""
 
     async def unrestricted(org: str, namespace: str) -> bool:
         return False
@@ -1189,7 +1190,7 @@ async def _branch_entry_directory_row(client: _SettingsRecorder) -> None:
     )
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(namespace_classification, "is_restricted", unrestricted)
-        await repo_admin._taken_from(asked, entry)
+        await repo_admin._taken_from(asked, entry, None)
     assert "loom.namespaces" in client.sent[-1][0]
 
 
