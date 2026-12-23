@@ -406,8 +406,12 @@ def test_an_add_and_a_check_name_a_level_of_another_shape_by_its_fixed_word(
 
 @pytest.mark.parametrize(
     "change",
-    [{"add_items": [_repo(WEB)]}, {"kind_options": ATTESTED}],
-    ids=["adds_a_repository", "attests"],
+    [
+        {"add_items": [_repo(WEB)]},
+        {"add_items": [_repo(API, ignore_labels=["wontfix"])]},
+        {"kind_options": ATTESTED},
+    ],
+    ids=["adds_a_repository", "changes_a_held_one", "attests"],
 )
 def test_an_update_that_probes_names_a_level_of_another_shape_by_its_fixed_word(
     world: _World, hub: FakeGitHub, key: tuple[str, Any], change: dict[str, Any]

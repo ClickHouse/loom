@@ -132,13 +132,14 @@ async def test_a_level_of_another_shape_is_refused_and_never_named(
     assert str(refused.value) == "github installation: beyond read: contents:unrecognised_level"
 
 
-@pytest.mark.parametrize("level", ["NaN", "Infinity"])
+@pytest.mark.parametrize("level", ["NaN", "Infinity", "1e999"])
 async def test_a_level_stated_as_a_bare_nan_or_infinity_is_refused_and_never_named(
     fake: FakeGitHub, app: github_feed.Application, level: str
 ) -> None:
     """Fails when a refusal names `nan` or `inf`, the text of a value that is no string."""
-    # The answer's bytes, queued: the writer `FakeGitHub` answers through states no such
-    # word, and the client's reader takes one as a number.
+    # The answer's bytes, queued: the writer `FakeGitHub` answers through states none of
+    # these, and the client's reader takes each as a number, one past a double's range
+    # (`1e999`) as infinity.
     stated = f'{{"issues": "read", "metadata": "read", "contents": {level}}}'
     body = f'{{"token": "{TOKEN}", "permissions": {stated}}}'
     assert isinstance(json.loads(body)["permissions"]["contents"], float)

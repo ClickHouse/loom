@@ -287,7 +287,7 @@ async def installation(app: github_feed.Application) -> Installation:
         elif v != "read":
             # The level is the answer's text: named only where it states a string in the
             # shape of one, since the text of any other value is a word it did not state.
-            shaped = isinstance(stated.get(k), str) and _LEVEL_WORD.fullmatch(v)
+            shaped = isinstance(stated[k], str) and _LEVEL_WORD.fullmatch(v)
             level = v if shaped else UNRECOGNISED_LEVEL
             beyond.add(f"{k}:{level}")
     if beyond:
