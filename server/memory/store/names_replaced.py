@@ -101,8 +101,9 @@ class NamingRow(NamedTuple):
     excerpt: str
 
 
-# not a setting: the rows read of one name, enough to say it is too general
+# not a setting: the memories read of one name, enough to say it is too general
 NAMING_ROWS: Final = 65
+_KEY: Final = "agent, user_id, session_id, memory_key"
 _ANY_TOKEN = "hasAnyTokens(content_excerpt_lc, {tokens:Array(String)})"
 _ALL_TOKENS_AND_TEXT = (
     "hasAllTokens(content_excerpt_lc, {tokens:Array(String)})"
@@ -110,12 +111,12 @@ _ALL_TOKENS_AND_TEXT = (
 )
 
 
-def _live_rows_sql(narrow: str, end: str, *, columns: str = "", final: str = "") -> str:
-    """The live rows of the namespace that `narrow` keeps. What they say of a name is kept
-    once for every reader of the namespace, so a row that carries a removal entry, which
-    some reader may not read, counts for none."""
+def _live_rows_sql(columns: str, narrow: str, end: str, *, final: str = "") -> str:
+    """`columns` of the live rows of the namespace that `narrow` keeps. What they say of a
+    name is kept once for every reader of the namespace, so a row that carries a removal
+    entry, which some reader may not read, counts for none."""
     return f"""
-        SELECT agent, user_id, session_id, memory_key{columns}
+        SELECT {columns}
         FROM loom.memory_embeddings{final}
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND scope = 'private'
           AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')
@@ -125,16 +126,15 @@ def _live_rows_sql(narrow: str, end: str, *, columns: str = "", final: str = "")
         """
 
 
-# The keys of rows that hold a name, in any version: no FINAL, so that the read of a word
-# many rows hold ends at its LIMIT.
-_NAMING_WORD_SQL = _live_rows_sql(_ANY_TOKEN, "LIMIT {rows:UInt32}")
-_NAMING_TEXT_SQL = _live_rows_sql(_ALL_TOKENS_AND_TEXT, "LIMIT {rows:UInt32}")
+# The keys that hold a name, in any version: no FINAL, so that the read of a word many
+# memories hold ends at its LIMIT. DISTINCT: a key has a row a version and embedding model,
+# and a few memories edited often are no general name.
+_NAMING_WORD_SQL = _live_rows_sql(f"DISTINCT {_KEY}", _ANY_TOKEN, "LIMIT {rows:UInt32}")
+_NAMING_TEXT_SQL = _live_rows_sql(f"DISTINCT {_KEY}", _ALL_TOKENS_AND_TEXT, "LIMIT {rows:UInt32}")
 _ROWS_AT_SQL = _live_rows_sql(
-    "(agent, user_id, session_id, memory_key)"
-    " IN {keys:Array(Tuple(String, String, String, String))}",
-    "ORDER BY version DESC LIMIT 1 BY agent, user_id, session_id, memory_key"
-    f" SETTINGS {POOL_SETTINGS}",
-    columns=", memory_type, tags, version, content_excerpt",
+    f"{_KEY}, memory_type, tags, version, content_excerpt",
+    f"({_KEY}) IN {{keys:Array(Tuple(String, String, String, String))}}",
+    f"ORDER BY version DESC LIMIT 1 BY {_KEY} SETTINGS {POOL_SETTINGS}",
     final=" FINAL",
 )
 
@@ -160,8 +160,7 @@ async def rows_naming(
     org: str, namespace: str, name: Name, *, ch: _CHClient | None = None
 ) -> tuple[list[NamingRow], bool]:
     """The live memories of the namespace that may use `name`, one a key, and whether they
-    are too many to tell: a plain word filled a read of `NAMING_ROWS` rows (one a version
-    and embedding model), and then none is read."""
+    are too many to tell: `NAMING_ROWS` of them hold a plain word, and then none is read."""
     ch = ch or _default_client()
     word = name.kind == "word" and name.needs != "tick"
     scope = {"org": org, "ns": namespace}
@@ -177,7 +176,7 @@ async def rows_naming(
         return [], True
     if not holding:
         return [], False
-    keys = sorted({key_in_namespace(r) for r in holding})
+    keys = sorted(map(key_in_namespace, holding))
     rows = await ch.query_all(_ROWS_AT_SQL, scope | {"keys": keys})
     return [
         NamingRow(

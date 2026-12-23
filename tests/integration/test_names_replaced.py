@@ -218,6 +218,17 @@ async def test_a_deleted_side_of_a_supersession_clears_the_mark(ns: str, gone: s
     assert await _marks(ns) == []
 
 
+async def test_a_successor_that_names_the_old_thing_again_clears_the_mark(ns: str) -> None:
+    replaced = await _decide(ns, REDIS)
+    await _set(ns, NOTE, EXPORT)
+    by = await _set(ns, "facts/session-table", POSTGRES)
+    await _supersede(ns, replaced, by)
+    await _listed(ns)
+    assert await _marked(ns) == REDIS_URL
+    await _set(ns, "facts/session-table", "Sessions live in Redis again.")
+    assert await _marks(ns) == []
+
+
 async def test_a_decision_set_aside_marks_until_it_is_restored(ns: str) -> None:
     await _decide(ns, REDIS)
     await _set(ns, NOTE, EXPORT)
@@ -392,3 +403,21 @@ async def test_a_name_in_more_than_twenty_notes_marks_nothing(ns: str) -> None:
     names_replaced._LISTS.clear()  # the answer of the read before stands for a while
     await _listed(ns)
     assert await _marks(ns, "setup/3") == []
+
+
+async def test_a_note_written_often_is_one_note(ns: str) -> None:
+    """Fails when the rows of one memory, one a version until they merge, count as that many
+    memories and make its name too general to mark."""
+    from server.core.ch import get_client
+    from server.memory.app import names_replaced
+
+    await _replaced(ns)
+    await _listed(ns)
+    await get_client().execute(
+        "INSERT INTO loom.memory_embeddings SELECT e.* REPLACE (e.version + n.number + 1 AS version)"
+        " FROM loom.memory_embeddings AS e CROSS JOIN numbers({rows:UInt32}) AS n"
+        " WHERE e.org = {org:String} AND e.namespace = {ns:String} AND e.memory_key = {key:String}"
+        " SETTINGS optimize_on_insert = 0",
+        {"org": ORG, "ns": ns, "key": NOTE, "rows": names_replaced.store.NAMING_ROWS},
+    )
+    assert await _marked(ns) == REDIS_URL

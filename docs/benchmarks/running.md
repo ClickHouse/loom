@@ -376,13 +376,14 @@ PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py --write   # and store t
 Each case is a decision's text, what stands in its place, the decisions written since, and
 six notes labelled by one question: would you look at this note again before relying on it?
 The gate is the `held_out` split: at least 80% of the marks are worth a look, over at least
-30 marks. Notes that should be marked and are not are printed as `missed` and not gated. What
-needs a store, such as a confirmation of the note or how many memories use the name, is not
-scored.
+30 marks. Its notes are labelled twice: the second labeller did not write the cases and sees
+only `old`, `new` and the note's text, not the first label or a mark. Notes that should be
+marked and are not are printed as `missed` and not gated. What needs a store, such as a
+confirmation of the note or how many memories use the name, is not scored.
 
 To change the words or patterns of `server/memory/domain/replaced_names.py`, read the false
-marks of `build` only, add held-out cases before you score the change, then `--write`.
-`tests/unit/test_bench_names_replaced.py` fails when the stored numbers are not the
+marks of `build` only, add held-out cases, labelled twice, before you score the change, then
+`--write`. `tests/unit/test_bench_names_replaced.py` fails when the stored numbers are not the
 scorer's or miss the gate.
 
 ### Release and regression gates

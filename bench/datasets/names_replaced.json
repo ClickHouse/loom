@@ -365,7 +365,7 @@
     {"key": "setup/dev-server", "text": "The development server compiles with esbuild and restarts in under a second.", "memory_type": "semantic", "label": "not"},
     {"key": "testing/jest-transform", "text": "Jest uses esbuild-register, which checks no types.", "memory_type": "semantic", "label": "not"},
     {"key": "conventions/strict", "text": "`strict` is on in every tsconfig.", "memory_type": "semantic", "label": "not"},
-    {"key": "ops/build-time", "text": "A production build takes about four minutes.", "memory_type": "semantic", "label": "not"}
+    {"key": "ops/build-time", "text": "A production build takes about four minutes.", "memory_type": "semantic", "label": "worth"}
    ]
   },
   {

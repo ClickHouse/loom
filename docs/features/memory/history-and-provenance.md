@@ -792,8 +792,9 @@ wrong ([decisions that wait for review](../tasks-and-decisions.md#decisions-that
 It says what happened, not that the memory is wrong. It changes no rank and hides nothing.
 `memory_key` is the memory to open: the one that took the decision's place, or the decision
 itself when its own text changed or it was set aside (`change: "set_aside"`). An answer
-lists the three newest, and `names_replaced_more` counts the rest. Both fields are left out
-when there is nothing to say, and a read of a `high` memory without its value has neither.
+lists the three newest, and `names_replaced_more` counts the rest of the 20 newest it checks.
+Both fields are left out when there is nothing to say, and a read of a `high` memory without
+its value has neither.
 
 **When.** A decision, a preference or a memory tagged `constraint` that applies to the whole
 namespace got another text, was superseded or was set aside, after the memory was last

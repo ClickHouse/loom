@@ -77,6 +77,13 @@ TABLE = [
         ["session.py is long", "web/src/types.ts is generated"],
     ),
     (
+        "Events are in MongoDB.",
+        "Events are in Postgres.",
+        ["MongoDB"],
+        {"Run mongos first": "mongos"},
+        ["The mongoose is a mascot"],
+    ),
+    (
         "The queue is Kafka.",
         None,
         ["Kafka"],

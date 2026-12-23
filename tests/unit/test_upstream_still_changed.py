@@ -23,7 +23,7 @@ OTHER = "home"
 T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 NOTE = upstream.RowRef(NS, "a", "-", "-", "setup/tests")
 DECISION = upstream.RowRef(NS, "a", "-", "-", "decisions/store")
-SUCCESSOR = Successor("decisions/table", "s1", "a", "-", "-")
+SUCCESSOR = Successor("decisions/table", "s1", "a", "-", "-", "t1")
 
 
 def ver(ref: upstream.RowRef, minutes: float, sha: str, **kw: Any) -> Version:

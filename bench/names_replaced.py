@@ -4,9 +4,10 @@
 its place (`new`, null for a decision set aside), the live decisions written after the
 replacement (`others`), and six notes written before it. A note's label answers one question
 from the two texts and the note alone: would you look at this note again before relying on
-it (`worth`, else `not`)? In a `rewording` nothing was replaced: the same decision is said
-again with a word less. A case from a public decision record names it in `source`, its text
-shortened.
+it (`worth`, else `not`)? The notes of `held_out` are labelled twice, the second time by a
+labeller who wrote none of them and sees neither the first label nor the marks. In a
+`rewording` nothing was replaced: the same decision is said again with a word less. A case
+from a public decision record names it in `source`, its text shortened.
 
 The harness runs the server's own functions, with no server and no model: the names the
 replacement dropped (`replaced_names.dropped`), whether a note uses one as in force

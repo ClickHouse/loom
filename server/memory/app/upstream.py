@@ -792,7 +792,9 @@ async def successor_chains(
             v = heads.get(nxt) if nxt else None
         successor = None
         if v is not None and alive(v, now):
-            successor = Successor(v.memory_key, v.memory_id, v.agent, v.user_id, v.session_id)
+            successor = Successor(
+                v.memory_key, v.memory_id, v.agent, v.user_id, v.session_id, v.content_sha256
+            )
         out[mid] = (successor, actor)
     return out
 

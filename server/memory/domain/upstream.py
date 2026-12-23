@@ -143,13 +143,15 @@ class VersionState(NamedTuple):
 
 
 class Successor(NamedTuple):
-    """The live row that replaced a superseded or retired upstream row."""
+    """The live row that replaced a superseded or retired upstream row, and the hash of its
+    text."""
 
     memory_key: str
     memory_id: str
     agent: str
     user_id: str
     session_id: str
+    content_sha256: str
 
 
 @dataclass(frozen=True, slots=True)

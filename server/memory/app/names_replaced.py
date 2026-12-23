@@ -10,7 +10,8 @@ up in it, so a memory that names none of them costs no statement. The list only 
 the same request confirms each mark by key through the upstream rule, as the note the memory
 would carry had it declared `depends_on` the decision (`upstream.still_changed`), so an undo,
 an erasure or a confirmation of the memory clears it at the next read, whatever the list
-holds. A stale list misses a replacement, for about a minute.
+holds. A stale list misses a replacement: for about a minute, or for `REJUDGE_S` when what
+changed is the text of a memory that superseded a decision and is none itself.
 
 A name marks nothing while many memories use it, or while another decision, written or
 confirmed after the replacement, still does: the word then says little about what was
@@ -105,10 +106,11 @@ TEXTS_PER_KEY: Final = 4
 _PAIRS_TOGETHER: Final = 50
 # not a setting: the live memories a name may be in before it is too general to mark one
 GENERAL_OVER: Final = 20
-# not a setting: the names of a page asked for that, the rows of a page confirmed, and the
-# marks shown on one row
+# not a setting: the names of a page asked for that, the rows of a page confirmed, the
+# candidates of one row confirmed, and the marks shown on it
 NAMING_MAX: Final = 8
 ROWS_MAX: Final = 20
+CANDIDATES_MAX: Final = 20
 SHOWN_MAX: Final = 3
 
 # The `degraded` effect of marks that could not be read.
@@ -131,17 +133,19 @@ class Replacement:
     # The memory to open: what superseded the decision, or the decision itself.
     stands: RowRef
     stands_id: str
-    # The content hash of the decision's own new text; "" for one superseded or set aside.
+    # The content hash of its text as the list judged it.
     stands_sha: str
     repos: tuple[str, ...]
     names: tuple[Name, ...]
 
 
 class Judged(NamedTuple):
-    """What a build found in one row, and the row as it was then."""
+    """What a build found in one row, the row as it was then, and the id of the memory that
+    superseded it, "" for none."""
 
     row: ReplacedRow
     found: tuple[Replacement, ...]
+    superseded_by: str = ""
 
 
 _RowId = tuple[KeyId, str]
@@ -174,8 +178,8 @@ class Listed:
     due: float
     judged_at: float = -math.inf
     unread: bool = False  # the first build failed, so nothing is listed
-    # How the namespace uses a name, by its key, and when that was read.
-    uses: dict[str, tuple[Uses, float]] = field(default_factory=dict)
+    # How the namespace uses a name, and when that was read.
+    uses: dict[Name, tuple[Uses, float]] = field(default_factory=dict)
     by_probe: dict[str, list[tuple[Replacement, Name]]] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -257,7 +261,7 @@ async def _build(key: tuple[str, str]) -> None:
     kept = {
         row_id: judged
         for row_id, judged in unmoved.items()
-        if not whole and not any(r.stands_id in moved for r in judged.found)
+        if not whole and judged.superseded_by not in moved
     }
     walked: dict[_RowId, Judged] = {}
     holding = 0
@@ -269,7 +273,7 @@ async def _build(key: tuple[str, str]) -> None:
         for row_id in part:
             if holding == REPLACEMENTS_MAX:
                 break
-            walked[row_id] = kept.get(row_id) or Judged(rows[row_id], fresh.get(row_id, ()))
+            walked[row_id] = kept.get(row_id) or fresh[row_id]
             holding += bool(walked[row_id].found)
         if holding == REPLACEMENTS_MAX:
             break
@@ -279,16 +283,22 @@ async def _build(key: tuple[str, str]) -> None:
         metrics.record_names_replaced_cut()
 
 
-def _slices(rows: Iterable[_RowId], kept: Collection[_RowId]) -> Iterator[list[_RowId]]:
-    """`rows` in order, in parts of at most `BUILD_SLICE` rows that are not `kept`."""
+def _slices(rows: Iterable[_RowId], kept: Mapping[_RowId, Judged]) -> Iterator[list[_RowId]]:
+    """`rows` in order, in parts of at most `BUILD_SLICE` rows that are not `kept`, up to the
+    row where the `kept` ones fill the list: a row after it would be judged for nothing."""
     part: list[_RowId] = []
-    asked = 0
+    asked = holding = 0
     for row_id in rows:
         part.append(row_id)
-        asked += row_id not in kept
-        if asked == BUILD_SLICE:
-            yield part
-            part, asked = [], 0
+        if judged := kept.get(row_id):
+            holding += bool(judged.found)
+            if holding == REPLACEMENTS_MAX:
+                break
+        else:
+            asked += 1
+            if asked == BUILD_SLICE:
+                yield part
+                part, asked = [], 0
     if part:
         yield part
 
@@ -297,7 +307,7 @@ def _cache(key: tuple[str, str], built: Listed, started: float) -> None:
     """Cache `built` with the young answers about names it still holds: a name an erasure
     took leaves with its text."""
     if (held := _LISTS.get(key)) is not None:
-        names = {name.key for found in built.by_probe.values() for _, name in found}
+        names = {name for found in built.by_probe.values() for _, name in found}
         since = time.monotonic() - KEEP_S
         built.uses = {
             name: answer
@@ -309,21 +319,18 @@ def _cache(key: tuple[str, str], built: Listed, started: float) -> None:
 
 class _Pair(NamedTuple):
     """A replaced text of a decision (its first version `old`), and the row that stands in
-    its place since `at`. `head` is that row's version when it is the decision itself."""
+    its place since `at`: another one, or the decision itself."""
 
     row_id: _RowId
     old: Version
     at: datetime
     change: ReplacementChange
     stands: Successor
-    head: Version | None
 
 
-async def _judge(
-    org: str, namespace: str, rows: Sequence[ReplacedRow]
-) -> dict[_RowId, tuple[Replacement, ...]]:
-    """The replacements of each of `rows` that dropped a name; a row with none, and one
-    whose newest version the history does not hold yet, is absent."""
+async def _judge(org: str, namespace: str, rows: Sequence[ReplacedRow]) -> dict[_RowId, Judged]:
+    """The replacements of each of `rows` that dropped a name: none in a row whose newest
+    version the history does not hold yet."""
     if not rows:
         return {}
     started_s, now = int(time.time()), datetime.now(UTC)
@@ -336,10 +343,13 @@ async def _judge(
         for row in rows
         if row.key not in lagging and (states := at_key[row.key[3]].get(row.memory_id))
     }
-    heads = (states[-1] for states in histories.values())
-    superseded_by = {head.superseded_by for head in heads if head.status == "superseded"} - {""}
+    named_by = {
+        row_id: states[-1].superseded_by
+        for row_id, states in histories.items()
+        if states[-1].status == "superseded"
+    }
     chains = await upstream.successor_chains(
-        org, namespace, superseded_by, scope=WHOLE_NAMESPACE, now=now
+        org, namespace, set(named_by.values()) - {""}, scope=WHOLE_NAMESPACE, now=now
     )
     successors = {memory_id: row for memory_id, (row, _) in chains.items() if row}
     pairs = [
@@ -347,8 +357,22 @@ async def _judge(
         for row_id, states in histories.items()
         for pair in _pairs(row_id, states, successors, now)
     ]
-    if not pairs:
-        return {}
+    found = await _replacements(org, namespace, pairs, started_s) if pairs else {}
+    judged = {}
+    for row in rows:
+        row_id = (row.key, row.memory_id)
+        by = named_by.get(row_id, "")
+        if by in successors:
+            by = successors[by].memory_id  # the live end of a chain of supersessions
+        judged[row_id] = Judged(row, found.get(row_id, ()), by)
+    return judged
+
+
+async def _replacements(
+    org: str, namespace: str, pairs: Sequence[_Pair], started_s: int
+) -> dict[_RowId, tuple[Replacement, ...]]:
+    """The texts of `pairs` read and compared: the replacements that dropped a name, by the
+    row of the decision, newest first."""
     olds = await past_time.read_versions(
         org, namespace, [(p.old.identity, p.old.version) for p in pairs], started_s=started_s
     )
@@ -389,7 +413,14 @@ def _pairs(
     # The first version of each run of versions that hold one text.
     runs = [next(run) for _, run in itertools.groupby(readable, key=lambda v: v.content_sha256)]
     head = states[-1]
-    itself = Successor(head.memory_key, head.memory_id, head.agent, head.user_id, head.session_id)
+    itself = Successor(
+        head.memory_key,
+        head.memory_id,
+        head.agent,
+        head.user_id,
+        head.session_id,
+        head.content_sha256,
+    )
     if not runs:
         return []
     if head.status == "superseded":
@@ -398,15 +429,15 @@ def _pairs(
         left = next(v for v in states if v.version > runs[-1].version and not standing(v))
         ends = [*runs[1:], left]
         return [
-            _Pair(row_id, old, end.at, "replaced", stands, None)
+            _Pair(row_id, old, end.at, "replaced", stands)
             for old, end in reversed(list(zip(runs, ends, strict=True))[-TEXTS_PER_KEY:])
         ]
     if not alive(head, now):
         return []
     if head.state == "set_aside" and (start := state_run_start(states)):
-        return [_Pair(row_id, runs[-1], start.stamped_at, "set_aside", itself, head)]
+        return [_Pair(row_id, runs[-1], start.stamped_at, "set_aside", itself)]
     return [
-        _Pair(row_id, old, new.at, "replaced", itself, head)
+        _Pair(row_id, old, new.at, "replaced", itself)
         for old, new in reversed(list(itertools.pairwise(runs))[-TEXTS_PER_KEY:])
     ]
 
@@ -423,14 +454,14 @@ def _decides(memory_type: str, tags: Sequence[str]) -> bool:
 def _compares(pair: _Pair, old: MemoryRow, new: MemoryRow) -> bool:
     """Whether the two texts say what a decision for the whole namespace was replaced with:
     `old` was one, neither was only floated or is sensitive, and `new` is the row that
-    stands, unchanged since its history was read."""
+    stands, with the text it had when the pair was made."""
     return (
         _decides(old.memory_type, old.tags)
         and row_stage(old) != "undecided"
         and row_stage(new) != "undecided"
         and new.sensitivity != "high"
         and str(new.memory_id) == pair.stands.memory_id
-        and (pair.head is None or new.version == pair.head.version)
+        and new.content_sha256 == pair.stands.content_sha256
     )
 
 
@@ -454,7 +485,6 @@ def _repos(tags: Iterable[str]) -> tuple[str, ...]:
 def _replacement(
     namespace: str, pair: _Pair, old: MemoryRow, names: tuple[Name, ...]
 ) -> Replacement:
-    revised = pair.change == "replaced" and pair.head is not None
     return Replacement(
         decision=RowRef(namespace, *pair.old.identity),
         memory_id=pair.old.memory_id,
@@ -464,7 +494,7 @@ def _replacement(
         change=pair.change,
         stands=RowRef(namespace, *_key_id(pair.stands)),
         stands_id=pair.stands.memory_id,
-        stands_sha=pair.head.content_sha256 if revised and pair.head else "",
+        stands_sha=pair.stands.content_sha256,
         repos=_repos(old.tags),
         names=names,
     )
@@ -498,12 +528,19 @@ class Candidate(NamedTuple):
     shown: str
 
 
+def _can_be_marked(row: Noted) -> bool:
+    """Whether the memory says what holds: it was not only floated, and records nothing that
+    happened."""
+    return row.stage != "undecided" and not row.dated and row.memory_type not in _EVENT_TYPES
+
+
 def candidates(row: Noted, held: Listed) -> list[Candidate]:
-    """The names of `held` that `row` uses as in force, newest replacement first; none for a
-    memory that was only floated or that records something that happened."""
-    if row.stage == "undecided" or row.dated or row.memory_type in _EVENT_TYPES:
+    """The names of `held` that `row` uses as in force, newest replacement first."""
+    if not _can_be_marked(row):
         return []
     text = note_text(row.text, row.ref.memory_key)
+    # Many decisions may have dropped one name: the text is searched for it once.
+    written = functools.cache(functools.partial(named, text))
     found = [
         Candidate(row, replacement, name, shown)
         for probe in held.by_probe.keys() & tokens_of(text)
@@ -511,7 +548,7 @@ def candidates(row: Noted, held: Listed) -> list[Candidate]:
         if row.ref.memory_key
         not in (replacement.decision.memory_key, replacement.stands.memory_key)
         and same_repository(row.tags, replacement.repos)
-        and (shown := named(text, name))
+        and (shown := written(name))
     ]
     return sorted(found, key=lambda c: (c.replacement.at, c.name.key), reverse=True)
 
@@ -539,11 +576,13 @@ async def marks(
 async def _namespace_marks(
     org: str, namespace: str, rows: Sequence[Noted], scope: ReadFilters, op: str
 ) -> dict[RowRef, RowMarks]:
+    if not any(map(_can_be_marked, rows)):
+        return {}  # no wait for a first list
     held = await listed(org, namespace)
     if held is None or held.unread:
         degradations.partial(op, UNREAD, "the namespace's replaced decisions are not listed yet")
         return {}
-    named_in = {row.ref: found for row in rows if (found := candidates(row, held))}
+    named_in = {row.ref: found for row in rows if (found := _to_confirm(row, held))}
     asked = dict(itertools.islice(named_in.items(), ROWS_MAX))
     if not asked:
         return {}
@@ -572,20 +611,27 @@ async def _namespace_marks(
     return out
 
 
+def _to_confirm(row: Noted, held: Listed) -> list[Candidate]:
+    """The newest `CANDIDATES_MAX` candidates of `row`, less those a young answer of
+    `_read_uses` already rules out: a general name is in many memories, and each read of one
+    would confirm it for nothing."""
+    found = (
+        c for c in candidates(row, held) if (use := _uses_of(held, c.name)) is None or tells(c, use)
+    )
+    return list(itertools.islice(found, CANDIDATES_MAX))
+
+
 async def _read_uses(org: str, namespace: str, held: Listed, asked: Iterable[Candidate]) -> None:
     """Read into `held` how the namespace uses each name of `asked` that has no young
     answer: at most `NAMING_MAX` names, newest replacement first."""
-    names = {
-        c.name.key: c.name
-        for c in sorted(asked, key=lambda c: c.replacement.at)
-        if _uses_of(held, c.name) is None
-    }
+    newest_first = sorted(asked, key=lambda c: c.replacement.at, reverse=True)
+    names = dict.fromkeys(c.name for c in newest_first if _uses_of(held, c.name) is None)
 
     async def read(name: Name) -> None:
         rows, more = await store.rows_naming(org, namespace, name)
-        held.uses[name.key] = (uses(name, rows, more=more), time.monotonic())
+        held.uses[name] = (uses(name, rows, more=more), time.monotonic())
 
-    await asyncio.gather(*map(read, itertools.islice(reversed(names.values()), NAMING_MAX)))
+    await asyncio.gather(*map(read, itertools.islice(names, NAMING_MAX)))
 
 
 def uses(name: Name, rows: Iterable[NamingRow], *, more: bool = False) -> Uses:
@@ -605,7 +651,7 @@ def uses(name: Name, rows: Iterable[NamingRow], *, more: bool = False) -> Uses:
 
 
 def _uses_of(held: Listed, name: Name) -> Uses | None:
-    answer = held.uses.get(name.key)
+    answer = held.uses.get(name)
     return answer[0] if answer and answer[1] > time.monotonic() - KEEP_S else None
 
 
@@ -657,7 +703,8 @@ def _stands(r: Replacement, change: Change | None) -> bool:
     if change.kind == "revised":
         return change.row.content_sha256 == r.stands_sha
     if change.kind == "superseded":
-        return change.successor is not None and change.successor.memory_id == r.stands_id
+        by = change.successor
+        return by is not None and (by.memory_id, by.content_sha256) == (r.stands_id, r.stands_sha)
     return True
 
 

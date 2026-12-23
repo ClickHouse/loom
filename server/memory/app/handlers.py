@@ -946,6 +946,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         code_states(),
         events(),
         instruction_refs(),
+        # Nested: `gather` is typed for six awaitables at most.
         asyncio.gather(upstream(), _names_replaced(input, row)),
         row_trust(
             input.org,

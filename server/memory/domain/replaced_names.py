@@ -152,11 +152,11 @@ def fold(word: str) -> str:
 
 
 def tokens_of(text: str) -> set[str]:
-    """The tokens of `text` a `Name.probe` is looked up in: each lowercased part, as `fold`
-    writes it, and both without a plural s."""
+    """The tokens of `text` a `Name.probe` is looked up in: each lowercased part, and that
+    part with and without a plural s as `fold` writes it."""
     found = set(PART.findall(text.lower()))
-    found |= {fold(token) for token in found}
-    return found | {token[:-1] for token in found if token.endswith("s")}
+    singular = {token[:-1] for token in found if token.endswith("s")}
+    return found | {fold(token) for token in found | singular}
 
 
 def _opens(word: str) -> bool:

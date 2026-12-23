@@ -17,9 +17,12 @@ import pytest
 
 from server.core import ttl_cache
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.app import names_replaced, past_time, upstream
+from server.knowledge.app import correction_plan
+from server.memory.api.models_profile import ProfileAppendInput, ProfileReplaceInput
+from server.memory.app import handlers, names_replaced, past_time, procedure, profile, upstream
+from server.memory.domain import replaced_names
 from server.memory.domain.past_time import Decision
-from server.memory.domain.upstream import Version
+from server.memory.domain.upstream import Successor, Version
 from server.memory.store import names_replaced as store
 from server.memory.store import operator_edges
 from server.memory.store.past_time import KeyId
@@ -52,7 +55,7 @@ class Team:
         self.delay = 0.0
         self.minutes = 0
 
-    def write(self, key: str, text: str, memory_type: str = "decision") -> None:
+    def write(self, key: str, text: str, memory_type: str = "decision", **state: Any) -> None:
         self.minutes += 1
         stamp = T0 + timedelta(minutes=self.minutes)
         version = Version(
@@ -65,8 +68,12 @@ class Team:
             stamped_at=stamp,
             content_sha256=text,
             memory_type=memory_type,
+            **state,
         )
         self.held.setdefault(key, []).append((version, text))
+
+    def supersede(self, key: str, by: str) -> None:
+        self.write(key, self.held[key][-1][1], status="superseded", superseded_by=f"id-{by}")
 
     def row(self, version: Version, text: str) -> MemoryRow:
         return MemoryRow(
@@ -85,6 +92,7 @@ class Team:
             pinned=False,
             created_at=version.stamped_at,
             expires_at=None,
+            content_sha256=version.content_sha256,
         )
 
     async def replaced_rows(self, *_: Any, **__: Any) -> list[store.ReplacedRow]:
@@ -108,6 +116,17 @@ class Team:
 
     async def rows_today(self, _org: str, _ns: str, ids: Any) -> dict[KeyId, MemoryRow]:
         return {i: self.row(*self.held[i[3]][-1]) for i in ids if i[3] in self.held}
+
+    async def successor_chains(self, _org: str, _ns: str, ids: Any, **_: Any) -> Any:
+        heads = [held[-1][0] for held in self.held.values()]
+        return {
+            v.memory_id: (
+                Successor(v.memory_key, v.memory_id, *v.identity[:3], v.content_sha256),
+                "",
+            )
+            for v in heads
+            if v.memory_id in ids
+        }
 
     async def rows_naming(self, *_: Any, **__: Any) -> tuple[list[store.NamingRow], bool]:
         self.sent.append("rows_naming")
@@ -149,6 +168,7 @@ def team(monkeypatch: pytest.MonkeyPatch, clock: Clock) -> Team:
     monkeypatch.setattr(store, "rows_naming", t.rows_naming)
     monkeypatch.setattr(upstream, "read_keys", t.read_keys)
     monkeypatch.setattr(upstream, "version_rows", t.version_rows)
+    monkeypatch.setattr(upstream, "successor_chains", t.successor_chains)
     monkeypatch.setattr(past_time, "read_versions", t.read_versions)
     monkeypatch.setattr(past_time, "rows_today", t.rows_today)
     monkeypatch.setattr(operator_edges, "counted_edges", t.counted_edges)
@@ -233,7 +253,6 @@ async def test_a_get_reads_the_marks_only_where_it_serves_them(
 ) -> None:
     from server.memory import store as memory_repo
     from server.memory.api.models_crud import MemoryGetInput
-    from server.memory.app import handlers
 
     async def get_by_key(*_: Any, **__: Any) -> MemoryRow:
         return team.row(*team.held[NOTE][-1])
@@ -258,6 +277,113 @@ async def test_a_name_in_more_than_twenty_memories_marks_none(
     team.naming.append(_naming("setup/gone", "Redis is gone."))
     team.full = full
     assert bool(await _named()) is marked
+
+
+async def test_a_name_known_to_be_general_costs_no_statement(team: Team) -> None:
+    """Fails when each read of a memory with a common name confirms a mark it cannot take."""
+    team.full = True
+    assert await _named() == [] and team.sent
+    team.sent.clear()
+    assert await _named() == []
+    assert team.sent == []
+
+
+async def test_two_forms_of_one_word_are_counted_apart(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the answer about `black`, a word in backticks, stands for Black, which
+    other statements count."""
+    team.write("decisions/theme", "The theme is `black`.")
+    team.write("decisions/format", "Format the code with Black.")
+    team.write(NOTE, "Run `black` first.", "semantic")
+    team.write("decisions/theme", "The theme is drawn in Figma.")
+    team.write("decisions/format", "Format the code with Ruff.")
+
+    async def rows_naming(_org: str, _ns: str, name: Any, **_: Any) -> Any:
+        return [], name.needs == "cap"
+
+    monkeypatch.setattr(store, "rows_naming", rows_naming)
+    (mark,) = (await _marks("Run `black` first.")).marks
+    assert mark.memory_key == "decisions/theme"
+
+
+async def test_the_newest_of_many_decisions_that_dropped_one_name_are_confirmed(
+    team: Team, monkeypatch: pytest.MonkeyPatch, degraded: list
+) -> None:
+    """Fails when a name that many decisions dropped is looked for once a decision, or all of
+    them are confirmed in one slice, which then always runs out."""
+    looked_for: list[str] = []
+    confirmed: list[int] = []
+
+    def named(text: str, name: Any) -> str:
+        looked_for.append(name.key)
+        return replaced_names.named(text, name)
+
+    async def still_changed(org: str, asks: Any, **more: Any) -> Any:
+        confirmed.append(len(asks))
+        return await still(org, asks, **more)
+
+    still = upstream.still_changed
+    monkeypatch.setattr(names_replaced, "named", named)
+    monkeypatch.setattr(upstream, "still_changed", still_changed)
+    many = names_replaced.CANDIDATES_MAX + 5
+    for i in range(many):
+        team.write(f"decisions/{i}", f"Part {i} is cached in Redis.")
+        team.write(f"decisions/{i}", f"Part {i} is cached in Postgres.")
+    marks = await _marks()
+    assert [mark.memory_key for mark in marks.marks] == [
+        f"decisions/{many - i}" for i in range(1, names_replaced.SHOWN_MAX + 1)
+    ]
+    assert marks.more == names_replaced.CANDIDATES_MAX - names_replaced.SHOWN_MAX
+    assert (looked_for, confirmed) == (["redis"], [names_replaced.CANDIDATES_MAX])
+    assert degraded == []
+
+
+@pytest.mark.parametrize(
+    "row", [{"memory_type": "episodic"}, {"stage": "undecided"}, {"dated": True}]
+)
+async def test_a_memory_no_decision_can_mark_waits_for_no_list(
+    team: Team, degraded: list, row: dict[str, Any]
+) -> None:
+    noted = _noted()._replace(**row)
+    assert await names_replaced.marks("o", [noted], scope=WHOLE_NAMESPACE, op=OP) == {}
+    assert team.sent == [] and degraded == []
+
+
+WHO = {"org": "o", "namespace": NS, "agent": "a"}
+
+
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        lambda: profile.handle_profile_append(
+            ProfileAppendInput(**WHO, label="persona", addition="more")
+        ),
+        lambda: profile.handle_profile_replace(
+            ProfileReplaceInput(**WHO, label="persona", old="a", new="b")
+        ),
+        lambda: procedure._load_procedure_value("o", NS, "a", "-", "-", "procedure_x"),
+        lambda: correction_plan.exact_row(
+            WHO, {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "procedure_x"}
+        ),
+    ],
+    ids=["append", "replace", "procedure", "correction"],
+)
+async def test_a_read_that_serves_no_reader_asks_for_no_marks(
+    monkeypatch: pytest.MonkeyPatch, rewrite: Any
+) -> None:
+    """Fails when a write waits for marks it drops."""
+
+    class ReadError(Exception):
+        pass
+
+    async def handle_memory_get(input: Any) -> Any:
+        assert not handlers._serves_names(input)
+        raise ReadError
+
+    monkeypatch.setattr(handlers, "handle_memory_get", handle_memory_get)
+    with pytest.raises(ReadError):
+        await rewrite()
 
 
 RATE_LIMITS = "Rate limit counters are in Redis."
@@ -329,15 +455,44 @@ async def test_a_removed_version_is_judged_again(team: Team, clock: Clock) -> No
     assert _held() == {"redis"}
 
 
+async def test_a_superseded_decision_is_judged_again_with_its_successor(
+    team: Team, clock: Clock
+) -> None:
+    """Fails when a decision that dropped no name at first stays so once the memory that
+    superseded it says that the name is gone."""
+    team.held.clear()
+    team.write(STORE, "Sessions live in Redis.")
+    team.write(NOTE, EXPORT, "semantic")
+    team.write("decisions/table", "Sessions live in a table.")
+    team.supersede(STORE, "decisions/table")
+    assert await _named() == [] and _held() == set()
+    team.write("decisions/table", "Sessions live in Postgres. Redis is gone.")
+    await _refreshed(clock)
+    assert await _named() == [("REDIS_URL", "Redis")]
+
+
+async def test_a_successor_that_took_the_name_back_marks_nothing_before_a_refresh(
+    team: Team,
+) -> None:
+    team.held.clear()
+    team.write(STORE, "Sessions live in Redis.")
+    team.write(NOTE, EXPORT, "semantic")
+    team.write("facts/table", "Sessions live in Postgres.", "semantic")
+    team.supersede(STORE, "facts/table")
+    assert await _named() == [("REDIS_URL", "Redis")]
+    team.write("facts/table", "Sessions live in Redis again.", "semantic")
+    assert await _named() == []
+
+
 async def test_an_erased_name_leaves_the_process_at_the_next_refresh(
     team: Team, clock: Clock
 ) -> None:
     await _marks()
     held = names_replaced._LISTS.get(KEY)
-    assert held is not None and set(held.uses) == {"redis"}
+    assert held is not None and {name.key for name in held.uses} == {"redis"}
     await _refreshed(clock)
     held = names_replaced._LISTS.get(KEY)
-    assert held is not None and set(held.uses) == {"redis"}
+    assert held is not None and {name.key for name in held.uses} == {"redis"}
     del team.held[STORE]
     await _refreshed(clock)
     held = names_replaced._LISTS.get(KEY)
@@ -409,9 +564,11 @@ async def test_a_memory_shows_its_three_newest_marks_and_counts_the_rest(team: T
     assert marks.more == 1
 
 
-async def test_a_cut_list_is_counted(team: Team, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_cut_list_is_counted(
+    team: Team, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when a namespace with more replacements than a list holds loses the oldest
-    with no sign of it."""
+    with no sign of it, or each refresh judges rows the full list has no place for."""
     cut: list[int] = []
     monkeypatch.setattr(names_replaced.metrics, "record_names_replaced_cut", lambda: cut.append(1))
     team.write("decisions/queue", "Queues run on Kafka.")
@@ -422,3 +579,7 @@ async def test_a_cut_list_is_counted(team: Team, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(names_replaced, "REPLACEMENTS_MAX", 1)
     await _marks()
     assert _held() == {"kafka"} and cut == [1]
+    team.sent.clear()
+    await _refreshed(clock)
+    assert team.sent == ["replaced_rows"]
+    assert _held() == {"kafka"} and cut == [1, 1]
