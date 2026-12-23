@@ -19,17 +19,18 @@ commands under server/cli/ run on an operator's machine, not in a server process
   No pin is made, no `replace` changes a pin's host or address or a target's pin or base, no
   call calls another call's result or holds a type, no special method that makes or changes
   an object is used, and no builder call sits outside a function. The builders and the
-  target class are only called and `Pinned` only annotates; none of them, nor `replace`, is
-  passed as a value or imported under another name. No other module reads the engine's
-  private names, or writes or deletes any name of the engine or of a module that leads to
-  it, through an import or any chain of module-level names other modules bind, or holds a
-  module that leads to the engine other than to reach a name in it. These checks also refuse
-  the spellings that would carry a target or a pin past them (a partial, a call of a type, a
-  special method, a re-exported module), so a live engine's sends stay pinned short of
-  `getattr`, `importlib`, `__import__`, a star import, a type-checker override, a patch of
-  the vetters, a sender other than an httpx client's own method or a request hook that
-  rewrites its URL, or a value the checks see only as an expression: what follows a target's
-  base in its URL, a base that reads more than its pin's address, or a target typed `Any`.
+  target class are only called and `Pinned` only annotates; none of them, nor `replace` or
+  `type`, is passed as a value or imported under another name. No other module reads the
+  engine's private names, or writes or deletes any name of the engine or of a module that
+  leads to it, through an import or any chain of module-level names other modules bind, or
+  holds a module that leads to the engine other than to reach a name in it. These checks
+  also refuse the spellings that would carry a target or a pin past them (a partial, a
+  call of a type, a special method, a re-exported module), so a live engine's sends stay
+  pinned short of `getattr`, `importlib`, `__import__`, a star import, a type-checker
+  override, a patch of the vetters, a sender other than an httpx client's own method or
+  a request hook that rewrites its URL, or a value the checks see only as an expression:
+  what follows a target's base in its URL, a base that reads more than its pin's
+  address, or a target typed `Any`.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -464,7 +465,8 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     `Pinned`; a call of a call's result (`type(x)(..)`), a type held other than to read its
     `__name__` (a write through it would replace a slot on the class), or a special method
     that makes or changes an object (`_SPECIAL_MAKERS`); and a builder, the target class,
-    `Pinned`, `replace` or `type` passed as a value, by name or as an attribute, or imported
+    `Pinned`, `replace` or `type` passed as a value, by name or as an attribute (`type` only
+    as an attribute of an imported name, since a field may be named `type`), or imported
     under another name, which the checks above would not follow."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     faults = []
@@ -528,15 +530,27 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
                 faults.append(f"line {node.lineno} extends {base}")
     typed = _annotation_nodes(tree)
     only_called = {target_class, "Pinned", "replace", "type", *builders}
+    imported = {
+        a.asname or a.name.split(".")[0]
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Import | ast.ImportFrom)
+        for a in n.names
+    }
     for node in sorted(
         (n for n in ast.walk(tree) if isinstance(n, ast.Name | ast.Attribute)),
         key=lambda n: n.lineno,
     ):
         named = node.id if isinstance(node, ast.Name) else node.attr
+        field = (
+            named == "type"
+            and isinstance(node, ast.Attribute)
+            and not (isinstance(node.value, ast.Name) and node.value.id in imported)
+        )
         if (
             named in only_called
             and isinstance(node.ctx, ast.Load)
             and id(node) not in call_funcs | typed
+            and not field
         ):
             faults.append(f"line {node.lineno} passes {named} as a value")
     for node in ast.walk(tree):
@@ -1031,10 +1045,11 @@ def test_a_name_another_module_re_exports_is_followed() -> None:
 # before its refusal, behind a refusal that goes on, from a pin taken again, shadowed,
 # captured by a match or declared global, vetted only in a nested function, made outside
 # its maker, or at module level; a pin made, or a target's pin and base swapped, named or
-# forwarded; a call of a call's result, a type held, written through or aliased, or a
-# special method that makes or changes a target, though `super()` and a type's name pass; a
-# class extending the target's or `Pinned`; and a builder, the target class and `replace`
-# passed as a value, by name or as an attribute, or `replace` imported under another name.
+# forwarded; a call of a call's result, a type held, written through or aliased (by name or
+# from an imported module), or a special method that makes or changes a target, though
+# `super()`, a type's name and a field named `type` pass; a class extending the target's or
+# `Pinned`; and a builder, the target class and `replace` passed as a value, by name or as an
+# attribute, or `replace` imported under another name.
 _PLANTED_ENGINE = """
 async def by_header(client, target: _Target):
     await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
@@ -1167,6 +1182,10 @@ async def nested_vet(row, opts):
         if pin.refusal:
             return None
     return _row_target(row, opts, pin, "")
+
+def aliased_type(row):
+    import builtins as b
+    return b.type, row.type
 """
 
 
@@ -1208,6 +1227,7 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "line 76 passes replace as a value",
         "line 79 passes replace as a value",
         "line 124 passes type as a value",
+        "line 136 passes type as a value",
         "line 81 imports replace as _replace",
     ]
 
