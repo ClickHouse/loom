@@ -60,7 +60,13 @@ from functools import lru_cache
 from typing import Any, Final
 
 from server.code.domain.audience import AudienceGrantsError, parse_audience_grants
-from server.code.domain.index.remote import CredentialInUrl, parse_remote
+from server.code.domain.index.remote import (
+    AmbiguousHost,
+    CredentialInUrl,
+    parse_remote,
+    public_provider,
+    repo_key,
+)
 from server.code.domain.inheritance import Blocked
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -200,8 +206,6 @@ class RepoConfig:
         `parse_remote` reads its remote, or its name beside a remote the parser refuses.
         A remote it refuses as an `AmbiguousHost` keeps the provider that refusal
         carries, so the entry is not read by its name."""
-        from server.code.domain.index.remote import AmbiguousHost, parse_remote
-
         for value in (self.git_remote, self.repo):
             if not value:
                 continue
@@ -222,8 +226,6 @@ class RepoConfig:
             return "forgejo"
         if self.provider == "github":
             return "github"
-        from server.code.domain.index.remote import public_provider
-
         # The entry says its server's `#N` names a pull request; Loom cannot tell from the
         # remote, and every reader of the ledger takes `#N` for a PR. On gitlab.com and
         # bitbucket.org, under any alias, `#N` is an issue whatever the entry says.
@@ -607,8 +609,6 @@ def entry_index() -> EntryIndex:
 
 
 def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
-    from server.code.domain.index.remote import repo_key
-
     repositories: dict[tuple[str, str], list[RepoConfig]] = {}
     for c in entries:
         repositories.setdefault((c.org, repo_key(c.repo, c.git_remote)), []).append(c)
@@ -679,8 +679,6 @@ def registered_before(branch: RepoConfig, trunk: RepoConfig) -> bool:
 def repository_trunk(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConfig | None:
     """The trunk of `cfg`'s repository among `entries` (`_repository_trunk`): `cfg` itself
     when it is the trunk, None when the repository has none."""
-    from server.code.domain.index.remote import repo_key
-
     key = repo_key(cfg.repo, cfg.git_remote)
     return _repository_trunk(
         [c for c in entries if c.org == cfg.org and repo_key(c.repo, c.git_remote) == key]
@@ -899,7 +897,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     clone_holders: dict[str | tuple[int, int], tuple[str, str]] = {}
     for i, e in enumerate(entries):
         if not isinstance(e, dict) or not e.get("namespace"):
-            errors[f"entry:{i}"] = f"code repo entry missing 'namespace', skipped: {e!r}"
+            errors[f"entry:{i}"] = _unnamed_entry(i, e)
             continue
         ns = str(e["namespace"])
         if "." in ns or "/" in ns:
@@ -990,9 +988,24 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
             )
         )
         repos[-1] = _own_token_only(repos[-1], str(e.get("github_token") or ""))
-    if not repos and not _credential_orgs(errors):
+    if not repos and not any(isinstance(error, _CredentialRefusal) for error in errors.values()):
         repos = _scalar_entries(config, errors)
     return repos
+
+
+# What an array entry that is no object is, as its config error names it.
+_JSON_KINDS = {str: "a string", list: "an array", bool: "a boolean", type(None): "null"}
+
+
+def _unnamed_entry(index: int, e: Any) -> str:
+    """The config error of the array entry at `index` that names no namespace: its keys
+    for an object, what it is for any other value. None of its values, which can be a
+    remote or a token: the error is logged."""
+    if isinstance(e, dict):
+        what = f"its 'namespace' is missing or empty (its keys: {sorted(map(str, e))!r})"
+    else:
+        what = f"it is {_JSON_KINDS.get(type(e), 'a number')}, not an object"
+    return f"code repo entry at index {index} of LOOM_CODE_REPOS_JSON skipped: {what}"
 
 
 def _clone_keys(git_dir: str) -> list[str | tuple[int, int]]:
@@ -1135,8 +1148,6 @@ def _own_token_only(cfg: RepoConfig, entry_token: str) -> RepoConfig:
     """`cfg` without the deployment's GitHub token where the entry names its host as
     another server's (`forge: forgejo` or `git`): the token goes to github.com only, never
     to a host whose remote names another, or does not parse."""
-    from server.code.domain.index.remote import public_provider
-
     reads_github = cfg.pr_source == "github" and public_provider(cfg.git_remote) == "github"
     if cfg.forge in ("forgejo", "git") and not entry_token and not reads_github:
         return replace(cfg, github_token="")

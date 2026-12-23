@@ -117,6 +117,29 @@ def test_repo_cfg_names_why_the_scalar_entry_was_skipped(
     )
 
 
+def test_repo_cfg_refuses_the_default_namespace_whose_entry_another_check_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a command run with no `--namespace` takes the first entry in place of
+    the default namespace's, which the loader skipped for a reason other than a
+    credential: the exit holds for every reason an entry is skipped."""
+    from server.cli import code_run
+
+    _no_config_errors(monkeypatch)
+    entries = [
+        {"namespace": "code-clickhouse", "indexer": "remote"},
+        {"namespace": "code-other", "repo": "acme/other"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    with pytest.raises(SystemExit) as ex:
+        code_run._repo_cfg(_args(None))
+    assert str(ex.value) == (
+        "namespace clickhouse/code-clickhouse is not a configured code repo entry "
+        "(configured: code-other). code repo code-clickhouse skipped: indexer 'remote' is "
+        "not local|external."
+    )
+
+
 def test_an_entry_index_is_not_read_as_a_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.code.domain.index import repos
 

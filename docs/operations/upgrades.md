@@ -722,10 +722,10 @@ An entry of `LOOM_CODE_REPOS_JSON` whose `git_remote` holds a user name under
 scalar entry when `LOOM_CODE_GIT_REMOTE` holds one, nor an entry that inherits it. The
 server logs the reason once, naming the entry and never the URL, and counts the entry in
 `loom.code.repos_config_errors`. The scalar entry does not stand in for an entry of the
-array skipped this way, and a `loom code` command run for the entry's namespace, passed
-or the default, exits with the reason. On a cell the org of a skipped entry stays among
-the cell's configured orgs, so the upgraded replicas match the cell's row with no
-`loom cell update --config`. In the rollout that deploys this release:
+array skipped this way, and a `loom code` command that reads the entry, run for its
+namespace, passed or the default, exits with the reason. On a cell the org of a skipped
+entry stays among the cell's configured orgs, so the upgraded replicas match the cell's
+row with no `loom cell update --config`. In the rollout that deploys this release:
 
 1. Take the user info out of the URL. A URL copied from a forge's clone dialog can hold
    a user name alone, as `https://<user>@bitbucket.org/<workspace>/<repo>.git`: it is

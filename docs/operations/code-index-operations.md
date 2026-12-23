@@ -183,7 +183,7 @@ The server logs the reason once, naming the entry and no part of the URL, and co
 the entry in `loom.code.repos_config_errors`
 ([upgrading such an entry](upgrades.md#credentials-in-a-repository-remote)). The
 scalar entry does not stand in for an entry skipped this way, and a `loom code`
-command run for its namespace exits with the reason. For any
+command that reads the entry, run for its namespace, exits with the reason. For any
 other remote that is no path and
 no `file` URL, as `host:path` with no login, a URL under `git+ssh://` or one that reads
 as `local/<10 hex>/<name>`, the name of a

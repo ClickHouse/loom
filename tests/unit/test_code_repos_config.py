@@ -495,6 +495,52 @@ def test_an_entry_that_inherits_the_scalar_remote_is_skipped_with_it(
     assert repos.config_error_count() == 1
 
 
+# Values no service issued, standing where an entry's remote and its token would.
+_REMOTE_MARK = "REMOTE-MARK"
+_TOKEN_MARK = "TOKEN-MARK"
+_MARKED_URL = f"https://{_TOKEN_MARK}@git.example/{_REMOTE_MARK}.git"
+# Array entries that name no namespace, each with what its configuration error says.
+_UNNAMED: dict[str, tuple[object, str]] = {
+    "object": (
+        {"repo": "acme/x", "git_remote": _MARKED_URL, "github_token": _TOKEN_MARK},
+        "its 'namespace' is missing or empty (its keys: ['git_remote', 'github_token', 'repo'])",
+    ),
+    "empty-namespace": (
+        {"namespace": "", "git_remote": _MARKED_URL},
+        "its 'namespace' is missing or empty (its keys: ['git_remote', 'namespace'])",
+    ),
+    "string": (_MARKED_URL, "it is a string, not an object"),
+    "array": ([_MARKED_URL, _TOKEN_MARK], "it is an array, not an object"),
+    "null": (None, "it is null, not an object"),
+}
+
+
+@pytest.mark.parametrize(("entry", "why"), _UNNAMED.values(), ids=_UNNAMED)
+def test_the_error_of_an_entry_with_no_namespace_names_its_position_and_keys(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, entry: object, why: str
+) -> None:
+    """Fails when the configuration error of an array entry with no namespace, or its
+    log line, holds a value of the entry: the entry can hold a remote and a token, and
+    the error is logged. It names the entry's index and its keys, or what a value that
+    is no object is; its neighbour is read, and no namespace finds the error."""
+    import json
+    import logging
+
+    from server.code.domain.index import repos
+
+    _unlogged_errors(monkeypatch)
+    raw = json.dumps([{"namespace": "code-kept", "repo": "acme/kept"}, entry])
+    monkeypatch.setattr(settings, "code_repos_json", raw)
+    with caplog.at_level(logging.DEBUG, logger=repos.logger.name):
+        assert [r.namespace for r in configured_repos()] == ["code-kept"]
+    text = f"code repo entry at index 1 of LOOM_CODE_REPOS_JSON skipped: {why}"
+    assert repos._config_errors == {"entry:1": text}
+    (logged,) = [r.getMessage() for r in caplog.records]
+    assert logged.startswith(text)
+    assert not [mark for mark in (_REMOTE_MARK, _TOKEN_MARK) if mark in logged]
+    assert repos.config_errors_for("1") == []
+
+
 # Entries of the scalar repository that name no remote, by where their token goes: the
 # deployment's token is sent for an entry that names none of its own and no other
 # server's forge.
