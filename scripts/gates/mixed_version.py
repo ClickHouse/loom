@@ -84,6 +84,11 @@ Then it writes from each build and reads from the other, and checks:
   author kind and no class, N-1 reads both and writes over them, and N reads N-1's
   text with neither; once N-1 stops, N stores its writer's kind and the class, and N-1,
   started again, reads that text (skipped where N-1 carries the provenance migration);
+- while N-1 serves, a `memory.delete_version` with `withdraw_version` is refused by N-1
+  with a 422 `UNKNOWN_ARGUMENT` and by N with a 503 `OVERLOADED` `rollout_incomplete` and
+  a 30-second retry, and the row stays live at its version; once N-1 stops, N withdraws
+  the version and serves a `memory.set` of the same text (skipped where N-1 carries the
+  delete check's choice migration);
 - while N-1 serves, N refuses `audit_reads_required=bots` with a 409 `fleet_not_ready`
   and stores nothing, and stores it once N-1 stops (skipped where N-1 carries the receipt
   commit's gate migration);
@@ -939,6 +944,7 @@ class Scenario:
         self.egress_implicit_off_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
         self.provenance_waits_for_the_fleet()
+        self.delete_version_withdrawal_across()
         self.required_receipts_wait_for_the_fleet()
         self.sealed_values_across()
         self.access_lists_wait_for_the_fleet()
@@ -2330,6 +2336,79 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "N-1 reads what N wrote past the gate")
+
+    def delete_version_withdrawal_across(self) -> None:
+        """`memory.delete_version` with `withdraw_version` beside a base build that does not
+        read a delete check's choice. N-1 refuses the call 422 `UNKNOWN_ARGUMENT`, the key
+        being a close match of `version`, and N refuses it 503 `OVERLOADED`
+        `rollout_incomplete` with a 30-second retry while N-1 serves: N-1's recovery of the
+        withdrawal's check would record a refusal. Neither writes, so the row stays live at
+        its version. Once N-1 has stopped, N withdraws the version and serves a
+        `memory.set` of the same text, which a refusal recorded by either build would
+        answer 422. Skipped where N-1 carries the migration."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_delete_check_refuse_value.sql")):
+            print("  skip  a withdrawal: N-1 reads a delete check's choice")
+            return
+        op, name = "memory.delete_version", "facts/tide-table-copy"
+        write = {**self.ident, "memory_key": name, "value": "The tide table copy lists six."}
+        try:
+            self.call("N", "memory.set", write)
+            version = self.get("N", name)["version"]
+            withdraw = {
+                **self.ident,
+                "memory_key": name,
+                "version": version,
+                "withdraw_version": True,
+            }
+            status, detail = self.answer("N-1", op, withdraw)
+            self.check(
+                (status, detail.get("code")) == (422, "UNKNOWN_ARGUMENT"),
+                f"N-1 refuses a withdrawal as a misspelt version ({status} {detail.get('code')})",
+            )
+            status, detail = self.answer("N", op, withdraw)
+            refused = (
+                status,
+                detail.get("code"),
+                detail.get("retry_after_s"),
+                detail.get("reason"),
+            )
+            self.check(
+                refused == (503, "OVERLOADED", 30, "rollout_incomplete"),
+                f"N refuses a withdrawal while N-1 serves {refused}",
+            )
+            head = self.get("N", name)
+            self.check(
+                (head.get("found"), head.get("version")) == (True, version),
+                "the row neither build withdrew stays live at its version",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build refuses a withdrawal before the gate")
+            return
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            # N keeps its answer on the fleet for FLEET_CACHE_S after it reads it.
+            deadline = time.monotonic() + REOPEN_WAIT_S + FLEET_CACHE_S
+            status = self.answer("N", op, withdraw)[0]
+            while status == 503 and time.monotonic() < deadline:
+                time.sleep(2)  # until N reads a fleet without N-1
+                status = self.answer("N", op, withdraw)[0]
+            self.check(
+                status == 200 and self.get("N", name).get("found") is False,
+                f"N withdraws the version once N-1 has stopped ({status})",
+            )
+            status, detail = self.answer("N", "memory.set", write)
+            self.check(
+                status == 200 and self.get("N", name).get("value") == write["value"],
+                f"N writes the withdrawn text again ({status} {detail.get('reason')})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N withdraws a version once N-1 has stopped")
+        finally:
+            base.start()
 
     def sealing(self, build: str, roots: dict[str, str], step: str, value: str) -> str:
         """What one `_SEALING` step prints, run as a process of `build`'s tree with its

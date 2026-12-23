@@ -597,8 +597,8 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     confidence: float = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and
-    # `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are
-    # refused. Not in the MCP listing.
+    # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`
+    # and `memory.set_aside:` are refused. Not in the MCP listing.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -794,6 +794,13 @@ class MemoryDeleteVersionInput(_Identity):
     # decimal string is accepted: a nanosecond version is above 2^53, which a JavaScript
     # number rounds.
     version: int | str
+    # True withdraws the version: its tombstone, check, derived rows and removal record
+    # are written as for any delete, and no refusal is recorded, so the same text can be
+    # written again and the version restored. For a caller removing its own copy of a
+    # source. The name holds the word `version` on purpose: a server a release behind
+    # refuses the call as a misspelling of `version`, where it would serve any other name
+    # as a refusing delete.
+    withdraw_version: bool = False
 
     @field_validator("version")
     @classmethod
@@ -865,8 +872,10 @@ class MemoryDeleteVersionOutput(BaseModel):
 
 
 class MemoryRestoreInput(_Identity):
-    """Reverse automatic retirement when no deletion or erasure refusal blocks the value.
-    An `agent` of `*` answers 422: name the agent the row was written under."""
+    """Reverse an automatic retirement or a withdrawal when no refusal blocks the value.
+    A withdrawal is a version removed by `memory.delete_version` with `withdraw_version`;
+    a deletion or an erasure records the refusal. An `agent` of `*` answers 422: name the
+    agent the row was written under."""
 
     # The key to restore, under this exact identity (no namespace-wide fallback).
     memory_key: str

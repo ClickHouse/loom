@@ -89617,6 +89617,12 @@ pub struct MemoryDeleteVersionInput {
     pub run_id: Option<String>,
     pub memory_key: String,
     pub version: MemoryDeleteVersionInputVersion,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub withdraw_version: Option<bool>,
 }
 impl MemoryDeleteVersionInput {
     pub fn new(memory_key: impl Into<String>, version: MemoryDeleteVersionInputVersion) -> Self {
@@ -89629,6 +89635,7 @@ impl MemoryDeleteVersionInput {
             run_id: None,
             memory_key: memory_key.into(),
             version,
+            withdraw_version: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -89653,6 +89660,10 @@ impl MemoryDeleteVersionInput {
     }
     pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
         self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn withdraw_version(mut self, withdraw_version: bool) -> Self {
+        self.withdraw_version = Some(withdraw_version);
         self
     }
     pub async fn send(
