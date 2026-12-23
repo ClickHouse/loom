@@ -100,7 +100,13 @@ class AsOfSet:
 
 
 def as_of_set(
-    search: SearchSet, record_ns: int, *, scope: ReadFilters, since_s: int, margin_s: int
+    search: SearchSet,
+    record_ns: int,
+    *,
+    scope: ReadFilters,
+    label: LabelScope,
+    since_s: int,
+    margin_s: int,
 ) -> AsOfSet:
     """The keys of `search` held at `record_ns` that a search may return by meaning,
     each with its head version then and that version's content hash.
@@ -120,7 +126,8 @@ def as_of_set(
     The keys of a user under an unfinished erasure are left out as a list leaves them
     out. As in the list's reduction, a key whose head version holds rows that differ
     passes the head test untested, and the caller judges it over the versions it reads
-    with `FINAL`."""
+    with `FINAL`. The namespace is read by the names of `label` alone: each leg reads
+    the head version it ranks under the whole condition."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     where = _key_filters(search.query, scope, params)
@@ -175,7 +182,7 @@ def as_of_set(
                maxIf(version, startsWith(redaction_reason, {{anonymized:String}}))
                    AS anonymized_through
             FROM loom.memory_versions
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}{where}
+            WHERE org = {{org:String}} AND /*key*/{where}
               AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
             GROUP BY {_KEY_COLS}
             HAVING counted_rows > 0
@@ -184,7 +191,7 @@ def as_of_set(
                AND (head_differs OR head_passes)
         )
         """
-    return AsOfSet(sql, params)
+    return AsOfSet(label_scope.fill(sql, label, params), params)
 
 
 def vector_leg(
@@ -248,12 +255,14 @@ async def codes_settings(limit: int, ch: _CHClient | None = None) -> str:
     )
 
 
-def words_leg(as_of: AsOfSet, score: str, limit: int) -> tuple[str, dict[str, Any]]:
+def words_leg(
+    as_of: AsOfSet, score: str, limit: int, *, label: LabelScope
+) -> tuple[str, dict[str, Any]]:
     """The words leg's statement and its parameters: `score`, the lexical score of a
     search with no time field over a row `e` with `content_excerpt` and `memory_key`,
-    on the head version of each key of the as-of set, its text the first 2,048
-    characters of the value. The best `limit` rows above 0, ties by key. The caller
-    adds the parameters `score` names.
+    on the head version of each key of the as-of set that `label` admits, its text the
+    first 2,048 characters of the value. The best `limit` rows above 0, ties by key. The
+    caller adds the parameters `score` names.
 
     The score is computed one level below the filter on it, so `score` in that filter
     names a column of the block it reads and no alias of its own level."""
@@ -267,7 +276,7 @@ def words_leg(as_of: AsOfSet, score: str, limit: int) -> tuple[str, dict[str, An
                 SELECT {_KEY_COLS}, toStringCutToZero(content_sha256) AS sha,
                        value_preview AS content_excerpt
                 FROM loom.memory_versions
-                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                WHERE org = {{org:String}} AND /*label*/
                   AND ({_KEY_COLS}, version) IN ({as_of.by_version()})
             ) AS e
         )
@@ -276,7 +285,7 @@ def words_leg(as_of: AsOfSet, score: str, limit: int) -> tuple[str, dict[str, An
         LIMIT 1 BY {_KEY_COLS}
         LIMIT {{leg_limit:UInt32}}
         """
-    return sql, params
+    return label_scope.fill(sql, label, params), params
 
 
 @dataclass(frozen=True, slots=True)

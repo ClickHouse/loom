@@ -723,6 +723,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED` | `bool` | `True` |  | When the recorded parser/chunker/grammar stamp differs from the running process, re-chunk the namespace in paced batches per ingest pass. A first observation is recorded, never acted on. |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` | `int` | `200` |  | Live paths re-chunked per ingest pass while the stamp differs. |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_CONCURRENCY` | `int` | `4` |  | Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one interpreter, so raising this barely shortens a heal (32 at once healed at about the rate 4 does) and adds that much concurrent load on the cluster. |
+| `LOOM_CODE_REGISTRATION_FACTS` | `bool` | `True` |  | Store the functions C and C++ tables hold and the calls through them: at ingest, and for files indexed before, 2,000 a pass. Off writes, reads and retires no `loom.code_registrations` row. |
 
 ### Document anchors (the code_doc_anchors worker)
 
@@ -766,7 +767,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS` | `int` | `604800` |  | Seconds between graph-statistics passes. |
 | `LOOM_CODE_GRAPH_STATS_MAX_PASS_SECONDS` | `int` | `3600` |  | A graph-statistics pass's deadline (seconds); a pass past it is cancelled and counted a failure. |
 | `LOOM_CODE_GRAPH_STATS_UNIT_RISK_BUDGET_S` | `int` | `2400` |  | Seconds from the start of a graph-statistics pass during which its unit-risk leg may schedule rounds; past it the pass succeeds with `unit_risk_partial: true` and the next resumes. Must stay under `code_graph_stats_max_pass_seconds`. |
-| `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` | `int` | `200` |  | Fan-in at or above which the `uses` block says `skipped: hub` instead of listing sites, and a review brief marks a touched function `hub` and reads its history after the others'. 0 = never. |
+| `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` | `int` | `200` |  | Fan-in at or above which the `uses` block says `skipped: hub` instead of listing sites, and a review brief marks a touched function `hub` and reads its history after the others'. A changed function or constant that this many definitions outside tests use is not named on the memories linked to its callers. 0 = never. |
 
 ### Summary cards
 
@@ -1136,7 +1137,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` | `bool` | `False` |  | Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters scan merged parts (false). Applied by `loom migrate`; set it the same on every process. |
 | `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` | `int \| None` | `None` | live | Bytes of each ClickHouse replica's vector index cache that every vector index graph of the deployment may take, counted as loaded: the cache's growth when a build loaded the graph, else the allocator's block model. Unset = 80% of the replica's vector_similarity_index_cache_size. 0 turns every index off: no search reads one, no write copies a vector into one and the index workers drop every partition. Set 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a rollback to a build without the indexes. |
 | `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` | `float` | `1.0` | live | Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take; past it the org's own builds are held. 1.0 = no per-org share. |
-| `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` | `int` | `2` | live | Builds of a vector index that has never been ready running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot. |
+| `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` | `int` | `2` | live | Builds of a vector index that has never been ready running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot. Each namespace's copy back-fill into the coded copy takes one until it is ready. |
 | `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` | `int` | `1` | live | Of those, builds of one org at once, 1 to 32. |
 | `LOOM_VECTOR_INDEX_PART_BUDGET` | `int` | `2500` | live | Active parts one vector index or coded copy table may take, 10 to 10,000; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. A clustered copy gets partitions of its own only within it. |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | `int` | `200000` | live | Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast. |
@@ -1150,7 +1151,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_IVF_PROBES` | `int` | `64` | live | Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's recall check raises it for the namespace. |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` | `int` | `10000` | live | Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows / this, at most 32,768. |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER` | `int` | `50` | live | Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a build's recall check raises it for the namespace. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` | `int` | `2200000` | live | The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` | `int` | `2200000` | live | The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it, and the copy back-fill of an `hnsw` namespace trains its centroids first; also the most rows of the coded copies one search reads whole. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_MEMORY` | `int` | `1070000` | live | The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_CODE` | `int` | `1070000` | live | The scan threshold of a code branch's chunks, summaries and answers, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_CONVERSATIONS` | `int` | `1070000` | live | The scan threshold of conversations and session summaries, 10,000 to 50,000,000. Reserved: nothing reads it yet. |

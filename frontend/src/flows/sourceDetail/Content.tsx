@@ -1,22 +1,37 @@
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
-import type { KnowledgeSourceDetail } from "../../lib/knowledgeSources";
+import { isWorkerSource, type KnowledgeSourceDetail } from "../../lib/knowledgeSources";
 import { fmtInt } from "../../lib/format";
 import { CopyButton } from "../../components/CopyButton";
 import { HeldCases } from "../../components/SuiteHoldNotice";
 import { SectionHeading } from "../../components/ui";
 import { heldWords } from "../../views/admin/ProposalChecksCell";
+import { SourceProfileSection } from "../SourceProfileSection";
 
 /** What the Content section says while a required regression suite holds none of the
  *  source's files. */
 export const CONTENT_EMPTY = "No file of this source waits for a regression suite.";
 
 /**
+ * The place's administrator's view of what the source's copies hold: the files a required
+ * regression suite holds back, then, for a source this server syncs, its link profile.
+ */
+export function Content({ org, namespace, detail }: { org: string; namespace: string; detail: KnowledgeSourceDetail }) {
+  return (
+    <div className="space-y-6">
+      <HeldFiles org={org} namespace={namespace} detail={detail} />
+      {/* A worker source's items are its worker's: it takes no profile. */}
+      {!isWorkerSource(detail) && <SourceProfileSection org={org} namespace={namespace} detail={detail} />}
+    </div>
+  );
+}
+
+/**
  * What the source's copies hold back: the files a required regression suite holds, as the
  * server listed them to the place's administrator, each with the cases of its text. A
  * source whose copies are in a mirror, and an older server, answer none.
  */
-export function Content({ org, namespace, detail }: { org: string; namespace: string; detail: KnowledgeSourceDetail }) {
+function HeldFiles({ org, namespace, detail }: { org: string; namespace: string; detail: KnowledgeSourceDetail }) {
   const held = detail.sync.checks_held ?? [];
   const heldTotal = detail.sync.checks_held_total ?? 0;
   // The held files whose cases are open, by address. While one is, the list is not a

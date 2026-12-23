@@ -1012,6 +1012,44 @@ equal generation another value applies only what both values allow, and the
 `code_audience_config_unversioned` problem and `loom doctor` say so. A pod still on the
 older configuration during the rollout writes nothing over a newer one.
 
+## The document vector copy back-fill
+
+This release copies every document vector stored before the coded copy existed into
+`loom.chunk_ivf`, once every server of every deployment runs it. The
+`knowledge_vector_index` worker runs the back-fill after its index and cluster builds,
+inside the same pass budget:
+
+- The namespaces searched most over the last week go first, then the largest; the
+  order is read once a day.
+- Each namespace's copy takes a build slot (`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`,
+  `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`) from its start until it is ready, and
+  the index and cluster builds count it among theirs; the others wait `queued`.
+- A batch copies at most 1,000 documents' rows inside ClickHouse, at the `background`
+  traffic class of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`, as do the back-fill's reads. A
+  namespace with centroids reads batches of at most 4,096 rows into the process, fewer
+  for vectors wider than 1,024 dimensions (1,365 at 3,072), gives each row its cluster
+  and inserts it.
+- A namespace whose method row says `hnsw`, with at least
+  `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, trains its centroids first, so
+  each of its vectors is written once.
+
+The copy holds each vector at full precision with its Quantized codes, about 2 bytes per
+dimension a row before compression (6 KiB a row at 3,072 dimensions), so plan for about
+as many bytes as the chunks' own vector column. Until a namespace's copy is ready its
+searches read `loom.chunks`; once it is, a search that ranks it by brute force
+reads its vectors from the copy and only the hits' rows from `loom.chunks`, for as many
+namespaces as hold no more rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`.
+
+Watch the back-fill with `loom doctor`'s `vector_copy` line, `N of M namespaces ready
+(backfilling x, queued y)`, which warns until every copy is ready, with the gauge
+`loom.vector_index.copy_namespaces{state}`, or per namespace with
+`loom knowledge vector-search status --namespace <ns>` (its `Vector copy:` line) and the
+dashboard's namespace settings, which print the same progress figure. A ready copy is
+checked hourly for a chunk row written since without its copy row; one found reads
+`backfilling` again with `reason` `copy_rows_missing` and fills what is missing. With
+`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0 the copies still fill, and no centroids are
+trained.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -2350,9 +2388,21 @@ check. That writer claims only its own namespace and could register the same bra
 twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
 
 Before rolling back to a build without the coded copy of document vectors, stop every
-process of the newer build and run `TRUNCATE TABLE loom.chunk_ivf`: an erasure the older
-build runs does not reach the copy's rows
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 694).
+process of the newer build, empty the copy and delete the state rows that describe it:
+each namespace's `copy/documents` row, which a search reads the copy by once it says
+`ready`, and its `generation` row, which names clusters of the copy's rows. An erasure
+the older build runs does not reach the copy's rows, and a `ready` row kept over the
+emptied copy would have the newer build, once upgraded to again, read the namespace from
+a copy that lacks its rows
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 694):
+
+```sql
+TRUNCATE TABLE loom.chunk_ivf;
+DELETE FROM loom.chunk_vector_state WHERE slot IN ('copy/documents', 'generation');
+```
+
+Under the Postgres authority the document index's state is in Postgres: run the `DELETE`
+there. The newer build then copies every namespace again and trains its clusters again.
 
 Before rolling back to a build without the copy's clusters, stop every process of the
 newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older build
@@ -2458,7 +2508,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 718). A namespace erasure the previous build runs leaves the
+(rule 723). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one
@@ -2563,6 +2613,47 @@ label: an older build rewrites such rows without the columns and serves the name
 ([labels](../architecture/labels.md#rolling-upgrades)). This release writes neither;
 `SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
 answers 0 while no setting names one.
+While any row carries a `reach_removed` entry, do not roll back past the build whose every
+read that serves rows of a labelled table (conversations, records, session briefs, skills,
+reports, working memory, past-time reads, the change feed, the snapshot and evidence exports
+among them) takes its namespace condition from `label_scope`: an older build reads some of
+those tables with the plain namespace filter and serves a row whose removal lapsed to a
+reader who does not hold the removed namespace
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
+This release writes no removal; each statement answers 0 while no row of its table carries
+one:
+
+```sql
+SELECT count() FROM loom.documents WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_versions WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_records WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_record_versions WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_record_fields WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.conversations WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.conversation_embeddings WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.session_briefs WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.session_brief_revisions WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.skills WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.knowledge_reports WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.working_memory WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.chunks WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.chunk_ivf WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_embeddings WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_chunks WHERE notEmpty(reach_removed);
+```
+
+Under the Postgres memory authority, check the Postgres heads as well; each statement
+answers 0 while no head carries one:
+
+```sql
+SELECT count(*) FROM loom.memory_current
+WHERE coalesce(jsonb_array_length(row->'reach_removed'), 0) > 0;
+SELECT count(*) FROM loom.knowledge_heads
+WHERE coalesce(jsonb_array_length(row->'reach_removed'), 0) > 0;
+SELECT count(*) FROM loom.working_memory WHERE cardinality(reach_removed) > 0;
+```
+
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

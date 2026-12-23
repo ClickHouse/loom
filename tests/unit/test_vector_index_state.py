@@ -12,8 +12,9 @@ names another migration. Under the Postgres authority (`pg_state`): a reset that
 its rows in the database's collation order, a computed state, stamp or wait that
 differs from what ClickHouse's statement gives on the same rows, a detail value
 Postgres refuses, a statement sent for a name Postgres cannot store, a Postgres
-statement that writes a slot it does not name, and a caller of the document index's
-org state that reads more than its namespace, slot and value columns.
+statement that writes a slot it does not name, a caller of the document index's org
+state that reads more than its namespace, slot and value columns, and a read of the
+rows that hold one value that answers a row a newer one replaced.
 """
 
 from __future__ import annotations
@@ -32,7 +33,8 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
+from tests.unit.pg_state_fake import FakePg
 from tests.unit.schema_ddl import column_names, columns
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -371,6 +373,89 @@ def test_an_embedding_rebuild_resets_every_namespace_whose_method_is_hnsw(tmp_pa
         {"org": "o", "namespace": "a", "detail": '{"reason": "reembed"}', "actor": "r"},
         {"org": "p", "namespace": "a", "detail": '{"reason": "reembed"}', "actor": "r"},
     ]
+
+
+@needs_clickhouse
+async def test_the_rows_holding_a_value_are_read_with_their_model_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newest row of the slot in each namespace, where it holds the value, with the
+    model its detail names: in ClickHouse and in Postgres alike."""
+    rows = [
+        ("o", "a", "copy/documents", vi.BACKFILLING, '{"model": "m1", "cursor": "x"}', -60),
+        ("o", "a", "copy/documents", vi.READY, '{"model": "m1"}', 0),  # ready since
+        ("o", "b", "copy/documents", vi.READY, '{"model": "m1"}', -60),
+        ("o", "b", "copy/documents", vi.BACKFILLING, '{"model": "m1"}', 0),
+        ("p", "c", "copy/documents", vi.BACKFILLING, "{}", 0),
+        ("p", "c", "generation", vi.BACKFILLING, '{"model": "m1"}', 0),
+    ]
+    ch = _Local(tmp_path)
+    for org, ns, slot, value, detail, at in rows:
+        ch.run(
+            "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, "
+            "written_at) SELECT {org:String}, {ns:String}, {slot:String}, {value:String}, "
+            "{detail:String}, now64(3) + toIntervalSecond({at:Int32})",
+            org=org,
+            ns=ns,
+            slot=slot,
+            value=value,
+            detail=detail,
+            at=at,
+        )
+    held = [("o", "b", "m1"), ("p", "c", "")]
+    kept = KeptCH(tmp_path)
+    found = await index_state.models_holding(
+        DOCUMENT_INDEX, "copy/documents", vi.BACKFILLING, ch=kept
+    )
+    assert sorted(found) == held
+
+    db = FakePg().install(monkeypatch)
+    for org, ns, slot, value, detail, _at in sorted(rows, key=lambda r: r[-1]):
+        db.put(org, ns, slot, value, json.loads(detail))
+    found = await index_state.models_holding(DOCUMENT_INDEX, "copy/documents", vi.BACKFILLING)
+    assert sorted(found) == held
+    assert db.statements() == [pg_state.MODELS_HOLDING]
+
+
+@needs_clickhouse
+async def test_a_search_reads_each_copys_model_and_rows_from_the_org_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read of an org's state gives each row's model and total beside its value, in
+    ClickHouse and in Postgres alike, so a search reads what a copy holds with no other
+    detail of its row: the model it was filled with, and the rows by which the search
+    bounds the copies it reads whole. A row whose detail names no model gives none."""
+    rows = [
+        ("o", "a", "copy/documents", vi.READY, '{"model": "m1", "total": 12, "copied": 11}'),
+        ("o", "b", "copy/documents", vi.BACKFILLING, '{"model": "m1", "cursor": "x"}'),
+        ("o", "c", vi.METHOD, vi.HNSW, "{}"),
+        ("p", "d", "copy/documents", vi.READY, '{"model": "m2", "total": 3}'),
+    ]
+    want = {
+        ("a", "copy/documents"): index_state.SlotVectors("m1", 12),
+        ("b", "copy/documents"): index_state.SlotVectors("m1", 0),
+    }
+    ch = _Local(tmp_path)
+    for org, ns, slot, value, detail in rows:
+        ch.run(
+            "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, "
+            "written_at) SELECT {org:String}, {ns:String}, {slot:String}, {value:String}, "
+            "{detail:String}, now64(3)",
+            org=org,
+            ns=ns,
+            slot=slot,
+            value=value,
+            detail=detail,
+        )
+    read = await index_state.read_state(DOCUMENT_INDEX, "o", ch=KeptCH(tmp_path))
+    assert index_state._State(read, frozenset(), 0).vectors == want
+
+    db = FakePg().install(monkeypatch)
+    for org, ns, slot, value, detail in rows:
+        db.put(org, ns, slot, value, json.loads(detail))
+    read = await index_state.read_state(DOCUMENT_INDEX, "o")
+    assert index_state._State(read, frozenset(), 0).vectors == want
+    assert db.statements() == [pg_state.STATE]
 
 
 @needs_clickhouse

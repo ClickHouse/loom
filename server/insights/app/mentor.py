@@ -59,7 +59,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
 
-from server.auth import fail_closed, org_host
+from server.auth import org_host
 from server.auth.context import current_auth, org_quota_key
 from server.auth.jwt import AuthInfo
 from server.core.background import create_deferred_task
@@ -96,7 +96,6 @@ from server.insights.store.mentor import ProfileReads
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.namespace_shapes import EPISODIC_BLOB_CHARS
-from server.observability import degradations
 from server.observability.consumer import INSPECTOR_CONSUMERS, startup_recall
 from server.settings import settings
 
@@ -510,36 +509,17 @@ async def _agent_read(identity: tuple[str, str, str], window_seconds: int) -> _A
 async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], int] | None:
     """The code namespaces of `org` that `code.repos` lists to this token as readable
     (every entry with no principal bound) and the distinct repositories they hold: nine
-    release tiers of one repository are one. None when the listing's answer rests on a
-    read that failed, which its gate noted or marked (`fail_closed`): the count is then
-    unknown. The note and the mark stay off the caller's request."""
-    from server.auth.aliases import aliases_of
-    from server.auth.service_accounts import read_sa_creator
-    from server.code.app.repos import readable_namespaces
+    release tiers of one repository are one. None when the listing rests on a read that
+    failed: the count is then unknown."""
+    from server.code.app.repos import known_readable_namespaces
     from server.code.domain.index.repos import configured_repos
 
-    marked = fail_closed.unreadable()
-    fail_closed.reset()
-    try:
-        with degradations.scoped() as noted:
-            if auth is not None:
-                # The listing reads the token's spellings (its creator's and its own) and,
-                # with no creator claim, its account's row in tasks of their own, whose
-                # mark does not reach this one. Read here first: a failure raises, and an
-                # answer found is kept for the listing.
-                for subject in dict.fromkeys((auth.creator or auth.subject, auth.subject)):
-                    await aliases_of(org, subject)
-                if not auth.creator:
-                    await read_sa_creator(org, auth.subject)
-            readable = await readable_namespaces(auth, org)
-            held = set(readable)
-            names = {c.repo for c in configured_repos() if c.org == org and c.namespace in held}
-        unread = bool(noted) or fail_closed.unreadable()
-    finally:
-        fail_closed.reset()
-        if marked:
-            fail_closed.note_unreadable()
-    return None if unread else (readable, len(names))
+    readable = await known_readable_namespaces(auth, org)
+    if readable is None:
+        return None
+    held = set(readable)
+    names = {c.repo for c in configured_repos() if c.org == org and c.namespace in held}
+    return readable, len(names)
 
 
 async def _muted_hints(read: MentorProfile, hints: list[Hint], facts: dict[str, Any]) -> None:

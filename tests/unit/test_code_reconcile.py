@@ -1612,6 +1612,7 @@ async def _one_pass(monkeypatch, repo, cfg, files):
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", False)
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
     monkeypatch.setattr(settings, "code_closure_repair_enabled", False)
+    monkeypatch.setattr(settings, "code_registration_facts", False)
     tree = {p: b for p, _c, b in repo.rows3}
 
     async def show_file(git_dir, sha, path, **_kwargs):

@@ -770,6 +770,36 @@ async def readable_namespaces(auth: Any, org: str) -> list[str]:
     return sorted(ns for ns, gate in (await listing_gates(auth, org)).items() if gate)
 
 
+async def known_readable_namespaces(auth: Any, org: str) -> list[str] | None:
+    """`readable_namespaces`, for an answer that says how many there are: None when it rests
+    on a read that failed, which the listing's gate noted or marked (`fail_closed`), so an
+    entry may be missing. The note and the mark stay off the caller's request."""
+    from server.auth import fail_closed
+    from server.auth.aliases import aliases_of
+    from server.auth.service_accounts import read_sa_creator
+
+    marked = fail_closed.unreadable()
+    fail_closed.reset()
+    try:
+        with degradations.scoped() as noted:
+            if auth is not None:
+                # The listing reads the token's spellings (its creator's and its own) and,
+                # with no creator claim, its account's row in tasks of their own, whose
+                # mark does not reach this one. Read here first: a failure raises, and an
+                # answer found is kept for the listing.
+                for subject in dict.fromkeys((auth.creator or auth.subject, auth.subject)):
+                    await aliases_of(org, subject)
+                if not auth.creator:
+                    await read_sa_creator(org, auth.subject)
+            readable = await readable_namespaces(auth, org)
+        unread = bool(noted) or fail_closed.unreadable()
+    finally:
+        fail_closed.reset()
+        if marked:
+            fail_closed.note_unreadable()
+    return None if unread else readable
+
+
 def _known_grant_kw(
     roles: dict[tuple[str, str], str], key: tuple[str, str], *, grants_read: bool
 ) -> dict[str, Any]:

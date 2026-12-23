@@ -124,7 +124,6 @@ from server.memory.store.pg_memory import (
     write_recheck,
 )
 from server.memory.store.rows import Identity, MemoryRow, version_over
-from server.memory.store.sql import with_label
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -363,7 +362,7 @@ async def _bulk_identity_dupes(
             # there, and a readable shadow's row carries labels the entry would not.
             _rows = [
                 r
-                for r in await ch.query_all(with_label(sql, label, params), params=params)
+                for r in await ch.query_all(label_scope.fill(sql, label, params), params=params)
                 if r["namespace"] == input.namespace
             ]
             if pg.enabled():

@@ -1039,7 +1039,10 @@ _WORKERS: tuple[_Worker, ...] = (
     ),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`, then completes, clusters and checks the coded copy of each whose
-    # method is `ivf`; one read of the state table when there is neither.
+    # method is `ivf`, then back-fills every other namespace's copy, most searched
+    # first, in the same build slots. Once every copy is ready a pass reads the state
+    # table and the copy rows, the back-fill's order once a day, and each ready copy's
+    # rows written since its last check hourly.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",
@@ -1677,12 +1680,14 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.scheduled_probes.run_once",
         "server.knowledge.app.scheduled_probes._candidates",
     ),
-    # The `ivf` pass checks the orgs of the state the `hnsw` pass read; it reads none.
+    # The `ivf` pass and the copy back-fill check the orgs of the state the `hnsw` pass
+    # read; they read none.
     "knowledge_vector_index": _picks(
         "server.core.vectors.index.build.run_once",
         (
             "server.core.vectors.index.build.run_once",
             "server.knowledge.app.vector_ivf_build.run_once",
+            "server.knowledge.app.vector_copy_backfill.run_once",
         ),
     ),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),

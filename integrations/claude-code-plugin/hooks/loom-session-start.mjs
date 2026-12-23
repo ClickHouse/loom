@@ -43,6 +43,9 @@
 // that is off starts with no request at all: after the local setup, its
 // "needs attention" line and notice are printed locally.
 //
+// A session of the recall holdout (lib/recall-labels.mjs) starts without the parts that
+// hold stored text, and the person is told so.
+//
 // A hung server degrades to no primer; the unref'd exit timer bounds the
 // rest. LOOM_INJECT_CONTEXT=false turns the primer off; the run flags of the
 // health answer are still kept, since the run ledger runs without it.
@@ -154,7 +157,8 @@ import {
 import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
 import { captureReviewItems, captureReviewShown, entryKey, interactive } from "../lib/capture-review.mjs";
 import { checkoutRepoIds, teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
-import { answeredCall, mayRecall, noteCall, recallHeaders } from "../lib/recall-gate.mjs";
+import { answeredCall, mayRecall, noteCall, noteStart, recallHeaders } from "../lib/recall-gate.mjs";
+import { holdoutLine, recallArm } from "../lib/recall-labels.mjs";
 import { userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
 import {
   applyPluginOptions,
@@ -265,9 +269,16 @@ async function main() {
   // store each tool call saved to, for the run's close (lib/store-writes.mjs).
   const ledger = planeEnabled("ledger") && runLedgerEnabled();
   if (ledger) startStoreWrites(payload, { forked: view.forked });
+  // Claude Code's plugin runs loom-subagent-recall at every subagent of the session.
+  if (ledger && ownsMcpEntry() && ["startup", "clear"].includes(payload.source)) noteStart(payload.session_id);
+  // Told once a conversation begins or goes on, not after a compaction inside one. In every
+  // mode: without the memory plane it still loses the offer of a pull request's decisions.
+  const heldOut = recallArm(process.env, payload.session_id) === "holdout";
+  const holdout = heldOut && payload.source !== "compact" ? holdoutLine() : "";
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header). The run
   // ledger is not the primer's: its flags come from the health answer either way.
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
+    if (holdout && ownsMcpEntry()) process.stdout.write(sessionStartOutput("", holdout));
     if (ledger) {
       const serverUrl = resolveServerUrl();
       writeRunFlags(serverUrl, (await probeHealth(serverUrl)).body);
@@ -505,7 +516,7 @@ async function main() {
       ? codexRunLine(sessionRunId(payload.session_id), { unattended: !interactive() })
       : "";
   const primer = renderPrimer({
-    notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
+    notices: [ownsMcpEntry() ? "" : holdout, firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
     project: scope.project,
     // The tag is for a memory save: a session that lists no memory tool is not told
     // it, nor one whose connection the header binds, where the server adds it.
@@ -526,7 +537,8 @@ async function main() {
     attention: attention.section,
     tokenBudget,
   });
-  process.stdout.write(sessionStartOutput(primer, attention.notice));
+  const notice = [ownsMcpEntry() ? holdout : "", attention.notice].filter(Boolean).join("\n");
+  process.stdout.write(sessionStartOutput(primer, notice));
   scheduleExit(0);
 }
 

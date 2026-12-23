@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, NamedTuple
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
@@ -21,6 +21,7 @@ from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_sql import (
     _build_where,
     hard_tag_filter,
+    label_of,
     names_key_sql,
     names_sql,
 )
@@ -340,15 +341,17 @@ async def _set_chunk_rows(
 async def _row_values(
     ch: _CHClient, q: SearchQuery, rows: list[dict[str, Any]]
 ) -> dict[RowKey, tuple[str, str]]:
-    """The current stored value text and memory_type of each live row, read by
-    `loom.memory`'s sort-key prefix a form field at a time; under Postgres from the
-    rows' heads."""
+    """The current stored value text and memory_type of each live row the read's
+    namespace condition admits, read by `loom.memory`'s sort-key prefix a form field at a
+    time; under Postgres from the rows' heads, each tested by `label_scope.admits`."""
     keys = sorted({(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows})
     if pg.enabled():
         heads = await pg_memory.heads_by_keys([(q.org, q.namespace, *k) for k in keys])
+        label = label_of(q)
         return {
             row_key_of(q.namespace, h): (str(h["value"]), str(h["memory_type"]))
             for h in heads.values()
+            if label_scope.admits(h, label)
         }
     params: dict[str, Any] = {"org": q.org, "rows": keys}
     sql = f"""

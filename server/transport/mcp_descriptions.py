@@ -183,6 +183,14 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Also search the asker's connected sources, storing only hits a cut drops, briefly, "
         "for cut.next_live; default false."
     ),
+    ("loom_search", "linked_to"): (
+        "Only documents linked to an item: address, namespace, relations (a list), direction "
+        "(read from the address)."
+    ),
+    ("loom_search", "not_linked"): (
+        "Only documents with no link of relations (a list) in direction (read from the "
+        "document), both required."
+    ),
     (
         "loom_fetch",
         "source_uri",
@@ -1291,20 +1299,24 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "gone past it."
     ),
     "run.complete": (
-        "Close a run opened with run.begin — call EXACTLY ONCE when the task "
-        "ends. Give the terminal status (completed / failed / cancelled), a "
+        "Close the run when the task ends; a later call keeps that close's status "
+        "and adds the keys it did not name. Leave out run_id when your connection "
+        "carries the run: the call then only reports, adding keys and a reflection, "
+        "and whoever began the run ends it. In Claude Code and Codex the plugin does, "
+        "so a call on its run only reports. "
+        "Give the terminal status (completed / failed / cancelled), a "
         "one-paragraph final_response, your confidence, and in memories_used "
         "the memory_keys you ACTUALLY relied on (a subset of what you "
         "recalled; leave out hits you ignored), and in used_versions the version of "
         "each, in the same order, as memory.ask answered it in memory_key_versions "
-        "(decimal text; 0 for unknown). Each used memory is credited; "
+        "(decimal text; 0 for unknown). memories_misled takes the keys that sent you "
+        "the wrong way, whatever the status. Each used memory is credited; "
         "on a completed run they also count as positive evidence. A PROCEDURE "
         "key in memories_used also records a run in that procedure's ledger "
         "(ok = the run's outcome), so following a procedure and reporting it "
         "here is what lets it evolve. loom fills in what the run wrote from "
         "the run_id itself, and what it recalled only where the search trace "
-        "log is on. A second call keeps your first close's status and credits "
-        "only memories that close did not report, as used. Add a "
+        "log is on. Add a "
         "`reflection` (what_worked / what_failed / assumptions / lessons / "
         "improvements) for PROCESS learning: it is stored apart from facts "
         "and never surfaces in a plain memory search — ask for it with "
@@ -3014,10 +3026,13 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN: Once, at the start of a task."
     ),
     "run.complete": (
-        "WHAT: Close the run: status, final_response, and memories_used — the keys "
-        "your answer relied on (used_versions: their versions). This is the credit signal "
+        "WHAT: Close the run: status, final_response, memories_used — the keys "
+        "your answer relied on (used_versions: their versions) — and memories_misled, the "
+        "keys that sent you the wrong way. This is the credit signal "
         "that trains loom's ranking.\n"
-        "WHEN: Once, when the task ends, success or failure."
+        "WHEN: Once, when the task ends, success or failure. Omit run_id when your "
+        "connection carries the run: the call then only adds keys, as on the run the "
+        "Claude Code or Codex plugin ends."
     ),
 }
 

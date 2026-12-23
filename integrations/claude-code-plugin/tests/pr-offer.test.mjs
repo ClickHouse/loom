@@ -400,6 +400,19 @@ test("a memory-free subagent gets no offer and sends nothing; another type and t
   }
 });
 
+test("a session of the recall holdout reports its PR and is shown no decisions", async (t) => {
+  const b = box(t);
+  writeRunBegun(b.sid, "cc-run-1", { tmp: b.tmp });
+  const edit = shell(b, "gh pr edit 4182 --title x", "https://github.com/acme/shop/pull/4182\n");
+  const { post, calls } = stubPost(answer());
+  const held = await offer(b, edit, { post, env: { LOOM_RECALL_HOLDOUT: "100" } });
+  assert.deepEqual([held, readOffers()], [{ skipped: "recall holdout" }, {}]);
+  assert.deepEqual(
+    calls.map((c) => c.op),
+    ["run.progress"],
+  );
+});
+
 test("the offer's calls carry the token it checked", async (t) => {
   const b = box(t);
   writeRunBegun(b.sid, "cc-run-1", { tmp: b.tmp });

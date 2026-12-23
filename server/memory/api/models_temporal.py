@@ -434,8 +434,8 @@ class MemoryOutcomeInput(BaseModel):
     """External outcome signal for a memory row.
 
     Each positive outcome bumps `evidence_count`; a negative records a `harm`
-    event — the caller relied on the row and the work ended badly — which the
-    fold subtracts from the search-side reinforcement at
+    and a `misled` event — the caller relied on the row and the work ended badly.
+    The fold subtracts the `harm` from the search-side reinforcement at
     LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT (default 0: counted, not charged),
     floored at the write-time base, so one bad reference takes back earned
     boost but never unlearns the row.
@@ -456,8 +456,9 @@ class MemoryOutcomeInput(BaseModel):
     memory_key: str = ""
     agent: str = "*"
     user_id: IdentityName = "-"
-    # `positive` adds evidence, `negative` records harm (and counts toward the
-    # auto-quarantine threshold), `used` adds search-side reinforcement.
+    # `positive` adds evidence (from the dashboard also a use), `negative` records harm and
+    # that the memory misled (and counts toward the auto-quarantine threshold), `used` adds
+    # search-side reinforcement.
     outcome: Literal["positive", "negative", "used"]
     # How many events this outcome counts as.
     weight: int = Field(default=1, ge=1, le=100)

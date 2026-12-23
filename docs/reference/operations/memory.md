@@ -2039,7 +2039,7 @@ External outcome signal for a memory row.
 | `memory_key` | `str` | `''` | The row's key, used when `memory_id` is empty; resolved under `agent`/`user_id`. |
 | `agent` | `str` | `'*'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
-| `outcome` | `Literal['positive', 'negative', 'used']` | required | `positive` adds evidence, `negative` records harm (and counts toward the auto-quarantine threshold), `used` adds search-side reinforcement. |
+| `outcome` | `Literal['positive', 'negative', 'used']` | required | `positive` adds evidence (from the dashboard also a use), `negative` records harm and that the memory misled (and counts toward the auto-quarantine threshold), `used` adds search-side reinforcement. |
 | `weight` | `int` | `1` | How many events this outcome counts as. |
 | `source` | `str` | `''` | optional caller-supplied tag |
 

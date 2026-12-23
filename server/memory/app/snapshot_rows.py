@@ -103,14 +103,19 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
     """The namespace's live loom.memory rows, oldest first, with every column
     `snapshot_fields` reads. Under Postgres, the heads the authority holds (every
     persisted column): ClickHouse may not have a committed delete yet, or may never (a
-    parked delivery)."""
+    parked delivery). Only the rows the request's label scope admits: a snapshot exports
+    what its caller may read."""
     if pg.enabled():
+        label = await label_scope.scope(org, [namespace])
         heads: list[dict[str, Any]] = []
         after = None
         while page := await pg_memory.live_heads_in(org, namespace, after=after):
-            heads += page
+            heads += [h for h in page if label_scope.admits(h, label)]
             after = identity_key(page[-1])
         return sorted(heads, key=lambda r: r["created_at"])
+    # `ns` names the namespace of the usage totals joined to the rows.
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    names = await label_scope.where(params, org=org, targets=[namespace], alias="memory")
     return list(
         await ch.query_all(
             f"""
@@ -120,11 +125,11 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
             FROM loom.memory FINAL
             {usage_counters.usage_join("namespace")}
             WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
+              AND {names}
               AND tombstoned_at IS NULL
             ORDER BY created_at
             """,
-            params={"org": org, "ns": namespace},
+            params=params,
         )
     )
 

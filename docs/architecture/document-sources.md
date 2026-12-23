@@ -1872,6 +1872,15 @@ source, so `system.query_log` gives the rows a turn read, per source; its start'
 starts, whose marker names no source id. A mirrored turn's carry none: it runs as
 private work, which sends every statement with an empty `log_comment`.
 
+A turn whose read holds an item's copy under another address (a full listing's copy of
+the same file id) writes the item at its new address and retires the old copy once the
+write lands. Before the fetch, the new address takes a `moved` alias of the old address
+and of each address the old one had moved from (`item_links_write.record_move`), so a
+link that names any earlier address still reaches the item after the old copy is
+retired. A failed alias write fails the turn, so the next pass meets the move again;
+before every replica runs the link writers no alias is written
+([links](links.md#profiles-and-trust)).
+
 A source assigned to a worker holds at most 200,000 documents whatever the setting
 (`MAX_ASSIGNED_DOCUMENTS`): each page of `knowledge.source.worker.stored` reads its
 copies to the end of its addresses, and each new document's upload counts them, so its
@@ -4281,12 +4290,15 @@ installation of a GitHub App that the deployment's operator creates and installs
   read is refused, naming each one, and so is one without `issues: read` and
   `metadata: read`: a source never holds a credential that could write. A permission
   whose name has another shape is refused whatever its level, named
-  `unrecognised_permission`, since what it grants is unknown. A level is named only as
-  1 to 16 lower-case letters and underscores, as `write` and `admin` are; one of
-  another shape is named `unrecognised_level` after its permission, so a refusal holds
-  none of the answer's other text. An add or a rotate is refused `CREDENTIAL_REFUSED`
-  with reason `permission_refused` and `permissions`, a check answers
-  `reachable: false` with the refusal as its summary, and a turn fails
+  `unrecognised_permission`, since what it grants is unknown. The level of a permission
+  beyond read is named only where the answer states it as a string of 1 to 16
+  lower-case letters and underscores, as `write` and `admin` are; any other, a value
+  that is no string among them, is named `unrecognised_level` after its permission, so
+  a refusal holds none of the answer's other text. An add or a rotate is refused
+  `CREDENTIAL_REFUSED` with reason `permission_refused` and `permissions`, and so is an
+  update that probes, which it does with the stored credential when it adds a
+  repository or changes a held one, or gives `private_repositories_attested`. A check
+  answers `reachable: false` with the refusal as its summary, and a turn fails
   `credential_invalid`.
 - **Items.** A `repository` item names `owner` and `name`; its `id` is the two
   lower-cased as `<owner>/<name>`, and a sent `id` must name the same repository in any
