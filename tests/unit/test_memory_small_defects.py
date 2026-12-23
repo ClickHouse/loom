@@ -319,6 +319,7 @@ def _row(
         verified_sha256="",
         grounding="",
         evidence="",
+        evidence_class="",
         char_limit=None,
         mentioned_at=None,
     )
