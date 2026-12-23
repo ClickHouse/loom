@@ -1895,7 +1895,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions blind-score \
 `bench/read_surface.py` plans a replay of Loom's read tools against each cohort's
 per-system tools ([method](./methodology.md#read-surface-against-per-system-tools)). The
 plan and its check run offline and spend nothing; the synthetic inputs under
-`bench/fixtures/read_surface/` show the shape of each input file:
+`bench/fixtures/read_surface/` show the shape of each input file, but for a cohort's
+optional `arm_text`, a text that ends one arm's system prompt
+([method](./methodology.md#read-surface-against-per-system-tools)):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py plan \
