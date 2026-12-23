@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import governance_journal, pg
+from server.core import governance_journal, label_scope, pg
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists
@@ -645,14 +645,16 @@ async def recent_run_heads(
 async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFilters) -> list[str]:
     """memory_keys written under this run_id inside `scope`. Episodic observations
     are counted separately and the run's own reflection is reported as
-    `reflection_key`: neither is a fact the run produced."""
-    params: dict[str, Any] = {"org": org, "ns": ns, "rid": run_id, "lim": DERIVED_LIMIT}
+    `reflection_key`: neither is a fact the run produced. Only rows the request's label
+    condition admits."""
+    params: dict[str, Any] = {"org": org, "rid": run_id, "lim": DERIVED_LIMIT}
     in_scope = scope_and(scope, params)
+    names = await label_scope.where(params, org=org, targets=[ns])
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND run_id = {{rid:String}}
           AND memory_type NOT IN ('episodic', 'reflection')
           AND tombstoned_at IS NULL{in_scope}
@@ -665,12 +667,15 @@ async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFi
 
 
 async def observation_count(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFilters) -> int:
-    params: dict[str, Any] = {"org": org, "ns": ns, "rid": run_id}
+    """The run's live observations inside `scope` that the request's label condition
+    admits."""
+    params: dict[str, Any] = {"org": org, "rid": run_id}
     in_scope = scope_and(scope, params)
+    names = await label_scope.where(params, org=org, targets=[ns])
     row = await ch.query_one(
         f"""
         SELECT count() AS n FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND run_id = {{rid:String}} AND memory_type = 'episodic'
           AND tombstoned_at IS NULL{in_scope}
         """,
@@ -1132,16 +1137,18 @@ async def live_memories_by_key(
 ) -> list[dict[str, Any]]:
     """One row per live memory_key of `keys` inside `scope`: its newest memory_id
     (as `memory_id`), memory_type, agent, user_id and session_id. A key is shared
-    by every session's copy of the fact, and a run's credit is one use."""
-    params: dict[str, Any] = {"org": org, "ns": ns, "keys": keys}
+    by every session's copy of the fact, and a run's credit is one use. Only rows the
+    request's label condition admits take credit."""
+    params: dict[str, Any] = {"org": org, "keys": keys}
     in_scope = scope_and(scope, params)
+    names = await label_scope.where(params, org=org, targets=[ns])
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT argMax(toString(memory_id), updated_at) AS mid, memory_key,
                any(memory_type) AS memory_type, any(agent) AS agent,
                any(user_id) AS user_id, any(session_id) AS session_id
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
         GROUP BY memory_key
         """,

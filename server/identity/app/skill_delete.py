@@ -125,7 +125,7 @@ async def handle_skill_delete(input: SkillDeleteInput) -> SkillDeleteOutput:
         if not held:
             raise OverloadedError("another skill of this namespace is being written; retry shortly")
         with own_write_reads():
-            rows = await repo.skill_acts(*scope)
+            rows = await repo.held_skill_acts(*scope)
         plan = skill_delete.planned(fold(rows), input.revision)
         below = plan.seq if plan is not None else skill_delete.recorded_seq(rows, input.revision)
         removals = skill_delete.removals(rows, input.revision, below)

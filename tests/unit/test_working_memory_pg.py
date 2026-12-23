@@ -15,6 +15,7 @@ from fastapi import HTTPException
 
 from server.core import label_scope, lease_writes, pg, pg_code_repos
 from server.core.errors import ValidationError
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_working_memory import (
     WorkingMemoryAppendInput,
@@ -84,7 +85,7 @@ class Store:
         self.fetched = args
         return [
             {"block_key": k[6], **{c: v[c] for c in ("content", "char_limit", "version")}}
-            | {"updated_at": v["updated_at"]}
+            | {"updated_at": v["updated_at"], "namespace": k[1]}
             for k, v in sorted(self.rows.items())
         ]
 
@@ -96,7 +97,7 @@ class _Conn:
 
     def head(self, key: tuple[Any, ...]) -> dict[str, Any] | None:
         row = self.rows.get(tuple(key[:7]))
-        return None if row is None else {"block_key": key[6], **row}
+        return None if row is None else {"block_key": key[6], "namespace": key[1], **row}
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.store._run(sql)
@@ -303,6 +304,24 @@ async def test_get_and_render_read_postgres(store: Store) -> None:
     (sql,) = store.statements
     assert "ORDER BY block_key" in sql and "block_key = ANY($7::text[])" in sql
     assert store.fetched == (*IDENTITY.values(), ["notes"], 20)
+
+
+async def test_a_get_answers_a_block_the_label_scope_hides_as_missing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a get serves a block carrying a removal entry the reader does not hold,
+    or answers a block that carries none as missing."""
+    entry = "finance#0:default_label"
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"n": (entry,)})
+
+    await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="hello"))
+    monkeypatch.setattr(label_scope, "_loader", load)
+    got = await wm.handle_working_memory_get(_input(WorkingMemoryGetInput))
+    assert got.found and got.content == "hello"
+    store.rows[KEY]["reach_removed"] = [entry]
+    assert not (await wm.handle_working_memory_get(_input(WorkingMemoryGetInput))).found
 
 
 async def test_a_key_postgres_cannot_store_is_never_read(store: Store) -> None:

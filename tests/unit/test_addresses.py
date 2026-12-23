@@ -1,16 +1,18 @@
 """`server.knowledge.domain.addresses` and the contact rule of `server.core.keyed_hash`:
 the canonical form of each address shape, what it refuses, the 64-bit address key (the
-same in Python and in ClickHouse SQL), and the item a mirrored copy is of."""
+same in Python and in ClickHouse SQL), the item a mirrored copy is of, and a contact
+found where CONTACT_RE finds one, in time linear in the text."""
 
 from __future__ import annotations
 
 import hashlib
+import time
 import uuid
 from types import SimpleNamespace
 
 import pytest
 
-from server.core.keyed_hash import contains_contact
+from server.core.keyed_hash import CONTACT_RE, contains_contact
 from server.knowledge.domain import addresses
 from server.knowledge.domain.addresses import (
     ADDRESS_CHARS_MAX,
@@ -18,6 +20,7 @@ from server.knowledge.domain.addresses import (
     EntityRef,
     canonical,
     entity_address,
+    is_person_address,
     key,
     parse_entity,
     person_address,
@@ -148,12 +151,18 @@ def test_parse_entity() -> None:
     assert parse_entity("kb://entity:error/x") is None
 
 
+def test_a_person_address_under_any_spelling() -> None:
+    assert is_person_address(" Entity:PERSON/Ada") and is_person_address("entity:person/{value}")
+    assert not is_person_address("entity:team/person")
+    assert not is_person_address("https://example.com/entity:person/ada")
+
+
 @pytest.mark.parametrize(
     "text",
     ["ada@example.com", "<ada@example.com>", "write to a.b+c@mail.example.co.uk today", "x@y.io"],
 )
 def test_a_contact_is_found(text: str) -> None:
-    assert contains_contact(text)
+    assert contains_contact(text) and CONTACT_RE.search(text)
 
 
 @pytest.mark.parametrize(
@@ -170,7 +179,15 @@ def test_a_contact_is_found(text: str) -> None:
     ],
 )
 def test_no_contact_is_found(text: str) -> None:
-    assert not contains_contact(text)
+    assert not contains_contact(text) and CONTACT_RE.search(text) is None
+
+
+def test_the_contact_search_is_linear_in_the_text() -> None:
+    """A long word before an `@` that names no contact: a search that reads the word
+    again from every start takes minutes over 1 MiB."""
+    started = time.monotonic()
+    assert not contains_contact("a" * (1 << 20) + "@")
+    assert time.monotonic() - started < 1.0
 
 
 def test_the_key_is_the_first_eight_bytes_of_the_digest() -> None:

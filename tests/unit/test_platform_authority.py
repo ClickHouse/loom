@@ -989,7 +989,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     ),
     "server/knowledge/app/catalog_admin.py:_require_card_admin": ("source card update",),
     "server/knowledge/app/sources.py:_require_registrant_or_operator": ("assigned source removal",),
-    "server/knowledge/app/sources.py:_require_source_admin": ("shared source sync",),
+    "server/knowledge/app/sources.py:require_source_admin": ("shared source sync",),
     "server/memory/app/blacklist.py:_require_scope_authority": ("global blacklist pattern",),
     "server/memory/app/copy_ops.py:handle_memory_copy_to": (
         "memory copy, the source",

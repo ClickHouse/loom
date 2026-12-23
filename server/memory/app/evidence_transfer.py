@@ -19,6 +19,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Literal
 
+from server.core import label_scope
 from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
@@ -136,8 +137,11 @@ async def handle_memory_export_evidence(
     if input.kind == "edges":
         return await _export_edges(input)
     ch = get_client()
-    params: dict[str, Any] = {"org": input.org, "ns": input.namespace, "lim": int(input.limit) + 1}
-    where = ["org = {org:String}", "namespace = {ns:String}", "tombstoned_at IS NULL"]
+    params: dict[str, Any] = {"org": input.org, "lim": int(input.limit) + 1}
+    # The chunks an export serves take the request's label condition (after FINAL); the
+    # digests, which hold no label column, the namespace's names alone.
+    names, key = await label_scope.terms(params, org=input.org, targets=[input.namespace])
+    where = ["org = {org:String}", "tombstoned_at IS NULL"]
     if named(input.session_id):
         where.append("session_id = {sid:String}")
         params["sid"] = input.session_id
@@ -149,7 +153,7 @@ async def handle_memory_export_evidence(
             ch,
             org=input.org,
             namespace=input.namespace,
-            where=" AND ".join(where),
+            where=" AND ".join([key, *where]),
             params=params,
             limit=input.limit,
             order="session",
@@ -181,7 +185,7 @@ async def handle_memory_export_evidence(
         SELECT session_id, chunk_index, content_sha256, content, agent, user_id,
                parent_memory_key, line_start, line_end, created_at, source_url, embedding_dim
         FROM loom.memory_chunks FINAL
-        WHERE {" AND ".join(where)}
+        WHERE {" AND ".join([names, *where])}
         ORDER BY session_id ASC, chunk_index ASC
         LIMIT {{lim:UInt32}}
         """,

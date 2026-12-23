@@ -621,6 +621,7 @@ def test_report_origins_are_read_in_one_statement(
     assert statement.params == {
         "org": "o",
         "pairs": [("desk", ids[0]), *(("team", i) for i in ids)],
+        "ls_g0": ["desk", "team"],
     }
     sql = " ".join(statement.sql.split())
     # the columns the read rule needs, and none of a report's words
