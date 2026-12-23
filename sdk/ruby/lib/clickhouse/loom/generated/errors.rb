@@ -920,7 +920,7 @@ module ClickHouse
       CODE = "OP_NOT_ON_MCP"
     end
 
-    # `ORDER_RECENT_NEEDS_A_WORD`: HTTP 422. 422 — a search ordered by date (`knowledge.search` with `order: "recent"`, or a `search.query` whose query holds no word) names no word, no `contains` and no filter that says which documents to list.
+    # `ORDER_RECENT_NEEDS_A_WORD`: HTTP 422. 422 — a search ordered by date names no query word and none of `contains`, `sources`, `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`, `linked_to` or `not_linked`.
     class OrderRecentNeedsAWord < Error
       CODE = "ORDER_RECENT_NEEDS_A_WORD"
     end

@@ -11,7 +11,7 @@ refused, naming `knowledge.list`.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol
@@ -33,6 +33,9 @@ LAST_VERSION = 2**64 - 1
 Order = Literal["relevance", "recent"]
 
 # The request fields that say which documents a search with no word in its query lists.
+# `facet_counts` counts and filters nothing, and `namespaces`, `sections`, `lifecycle`,
+# `tags_every` and the document filters (`formats`, `block_types`, `source_classes`,
+# `session_ids`, `date`) narrow what another filter names: none of them lists alone.
 LISTING_FILTERS: tuple[str, ...] = (
     "contains",
     "sources",
@@ -41,13 +44,16 @@ LISTING_FILTERS: tuple[str, ...] = (
     "tags",
     "since",
     "until",
+    "facets",
+    "linked_to",
+    "not_linked",
 )
 # The op that reads documents by date with none of them.
 LIST_OP = "knowledge.list"
 NEEDS_A_WORD = (
-    "Put a word to match in the query, send contains, or filter by sources, kinds, "
-    "uri_prefix, tags, since or until; to read documents by date without any, use "
-    "knowledge.list."
+    "Put a word in the query, send contains for an exact string, or name a filter: "
+    "sources, kinds, uri_prefix, tags, since, until, facets, linked_to or not_linked. To "
+    "read documents by date without any of these, use knowledge.list."
 )
 
 
@@ -68,6 +74,12 @@ class Listing(Protocol):
     def since(self) -> datetime | None: ...
     @property
     def until(self) -> datetime | None: ...
+    @property
+    def facets(self) -> Mapping[str, object] | None: ...
+    @property
+    def linked_to(self) -> object | None: ...
+    @property
+    def not_linked(self) -> object | None: ...
 
 
 def recent_words(query: str) -> list[str]:
@@ -79,8 +91,10 @@ def recent_words(query: str) -> list[str]:
 
 def listing_filters(request: Listing) -> tuple[str, ...]:
     """The `LISTING_FILTERS` `request` sets, in that order. A blank `contains` is already
-    None (the request models drop it)."""
-    return tuple(name for name in LISTING_FILTERS if getattr(request, name) not in (None, [], ()))
+    None (the request models drop it), and an empty `facets` filters nothing."""
+    return tuple(
+        name for name in LISTING_FILTERS if getattr(request, name) not in (None, [], (), {})
+    )
 
 
 def needs_a_word() -> OrderRecentNeedsAWordError:

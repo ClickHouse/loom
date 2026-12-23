@@ -5958,8 +5958,10 @@ retrieval-quality metrics record no similarity for the page. A query that matche
 document answers an empty page. A request that sends
 [`contains`](#matching-every-word-or-an-exact-string) needs no word in its query: it
 lists the documents with a chunk whose text holds the string. Nor does one that sends a
-filter: `sources`, `kinds`, `uri_prefix`, `tags`, `since` or `until`. With no word and no
-`contains` it lists every document the filters keep. `order` applies to the
+filter: `sources`, `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`,
+`linked_to` or `not_linked`. With no word and no `contains` it lists every document the
+filters keep, and each hit's `matched_by` is `["filter"]`; `facet_counts` still count
+every readable item the filters keep, not the page. `order` applies to the
 stored documents: the `live` section of a request that
 names [`live_sources`](#searching-named-live-sources) keeps its sources' order.
 
@@ -5996,7 +5998,10 @@ key ([query shape](../architecture/clickhouse.md#vector-storage)).
 
 A request whose query holds no word, with no `contains` and no filter, is refused with 422
 `ORDER_RECENT_NEEDS_A_WORD`: `detail.admits` names the filters that let it list and
-`detail.list_op` names `knowledge.list`, which lists by date with none.
+`detail.list_op` names `knowledge.list`, which lists by date with none. `facet_counts`,
+`namespaces`, `lifecycle` and the document filters (`formats`, `block_types`,
+`source_classes`, `session_ids`) list nothing alone. Without `order: "recent"`, a
+search with an empty query is ranked by relevance.
 
 On `search.query` under a [code scope](#how-do-agents-search-documents-beside-their-code),
 the scoped repository's documents do not join a search ordered by date: their search

@@ -562,11 +562,13 @@ class PastTimeUnsupportedError(ValidationError):
 
 
 class OrderRecentNeedsAWordError(ValidationError):
-    """422 — a search ordered by date (`knowledge.search` with `order: "recent"`, or a
-    `search.query` whose query holds no word) names no word, no `contains` and no filter
-    that says which documents to list. `detail.admits` names the filters that count and
+    """422 — a search ordered by date names no query word and none of `contains`,
+    `sources`, `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`, `linked_to` or
+    `not_linked`. Such a search is a `knowledge.search` with `order: "recent"`, or a
+    `search.query` whose query holds no word. `detail.admits` names those filters and
     `detail.list_op` the op that reads documents by date without any: add a word or one
-    of them, or call `knowledge.list`."""
+    of them, or call `knowledge.list`. `namespaces`, `sections`, `lifecycle` and
+    `facet_counts` list nothing alone."""
 
     code = "ORDER_RECENT_NEEDS_A_WORD"
     status_code = 422

@@ -9,8 +9,9 @@ field no source declares refuses before any search read; `search.query` answers 
 same counts at its top level and the same refusals as its own; a reader's counts and
 refusals hold nothing of a namespace or an org it cannot read; an `insights.query`
 document set with facets holds exactly the items a search with the same filters lists
-and counts; and a hit carries its live facet values when `fields` names `facets`, a
-mirrored copy's read where the copy is stored.
+and counts; a hit carries its live facet values when `fields` names `facets`, a mirrored
+copy's read where the copy is stored; and an empty query lists every item a facet filter
+keeps, with the counts of that filter set.
 
 A defect these fail on: a facet term ClickHouse refuses, a range compared on the wrong
 column or type, an enum value matched in a spelling no item stores, counts read from the
@@ -469,6 +470,55 @@ async def test_a_hit_carries_its_facet_values_when_fields_names_them(
     assert held["2"]["severity"] == ["High"]
     assert set(held["4"]) == {"opened", "points", "release"}
     assert all("facets" not in h for h in plain["results"])
+
+
+async def test_an_empty_query_lists_the_facet_set_and_counts_it_whole(
+    ch_client: Any, gate_open: None
+) -> None:
+    """`search.query` with an empty query and a facet filter lists every item the filter
+    keeps, one hit per document, matched by the filters alone, with the order named in
+    `applied`; its counts are the filter set's whatever `top_k`, and the answer says
+    they cover the filters."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search.handler import handle_search
+
+    org = unique_org("facet-listing")
+
+    async def listing(top_k: int) -> dict[str, Any]:
+        out = await _as(
+            org,
+            lambda: handle_search(
+                SearchInput(
+                    org=org,
+                    namespace=NS,
+                    namespace_scope="this",
+                    query="",
+                    facets={"component": ["A", "B"]},
+                    facet_counts=["component"],
+                    top_k=top_k,
+                )
+            ),
+        )
+        return out.model_dump()
+
+    async with stores():
+        await _world(ch_client, org)
+        one = await listing(1)
+        every = await listing(50)
+    hits = every["knowledge"]["results"]
+    assert sorted(h["source_uri"].removeprefix(BASE) for h in hits) == ["1", "2", "3"]
+    assert {tuple(h["matched_by"]) for h in hits} == {("filter",)}
+    assert len(one["knowledge"]["results"]) == 1
+    order = [a for a in every["applied"] if a["field"] == "order"]
+    assert [(a["served"], a["reason"]) for a in order] == [("recent", "no_query")]
+    assert one["facet_counts"] == every["facet_counts"]
+    assert every["facet_counts"]["component"] == {
+        "values": [{"value": "A", "count": 2}, {"value": "B", "count": 2}],
+        "other_count": 0,
+        "distinct_values": 2,
+        "missing": 0,
+    }
+    assert every["coverage"]["facet_counts_scope"] == "filters"
 
 
 async def _reader_search(

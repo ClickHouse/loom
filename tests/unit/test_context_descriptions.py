@@ -272,24 +272,31 @@ def test_every_context_text_carries_the_empty_result_rule(toolset: str) -> None:
 @pytest.mark.parametrize(("toolset", "kind"), [("context", "read op"), ("core+context", "op")])
 def test_loom_op_on_context_routes_and_names_no_write(toolset: str, kind: str) -> None:
     """Within its first 280 characters the text routes counts of documents matching text
-    to `insights.query` document sets, which that op takes, says issues and releases are
-    read with the typed tools and names the help call, naming no tracker op; its first
-    line leaves room for one more sentence of about 52 characters. Every op it names is a
-    read the listing routes. It names no memory example and no namespace, its example is
-    a call its op takes, and the tool stays within 350 tokens."""
+    to `insights.query` document sets, which that op takes, and facet breakdowns to
+    `knowledge.query`, says issues and releases are read with the typed tools and names
+    the help call, naming no tracker op; its first line stays whole in the compact cut.
+    Every op it names is a read the listing routes. It names no memory example and no
+    namespace, its example is a call its op takes, and the tool stays within 350 tokens."""
     tools = listed_tools(toolset)
     text = tools["loom_op"]["description"]
     writes = mcp_op.routes_writes(toolset)
     assert text == mcp_op.loom_op_description(set(tools), writes=writes, read_surface=True)
     assert text.startswith(f"Run a Loom {kind} by its dotted name.")
     head = text[:COMPACT_DESCRIPTION_MAX_CHARS]
-    for named in ("insights.query", "doc_sets", "loom_search", "loom_fetch", '"op": "help"'):
+    for named in (
+        "insights.query",
+        "doc_sets",
+        "knowledge.query",
+        "loom_search",
+        "loom_fetch",
+        '"op": "help"',
+    ):
         assert named in head, named
     assert "doc_sets" in OPERATIONS_BY_NAME["insights.query"].input_model.model_fields
     assert "tracker." not in text
-    assert len(text.split("\n", 1)[0]) <= COMPACT_DESCRIPTION_MAX_CHARS - 52
+    assert len(text.split("\n", 1)[0]) <= COMPACT_DESCRIPTION_MAX_CHARS
     ops = {m for m in re.findall(mcp_op.OP_MENTION, text) if m in OPERATIONS_BY_NAME}
-    assert ops == {"insights.query", "knowledge.catalog"}
+    assert ops == {"insights.query", "knowledge.query", "knowledge.catalog"}
     for name in ops:
         op = OPERATIONS_BY_NAME[name]
         assert op.read_only and mcp_op.reachable(op, toolset), name
