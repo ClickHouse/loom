@@ -1,22 +1,19 @@
-"""A decision of `inherits_trunk_access` keeps the registry row's `updated_at`, in both
-stores. The registrar orders that time against the directory row's to tell which row holds
-the newer access (`registry._newer`), and a decision changes no access. The ClickHouse
-statement runs on clickhouse-local against the real `loom.code_repos`."""
+"""A decision of `inherits_trunk_access` keeps the registry row's `updated_at`. The
+registrar orders that time against the directory row's to tell which row holds the newer
+access (`registry._newer`), and a decision changes no access. The ClickHouse statement
+runs on clickhouse-local against the real `loom.code_repos`; the Postgres head's has its
+case in `tests/unit/test_pg_code_repos.py`."""
 
 from __future__ import annotations
 
-import contextlib
-from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from server.code.app.index import registry
 from server.code.domain import inheritance
 from server.code.store.index import CodeRepo
-from server.core import pg, pg_code_repos, pg_mirrors
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG, BRANCH = "acme", "code-widgets-release-1-2"
@@ -39,9 +36,8 @@ STORED = {
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_decision_keeps_the_time_of_the_row_it_decides(tmp_path: Path) -> None:
-    """Fails when the decision's statement writes the time of the decision into the
-    registry row: a registry row older than its directory row would then read to the
-    registrar as the newer of the two."""
+    """Fails when the decision's statement changes the registry row's `updated_at`: the
+    order of the entry's two rows is the same after a decision as before it."""
     ch = KeptCH(tmp_path, ddl("code_repos"))
     await ch.insert("loom.code_repos", [STORED])
     repo = CodeRepo(ch)  # type: ignore[arg-type]
@@ -63,33 +59,3 @@ async def test_a_decision_keeps_the_time_of_the_row_it_decides(tmp_path: Path) -
     # A second decision finds no undecided row and writes nothing.
     assert not await repo._decide_inheritance(ORG, BRANCH, inheritance.NO)
     assert await repo.code_repo_row(ORG, BRANCH) == after
-
-
-async def test_the_head_s_decision_sets_no_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when the decision on the Postgres head sets `updated_at`."""
-    sent: list[tuple[str, tuple[Any, ...]]] = []
-
-    class _Conn:
-        async def fetchval(self, sql: str, *args: Any) -> Any:
-            sent.append((sql, args))
-            return True
-
-    @contextlib.asynccontextmanager
-    async def transaction() -> AsyncIterator[_Conn]:
-        yield _Conn()
-
-    async def nothing(*_args: Any, **_kwargs: Any) -> None:
-        return None
-
-    monkeypatch.setattr(pg, "transaction", transaction)
-    monkeypatch.setattr(pg, "unstorable", lambda _key: False)
-    monkeypatch.setattr(pg_code_repos, "_copied", nothing)
-    monkeypatch.setattr(pg_code_repos, "mark", nothing)
-    monkeypatch.setattr(pg_mirrors, "owe", nothing)
-
-    assert await pg_code_repos.decide_inheritance(ORG, BRANCH, inheritance.YES)
-
-    ((sql, args),) = sent
-    assert "SET inherits_trunk_access = $3, version = " in sql
-    assert "updated_at" not in sql
-    assert args == (ORG, BRANCH, inheritance.YES, inheritance.UNDECIDED)

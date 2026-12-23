@@ -161,8 +161,8 @@ Each decision goes through the governance journal (`governed_write`), as the wri
 `process:code_inheritance`, where a journal store is configured. A 0 is a restrictive
 record written before the change, and a 1 is a widening record written after it, only
 when the write changed a row. In ClickHouse the write is an `INSERT … SELECT` of the
-undecided row, which the decider reads back by its version. The write keeps every other
-column of the row, `updated_at` among them: the registrar orders that time against the
+undecided row, which the decider reads back by its version. The write keeps every column
+of the row but `version`, `updated_at` among them: the registrar orders that time against the
 directory row's to tell which row holds the newer access, and a decision changes no
 access. Each decision whose write answered within the bound of its change also writes
 the audit event `code.repo.inheritance_decided`, with the same actor.

@@ -8,6 +8,8 @@ LOOM_CH_HOST."""
 from __future__ import annotations
 
 import os
+import time
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -76,7 +78,13 @@ async def test_an_undecided_row_is_decided_once(world: Any) -> None:
     ns = f"code-inherit-{tag}"
     await _add(org, ns)
     assert (await _read(repo, org, ns)).inherits_trunk_access is None
+    added = await _stored(repo, org, ns)
+    # An hour back: a decision that wrote its own time would move it.
+    await repo.insert_code_repo_row(
+        {**added, "updated_at": added["updated_at"] - timedelta(hours=1), "version": time.time_ns()}
+    )
     before = await _stored(repo, org, ns)
+    assert before["updated_at"] < added["updated_at"]
     assert await _decide(repo, org, ns, inheritance.YES)
     after = await _stored(repo, org, ns)
     # Every other column is kept: `created_at` orders the branch against a trunk added
