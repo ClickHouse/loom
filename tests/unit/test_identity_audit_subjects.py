@@ -1,7 +1,8 @@
-"""What the audit rows of the org's identity ops and of a live source's removal record:
-the configuration the call changed, in clear; the call's outcome; never a secret; a person
-and an address only as a digest; a name the call sent that matched nothing stored as null,
-with no hash and no length. `loom.audit_log` outlives an erasure."""
+"""What the audit rows of the org's identity ops, of its default retention and of a live
+source's removal record: the configuration the call changed, in clear; the call's outcome;
+never a secret; an alias's person and address only as a digest; a name the call sent that
+matched nothing stored as null, with no hash and no length. `loom.audit_log` outlives an
+erasure."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import pytest
 from pydantic import BaseModel
 
 from server.identity.api.models_aliases import AliasAddOutput, AliasRemoveOutput, PersonAlias
+from server.identity.api.models_org_admins import OrgAdminChangeOutput
 from server.identity.api.models_org_domains import OrgDomainRemoveOutput, OrgDomainVerifyOutput
 from server.identity.api.models_org_issuers import (
     OrgIssuer,
@@ -19,6 +21,7 @@ from server.identity.api.models_org_issuers import (
     OrgIssuersOutput,
     OrgIssuersSetInput,
 )
+from server.identity.api.models_org_retention import OrgRetentionOutput
 from server.identity.api.models_org_scim import (
     OrgScimIssueOutput,
     OrgScimRevokeInput,
@@ -46,6 +49,8 @@ SECRET = "s3cret-value-never-audited"
 PERSON = "robin.person"
 ADDRESS = "robin@other.example"
 VERIFIED_AT = "2030-01-02T03:04:05+00:00"
+# An account's subject: a principal, which a row names in clear as it names its actor.
+ACCOUNT = "sam"
 # Text a delete's caller typed where the name of something stored goes: a pasted token.
 TYPED = f"pasted-{SECRET}"
 # A SCIM token's secret body, which reads as a token id.
@@ -57,15 +62,12 @@ OUTCOME = {"changed", "created", "deleted", "removed", "revoked"}
 # The audited ops of the `org` and `person` groups whose row records no outcome: their
 # answer holds no field named in `OUTCOME`. An op leaves the list when its row records one.
 NO_OUTCOME = {
-    "org.admin.add",
-    "org.admin.remove",
     "org.create",
     "org.delete",
     # Its `verified_at` tells no first claim from a repeat: the router moves the time on each.
     "org.domain.verify",
     "org.scim.issue",
     "org.set_model_calls",
-    "org.set_retention",
     "org.update",
 }
 
@@ -178,6 +180,16 @@ def _removal(**answered: Any) -> LiveSourceRemoveOutput:
     return LiveSourceRemoveOutput(name="events", summary="said", **answered)
 
 
+def _org_admin(is_org_admin: bool, changed: bool) -> OrgAdminChangeOutput:
+    return OrgAdminChangeOutput(
+        org="acme", subject=ACCOUNT, is_org_admin=is_org_admin, changed=changed
+    )
+
+
+def _retention(changed: bool) -> OrgRetentionOutput:
+    return OrgRetentionOutput(org="acme", retention_days=30, updated_by="lee", changed=changed)
+
+
 _ISSUER_ROW = {"org": "acme", "issuer": ISSUER, "jwks_url": JWKS, "audiences": ["api", "loom"]}
 # The row of a set that created the issuer.
 _CREATED_ROW = _ISSUER_ROW | {"enabled": True, "version": 1, "created": True}
@@ -188,6 +200,8 @@ _SOURCE = {"org": "acme", "namespace": "team", "name": "events"}
 _REMOVED = {"removed": True, "dry_run": False, "operations": 2, "cards_retired": 3, "cards_kept": 1}
 _NOTHING = _REMOVED | {"removed": False, "operations": 0, "cards_retired": 0, "cards_kept": 0}
 _ALIAS = {"org": "acme", "person": PERSON, "address": ADDRESS}
+_ORG_ADMIN = {"org": "acme", "subject": ACCOUNT}
+_DAYS = {"org": "acme", "retention_days": 30}
 # A key URL with a credential in its userinfo and in its query, and what the row names of it.
 KEYED_JWKS = f"https://reader:{SECRET}@keys.acme.example/jwks.json?subscription-key={SECRET}"
 _KEYED_ROW = {"jwks_url": _cut("https://keys.acme.example/jwks.json")}
@@ -428,6 +442,48 @@ CASES = [
         OrgScimRevokeOutput(revoked=0),
         {"org": "acme", "token_id": "", "revoked": 0},
         id="every token of an org that holds none",
+    ),
+    pytest.param(
+        "org.admin.add",
+        _ORG_ADMIN,
+        _org_admin(True, changed=True),
+        _ORG_ADMIN | {"changed": True},
+        id="an org admin made",
+    ),
+    pytest.param(
+        "org.admin.add",
+        _ORG_ADMIN,
+        _org_admin(True, changed=False),
+        _ORG_ADMIN | {"changed": False},
+        id="an account that already was an org admin",
+    ),
+    pytest.param(
+        "org.admin.remove",
+        _ORG_ADMIN,
+        _org_admin(False, changed=True),
+        _ORG_ADMIN | {"changed": True},
+        id="an org admin removed",
+    ),
+    pytest.param(
+        "org.admin.remove",
+        _ORG_ADMIN,
+        _org_admin(False, changed=False),
+        _ORG_ADMIN | {"changed": False},
+        id="an org admin an earlier call removed",
+    ),
+    pytest.param(
+        "org.set_retention",
+        _DAYS,
+        _retention(changed=True),
+        _DAYS | {"changed": True},
+        id="an org's default retention changed",
+    ),
+    pytest.param(
+        "org.set_retention",
+        _DAYS,
+        _retention(changed=False),
+        _DAYS | {"changed": False},
+        id="an org's default retention set to the days it stored",
     ),
 ]
 

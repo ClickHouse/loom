@@ -182,7 +182,7 @@ async def test_fill_point_reads_only_the_gaps_and_blanks_the_rest(
     assert "FROM loom.memory_embeddings FINAL" in sql
     assert "PREWHERE" not in sql
     assert params["keys"] == ["gone", "lex"]  # only the gaps, not the whole window
-    assert params["nss"] == ["n"]
+    assert params["ls_t0"] == "n"  # the namespace condition (`label_scope.where`)
     assert dense.tags == ["subsystem:Backups"]
     assert lex.tags == ["kind:lesson", "source:pin"]
     # The read stamps what it found as the row's tags, and nothing on a key it missed:

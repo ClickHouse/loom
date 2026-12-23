@@ -20781,6 +20781,7 @@ type OrgAdminChangeOutput struct {
 	Org         string             `json:"org"`
 	Subject     string             `json:"subject"`
 	IsOrgAdmin  bool               `json:"is_org_admin"`
+	Changed     Optional[bool]     `json:"changed,omitempty"`
 }
 
 // OrgAdminRemoveInput is the request to org.admin.remove.
@@ -21066,6 +21067,7 @@ type OrgRetentionOutput struct {
 	UpdatedBy          *string            `json:"updated_by,omitempty"`
 	RetentionChangedAt Optional[string]   `json:"retention_changed_at,omitempty"`
 	RetentionAppliesBy Optional[string]   `json:"retention_applies_by,omitempty"`
+	Changed            Optional[bool]     `json:"changed,omitempty"`
 }
 
 // OrgScimIssueInput is the request to org.scim.issue.

@@ -335,6 +335,8 @@ directory; the clause then has the same size for any number of namespaces. There
   namespace of the org without its own `retention_days`; `org.retention` reads it. It
   answers 409 on a ClickHouse-only deployment and while a process of an older build is
   live. A table whose backfill still runs applies the default at the next reconcile pass.
+  Its answer and its audit row carry `changed`: false when the days sent are the days the
+  org already stored, a call that writes nothing.
 - **A lengthening holds at the next pass.** The TTL holds the rows of a lengthened
   namespace, or of a lengthened org default's namespaces, at the new value until their
   restamp. The hold list is bounded: past `LOOM_RETENTION_HOLD_PAIRS_PER_ORG` namespaces
@@ -582,9 +584,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 359 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 360 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `360_erasure_receipts.sql`
+holds erasures from the last time any build before migration `361_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -1056,7 +1058,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`360_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`361_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 

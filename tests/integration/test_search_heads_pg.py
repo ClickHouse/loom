@@ -126,6 +126,8 @@ _COPIES = [
 async def test_usage_rows_answer_as_the_clickhouse_statement(
     stores: tuple[Any, Any], ch_client: Any, scope: dict[str, str], copies: int
 ) -> None:
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
     from server.memory.app.search.payload import _usage_rows_sql
 
     conn, ch = stores
@@ -144,9 +146,9 @@ async def test_usage_rows_answer_as_the_clickhouse_statement(
             for r in rows
         }
 
-    on_clickhouse = await ch.query_all(
-        _usage_rows_sql(scope), {"org": org, "nss": nss, "keys": keys, **scope}
-    )
+    params = {"org": org, "keys": keys, **scope}
+    names = label_scope.namespaces_sql(LabelScope(targets=tuple(nss)), params)
+    on_clickhouse = await ch.query_all(_usage_rows_sql(scope, names), params)
     on_postgres = await pg_memory.usage_rows(
         org, nss, keys, user_id=scope.get("uid"), session_id=scope.get("sid")
     )

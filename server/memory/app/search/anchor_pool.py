@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.core import tenant_slots
+from server.core import label_scope, tenant_slots
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
@@ -91,12 +91,12 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
         async def _anchor_rows_for_ns(ns: str) -> tuple[str, list[dict[str, Any]]]:
             params: dict[str, Any] = {
                 "org": input.org,
-                "ns": ns,
                 "limit": _anchor_limit,
                 "model": ctx.embedder.model_name,
             }
             # identity + `e.run_id = {run_id}` under a run
-            where_parts = _anchor_pool_where(input, params)
+            label = await label_scope.scope(input.org, [ns])
+            where_parts = _anchor_pool_where(input, params, label)
             ents = [t.lower() for t in entities_for(ctx, ns)]
             if ents:
                 params["ents"] = ents

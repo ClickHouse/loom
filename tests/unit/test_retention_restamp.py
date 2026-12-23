@@ -328,6 +328,7 @@ async def test_an_org_default_row_carries_every_column(monkeypatch: pytest.Monke
     (row,) = written
     assert set(row) == set(columns("org_retention"))
     assert out.retention_days == 30 and row["retention_changed_at"] == row["updated_at"]
+    assert out.changed is True
     # 0 -> 30 days keeps rows for less than forever: a lowering, not a lengthening.
     assert row["retention_lowered_at"] == row["updated_at"]
     assert row["retention_lengthened_at"] == EPOCH
