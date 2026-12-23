@@ -870,6 +870,61 @@ def test_a_release_names_the_hold_it_reverses_and_a_revoked_grant_supersedes_its
     assert f"superseded by {revoked[0]['record_id']}, do not redo" in text
 
 
+@pytest.mark.parametrize("again", [False, True], ids=["public-private", "public-private-public"])
+def test_writes_under_one_caller_request_id_are_each_a_change_of_their_own(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, again: bool
+) -> None:
+    """Fails when records are grouped by their request id: a caller that sends one
+    `X-Request-Id` on every call made a namespace public, then private, and a restore to a
+    point before both listed the first change as the widening part of the private one,
+    superseded by nothing, so an operator would make the namespace public again after its
+    owner made it private. Each write is a change of its own: the first is whole and
+    superseded by the restriction, and a later public one reverses that restriction."""
+    old = _ns_head()
+    public = {**old, "visibility": "public"}
+    fixed = "client-fixed-id"
+    [opened] = _records(NS, old, public, T0 + timedelta(minutes=1), change_id=fixed)
+    [closed] = _records(NS, public, old, T0 + timedelta(minutes=2), change_id=fixed)
+    [reopened] = _records(NS, old, public, T0 + timedelta(minutes=3), change_id=fixed)
+    _Store(monkeypatch, (NS, old))
+    run = _run(_journal(ring, [opened, closed, *([reopened] if again else [])]))
+    assert _reconciled(run) == 0
+    listed = [(w.record_id, w.part, w.reverses, w.superseded_by) for w in run.report.widening]
+    assert listed == [
+        (opened["record_id"], "whole", "", closed["record_id"]),
+        *([(reopened["record_id"], "whole", closed["record_id"], "")] if again else []),
+    ]
+    assert run.report.superseded == [opened["record_id"]]
+    assert run.report.reversals == ([(reopened["record_id"], closed["record_id"])] if again else [])
+    assert {w.change_id for w in run.report.widening} == {fixed}
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_records_whose_body_names_no_write_are_grouped_by_their_request_id(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    """A journal may hold records whose body names no write (`write_id`): those alone are
+    grouped by their request id, so a restriction under the same request id is the
+    widening change's own restrictive part, and one under another supersedes it."""
+    old = _ns_head()
+    public = {**old, "visibility": "public"}
+
+    def unnamed(row: dict[str, Any]) -> dict[str, Any]:
+        body = json.loads(row["body"])
+        del body["write_id"]
+        return {**row, "body": json.dumps(body)}
+
+    [opened] = _records(NS, old, public, T0 + timedelta(minutes=1), change_id="r-1")
+    later = "r-1" if shared else "r-2"
+    [closed] = _records(NS, public, old, T0 + timedelta(minutes=2), change_id=later)
+    _Store(monkeypatch, (NS, old))
+    run = _run(_journal(ring, [unnamed(opened), unnamed(closed)]))
+    assert _reconciled(run) == 0
+    [listed] = run.report.widening
+    expected = ("widening part", "") if shared else ("whole", closed["record_id"])
+    assert (listed.part, listed.superseded_by) == expected
+
+
 @pytest.mark.parametrize("apply", [True, False])
 def test_a_legal_hold_written_back_before_the_replay_is_read_as_restored(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool

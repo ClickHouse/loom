@@ -227,8 +227,8 @@ class Pending:
 
 def first_of_each(items: Iterable[Pending]) -> list[Pending]:
     """Each record id's first item, in order. A batch can hold several outbox rows of one
-    id, and the rows of an erasure receipt carry different bodies: the outbox, the reconcile
-    and the saga keep the first, so the journal does too."""
+    id, and the rows of an erasure receipt carry different bodies: the Postgres outbox and
+    the reconcile keep the first, and the saga's receipt counts on it."""
     first: dict[str, Pending] = {}
     for p in items:
         first.setdefault(p.record_id, p)

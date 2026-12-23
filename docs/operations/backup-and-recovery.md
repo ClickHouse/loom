@@ -1920,13 +1920,15 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   re-applied after a restore", with how to redo it. A change whose restored row cannot be
   read by its key (a Postgres head keyed apart from its record) has `checked` false, and
   both say "not checked: confirm before redoing": the restored store may hold it.
-- The widening part of a change that also restricted is `widening part`: a bot whose
-  ceiling lost one namespace and gained another has its loss made again and its gain
-  listed, and a collection moved to a parent some subjects reach less and others more is
-  detached, with its attach under the new parent listed. A change that releases an earlier
-  restriction of the same row and field names it in `reverses`. A change a later
-  restriction of the same row and field overrides names it in `superseded_by`, and the
-  report marks it `do not redo`.
+- A change is one write: its records share the write's id (`write_id` in each body), and a
+  record whose body carries none is grouped by its request id (`change_id`), which a caller
+  may send unchanged on every call. The widening part of a change that also restricted is
+  `widening part`: a bot whose ceiling lost one namespace and gained another has its loss
+  made again and its gain listed, and a collection moved to a parent some subjects reach
+  less and others more is detached, with its attach under the new parent listed. A change
+  that releases an earlier restriction of the same row and field names it in `reverses`. A
+  change a later restriction of the same row and field overrides names it in
+  `superseded_by`, and the report marks it `do not redo`.
 - A change the deployment's configuration made, such as a repository's audience grants an
   operator entry sets, is journalled with the configuration generation that made it. It
   gets no event: the configuration writes it again at the next start, while

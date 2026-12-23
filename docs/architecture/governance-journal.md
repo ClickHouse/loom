@@ -268,12 +268,15 @@ rolls the record back with the change. ClickHouse stores such text, so ClickHous
 no such refusal.
 
 One record covers one effect of one write in one filing place. Its body is always
-`{"rows": [{"key": {...}, "fields": {...}}, ...]}`: one entry per changed row, naming the
-row's key and each changed field, with the old and new value (a `presence` rule records only
-whether the field is set), and a set difference only the members whose change has the
-record's effect. A collection moved to a parent whose reach some subjects lose and others
-gain records its detach as the restrictive part, which leaves the collection its own grants
-alone, and its attach under the new parent as the widening part.
+`{"write_id": "...", "rows": [{"key": {...}, "fields": {...}}, ...]}`. `write_id` is an id
+each `governed_write` call draws and every record of that write carries, so a restore tells
+the writes apart: the request id cannot, since a caller may send one `X-Request-Id` on every
+call. `rows` holds one entry per changed row, naming the row's key and each changed field,
+with the old and new value (a `presence` rule records only whether the field is set), and a
+set difference only the members whose change has the record's effect. A collection moved to
+a parent whose reach some subjects lose and others gain records its detach as the
+restrictive part, which leaves the collection its own grants alone, and its attach under
+the new parent as the widening part.
 A body stays within the outbox's bounds by construction: a change too large for one body
 is paged across records, each long member list in pages of its own, a row record carries a
 long value (a person erasure's selection, say) as its SHA-256 and length, and so does a
@@ -774,14 +777,18 @@ the governance tables' replay start whose change the restored store lacks
 `governance.restore_not_reapplied` audit event per row, filed where the change's record
 was. It decides from the restored rows read once the outbox is drained, before any step
 writes to the restored store, so a version the replay or the source cleanup writes never
-reads as holding a lost change. A row's version alone says it holds a change only when the
-restored copy could hold that version: drawn before the group's point plus the write
-margin and before each restrictive record of the row whose replay may version the row after
-the change. Any other row is decided by its values, so a second run of the same restore lists
-every change the first did, and as superseded a change the first found held in a row that
-a later restriction's replay then wrote. The event names a set's members only where every
-reader of its scope sees them, and counts any other set's, a namespace among them; the
-report names the counted ones for the operator, unless they are values. The event
+reads as holding a lost change. A change is one write: the widening record of a write that
+also restricted is its widening part, and another write's restriction of the same row and
+field names the change it reverses or supersedes, by the records' `write_id`; a record
+whose body carries none is grouped by its request id. A row's version alone says it holds a
+change only when the restored copy could hold that version: drawn before the group's point
+plus the write margin and before each restrictive record of the row whose replay may
+version the row after the change. Any other row is decided by its values, so a second run
+of the same restore lists every change the first did, and as superseded a change the first
+found held in a row that a later restriction's replay then wrote. The event names a set's
+members only where every reader of its scope sees them, and counts any other set's, a
+namespace among them; the report names the counted ones for the operator, unless they are
+values. The event
 of a change of a namespace the restore lacks is filed on its org and says so, naming neither
 that namespace nor the row, since the org's admins may not read them. A change the
 deployment's configuration made (its record carries `config_generation`) gets no event: the

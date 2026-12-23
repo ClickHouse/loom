@@ -35,6 +35,11 @@ A change the deployment's configuration made (its record carries the configurati
 generation, `governance_journal.configuration`) gets no event: the configuration writes it
 again at the next start, and the report lists it as re-applied from configuration.
 
+A change is one governed write: its records share the write's id (`_change_of`). A widening
+record of a write that also restricted is its widening part, and the restrictive record of
+another write on the same row and field, just before or after, is the one it reverses or
+the one that supersedes it.
+
 It also names the windows in which a change may be in no record: a governed field that
 joined the journal after its table group's replay start (`coverage`).
 """
@@ -79,6 +84,7 @@ from server.core.governance_fields import (
     redo_of,
     widened,
 )
+from server.core.governance_journal import WRITE_ID
 
 if TYPE_CHECKING:
     from server.cli.journal_replay import JournalRun
@@ -316,7 +322,7 @@ class _Edit:
 
     at: tuple[datetime, int]
     record_id: str
-    change_id: str
+    change: str  # the write it came from (`_change_of`)
     fields: frozenset[str]
 
 
@@ -330,10 +336,10 @@ def _edits(records: Iterable[Opened]) -> _Edits:
         table = f"loom.{r.kind}"
         if family(r.kind) != "field":
             continue
-        at, change_id = (r.committed_at, r.seq), _change_id(r)
+        at, change = (r.committed_at, r.seq), _change_of(r)
         for entry in _rows(r):
             if (key := _key(table, entry)) is not None:
-                edit = _Edit(at, r.record_id, change_id, frozenset(entry.get("fields") or ()))
+                edit = _Edit(at, r.record_id, change, frozenset(entry.get("fields") or ()))
                 out[(table, governance_replay.key_of(table, key))].append(edit)
     return out
 
@@ -362,17 +368,17 @@ def _trusted_until(at: datetime, row_edits: Iterable[_Edit], until: datetime) ->
 
 
 def _related(
-    edits: Sequence[_Edit], record: Opened, change_id: str, fields: frozenset[str]
+    edits: Sequence[_Edit], record: Opened, change: str, fields: frozenset[str]
 ) -> tuple[str, str]:
     """The restrictive record of the same row and field just before the widening one,
     which it reverses, and the one just after, which supersedes it; '' for none. A change's
-    own restrictive part (`change_id`) is neither, and a row's creation or removal touches
+    own restrictive part (`change`) is neither, and a row's creation or removal touches
     every field."""
     at = (record.committed_at, record.seq)
     same = [
         e
         for e in edits
-        if e.change_id != change_id and (e.fields & fields or "row" in (e.fields | fields))
+        if e.change != change and (e.fields & fields or "row" in (e.fields | fields))
     ]
     before = max((e for e in same if e.at < at), key=lambda e: e.at, default=None)
     after = min((e for e in same if e.at > at), key=lambda e: e.at, default=None)
@@ -520,7 +526,7 @@ async def _listed(
     many events failed."""
     report = run.report
     # The changes that also restrict: a widening record of one is its widening part.
-    parts = {_change_id(r) for r in run.records} - {""}
+    parts = {_change_of(r) for r in run.records} - {""}
     # Each record once, in the order listed.
     superseded: dict[str, None] = {}
     reversals: dict[tuple[str, str], None] = {}
@@ -530,14 +536,14 @@ async def _listed(
         for record, rows in lacking:
             table = f"loom.{record.kind}"
             org, namespace, missing = filed[record.record_id]
-            change_id = _change_id(record)
+            change_id, change = _change_id(record), _change_of(record)
             part: Literal["whole", "widening part"] = (
-                "widening part" if change_id in parts else "whole"
+                "widening part" if change in parts else "whole"
             )
             for row in rows:
                 fields = frozenset(row.entry.get("fields") or ())
                 redo = redo_of(record.kind, row.entry.get("key") or {})
-                reverses, superseded_by = _related(row.edits, record, change_id, fields)
+                reverses, superseded_by = _related(row.edits, record, change, fields)
                 request_id = f"{restore}:{record.record_id}:{row.place}"
                 out = NotReapplied(
                     restore_id=restore,
@@ -609,6 +615,18 @@ async def _write(out: NotReapplied, request_id: str, *, ch: Any) -> bool:
 
 def _change_id(record: Opened) -> str:
     return str(record.doc.get("change_id") or "")
+
+
+def _change_of(record: Opened) -> str:
+    """The governed write `record` came from: the write id its body carries, which every
+    record of one write shares, and no other write's. A record whose body carries none,
+    which a journal may hold, is grouped by its request id: for those records alone, two
+    writes under one caller's request id read as one change."""
+    write_id = record.body.get(WRITE_ID)
+    if isinstance(write_id, str) and write_id:
+        return f"write:{write_id}"
+    change_id = _change_id(record)
+    return f"request:{change_id}" if change_id else ""
 
 
 def _count_directory(

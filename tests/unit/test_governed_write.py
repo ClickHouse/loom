@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
 from types import SimpleNamespace
@@ -812,8 +813,9 @@ async def test_a_namespace_made_public_again_under_one_caller_request_id_keeps_e
     """Fails when a widening record's id is drawn from the request id: a caller that sends
     one `X-Request-Id` on every call and makes a namespace public, private, then public
     again wrote the third change under the first one's id, and the Postgres outbox, which
-    keeps one row per id, dropped it. Each change keeps its record, under an id of its own,
-    and every record names the caller's request id."""
+    keeps one row per id, dropped it. Each change keeps its record, every field as the
+    write made it: an id of its own, its write's id in its body, and the caller's request
+    id as its change id."""
     kept: dict[tuple[str, str], dict[str, Any]] = {}
 
     async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
@@ -835,13 +837,37 @@ async def test_a_namespace_made_public_again_under_one_caller_request_id_keeps_e
             held = row
     finally:
         request_id_var.reset(token)
-    recorded = [
-        (r["effect"], json.loads(r["body"])["rows"][0]["fields"]["visibility"])
-        for r in kept.values()
+    rows = [{**r, "body": json.loads(r["body"])} for r in kept.values()]
+    ids = [r["record_id"] for r in rows]
+    writes = [r["body"]["write_id"] for r in rows]
+    assert len(set(ids)) == len(set(writes)) == 3
+    assert all(uuid.UUID(value).version == 4 for value in (*ids, *writes))
+    changes = [("widening", "private", "public"), ("restrictive", "public", "private")]
+    assert rows == [
+        {
+            "record_id": record_id,
+            "org": "acme",
+            "namespace": "team",
+            "kind": "namespaces",
+            "effect": effect,
+            "filed_on": "namespace",
+            "change_id": "client-fixed-id",
+            "actor": ACTOR,
+            "config_generation": "",
+            "body": {
+                "write_id": write_id,
+                "rows": [
+                    {
+                        "key": {"org": "acme", "namespace": "team"},
+                        "fields": {"visibility": {"old": old, "new": new}},
+                    }
+                ],
+            },
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+        }
+        for record_id, write_id, (effect, old, new) in zip(
+            ids, writes, [*changes, changes[0]], strict=True
+        )
     ]
-    assert recorded == [
-        ("widening", {"old": "private", "new": "public"}),
-        ("restrictive", {"old": "public", "new": "private"}),
-        ("widening", {"old": "private", "new": "public"}),
-    ]
-    assert {r["change_id"] for r in kept.values()} == {"client-fixed-id"}
