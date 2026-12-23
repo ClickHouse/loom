@@ -3091,7 +3091,7 @@ def _resolution_moved(
     names = {name for path in roots for name in _reported_names(path, root, root)}
     if modules and "." not in names:
         names |= _linked_below(root, roots)
-    return any(p.startswith(_prefix(n)) for p in modules for n in names)
+    return any(p == n or p.startswith(_prefix(n)) for p in modules for n in names)
 
 
 def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
@@ -3100,7 +3100,9 @@ def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
     outside node_modules and dot-directories: a module the window adds there lies below
     the top as the compiler reads it, and so did one it deletes there at the base, where
     the head holds no directory at the link's target and the walk lists the link, which
-    leads nowhere, among the files."""
+    leads nowhere, among the files. A link to a file names that file, which a module the
+    window adds or deletes there is. The listing tells a link from its entry's type, with
+    no call a file."""
     names: set[str] = set()
     seen: set[Path] = set()
     todo = [Path(os.path.realpath(top)) for top in tops]
@@ -3108,12 +3110,22 @@ def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
         if (top := todo.pop()) in seen or not top.is_relative_to(root):
             continue
         seen.add(top)
-        for at, dirs, files in os.walk(top):
-            dirs[:] = [d for d in dirs if d != "node_modules" and not d.startswith(".")]
-            entries = (Path(at, n) for n in [*dirs, *files])
-            for link in (p for p in entries if os.path.islink(p)):
-                names |= _reported_names(link, root, root)
-                todo.append(Path(os.path.realpath(link)))
+        below = [top]
+        while below:
+            try:
+                listing = os.scandir(below.pop())
+            except OSError:
+                continue
+            with listing:
+                for entry in listing:
+                    walked = entry.name != "node_modules" and not entry.name.startswith(".")
+                    if not entry.is_symlink():
+                        if walked and entry.is_dir(follow_symlinks=False):
+                            below.append(Path(entry.path))
+                    elif walked or not entry.is_dir():
+                        link = Path(entry.path)
+                        names |= _reported_names(link, root, root)
+                        todo.append(Path(os.path.realpath(link)))
     return names
 
 

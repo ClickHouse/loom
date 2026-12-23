@@ -1247,7 +1247,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   under `bundler`, and under `node16` and `nodenext` from a file of CommonJS format),
   that path joined with each subpath an entry of `exports` names, as a file and then as
   a directory, which Node10, reading no `exports`, tries (`feature.ts`, then
-  `feature/index.ts`, for `./feature`), both counted under every resolution, or any
+  `feature/index.ts`, for `./feature`; for a subpath of another extension the subpath as
+  written and its declaration, `styles.d.css.ts` for `./styles.css`, `data.json` and
+  `data.d.json.ts` for `./data.json`), both counted under every resolution, or any
   module below the source root a pattern target's entries lie in. A link the window
   changes at such a root or on the way to it counts whether either end shows a directory
   there: for `./*` exported through `./current/*.js`, then `./fallback/*.js`, a window

@@ -428,7 +428,7 @@ def _own_paths(pkg_dir: Path, data: dict[str, Any], keys: Container[str] | None)
 
 def _declaration(rel: str) -> str | None:
     """The declaration the compiler tries for the path `rel` of an extension `_MODULE_EXT`
-    leaves, `.css` or `.json`, whether `allowArbitraryExtensions` is set or not:
+    leaves, such as `.css` or `.json`, whether `allowArbitraryExtensions` is set or not:
     `src/index.d.css.ts` for `src/index.css`. None for a path of another extension or of
     none."""
     if _MODULE_EXT.search(rel) or (dot := rel.rfind(".")) <= rel.rfind("/"):
@@ -452,7 +452,7 @@ def resolution_candidates(
     takes, each where `typesVersions` sends it too, the forms it can be emitted from
     (`_source_for`) with each extension the compiler tries, declarations among them, and
     an `index` below each form; for a target of an extension neither TypeScript's nor
-    JavaScript's, `.css` or `.json`, the declaration the compiler tries for it,
+    JavaScript's, such as `.css` or `.json`, the declaration the compiler tries for it,
     `src/index.d.css.ts` for `src/index.css`, whether `allowArbitraryExtensions` is set or
     not, as without it the compiler resolves the import to that file all the same and
     reports it. Also, where `roots`, the directories a pattern target's entries lie

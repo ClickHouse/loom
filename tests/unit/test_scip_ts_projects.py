@@ -5491,8 +5491,9 @@ def test_an_import_through_a_link_back_takes_a_module_a_link_in_the_package_lead
 
 
 @pytest.mark.parametrize("importer", ["packages/lib", "packages/app"], ids=["own", "other"])
+@pytest.mark.parametrize("kind", ["directory", "file"])
 def test_an_import_through_a_link_takes_a_module_a_link_the_head_leaves_dangling_led_to(
-    tmp_path: Path, importer: str
+    tmp_path: Path, importer: str, kind: str
 ) -> None:
     """`@x/lib` lies in `packages/lib`, names no entry, holds a tracked directory link `x`
     to `ext/`, outside it, and a `node_modules/@x/lib` leads back to it. `ext/native.ts` is
@@ -5501,8 +5502,10 @@ def test_an_import_through_a_link_takes_a_module_a_link_the_head_leaves_dangling
     config that extends `@x/settings/base`, under `["/x/native", ""]` the check cannot
     read: through the link the compiler tries the package's own path as a file, each
     suffix after it, so the import takes `ext/native.ts` through `x` at the base and no
-    file at the head (tsc 5.9.3), which moves it, as where `ext/` keeps another file."""
-    _ranged_settings(tmp_path, ["/x/native", ""])
+    file at the head (tsc 5.9.3), which moves it, as where `ext/` keeps another file. A
+    file link `x.ts` to `ext/x.ts`, under `["/x", ""]`, leaves the same when the window
+    deletes `ext/x.ts` and keeps `ext/other.ts`."""
+    _ranged_settings(tmp_path, ["/x/native", ""] if kind == "directory" else ["/x", ""])
     (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
     _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
     if importer == "packages/app":
@@ -5510,12 +5513,17 @@ def test_an_import_through_a_link_takes_a_module_a_link_the_head_leaves_dangling
     config = {"extends": "@x/settings/base", "include": ["src"]}
     _write(tmp_path, f"{importer}/tsconfig.json", json.dumps(config))
     _write(tmp_path, f"{importer}/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
-    deleted = "ext/native.ts"
+    deleted = "ext/native.ts" if kind == "directory" else "ext/x.ts"
     _write(tmp_path, deleted, "export const f = 2;\n")
-    (tmp_path / "packages/lib/x").symlink_to("../../ext")
+    if kind == "directory":
+        (tmp_path / "packages/lib/x").symlink_to("../../ext")
+    else:
+        _write(tmp_path, "ext/other.ts", "export const g = 1;\n")
+        (tmp_path / "packages/lib/x.ts").symlink_to("../../ext/x.ts")
     base = _commit(tmp_path, "base")
     (tmp_path / deleted).unlink()
-    (tmp_path / "ext").rmdir()
+    if kind == "directory":
+        (tmp_path / "ext").rmdir()
     _commit(tmp_path, "head")
     moved = _MOD.sources_moved_for(tmp_path, base, [], [deleted], [importer], paths=False)
     own = importer == "packages/lib"
