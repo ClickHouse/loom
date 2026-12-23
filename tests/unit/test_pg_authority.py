@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
@@ -9155,6 +9156,8 @@ async def test_a_commits_audit_row_names_the_caller_not_the_rows_earlier_writer(
     async def _commit_versions(rows: Any, audit_rows: Any, **_: Any) -> Any:
         audits.extend(audit_rows)
 
+    # The memory protection judges a tombstone too, so the commit takes the generations.
+    monkeypatch.setattr(pg_memory, "policy_generations", AsyncMock(return_value={}))
     monkeypatch.setattr(pg_memory, "commit_versions", _commit_versions)
     row = {"org": "o", "namespace": "n", "memory_key": "k", "memory_id": "m", "version": 2}
     row |= {"actor": "user:earlier", "tombstoned_at": datetime(2026, 1, 1)}
