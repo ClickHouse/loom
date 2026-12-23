@@ -1537,6 +1537,48 @@ async def test_delegation_grant_records_nothing_until_every_replica_runs_the_mig
     assert answer.ns_roles and len(store.rows) == 1
 
 
+async def test_delegation_grant_refuses_a_person_of_another_org(
+    store: Store,
+    directory: dict[str, Any],
+    gate: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `delegation.grant` lets a person signed in to another org approve a link.
+    Its input names no org for the transport to check, so the handler is the org boundary.
+    The caller has the subject the link's hint names and an org admin's role in their own
+    org: only the org differs."""
+    from server.auth import oauth
+    from server.identity.app import delegation
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    monkeypatch.setattr(machines, "fleet_at", AsyncMock(return_value=True))
+    monkeypatch.setattr(settings, "auth_required", True)
+    state = _link()
+
+    def ada(role: str, org: str) -> AuthInfo:
+        return principal(
+            role,
+            subject="ada",
+            org=org,
+            service_account=False,
+            first_party=True,
+            session_id="s-1",
+            issued_at=_iat(),
+        )
+
+    with acting_as(ada("org_admin", "rival")):
+        with pytest.raises(AuthInsufficientError) as raised:
+            await delegation.handle_grant(DelegationGrantInput(state=state))
+    assert raised.value.status_code == 403
+    assert raised.value.message == "this approval link was made for another account"
+    assert store.rows == []
+    # Nothing was spent: the person of the link's org approves the same link.
+    with acting_as(ada("writer", "acme")):
+        answer = await delegation.handle_grant(DelegationGrantInput(state=state))
+    assert answer.ns_roles and len(store.rows) == 1
+
+
 async def test_delegation_grant_answers_the_roles_the_consent_records(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

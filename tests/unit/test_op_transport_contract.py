@@ -213,7 +213,7 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A PKCE code challenge is 43 to 128 unreserved characters.
     "delegation.consent_link": {"code_challenge": "a" * 43},
     # A consent's id is 32 lower-case hex characters.
-    "delegation.revoke": {"consent_id": _HEX * 2},
+    "delegation.revoke": {"consent_id": "a" * 32},
     # A group is named `group:<id>`.
     "identity.members_in": {"group": "group:probe"},
 }
@@ -302,7 +302,7 @@ _TOKENS = {f"tok-{r.name.lower()}": _principal(r) for r in Role} | {"tok-rival":
 # a `from_org`, or a signed link that carries its org), so the handler is the
 # org boundary, and the test that holds it there.
 _ORG_CHECKED_IN_HANDLER = {
-    "delegation.grant": "test_consent::test_only_the_person_of_the_links_org_opens_it",
+    "delegation.grant": "test_consent::test_delegation_grant_refuses_a_person_of_another_org",
     "erasure.status": "test_transport_security::test_erasure_status_foreign_org_token_is_not_found",
     "memory.cross_promote": (
         "test_cross_promote_source_scope::test_another_orgs_admin_cannot_cross_promote"
