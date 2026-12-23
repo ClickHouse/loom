@@ -609,6 +609,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.decision_purge:delete_embeddings",
             "server.memory.store.decision_purge:delete_heads",
             "server.memory.store.decision_purge:identities_at",
+            "server.memory.store.decision_purge:links_without_rows",
+            "server.memory.store.decision_purge:names_held",
             "server.memory.store.decision_purge:shared_keys",
             "server.memory.store.decision_sources:extractor_namespaces",
             "server.memory.store.decision_sources:kept_edges",

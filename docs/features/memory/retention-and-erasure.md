@@ -892,8 +892,9 @@ flowchart TD
   person's identity decision still names. A row of a user whose own erasure will still
   run holds no name, so two users erased at once do not keep the names only they shared.
   It points each mention mapped onto a removed name back at itself, and deletes every map
-  row, of any version, that names one, with the name's blocking keys and the one-time
-  upgrade pass's entries for it. It then counts those rows and fails while one is left: the census counts
+  row, of any version, that names one, with the name's blocking keys, its degree rows
+  (`loom.entity_degree`) and the one-time upgrade pass's entries for it. It then counts
+  those rows and fails while one is left: the census counts
   the map by namespace only, as it counts `entity_edges`, so this check stands in for a
   user count. A mention the user wrote that older storage replaced by its canonical name
   cannot be traced to them and stays; a mention whose only other holder is another
@@ -907,7 +908,10 @@ flowchart TD
   ledger before every page it reads and waits while an unfinished erasure may reach the
   namespace; an erasure recorded while a page is in hand can still meet that page's
   writes, which can leave a removed name's blocking keys in `loom.entity_name_keys`
-  until a namespace erasure deletes them.
+  until a namespace erasure deletes them. A decision purge, which a speaker erasure, a
+  document's removal for privacy and a removal for a provider's terms run, prunes the
+  names only the purged rows held in the same way, before those rows go and again after
+  ([decision lineage](../../architecture/decision-lineage.md#the-decision-purge)).
 - **Entity records.** The records of a namespace's entity kinds (`loom.entity_records`)
   hold a kind's declared identity attributes, display names and aliases, and each
   match-key value and contact only as a keyed hash

@@ -1885,6 +1885,7 @@ jobs:
           tests/integration/test_decision_lineage_survivors.py
           tests/integration/test_decision_cascade.py
           tests/integration/test_decision_purge.py
+          tests/integration/test_decision_related.py
           tests/integration/test_decision_origin.py
           tests/integration/test_decision_time.py
           tests/integration/test_store_check.py

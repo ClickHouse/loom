@@ -261,6 +261,9 @@ MAX_TRIPLES_PER_ROW = 8  # not a setting: a wire bound of `relations`
 # The longest entity name kept, as written and once normalised. Longer text is not a
 # name, and a read binds names as query parameters, which ClickHouse caps at 128 KiB each.
 MAX_ENTITY_CHARS = 256  # not a setting: a wire bound of a triple's subject and object
+# The most entities a model names for one row: the entity extractor's and a decision
+# miner's prompts both ask for at most this many.
+MAX_ROW_ENTITIES = 8  # not a setting: the prompts state it to the model
 
 # Singularize the head noun so distinct-thing COUNTs don't split on
 # plural/singular surface forms ("data breach" vs "data breaches", "kit" vs
