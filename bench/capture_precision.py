@@ -1689,7 +1689,7 @@ class LiveRun:
     total_captures: int
     compact_max_chars: int
     deferred: bool = False
-    batch_wait_s: float | None = None  # --capture-timeout-s; else DEFERRED_WAIT_S
+    batch_wait_s: float = DEFERRED_WAIT_S  # how long a deferred batch is polled
     keep: bool = False
     withheld: str = ""
     tiers: Counter[str] = field(default_factory=Counter)
@@ -1816,7 +1816,7 @@ class LiveRun:
     async def _wait_for_batch(self, body: Mapping[str, Any], queue_id: str) -> None:
         """Poll a deferred capture's batch until it is done; CaptureError when it failed, the
         server does not know it, or it is still not done after `batch_wait_s`."""
-        wait_s = self.batch_wait_s or DEFERRED_WAIT_S
+        wait_s = self.batch_wait_s
         deadline = time.monotonic() + wait_s
         while True:
             status = await self.post(
@@ -2015,7 +2015,7 @@ async def run_live(
             total_captures=fixture.captures * args.repeats,
             compact_max_chars=int(settings.get("memory_extract_compact_prompt_max_chars", 0)),
             deferred=args.deferred,
-            batch_wait_s=args.capture_timeout_s,
+            batch_wait_s=args.capture_timeout_s or DEFERRED_WAIT_S,
             keep=args.keep_namespaces,
             read_events=fixture.counts_corrections,
         )
@@ -2115,9 +2115,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--capture-timeout-s",
         type=_positive_seconds,
         help=f"seconds a capture may take: each POST, an inline capture's reply included "
-        f"(default {CAPTURE_TIMEOUT_S:g}; the server stores nothing from one past its "
-        f"{DEADLINE_S:g}-second write deadline), and with --deferred each batch (default "
-        f"{DEFERRED_WAIT_S:g})",
+        f"(default {CAPTURE_TIMEOUT_S:g}; the server refuses each write a capture starts past "
+        f"its {DEADLINE_S:g}-second write deadline), and with --deferred each batch (default "
+        f"{DEFERRED_WAIT_S:g}; the server's LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS bounds it)",
     )
     p.add_argument("--max-usd", type=float, default=6.0, help="stop before the spend passes this")
     p.add_argument(

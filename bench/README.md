@@ -909,16 +909,19 @@ server meters. A proxy at the local root that adds its own provider key is invis
 run and to the server's ledger, and both price its model at $0.
 
 **Timeouts.** `--capture-timeout-s` is how long a capture may take. Inline, it bounds each
-POST, the capture's reply included (default 300 seconds), but the server stores nothing from
-a capture that outlasts its 600-second write deadline (`server/core/write_deadline.py`),
+POST, the capture's reply included (default 300 seconds), but the server refuses each write
+a capture starts after its 600-second write deadline (`server/core/write_deadline.py`),
 whatever the flag says. Each LLM call inside a capture is also bounded by the server's
 `LOOM_LLM_REQUEST_TIMEOUT_S` (default 300, 1800 under the local-LLM preset). A model too
-slow for the write deadline runs with `--deferred`: a worker extracts each batch with no
-request deadline, and the flag sets how long the run polls it (default 900 seconds). The
-preflight capture is inline either way, so it must fit the write deadline. The run posts
-`--concurrency` captures at once (default 8) to one model server, so run a slow model one at
-a time. `make bench-capture-precision` passes none of these flags; run the harness directly
-to set them:
+slow for the write deadline runs with `--deferred`: a worker extracts each batch outside any
+request, and the flag sets how long the run polls it (default 900 seconds). The worker's
+pass is bounded by the server's `LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS` (60 seconds by
+default, 3600 under the local-LLM preset), and a batch it cuts short goes back to the queue,
+spending one of `LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS` on a `local` provider, so a batch must
+fit one pass. The preflight capture is inline either way, so it must fit the write deadline.
+The run posts `--concurrency` captures at once (default 8) to one model server, so run a
+slow model one at a time. `make bench-capture-precision` passes none of these flags; run the
+harness directly to set them:
 
 ```bash
 LOOM_ENV_FILE=... PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py \

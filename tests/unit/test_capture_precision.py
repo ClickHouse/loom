@@ -13,7 +13,6 @@ import subprocess
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -23,6 +22,7 @@ from bench import capture_precision as cp
 from bench.extraction_eval import _norm
 from server.observability import cost_accumulator
 from server.observability.cost_accumulator import turn_cost_usd
+from tests.unit.clock_fake import ManualClock
 
 FIXTURE = json.loads(cp.FIXTURE.read_text(encoding="utf-8"))
 SESSION = {"turns": [{"role": "user", "content": "x" * 20}, {"role": "assistant", "content": "y"}]}
@@ -1814,14 +1814,23 @@ async def test_capture_timeout_s_bounds_a_deferred_batch(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """With --deferred, --capture-timeout-s is how long the run polls a batch, in place of
-    DEFERRED_WAIT_S: a model too slow for the server's write deadline runs deferred, as a
-    worker pass draws none. Fails when the wait keeps DEFERRED_WAIT_S."""
-    ticks = itertools.count(step=100.0)  # each clock read moves 100 s
-    monkeypatch.setattr(cp, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    DEFERRED_WAIT_S: a model too slow for the server's write deadline runs deferred, where
+    a worker extracts it outside any request. Fails when polling stops at DEFERRED_WAIT_S or
+    the message names another wait than the one kept."""
+    clock = ManualClock()
+    monkeypatch.setattr(cp, "time", clock)
     monkeypatch.setattr(cp, "DEFERRED_POLL_S", 0)
+    polls: list[float] = []
+
+    def status(body: dict[str, Any]) -> dict[str, Any]:
+        if "-task-" in body["namespace"]:
+            polls.append(clock.t)
+            clock.advance(100.0)
+        return {"batches": [{"status": "pending"}]}
+
     server = StubServer()
     _defer_cases(server)
-    server.status = lambda body: {"batches": [{"status": "pending"}]}
+    server.status = status
     flags = ("--repeats", "1", "--concurrency", "1", "--deferred", "--capture-timeout-s", "1200")
     assert await run_live(tmp_path, server, *flags) == cp.EXIT_WITHHELD
     reason = "deferred batch q1 still pending after 1200s"
@@ -1829,6 +1838,9 @@ async def test_capture_timeout_s_bounds_a_deferred_batch(
         _withheld_line(capsys.readouterr().out)
         == f"  withheld          case task repeat 0: {reason}"
     )
+    # Polled every 100 s until the clock reached 1200 s: 12 polls, where DEFERRED_WAIT_S's
+    # 900 s would stop at 9.
+    assert (len(polls), polls[0], clock.t) == (12, 0.0, 1200.0)
 
 
 @pytest.mark.parametrize("value", ["0", "-5", "nan", "soon"])
