@@ -268,13 +268,13 @@ one definition. After the link pass, read that definition with `code.symbol` and
 the saved memory under `lessons`. When included, it carries `code_state: "fresh"`.
 Include the memory's namespace in `lesson_namespaces` when the call needs it.
 
-Change an expression in the function's body, such as `return url` to `return
-url.strip()`. Commit the edit and push it to the indexed trunk. After the index and link
-worker process the commit, read the definition again in the same trunk namespace. Under
-the default policy, a returned lesson carries `code_state: "changed"`; `changed_since`
-names the commit on that trunk that changed the function. This marks changed code, not a
-judgment that the lesson is false. Read the current body before applying it. Uncommitted
-editor changes do not trigger this check.
+Change an expression in the function's body, such as `return url` to
+`return url.strip()`. Commit the edit and push it to the indexed trunk. After the index
+and link worker process the commit, read the definition again in the same trunk namespace.
+Under the default policy, a returned lesson carries `code_state: "changed"`;
+`changed_since` names the commit on that trunk that changed the function. This marks
+changed code, not a judgment that the lesson is false. Read the current body before
+applying it. Uncommitted editor changes do not trigger this check.
 
 A lesson on `code.symbol` (and the other code reads that attach `lessons`) carries the state on the lesson itself. `changed_since` is the commit on the indexed branch that changed or removed the code. `use_guidance.next_step` is `recheck_source` when `freshness.code` is `changed`, `unresolved` or `missing`:
 

@@ -26,6 +26,7 @@ from tests.unit.test_anchor_follow_subject import (
     CNS,
     _anchor,
     _Anchors,
+    _defined,
     _files,
     _Repo,
     _Result,
@@ -42,6 +43,7 @@ EDITED = ROWS.replace("sorted(out)", "sorted(out, reverse=True)")
 AGAIN = ROWS.replace("sorted(out)", "sorted(out)[1:]")
 UNLIKE = "def warm_up(host, port):\n    connect(host, port).ping()\n"
 CONSTANT = '__all__ = ["keep"]\n'
+BROKEN = "BROKEN = 1\n"
 A = "pkg/a.py"
 
 type Version = dict[str, str | None]
@@ -266,37 +268,68 @@ async def test_a_file_link_names_the_commit_of_its_cited_lines_or_its_deletion(
 async def test_a_version_that_does_not_parse_names_the_newest_commit(
     monkeypatch: pytest.MonkeyPatch, repo: _Repo
 ) -> None:
-    parsed, broken = memory_links.parsed, "BROKEN = 1\n"
+    parsed = memory_links.parsed
 
     async def some_parse(org: str, cns: str, commit: str, path: str) -> Any:
         file = await parsed(org, cns, commit, path)
-        if file and broken.strip() in file.lines:
+        if file and BROKEN.strip() in file.lines:
             raise memory_links.ParseFailed(path, "too deep")
         return file
 
     monkeypatch.setattr(memory_links, "parsed", some_parse)
-    versions = [_a(ROWS), _a(EDITED), _a(EDITED, broken), _a(EDITED, UNLIKE)]
+    versions = [_a(ROWS), _a(EDITED), _a(EDITED, BROKEN), _a(EDITED, UNLIKE)]
     assert await _named(repo, *versions) == ("changed", 3)
+
+
+def _broken_names(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Make the read of the names of a version that holds `BROKEN` fail; the commits it
+    failed at."""
+    names_at = memory_links.names_at
+    failed: list[str] = []
+
+    async def some_parse(org: str, cns: str, commit: str, path: str) -> Any:
+        file = await memory_links.parsed(org, cns, commit, path)
+        if file and BROKEN.strip() in file.lines:
+            failed.append(commit)
+            raise memory_links.ParseFailed(path, "too deep")
+        return await names_at(org, cns, commit, path)
+
+    monkeypatch.setattr(memory_links, "names_at", some_parse)
+    return failed
 
 
 @pytest.mark.parametrize("why", ["bound", "unparsed"])
 async def test_a_removal_that_cannot_be_told_names_the_newest_commit_on_the_file(
     monkeypatch: pytest.MonkeyPatch, repo: _Repo, why: str
 ) -> None:
-    names_at, broken = memory_links.names_at, "BROKEN = 1\n"
-
-    async def some_parse(org: str, cns: str, commit: str, path: str) -> Any:
-        file = await memory_links.parsed(org, cns, commit, path)
-        if file and broken.strip() in file.lines:
-            raise memory_links.ParseFailed(path, "too deep")
-        return await names_at(org, cns, commit, path)
-
     if why == "bound":
         monkeypatch.setattr(anchor_follow, "_MAX_EDITS", 0)
     else:
-        monkeypatch.setattr(memory_links, "names_at", some_parse)
-    versions = [_a(ROWS), _a(broken), _a(), {"pkg/z.py": "Z = 1\n"}]
+        _broken_names(monkeypatch)
+    versions = [_a(ROWS), _a(BROKEN), _a(), {"pkg/z.py": "Z = 1\n"}]
     assert await _named(repo, *versions) == ("missing", 2)
+
+
+@pytest.mark.parametrize("last", [_a(), _a("# fetch_rows\n")], ids=["read", "unread"])
+async def test_a_removal_stands_when_a_later_version_does_not_parse(
+    monkeypatch: pytest.MonkeyPatch, repo: _Repo, last: Version
+) -> None:
+    """Also beside an older namesake, which is no new place of it. The version that failed
+    may have put the name back, so each pass reads it again."""
+    c0, c1 = repo.commit({**_a(ROWS), "pkg/b.py": ROWS}), repo.commit(_a())
+    broken, head = repo.commit(_a("# fetch_rows\n", BROKEN)), repo.commit(last)
+    row, namesake = await _anchor(c0, A, "fetch_rows"), await _defined(c0, "pkg/b.py", "fetch_rows")
+
+    async def candidates(*_: Any, **__: Any) -> Any:
+        return [namesake]
+
+    monkeypatch.setattr(memory_links, "candidates", candidates)
+    failed = _broken_names(monkeypatch)
+    for _ in range(2):
+        failed.clear()
+        now = await _passed(row, c0, head)
+        assert (now["state"], now["changed_since"]) == ("missing", c1)
+        assert broken in failed
 
 
 async def test_a_history_git_does_not_read_in_time_names_the_head(

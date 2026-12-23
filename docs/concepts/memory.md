@@ -765,8 +765,9 @@ the first change after the last version that held the text the link was last rea
 a change reverted and made again names the second one. The worker reads at most 32 versions
 for a link and 256 in a pass, where a version of a file that several links share counts
 once, but for links to the file itself. Past either bound, or when a version does not
-parse, `changed_since` is the newest commit that changed the file. When git cannot read
-the history it is the indexed head.
+parse, `changed_since` is the newest commit that changed the file. A removal found in the
+versions before the one that does not parse still names its own commit. When git cannot
+read the history it is the indexed head.
 
 What a name became is looked for among definitions of its own kind: a constant or a class
 added to the file leaves no doubt about a function, while a function and a method, or a

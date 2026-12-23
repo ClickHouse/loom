@@ -596,7 +596,9 @@ async def _found_at[R: FollowRow](
     files: RepoReads,
 ) -> list[Found]:
     """For each of `stale`, the commit that changed or removed its code since it was last
-    read."""
+    read. An edit is not seen under a name of its file that is not read: the one between a
+    rename and the rename back, and one the file the code moved to had before its present
+    one. The moves around the edit are named instead."""
     gone = [a.link.qualified_name and a.link.state in LOST_STATES for a in stale]
     edited = [a for a, lost in zip(stale, gone, strict=True) if not lost]
     ends = [
@@ -832,7 +834,13 @@ async def _last_in_place(
             return None  # too many versions to read: unsure
         gone: Found | None = None
         for commit, parent in edits:
-            if await _defines(files, commit, path, local):
+            try:
+                there = await _defines(files, commit, path, local)
+            except code.ParseFailed:
+                if gone is None:
+                    raise
+                continue  # the removal found stands until a version read has the name
+            if there:
                 gone = None  # there, or put back
                 continue
             if gone is not None:
