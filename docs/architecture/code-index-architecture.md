@@ -1053,8 +1053,11 @@ sends it for `code.callees`:
 | `on` at `m()`         | `list_call` at the list that `m` adds to, by a `list_add` row with a shared token                | `same_list`  |
 | `list_add` at a list  | `list_call` at the list with the same `receiver`                                                 | `same_list`  |
 
-`MACRO()` leads to no call, nor does a key with more than 20 calls. An event with more than
-20 handlers or calls leads to none either, and the `note` says `common event, not linked`.
+The rows of another language family are left out: `bus` of `app/bus.js` and `bus` of
+`app/bus.py` have the same token and are two objects. `MACRO()` leads to no call, nor does a
+key with more than 20 calls. An event with more than 20 handlers or calls in the function's
+language family leads to none either, and the `note` says `common event, not linked`. So does
+one with 200 of either over all languages, the most that one read returns.
 Two places that are both in tests are not linked, since what one test registers is gone
 before the next.
 

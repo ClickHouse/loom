@@ -11,7 +11,7 @@ for the pairs of `LINKED`.
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from types import MappingProxyType
@@ -23,6 +23,7 @@ from server.code.domain.extract.registrations import Registration
 from server.code.domain.index.overlay_merge import bare, norm
 from server.code.domain.index.repos import externally_indexed, repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path
+from server.code.store.index.registrations import ROWS_PER_KEY
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.ch import pool_has_room, stops_when_cut
 from server.observability import degradations
@@ -86,6 +87,7 @@ class _Facts:
         self._repo, self._scope, self._sent = repo, (org, ns), sent
         self._loaded: set[str] = set()
         self._at: defaultdict[tuple[str, str], list[Row]] = defaultdict(list)
+        self._cut: set[tuple[str, str]] = set()  # those the read may have left rows out of
 
     async def of(
         self, names: Collection[str], roles: Collection[str], paths: Collection[str]
@@ -99,13 +101,21 @@ class _Facts:
         if new := set(keys) - self._loaded:
             self._loaded |= new
             rows = await self._repo.registrations_at(*self._scope, sorted(new))
+            read = Counter((r["key"], r["role"]) for r in rows)
+            self._cut |= {at for at, n in read.items() if n >= ROWS_PER_KEY}
             for r in self._now(rows, lambda f: f.key in new):
                 self._at[r["key"], r["role"]].append(r)
 
-    def at(self, key: str, role: str, receiver: str | None = None) -> list[Row]:
-        """The rows of `role` at `key`, of one `receiver` when given."""
-        rows = self._at.get((key, role), [])
-        return rows if receiver is None else [r for r in rows if r["receiver"] == receiver]
+    def at(self, row: Row, role: str, key: str = "", receiver: str | None = None) -> list[Row]:
+        """The rows of `role` at `key`, `row`'s own when not given, in the language family of
+        `row`: two languages can use one key and name an emitter alike. Of one `receiver` when
+        given."""
+        at = (key or row["key"], role)
+        rows = self._at.get(at, [])
+        if receiver is None and at in self._cut:
+            return rows  # too common to link, also when few of those read are of the family
+        of = family(row["path"])
+        return [r for r in rows if family(r["path"]) == of and receiver in (None, r["receiver"])]
 
     def member(self, row: Row) -> str:
         """The `T.f` that the entry `row` of a table fills; '' when its position is of a
@@ -113,7 +123,7 @@ class _Facts:
         struct, positional, _ = row["key"].rpartition("#")
         if not positional:
             return str(row["key"])
-        names = {f["symbol"] for f in self.at(row["key"], "field")}
+        names = {f["symbol"] for f in self.at(row, "field")}
         return f"{struct}.{names.pop()}" if len(names) == 1 else ""
 
     def _now(self, rows: list[dict[str, Any]], asked: Callable[[Registration], bool]) -> list[Row]:
@@ -156,7 +166,7 @@ def _any(member: str) -> str:
 
 def _event(row: Row, facts: _Facts) -> _Door:
     """The two sides of an event: whole, for `_links` to leave out, when one is too common."""
-    calls, handlers = facts.at(row["key"], "emit"), facts.at(row["key"], "on")
+    calls, handlers = facts.at(row, "emit"), facts.at(row, "on")
     if max(len(calls), len(handlers)) <= COMMON:
         calls, handlers = _same_object(calls, row), _same_object(handlers, row)
     return _Door(row, SAME_EVENT, row["key"], calls, handlers)
@@ -170,7 +180,7 @@ async def _calls_of(rows: list[Row], facts: _Facts) -> list[_Door]:
         if _in_struct(r):
             further |= {m, _any(m)} if (m := facts.member(r)) else set()
         elif r["role"] == "on":
-            further |= {a["container"] for a in _same_object(facts.at(r["key"], "list_add"), r)}
+            further |= {a["container"] for a in _same_object(facts.at(r, "list_add"), r)}
     await facts.load(further)
     return [door for r in rows for door in _doors_to(r, facts)]
 
@@ -181,19 +191,20 @@ def _doors_to(row: Row, facts: _Facts) -> Iterator[_Door]:
         yield _event(row, facts)
     elif reason == SAME_FIELD:
         if member := facts.member(row):
-            calls, any_struct = facts.at(member, "field_call"), _any(member)
-            if len({f["container"] for f in facts.at(any_struct, "field")}) == 1:
-                calls = [*calls, *facts.at(any_struct, "field_call")]
-            entries = [e for k in {key, member} for e in facts.at(k, "table")]
+            calls, any_struct = facts.at(row, "field_call", member), _any(member)
+            if len({f["container"] for f in facts.at(row, "field", any_struct)}) == 1:
+                calls = [*calls, *facts.at(row, "field_call", any_struct)]
+            entries = [e for k in {key, member} for e in facts.at(row, "table", k)]
             yield _Door(row, reason, member, calls, entries)
     elif row["role"] == "on":
-        handlers = _same_object(facts.at(key, "on"), row)
-        for a in _same_object(facts.at(key, "list_add"), row):
-            calls = facts.at(a["container"], "list_call", a["receiver"])
+        handlers = _same_object(facts.at(row, "on"), row)
+        for a in _same_object(facts.at(row, "list_add"), row):
+            calls = facts.at(row, "list_call", a["container"], a["receiver"])
             yield _Door(row, reason, a["container"], calls, handlers)
     else:
         same = row["receiver"]
-        calls, entries = facts.at(key, "list_call", same), facts.at(key, row["role"], same)
+        calls = facts.at(row, "list_call", receiver=same)
+        entries = facts.at(row, row["role"], receiver=same)
         yield _Door(row, reason, key, calls, entries)
 
 

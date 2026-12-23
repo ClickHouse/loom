@@ -248,6 +248,33 @@ async def test_an_event_of_another_emitter_is_not_linked() -> None:
     assert found.facts and not found.sites
 
 
+PY_PAY = "from app.bus import bus\n\n\ndef pay():\n    bus.emit('order.created', 1)\n"
+
+
+async def test_an_event_is_not_linked_across_languages() -> None:
+    """`app/bus.js` and `app/bus.py` give their `bus` one token."""
+    repo = _Repo({"app/bus.js": BUS, "app/billing.js": BILLING, "app/pay.py": PY_PAY})
+    on, emit = (next(r for r in repo.rows if r["role"] == role) for role in ("on", "emit"))
+    assert (on["key"], on["receiver"]) == (emit["key"], emit["receiver"])
+    up = await _of(repo, "bill")
+    assert up.facts and not up.sites and not up.note
+    assert await _of(repo, "pay", up=False) == SeedRegistrations()
+
+
+async def test_the_calls_of_another_language_do_not_make_an_event_common(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    others = {f"app/pay{i}.py": PY_PAY for i in range(served.COMMON + 1)}
+    files = {"app/bus.js": BUS, "app/billing.js": BILLING, "app/checkout.js": CHECKOUT}
+    repo = _Repo({**files, **others})
+    found = await _of(repo, "bill")
+    assert [s["path"] for s in found.sites] == ["app/checkout.js"] and not found.note
+    # a read that stopped can have left out calls of the handler's own language
+    monkeypatch.setattr(served, "ROWS_PER_KEY", len(others) + 1)
+    found = await _of(repo, "bill", sent={"app/pay0.py": ()})
+    assert not found.sites and found.note == "common event, not linked"
+
+
 async def test_a_member_name_of_two_structs_does_not_link_a_call_of_an_unknown_type() -> None:
     files, _ = LINKS["table T.f, a call of an unknown type"]
     files = {**files, "c.c": "struct other {\n  int (*proc)(int n);\n};\n"}

@@ -19,8 +19,8 @@ _COLUMNS = ", ".join(CODE_REGISTRATIONS_COLS)
 _FACT_COLUMNS = "key, role, path, line, container, receiver, symbol"
 # not a setting: the rows one read by function returns, ten times those an answer lists
 ROWS_PER_NAME = 201
-# not a setting: rows of one key and role a read returns; a key with fewer is whole, and one
-# with a tenth of them is already too common to link
+# not a setting: rows of one key and role a read returns; a key with fewer is whole, and an
+# event with as many counts as too common to link
 ROWS_PER_KEY = 200
 _ROWS_AT_KEYS = 5_000  # not a setting: a bound on one read
 
