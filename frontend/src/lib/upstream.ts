@@ -502,13 +502,18 @@ export function restingNow(
 
 // A read can lag a settle by a replica's lag, so every surface leaves out, for 20 s, a note
 // a settle here cleared. An edge settle keeps each row of its `notes_settled` with the
-// change it cleared, so a newer change on the edge still shows. A whole-row settle (Verify,
-// Still true, an edit) keeps the server's time of the write, so a note whose `since` is
-// later still shows. The times are the server's, never the browser clock. A search hit
-// carries no memory id, so each is also kept by the row's key and writer for the badge.
+// change it cleared, so a newer change on the edge still shows. A whole-row settle (an edit,
+// or the attestation of Verify and Still true) keeps the server's time of the write, so a
+// note whose `since` is later still shows; the two are kept apart, because a revoke takes
+// back the attestation alone. The times are the server's, never the browser clock. A search
+// hit carries no memory id, so each is also kept by the row's key and writer for the badge.
 const KEEP_MS = 20_000;
 const edges = new Map<string, { at: number; changedAt: number }>();
-const wholeRows = new Map<string, { at: number; time: number }>();
+type RowSettle = "edit" | "attestation";
+const wholeRows: Record<RowSettle, Map<string, { at: number; time: number }>> = {
+  edit: new Map(),
+  attestation: new Map(),
+};
 const listeners = new Set<() => void>();
 let settleVersion = 0;
 
@@ -550,17 +555,18 @@ export function rememberSettled(
 
 /** Remember a whole-row settle of one row at `serverMs`: a verify's `verified_at`, or an
  *  update's `new_version` (epoch nanoseconds) in milliseconds. */
-export function rememberRow(memoryId: string, row: HitRow, serverMs: number, now = Date.now()): void {
+export function rememberRow(memoryId: string, row: HitRow, by: RowSettle, serverMs: number, now = Date.now()): void {
   const kept = { at: now, time: serverMs };
-  wholeRows.set(byId(memoryId), kept);
-  wholeRows.set(byRow(row), kept);
+  wholeRows[by].set(byId(memoryId), kept);
+  wholeRows[by].set(byRow(row), kept);
   changed();
 }
 
-/** Forget a whole-row settle: a revoked attestation brings the row's notes back. */
+/** Forget the row's attestation: a revoke brings back the notes it settled. What an edit
+ *  settled stays settled. */
 export function forgetRow(memoryId: string, row: HitRow): void {
-  wholeRows.delete(byId(memoryId));
-  wholeRows.delete(byRow(row));
+  wholeRows.attestation.delete(byId(memoryId));
+  wholeRows.attestation.delete(byRow(row));
   changed();
 }
 
@@ -572,6 +578,10 @@ function fresh<T extends { at: number }>(map: Map<string, T>, id: string, now: n
   map.delete(id);
   return null;
 }
+
+/** The server's time of the row's last whole-row settle still held, 0 with none. */
+const rowSettledAt = (id: string, now: number) =>
+  Math.max(...Object.values(wholeRows).map((held) => fresh(held, id, now)?.time ?? 0));
 
 const edgeHeld = (id: string, changedAt: string, now: number) => {
   const s = fresh(edges, id, now);
@@ -585,14 +595,13 @@ export function settledHere(
   now = Date.now(),
 ): boolean {
   if (edgeHeld(byId(memoryId, c.key, c.relation), c.changed_at, now)) return true;
-  const row = fresh(wholeRows, byId(memoryId), now);
-  return !!row && timeOf(c.since) < row.time;
+  return timeOf(c.since) < rowSettledAt(byId(memoryId), now);
 }
 
 /** A search hit's flag, which names its newest change but no edge or `since`: by the change,
  *  or by any whole-row settle of the row. */
 export function settledHit(row: HitRow, flag: { key: string; changed_at: string }, now = Date.now()): boolean {
-  return !!fresh(wholeRows, byRow(row), now) || edgeHeld(byRow(row, flag.key), flag.changed_at, now);
+  return rowSettledAt(byRow(row), now) > 0 || edgeHeld(byRow(row, flag.key), flag.changed_at, now);
 }
 
 /** Drawn again whenever a settle is remembered. */
