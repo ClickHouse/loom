@@ -20,6 +20,7 @@ import pytest
 
 from bench import capture_precision as cp
 from bench.extraction_eval import _norm
+from server.observability import cost_accumulator
 from server.observability.cost_accumulator import turn_cost_usd
 
 FIXTURE = json.loads(cp.FIXTURE.read_text(encoding="utf-8"))
@@ -1618,21 +1619,32 @@ async def test_preflight_unpriced_extraction_model_exits_2(
     [
         ("qwen-local:3b", True, "(off)", ""),
         ("qwen-local:3b", True, "qwen-local:3b", ""),
+        # A verifier named apart from the server's model resolves to the server's provider.
+        ("qwen-local:3b", True, "qwen-judge:1b", ""),
         # A local server's model named as a hosted one is the server's own model: $0, where
         # its hosted rate would show at the stub's token counts.
         ("gpt-6-astra", True, "(off)", ""),
-        ("qwen-local:3b", False, "(off)", "unpriced"),
+        ("qwen-local:3b", False, "(off)", "qwen-local:3b"),
         # On a metered server a model named `local` bills as `local:local`, unpriced.
-        ("local", False, "(off)", "unpriced"),
+        ("local", False, "(off)", "local:local (local)"),
         ("qwen-local:3b", True, "claude-opus-5-5", "verifier"),
     ],
-    ids=["own-server", "local-verifier", "hosted-name", "metered", "metered-local", "hosted"],
+    ids=[
+        "own-server",
+        "local-verifier",
+        "other-local-verifier",
+        "hosted-name",
+        "metered",
+        "metered-local",
+        "hosted",
+    ],
 )
 async def test_a_local_model_is_priced_as_the_server_bills_it(
     tmp_path: Path,
     env_file: None,
     capsys: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
     model: str,
     free: bool,
     verifiers: str,
@@ -1645,7 +1657,10 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
     hosted extraction verifier, whose tokens a reply counts under the local model, cannot
     be priced: both refuse before a write. Fails when the check reads a free server's model
     under its own name, which no table lists, prices a metered one or a hosted verifier at
-    $0, or the meter prices a reply under another name than the check."""
+    $0, or the meter prices a reply under another name than the check. `refusal` is
+    `verifier`, or the name the unpriced refusal shows."""
+    # The table warns once per process for each unpriced name; this run must see its own.
+    monkeypatch.setattr(cost_accumulator, "_UNPRICED_SEEN", set())
     server = StubServer(llm_provider="local", llm_model=model)
     server.capture = lambda body: httpx.Response(
         200, json={"tokens_in": 1000, "tokens_out": 100, "llm_model": model}
@@ -1662,9 +1677,9 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
     out = capsys.readouterr().out
     if refusal:
         expected = (
-            cp.MSG_UNPRICED.format(model=model)
-            if refusal == "unpriced"
-            else cp.MSG_HOSTED_VERIFIER.format(url=URL, models=verifiers)
+            cp.MSG_HOSTED_VERIFIER.format(url=URL, models=verifiers)
+            if refusal == "verifier"
+            else cp.MSG_UNPRICED.format(model=refusal)
         )
         assert (code, out.strip(), server.calls) == (cp.EXIT_SETUP, expected, [])
         return
@@ -1692,8 +1707,9 @@ def test_the_settings_say_whether_the_local_server_is_free(
 async def test_capture_timeout_s_bounds_every_post(
     tmp_path: Path, env_file: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """--capture-timeout-s is the timeout of each request the run sends, for a model on a CPU
-    that answers after the default: fails when a request keeps the default."""
+    """--capture-timeout-s is the timeout of each POST the run sends (the health GET keeps
+    HEALTH_TIMEOUT_S), for a model on a CPU that answers after the default: fails when a
+    POST keeps the default."""
     seen: list[float] = []
     real = cp.apost_json
 
@@ -1997,7 +2013,7 @@ async def test_pipeline_error_withholds(
 
 
 def test_max_usd_counts_in_flight() -> None:
-    meter = cp.CostMeter(6.0, EXTRACTOR, spent_usd=5.0, answered=10)
+    meter = cp.CostMeter(6.0, EXTRACTOR, str, spent_usd=5.0, answered=10)
     meter.in_flight = 1
     assert meter.fits_one_more()  # 5.0 + 2 x 0.5 = 6.0
     meter.in_flight = 2
@@ -2005,7 +2021,7 @@ def test_max_usd_counts_in_flight() -> None:
 
 
 def test_cost_meter_prices_cached_tokens_apart_through_the_price_table() -> None:
-    meter = cp.CostMeter(6.0, EXTRACTOR)
+    meter = cp.CostMeter(6.0, EXTRACTOR, str)
     meter.record({"tokens_in": 1_000_000, "cached_tokens_in": 600_000, "tokens_out": 100_000})
     first = turn_cost_usd(
         EXTRACTOR, input_tokens=400_000, output_tokens=100_000, cache_read_tokens=600_000
@@ -2016,7 +2032,7 @@ def test_cost_meter_prices_cached_tokens_apart_through_the_price_table() -> None
 
 
 def test_cost_meter_prices_a_reply_under_the_model_it_names() -> None:
-    meter = cp.CostMeter(6.0, EXTRACTOR)
+    meter = cp.CostMeter(6.0, EXTRACTOR, str)
     meter.record({"tokens_in": 1000, "tokens_out": 100, "llm_model": LLM})
     assert meter.spent_usd == pytest.approx(
         turn_cost_usd(LLM, input_tokens=1000, output_tokens=100)

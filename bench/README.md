@@ -871,7 +871,7 @@ is set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_E
 names the provider and model the server runs, that the conflict resolver is on, and that
 the server's price table (`server/observability/cost_accumulator.py`) prices that model
 under the name the server bills it by. On a free local server that name is `local`, at $0,
-and an extraction verifier the server does not run locally refuses the run, since a reply
+and the run refuses an extraction verifier the server does not run locally, since a reply
 counts the verifier's tokens under the local model. A canned capture in a throwaway
 namespace then checks that the token is accepted, that the capture succeeds with no
 pipeline error and spends LLM tokens, and that the table prices the model the extraction
@@ -884,14 +884,15 @@ no rates.
 
 **Cost.** The fixture holds 98 captures, so the default three repeats post 294 captures
 and the preflight. Each reply's tokens are priced from the server's price table under
-the model the reply names, and `--max-usd` (default 6) stops before the spend passes it,
+the name the server bills the reply's model by, and `--max-usd` (default 6) stops before the spend passes it,
 counting the captures in flight at the mean cost so far. Captures are posted past the
 exact-prompt cache, so every repeat runs the model again, and inline, so each reply
 carries its tokens; with `--deferred` the run polls each batch and prices it at the mean.
 A model the server runs on its `local` provider, while `LOOM_ENV_FILE` makes that the
 operator's own server (`server.llm.local.is_free_local_server`), is priced as the server
-bills it: `local`, $0. A local base URL or root set at runtime in Settings → Models & keys
-is not in that file, so the run can price a model the server meters. The cap counts the
+bills it: `local`, $0. A local base URL or root set at runtime, by a Models & keys
+configuration or an Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL`, is not in that
+file, so the run can price a model the server meters. The cap counts the
 captures' replies only: the conflict resolver judges writes in a worker, on
 `LOOM_CONFLICT_RESOLVER_MODEL`, and a local run whose resolver model is hosted spends on
 it. An inline capture's reply may take `--capture-timeout-s` (default 300); a model on a

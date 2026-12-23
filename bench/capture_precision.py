@@ -1482,12 +1482,12 @@ def _si(n: int) -> str:
 @dataclass
 class CostMeter:
     """What the run has spent, and whether one more capture fits under --max-usd. A reply is
-    priced from the server's price table under the model it names, else under `model`."""
+    priced from the server's price table under the name `billed` gives the model it names,
+    else `model`."""
 
     max_usd: float
     model: str
-    # The price-table name of a reply's model (`billed_as`); its own name by default.
-    billed: Callable[[str], str] = field(default=lambda model: model)
+    billed: Callable[[str], str]  # the price-table name of a model (`billed_as`)
     spent_usd: float = 0.0
     answered: int = 0  # replies priced, the preflight's included
     done: int = 0  # case captures answered
@@ -1860,13 +1860,23 @@ def billed_as(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]
     settings make that the operator's own free server (`local_llm_free`,
     `server.llm.local.is_free_local_server`); else `named_price`'s, under which a metered
     model named `local` has no price. The settings are LOOM_ENV_FILE's: a local base URL
-    or root set at runtime (the dashboard's Models & keys) is not in that file, so a free
-    server here may be a metered one there."""
+    or root set at runtime (a Models & keys configuration, or an Admin → Settings override
+    of LOOM_LOCAL_LLM_BASE_URL) is not in that file, so a free server here may be a metered
+    one there."""
     main = str(health.get("llm_model") or "")
     provider = provider_of(model, main, str(health.get("llm_provider") or ""))
     if provider == "local" and settings.get("local_llm_free"):
         return LOCAL_MODEL_PRICE
     return named_price(provider, model)
+
+
+def unpriced(model: str, billed: str) -> SetupError:
+    """The refusal for a model the price table cannot price, naming the name it is billed
+    under when that is not its own: a metered model named `local` bills as
+    `<provider>:local`, while the table lists `local` itself."""
+    return SetupError(
+        MSG_UNPRICED.format(model=model if billed == model else f"{billed} ({model})")
+    )
 
 
 def hosted_verifiers(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
@@ -1962,8 +1972,8 @@ async def run_live(
         health = await _health(client, url)
         settings = check_server(url, health, read_settings)
         model = str(health.get("llm_model") or "")
-        if not is_priced_for(billed_as(model, health, settings), embedding=False):
-            raise SetupError(MSG_UNPRICED.format(model=model))
+        if not is_priced_for(billed := billed_as(model, health, settings), embedding=False):
+            raise unpriced(model, billed)
         if hosted := hosted_verifiers(health, settings):
             raise SetupError(MSG_HOSTED_VERIFIER.format(url=url, models=", ".join(hosted)))
         post = _make_post(client, url, args.token, args.capture_timeout_s)
@@ -1994,9 +2004,9 @@ async def run_live(
             # count at $0 against the cap.
             extraction = str(preflight.get("llm_model") or "")
             if extraction and not is_priced_for(
-                billed_as(extraction, health, settings), embedding=False
+                billed := billed_as(extraction, health, settings), embedding=False
             ):
-                raise SetupError(MSG_UNPRICED.format(model=extraction))
+                raise unpriced(extraction, billed)
             meter.record(preflight, case_capture=False)
             runs = [
                 run.run_case(case, r, plan.scopes[(case.id, r)], plan.bodies[(case.id, r)])
