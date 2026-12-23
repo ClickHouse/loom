@@ -97,7 +97,9 @@ are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
 **CLI.** `loom lookup def <name>`, `loom lookup callers <name>` and
 `loom lookup outline <path>` print the places `code.symbol`, `code.callers` and
 `code.outline` answer, one `path:line` a line, and exit 3 for an ambiguous name and 4 when
-the index holds nothing to print ([CLI reference](../../reference/cli.md#commands));
+the index holds nothing to print ([CLI reference](../../reference/cli.md#commands)). The
+places are those of the indexed commit: `loom lookup` sends no edited files. To include your
+edits, call the op [with your edited files](freshness.md#ask-with-your-edited-files).
 `loom call <op>` reaches every other search and read op and prints its answer as JSON.
 `loom agent-use` prints the
 adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-terminal)).
