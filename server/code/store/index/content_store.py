@@ -261,26 +261,12 @@ def own_tables() -> list[str]:
 async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -> int:
     """Write the rows of `ns`'s view of `store` in `table` as rows of its own, versions
     included (the member's, so that a head the branch finished stays finished); the rows
-    copied. A stub's marker is the branch's own (`unembedded_sql`), not the one of the branch
-    that wrote the store row: the `embed_exclude` marker where its globs name the path, none
-    where they do not; a reference fixture keeps its marker."""
-    from server.code.domain.extract.lang_reference import UNEMBEDDED_EMBED_EXCLUDE
-
-    src = ChunkSource(org, ns, store)
-    sql, params = src.bind(
+    copied. A stub keeps the marker of the store row as ranked (`ranked_version`)."""
+    sql, params = ChunkSource(org, ns, store).bind(
         f"SELECT * FROM {table} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
         " AND embedding_model NOT IN {twins:Array(String)} AND tombstoned_at IS NULL",
         {"org": org, "ns": ns, "twins": twin_labels()},
     )
-    unembedded, rule = unembedded_sql(src)
-    sql = (
-        "SELECT * REPLACE (if(embedding_dim > 0 OR (startsWith(embed_last_error,"
-        " {unembedded:String}) AND embed_last_error != {own_excluded:String}), embed_last_error,"
-        f" if({unembedded}, {{own_excluded:String}}, if(embed_last_error = {{own_excluded:String}},"
-        " '', embed_last_error))) AS embed_last_error)"
-        f" FROM ({sql})"
-    )
-    params = {**params, **rule, "own_excluded": UNEMBEDDED_EMBED_EXCLUDE}
     from server.code.store.index.base import _fenced
 
     row = await repo._ch.query_one(f"SELECT count() AS n FROM ({sql})", params)
@@ -342,34 +328,6 @@ async def drop_chunk_rows(repo: Any, org: str, ns: str, table: str) -> None:
         f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}",
         {"org": org, "ns": ns},
     )
-
-
-def unembedded_sql(
-    src: ChunkSource, marker: str = "embed_last_error"
-) -> tuple[str, dict[str, Any]]:
-    """A term over a chunk row that `src` reads, and its parameters: the row is left without a
-    vector by design for that branch. A branch with rows of its own reads its marker
-    (`embed_last_error`) as written. A store row's `embed_exclude` marker is the rule of the
-    branch that wrote it: a shared branch reads a store row as a reference fixture by its
-    marker, and as excluded by its own `embed_exclude` globs, by the row's path."""
-    from server.code.domain.extract.lang_reference import (
-        UNEMBEDDED_BY_DESIGN,
-        UNEMBEDDED_EMBED_EXCLUDE,
-    )
-    from server.code.domain.index.path_globs import embed_exclude_re2
-
-    params: dict[str, Any] = {"unembedded": UNEMBEDDED_BY_DESIGN}
-    if not src.store:
-        return f"startsWith({marker}, {{unembedded:String}})", params
-    params["embed_excluded"] = UNEMBEDDED_EMBED_EXCLUDE
-    term = (
-        f"(startsWith({marker}, {{unembedded:String}}) AND {marker} != {{embed_excluded:String}})"
-    )
-    cfg = repos.repo_for_namespace(src.org, src.namespace)
-    if rule := embed_exclude_re2(cfg.embed_exclude if cfg is not None else ()):
-        params["embed_rule"] = rule
-        term = f"({term} OR match(path, {{embed_rule:String}}))"
-    return term, params
 
 
 def chunk_source(org: str, namespace: str) -> ChunkSource:
@@ -482,21 +440,29 @@ def _write_source(org: str, ns: str) -> ChunkSource:
     return src
 
 
-# The bit of a store row's version that says it holds a vector. A clock version is far below it
-# (nanoseconds since 1970 are under 2**62), so the newest row with a vector is newer than any
-# row without one, and `FINAL` keeps it.
+# The bits of a store row's version that rank its rows of one chunk. A clock version is far below
+# them (nanoseconds since 1970 are under 2**62): a row with a vector is newer than any row
+# without one, and a stub a branch wants embedded is newer than one written with the
+# "unembedded by design" marker of a branch that excludes the path, so `FINAL` keeps it.
 VECTORED = 1 << 63
+WANTED = 1 << 62
+CLOCK = WANTED - 1
 
 
 def ranked_version(row: dict[str, Any]) -> int:
     """The version a row of a store is written under: its clock version, with `VECTORED` set
-    when the row holds a vector or is a tombstone. A chunk id is a content id, so a row of it
-    with a vector is never worse than one without: a stub never wins over a vector, whatever the
-    order of the inserts or of the buffering that holds them back, and the newest of the rows
-    with a vector, or of those without, wins among them."""
-    clock = int(row["version"]) & (VECTORED - 1)
-    held = int(row.get("embedding_dim") or 0) > 0 or row.get("tombstoned_at") is not None
-    return clock | VECTORED if held else clock
+    when the row holds a vector or is a tombstone, and `WANTED` when it is a stub without the
+    marker (`unembedded_by_design`). A chunk id is a content id, so a row of it with a vector
+    is never worse than one without, and a stub one branch wants embedded is never replaced by
+    the marked stub of a branch that excludes its path: whatever the order of the inserts or
+    of the buffering that holds them back, the store holds what some branch wants embedded,
+    and the newest of the rows of one rank wins among them."""
+    from server.code.domain.extract.lang_reference import unembedded_by_design
+
+    clock = int(row["version"]) & CLOCK
+    if int(row.get("embedding_dim") or 0) > 0 or row.get("tombstoned_at") is not None:
+        return clock | VECTORED
+    return clock if unembedded_by_design(row.get("embed_last_error")) else clock | WANTED
 
 
 def row_key(row: dict[str, Any]) -> str:

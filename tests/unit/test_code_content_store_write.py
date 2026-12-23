@@ -85,7 +85,13 @@ def test_a_row_with_a_vector_or_a_tombstone_outranks_any_row_without_one() -> No
     stub = {"version": now + 10**12, "embedding_dim": 0, "tombstoned_at": None}
     vector = {"version": now, "embedding_dim": 3072, "tombstoned_at": None}
     gone = {"version": now, "embedding_dim": 0, "tombstoned_at": "2026-12-21"}
-    assert content_store.ranked_version(stub) == stub["version"]
+    marked = {**stub, "embed_last_error": "unembedded by design: reference (embed_exclude)"}
+    older = {**stub, "version": now}
+    assert content_store.ranked_version(marked) == stub["version"]
+    assert content_store.ranked_version(older) > content_store.ranked_version(marked), (
+        "a stub a branch wants embedded ranks above a newer one written with the marker"
+    )
+    assert content_store.ranked_version(stub) & content_store.CLOCK == stub["version"]
     assert content_store.ranked_version(vector) > content_store.ranked_version(stub)
     assert content_store.ranked_version(gone) > content_store.ranked_version(stub)
     newer = {**vector, "version": now + 1}

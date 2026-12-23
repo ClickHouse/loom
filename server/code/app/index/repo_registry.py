@@ -314,7 +314,8 @@ async def _read_routes(
     """(entry, (rows of its own, member rows)) of each entry of `todo` whose read succeeded;
     one whose read failed stays undecided. A new entry that would share is read only once every
     live server reads the shared form, or none is live, as an add from the page waits for it;
-    until then it is left out, and its writes wait."""
+    until then it is left out, and its writes wait. One that shares already (member rows) goes
+    on sharing."""
     from server.code.store.index import content_store
     from server.core.ch import get_client, sequential_reads
 
@@ -335,7 +336,7 @@ async def _read_routes(
                     # store; one that shared goes on reading it.
                     found.append((c, (True, False)))
                     continue
-                if not own and not await _fleet_reads_store(ch):
+                if not own and not member and not await _fleet_reads_store(ch):
                     continue
             except Exception:  # this entry stays undecided; the rest are not
                 logger.warning("code_repos: %s: its route is not decided", c.label, exc_info=True)

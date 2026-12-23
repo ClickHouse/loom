@@ -48,6 +48,7 @@ from server.code.app.index.entry_lock import (
     fenced,
 )
 from server.code.app.index.pass_budget import PassBudget
+from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
 from server.code.domain.index import content_stores, repos
 from server.code.store.index import content_store
 from server.code.store.index.base import _fenced
@@ -339,8 +340,9 @@ async def _copy_rows(
                 f"INSERT INTO {table} SELECT * REPLACE ({{store:String}} AS namespace,"
                 " toUUID(transform(toString(chunk_id), {src:Array(String)}, {dst:Array(String)},"
                 " toString(chunk_id))) AS chunk_id,"
-                " if(embedding_dim > 0, bitOr({version:UInt64}, {vectored:UInt64}),"
-                " {version:UInt64}) AS version)"
+                " multiIf(embedding_dim > 0, bitOr({version:UInt64}, {vectored:UInt64}),"
+                " startsWith(embed_last_error, {unembedded:String}), {version:UInt64},"
+                " bitOr({version:UInt64}, {wanted:UInt64})) AS version)"
                 f" FROM (SELECT * FROM {table} FINAL WHERE org = {{org:String}}"
                 " AND namespace = {ns:String} AND embedding_model = {model:String}"
                 " AND path IN {paths:Array(String)} AND tombstoned_at IS NULL"
@@ -353,6 +355,8 @@ async def _copy_rows(
                     "paths": paths,
                     "version": version,
                     "vectored": content_store.VECTORED,
+                    "wanted": content_store.WANTED,
+                    "unembedded": UNEMBEDDED_BY_DESIGN,
                     "src": [own for own, _sid in part],
                     "dst": [sid for _own, sid in part],
                 },

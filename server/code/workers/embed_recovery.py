@@ -38,7 +38,6 @@ from typing import Any, NamedTuple
 
 from server.clients._http_errors import CredentialsRefused, refused_credentials, refused_key
 from server.code.app.index import erasing, store_fill
-from server.code.app.index.denylist import Denylist
 from server.code.store.index import content_store
 from server.core import org_registry
 from server.core.ch import sequential_reads
@@ -460,9 +459,8 @@ async def _live_page(
     floor: int,
 ) -> tuple[list[dict[str, Any]], int, bool]:
     """The live stubs of the first page above `floor` that holds any, chaining past pages
-    of superseded stub versions and of store stubs no branch that names them embeds
-    (`_wanted`), the floor of the scan that read them, and whether the backlog ended there;
-    the table's watermark ends at the newest version read."""
+    of superseded stub versions, the floor of the scan that read them, and whether the
+    backlog ended there; the table's watermark ends at the newest version read."""
     page_floor = floor
     ended = False
     limit = _batch() * max(1, len(repos))
@@ -506,12 +504,8 @@ async def _live_page(
             )
         for i in range(0, len(live), _KEYS_PER_READ):
             rows.extend(
-                await _wanted(
-                    repo,
-                    table,
-                    await repo.pending_embed_rows_by_keys(
-                        table, embedder.model_name, live[i : i + _KEYS_PER_READ], max_attempts
-                    ),
+                await repo.pending_embed_rows_by_keys(
+                    table, embedder.model_name, live[i : i + _KEYS_PER_READ], max_attempts
                 )
             )
         ended = len(keys) < limit
@@ -672,31 +666,14 @@ async def _embed_rows(
     )
 
 
-async def _wanted(repo: Any, table: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """`rows` less the stubs of a store that no branch naming them embeds (`_named`): such a
-    stub is no work, as a superseded stub version is none, and a page of them does not stand
-    in front of the stubs after it."""
-    if table != "code_chunks":
-        return rows
-    stores: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for r in rows:
-        if is_store_name(str(r["namespace"])):
-            stores.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
-    wanted = {id(r) for r in rows if not is_store_name(str(r["namespace"]))}
-    for (org, store), held in stores.items():
-        kept, _branches = await _named(repo, org, store, held)
-        wanted |= {id(r) for r in kept}
-    return [r for r in rows if id(r) in wanted]
-
-
-async def _eligible(org: str, store: str) -> dict[str, Denylist]:
-    """The branches whose chunk content `store` holds that are not being erased, each with the
-    rules of its own embedding exclusions: the shared ones, and the indexes with rows of their
-    own that the repository holds in it (`store_fill.store_of`)."""
+async def _eligible(org: str, store: str) -> set[str]:
+    """The branches whose chunk content `store` holds that are not being erased: the shared
+    ones, and the indexes with rows of their own that the repository holds in it
+    (`store_fill.store_of`)."""
     from server.code.domain.index.repos import configured_repos
 
     return {
-        c.namespace: Denylist(embed_patterns=tuple(c.embed_exclude))
+        c.namespace
         for c in configured_repos()
         if c.org == org
         and (c.content_store or store_fill.store_of(c)) == store
@@ -707,21 +684,13 @@ async def _eligible(org: str, store: str) -> dict[str, Denylist]:
 async def _named(
     repo: Any, org: str, store: str, rows: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], set[str]]:
-    """The `rows` of `store` that a live member row of an eligible branch names and that one of
-    those branches embeds (its `embed_exclude` does not name the path, whatever marker the row
-    was written with: a branch that excludes it writes its stub with the marker, and another
-    may want its vector), and the branches that name the ones that hold a vector: the counts
-    and coverage rows those vectors change are theirs."""
-    eligible = await _eligible(org, store)
-    named = await content_store.naming_branches(repo, org, rows, eligible)
-    kept = [
-        r
-        for r in rows
-        if any(
-            not eligible[ns].embed_excluded(str(r["path"]))
-            for ns in named.get(content_store.row_key(r), ())
-        )
-    ]
+    """The `rows` of `store` that a live member row of an eligible branch names, and the
+    branches that name the ones that hold a vector: the counts and coverage rows those vectors
+    change are theirs. Whether a stub is embedded is the store row's, as ranked
+    (`content_store.ranked_version`): a branch's exclusions decide only what its own ingest
+    marks."""
+    named = await content_store.naming_branches(repo, org, rows, await _eligible(org, store))
+    kept = [r for r in rows if content_store.row_key(r) in named]
     return kept, {
         ns
         for r in kept

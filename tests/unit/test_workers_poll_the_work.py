@@ -543,12 +543,13 @@ def test_the_pending_scan_is_one_statement_over_the_repos_without_prewhere_or_fi
     scan, sscan, rows = ch.calls
     assert "PREWHERE" not in scan[0] and "FINAL" not in scan[0]
     assert "(org, namespace) IN {repos:Array(Tuple(String, String))}" in scan[0]
-    assert "version > {min_version:UInt64}" in scan[0] and "ORDER BY version" in scan[0]
+    assert "bitAnd(version, {clock:UInt64}) > {min_version:UInt64}" in scan[0]
+    assert "ORDER BY clock" in scan[0], "the cursor pages by the clock part of a version"
     assert "GROUP BY" not in scan[0]  # the candidate scan is the cheap flat one
     assert scan[1]["repos"] == [("o", "n1"), ("o", "n2")] and scan[1]["min_version"] == 42
     assert (
-        "SELECT org, namespace, scope_type, scope_path, version FROM loom.code_summaries"
-        in sscan[0]
+        "SELECT org, namespace, scope_type, scope_path, bitAnd(version, {clock:UInt64}) AS clock"
+        " FROM loom.code_summaries" in sscan[0]
     )
     assert "SELECT * EXCEPT (embedding) FROM loom.code_chunks FINAL" in rows[0]
     assert (

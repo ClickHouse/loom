@@ -125,36 +125,6 @@ async def test_vectors_written_to_a_store_republish_the_branches_that_name_them(
     assert branches == {"b"}, "the branches that name a vector, not a stub"
 
 
-async def test_a_store_stub_is_embedded_when_one_branch_that_names_it_embeds_its_path(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """`excl` leaves `test_x.py` unembedded and wrote its stub with the marker; `plain` names the
-    same chunk and embeds it, so the recovery sends it whatever marker the store's row carries.
-    A stub only `excl` names is not sent."""
-    excl = SimpleNamespace(
-        org="o", namespace="excl", content_store=STORE, embed_exclude=("test_*.py",)
-    )
-    plain = SimpleNamespace(org="o", namespace="plain", content_store=STORE, embed_exclude=())
-    monkeypatch.setattr(repos, "configured_repos", lambda: [excl, plain])
-    monkeypatch.setattr(embed_recovery.erasing, "being_erased", AsyncMock(return_value=False))
-
-    async def naming_branches(
-        repo: Any, org: str, rows: list[dict[str, Any]], branches: Any
-    ) -> dict[str, set[str]]:
-        return {"1": {"excl", "plain"}, "2": {"excl"}}
-
-    monkeypatch.setattr(content_store, "naming_branches", naming_branches)
-    marker = "unembedded by design: reference (embed_exclude)"
-    rows = [
-        {"path": "pkg/test_x.py", "chunk_id": "1", "embedding_dim": 0, "embed_last_error": marker},
-        {"path": "pkg/test_y.py", "chunk_id": "2", "embedding_dim": 0, "embed_last_error": marker},
-    ]
-
-    kept, _branches = await embed_recovery._named(None, "o", STORE, rows)
-
-    assert kept == rows[:1]
-
-
 async def test_a_replacement_row_goes_to_the_store_only_when_a_member_row_names_its_chunk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

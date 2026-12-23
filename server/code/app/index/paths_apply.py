@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
-from server.code.app.index import erasing, history_bound, repo_registry, tier_health
+from server.code.app.index import erasing, grants, history_bound, repo_registry, tier_health
 from server.code.app.index.bootstrap import _note_embed_outcome, bootstrap_embedder
 from server.code.app.index.denylist import Denylist, denylist_for, takes_path
 from server.code.app.index.ingest import _embed_new_chunks, tombstone_file
@@ -64,7 +64,7 @@ from server.code.domain.extract.lang_reference import (
 from server.code.domain.index import path_snapshot
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.path_snapshot import LivePaths, PathsHeader, PathSnapshot
-from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+from server.code.domain.index.repos import externally_indexed, repo_for_namespace, route_undecided
 from server.code.domain.index.state import (
     SHIPMENT_CHAIN_KEY,
     SHIPMENT_KEY,
@@ -892,6 +892,10 @@ async def _apply(run: _Run) -> Outcome:
         raise ValidationError(path_snapshot.refusal(why))
     if why_waits := await _require_on_base(run):
         return why_waits
+    # An entry whose route is not decided yet is decided here, as its other writers decide
+    # it; one whose read fails waits, with nothing written (`grants.route_decided`).
+    if route_undecided(run.org, run.ns) and not await grants.route_decided(run.org, run.ns):
+        return "waiting"
     run.model = get_embedder().model_name
     run.rules = denylist_for(run.cfg)
     run.body = _Body(run.batches, run.org, run.ns, run.batch)

@@ -6,23 +6,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN, UNEMBEDDED_EMBED_EXCLUDE
+from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
 from server.code.store.index import content_store
 from server.code.store.index.base import CodeRepoBase
-from server.core.naming import store_name_sql
 from server.core.repo_base import query_all_sliced
-
-
-def _unembedded(marker: str) -> str:
-    """Whether a row whose `embed_last_error` is `marker` is unembedded by design, as a
-    ClickHouse term over the row's `namespace`: a store's row is only when it is a reference
-    fixture. The `embed_exclude` marker on a store row is the rule of the branch that wrote it,
-    and another branch that names the chunk may want its vector: the recovery sends it when one
-    does (`embed_recovery._named`). A branch's own reads keep the marker as written."""
-    return (
-        f"(startsWith({marker}, {{unembedded:String}})"
-        f" AND NOT ({marker} = {{embed_excluded:String}} AND {store_name_sql()}))"
-    )
 
 
 class EmbedQueueMixin(CodeRepoBase):
@@ -54,16 +41,15 @@ class EmbedQueueMixin(CodeRepoBase):
         scope = src.namespace_sql()
         # A reference fixture's row is unembedded BY DESIGN: neither a stub to
         # fill nor a poisoned row to retry, under either filter. So is a row of a path the
-        # branch's `embed_exclude` names, by its marker, or for a shared branch by its globs.
-        unembedded, rule = content_store.unembedded_sql(src)
-        poison_filter += f" AND NOT {unembedded}"
+        # branch's `embed_exclude` names; a store row is as ranked (`ranked_version`).
+        poison_filter += " AND NOT startsWith(embed_last_error, {unembedded:String})"
         params = {
             "org": org,
             "ns": ns,
             "model": model,
             "max_attempts": max_attempts,
             "limit": limit,
-            **rule,
+            "unembedded": UNEMBEDDED_BY_DESIGN,
             **src.params(),
         }
         # Two phases, as the memory store's find_embedding_stubs: a FINAL read
@@ -90,7 +76,7 @@ class EmbedQueueMixin(CodeRepoBase):
             GROUP BY path, chunk_id
             HAVING argMax(embedding_dim, version) = 0
               AND argMax(tombstoned_at IS NULL, version) = 1
-              AND NOT {content_store.unembedded_sql(src, "argMax(embed_last_error, version)")[0]}
+              AND NOT startsWith(argMax(embed_last_error, version), {{unembedded:String}})
               {newest_poison}
             LIMIT {{cand_lim:UInt32}}
             """,
@@ -154,7 +140,9 @@ class EmbedQueueMixin(CodeRepoBase):
         newest returned version as its watermark — with the ORDER BY, every
         stub version at or below it has been returned once, so the next scan
         skips the stub versions of rows already replaced instead of paying a
-        FINAL read per repo per pass that returns nothing."""
+        FINAL read per repo per pass that returns nothing. The version is its clock part
+        (`content_store.CLOCK`): a store's stub is written under a ranked version, and the
+        rows of other namespaces stay in one order with it."""
         if not repos:
             return []
         key_cols = ", ".join(self.PENDING_EMBED_KEY_COLS[table])
@@ -163,16 +151,17 @@ class EmbedQueueMixin(CodeRepoBase):
         # (a keyed argMax over the page's keys) before the FINAL row read. A
         # per-key aggregate over every version of every configured namespace
         # would read ~380 MB a scan where this one reads ~27 MB.
-        return await self._ch.query_all(
+        rows = await self._ch.query_all(
             f"""
-            SELECT org, namespace, {key_cols}, version FROM loom.{table}
+            SELECT org, namespace, {key_cols}, bitAnd(version, {{clock:UInt64}}) AS clock
+            FROM loom.{table}
             WHERE (org, namespace) IN {{repos:Array(Tuple(String, String))}}
               AND embedding_model = {{model:String}}
               AND embedding_dim = 0 AND tombstoned_at IS NULL
               AND embed_attempts < {{max_attempts:UInt16}} AND embed_failed_at IS NULL
-              AND NOT {_unembedded("embed_last_error")}
-              AND version > {{min_version:UInt64}}
-            ORDER BY version, org, namespace, {key_cols}
+              AND NOT startsWith(embed_last_error, {{unembedded:String}})
+              AND bitAnd(version, {{clock:UInt64}}) > {{min_version:UInt64}}
+            ORDER BY clock, org, namespace, {key_cols}
             LIMIT {{limit:UInt32}}
             """,
             {
@@ -180,11 +169,14 @@ class EmbedQueueMixin(CodeRepoBase):
                 "model": model,
                 "max_attempts": int(max_attempts),
                 "unembedded": UNEMBEDDED_BY_DESIGN,
-                "embed_excluded": UNEMBEDDED_EMBED_EXCLUDE,
                 "min_version": int(min_version),
+                "clock": content_store.CLOCK,
                 "limit": int(limit),
             },
         )
+        return [
+            {**{k: v for k, v in r.items() if k != "clock"}, "version": r["clock"]} for r in rows
+        ]
 
     async def live_stub_keys(
         self,
@@ -217,13 +209,12 @@ class EmbedQueueMixin(CodeRepoBase):
               AND argMax(tombstoned_at IS NULL, version) = 1
               AND argMax(embed_attempts, version) < {{max_attempts:UInt16}}
               AND argMax(embed_failed_at IS NULL, version) = 1
-              AND NOT {_unembedded("argMax(embed_last_error, version)")}
+              AND NOT startsWith(argMax(embed_last_error, version), {{unembedded:String}})
             """,
             {
                 "keys": tuples,
                 "max_attempts": int(max_attempts),
                 "unembedded": UNEMBEDDED_BY_DESIGN,
-                "embed_excluded": UNEMBEDDED_EMBED_EXCLUDE,
             },
         )
         # `newest`, not `version`: aliasing an aggregate to its source column
@@ -262,13 +253,12 @@ class EmbedQueueMixin(CodeRepoBase):
                   IN {{keys:Array({self._PENDING_EMBED_KEY_TYPES[table]})}}
               AND embedding_dim = 0 AND tombstoned_at IS NULL
               AND embed_attempts < {{max_attempts:UInt16}} AND embed_failed_at IS NULL
-              AND NOT {_unembedded("embed_last_error")}
+              AND NOT startsWith(embed_last_error, {{unembedded:String}})
             ORDER BY created_at, org, namespace, {", ".join(key_cols)}
             """,
             {
                 "keys": tuples,
                 "max_attempts": int(max_attempts),
                 "unembedded": UNEMBEDDED_BY_DESIGN,
-                "embed_excluded": UNEMBEDDED_EMBED_EXCLUDE,
             },
         )

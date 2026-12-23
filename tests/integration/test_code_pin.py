@@ -75,6 +75,19 @@ async def test_a_second_pin_does_not_bring_back_a_chunk_the_first_try_copied(pin
     )
     assert {str(r["chunk_id"]) for r in rows} == {IDS[0]}
     assert written[0]["content_store"] == ""
+    terms = await repo._ch.query_all(
+        "SELECT DISTINCT term FROM loom.code_term_freq WHERE org = {o:String}"
+        " AND namespace = {n:String}",
+        {"o": ORG, "n": ns},
+    )
+    stats = await repo._ch.query_all(
+        "SELECT chunk_id FROM loom.code_doc_stats FINAL WHERE org = {o:String}"
+        " AND namespace = {n:String}",
+        {"o": ORG, "n": ns},
+    )
+    held = {str(r["term"]) for r in terms}
+    assert "zero" in held and "one" not in held, "the retired chunk leaves no term"
+    assert {str(r["chunk_id"]) for r in stats} == {IDS[0]}, "nor a document statistic"
 
 
 async def test_a_pin_without_a_registry_row_changes_nothing(pin_env: Any) -> None:
@@ -409,12 +422,13 @@ async def test_a_repair_settled_by_its_member_receipts_stays_settled_after_a_pin
     assert not await after_head(), "and the pinned branch's"
 
 
+@pytest.mark.parametrize("prefix", ["code", "alt"])
 async def test_a_retried_pin_clears_a_copy_left_in_a_table_the_mapping_no_longer_names(
-    pin_env: Any,
+    pin_env: Any, prefix: str
 ) -> None:
-    """A first try copies a `small` chunk into its mapped table and fails to publish; the
-    member is retired and the mapping removed before the retry. With the mapping back, the
-    branch holds no live row of the retired chunk there."""
+    """A first try copies a `small` chunk into its mapped table, whatever its name, and fails
+    to publish; the member is retired and the mapping removed before the retry. With the
+    mapping back, the branch holds no live row of the retired chunk there."""
     import json
 
     from server.core.vectors import code_tables
@@ -423,7 +437,7 @@ async def test_a_retried_pin_clears_a_copy_left_in_a_table_the_mapping_no_longer
     repo, cfg, _written, mp = pin_env
     ns = cfg.namespace
     mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
-    name = f"loom.code_chunks_mixed_{TAG}"
+    name = f"loom.{prefix}_chunks_mixed_{TAG}"
     await chunk_clone(repo._ch, name, coded=False)
     mapped = json.dumps({"small": {"table": name, "dim": 3}})
     mp.setattr(settings, "code_vector_tables", mapped)
@@ -509,46 +523,47 @@ async def test_a_prefix_twin_is_filled_from_the_table_its_model_is_mapped_to(
         assert await twins(STORE) == 1, "a write fills the twin"
         await store_pin.pin(cfg)
         assert await twins(ns) == 1
+        mp.setitem(repos._content_stores, (ORG, ns), "")
+        short = await repo.vector_shortlist_ids(ORG, ns, twin, [1.0, 0.0, 0.0], n=5)
+        assert [r["path"] for r in short] == ["a.py"]
+        full = [1.0] + [0.0] * 3071
+        keys = [(str(r["path"]), str(r["chunk_id"])) for r in short]
+        rows = await repo.exact_rerank_by_ids(ORG, ns, MODEL, full, keys)
+        assert [r["path"] for r in rows] == ["a.py"], "the second stage reads the mapped table"
     finally:
         code_tables.reset()
         await repo._ch.execute(f"DROP TABLE IF EXISTS {name}")
 
 
-@pytest.mark.parametrize("pinned_excludes", [True, False])
-async def test_a_pinned_branchs_stub_carries_its_own_exclusion(
-    pin_env: Any, pinned_excludes: bool
+@pytest.mark.parametrize("excluding_last", [True, False])
+async def test_a_pinned_branch_copies_a_stub_as_the_store_ranks_it(
+    pin_env: Any, excluding_last: bool
 ) -> None:
-    """Two branches name the unembedded `pkg/test_x.py`; one excludes `test_*.py`, and the
-    other branch wrote the store row last. The pinned branch's own stub is one its recovery
-    sends when it embeds the path, and is not when it excludes it."""
+    """Two branches name the unembedded `pkg/test_x.py`; the pinned one excludes `test_*.py` and
+    wrote its stub with the marker, the other did not. Whichever wrote last, the store holds the
+    stub the other wants embedded, and the pin copies it: the pinned branch's recovery sends it.
+    A stub only the pinned branch wrote keeps its marker."""
     from server.code.domain.extract.lang_reference import UNEMBEDDED_EMBED_EXCLUDE
 
     repo, cfg, _written, monkeypatch = pin_env
     ns = cfg.namespace
     other = f"{ns}-other"
-    excluding = ns if pinned_excludes else other
-    entries = [
-        repo_config(
-            org=ORG,
-            namespace=n,
-            repo="x/y",
-            content_store=STORE,
-            embed_exclude=("test_*.py",) if n == excluding else (),
-        )
-        for n in (ns, other)
-    ]
     monkeypatch.setitem(repos._content_stores, (ORG, other), STORE)
-    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
     monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
     stub = {**_row(ns, 0, "pkg/test_x.py", 1, "a test"), "embedding": [], "embedding_dim": 0}
-    for n in (ns, other):  # the other branch writes last
-        marker = UNEMBEDDED_EMBED_EXCLUDE if n == excluding else ""
-        await write_chunk_rows(
-            repo, ORG, n, new=[{**stub, "namespace": n, "embed_last_error": marker}]
-        )
+    alone = {**_row(ns, 1, "pkg/test_y.py", 1, "excl only"), "embedding": [], "embedding_dim": 0}
+    order = [other, ns] if excluding_last else [ns, other]
+    for n in order:
+        marked = n == ns
+        rows = [
+            {**stub, "namespace": n, "embed_last_error": UNEMBEDDED_EMBED_EXCLUDE if marked else ""}
+        ]
+        if marked:
+            rows.append({**alone, "embed_last_error": UNEMBEDDED_EMBED_EXCLUDE})
+        await write_chunk_rows(repo, ORG, n, new=rows)
 
     await store_pin.pin(cfg)
     monkeypatch.setitem(repos._content_stores, (ORG, ns), "")
 
     pending = await repo.pending_embed_chunks(ORG, ns, MODEL, 3, 10)
-    assert [r["path"] for r in pending] == ([] if pinned_excludes else ["pkg/test_x.py"])
+    assert [r["path"] for r in pending] == ["pkg/test_x.py"]

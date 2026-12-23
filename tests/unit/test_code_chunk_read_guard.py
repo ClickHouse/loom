@@ -101,6 +101,7 @@ _CLASSIFIED: dict[str, str] = {
         "instance ships to is added with rows of its own and never shares"
     ),
     "server/code/app/index/store_sweep.py:held_stores": "lists the stores themselves",
+    "server/code/app/index/store_sweep.py:store_tables": "reads the schema, no chunk row",
     "server/code/app/index/store_fill.py:_newest": "reads the newest version of the index's own rows",
     "server/code/app/index/store_fill.py:_next_batch": (
         "lists the files of the index's own rows newer than the marker"

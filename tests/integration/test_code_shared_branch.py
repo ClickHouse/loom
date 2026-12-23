@@ -252,6 +252,51 @@ async def test_two_shared_branches_name_one_chunk_once(
     assert await _held(repo, STORE) <= in_store + changed, "only the changed files add rows"
 
 
+async def test_a_search_over_two_shared_branches_names_the_branch_of_each_hit(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two branches of one store hold `src/changed.py` with different bodies, and `src/a.py`
+    as one chunk of the store. A search over both names the branch that served each hit, and
+    each hit carries that branch's own text and lines: the store's one row of a chunk answers
+    for each branch that names it, under that branch's name."""
+    from server.code.api.models_search import CodeSearchInput
+    from server.code.app.search.handler import handle_code_search
+    from server.embedding.embedder import get_embedder
+
+    repo, entries, work = env
+    main, feat = entries["main"], entries["feat"]
+    _share(monkeypatch, main, feat)
+    main_sha = _commit(work, _MAIN)
+    _git(work, "checkout", "-q", "-b", "feat")
+    feat_sha = _commit(work, _FEAT)
+    await _build_full(repo, main, main_sha)
+    await _build_full(repo, feat, feat_sha)
+
+    found = await handle_code_search(
+        CodeSearchInput(
+            org=main.org,
+            namespaces=[main.namespace, feat.namespace],
+            query="changed helper other run_a",
+            top_k=20,
+            bodies="auto",
+            legs="lexical",
+            fresh=True,
+            include_lessons=False,
+            deadline_ms=0,
+            rerank="none",
+            embedding_model=get_embedder().model_name,
+        )
+    )
+
+    hits: dict[tuple[str, str], str] = {}
+    for u in found.results:
+        hits[(u.namespace, u.path)] = hits.get((u.namespace, u.path), "") + u.body
+    assert {ns for ns, _ in hits} == {main.namespace, feat.namespace}
+    assert "helper()" in hits[(main.namespace, "src/changed.py")]
+    assert "other()" in hits[(feat.namespace, "src/changed.py")]
+    assert (main.namespace, "src/a.py") in hits and (feat.namespace, "src/a.py") in hits
+
+
 @pytest.mark.parametrize("coded", [True, False], ids=["coded", "plain"])
 async def test_a_model_routed_to_its_own_table_has_member_rows_and_store_rows(
     env, monkeypatch: pytest.MonkeyPatch, coded: bool

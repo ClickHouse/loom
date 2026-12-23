@@ -40,7 +40,7 @@ import logging
 import time
 from typing import Any
 
-from server.code.app.index import grants, retire
+from server.code.app.index import grants
 from server.code.app.index.entry_lock import (
     EntryLockHeld,
     EntryLockUnavailable,
@@ -78,6 +78,7 @@ _UNNAMED = (
 # (`code_doc_stats`), and one per term with the chunks that hold it (`code_term_freq`).
 _DOC_STATS = "loom.code_doc_stats"
 _TERM_FREQ = "loom.code_term_freq"
+LEXICAL_TABLES = (_DOC_STATS, _TERM_FREQ)
 
 # A term of the store that no chunk a branch names holds, as the insert view splits `lexemes`.
 _UNUSED_TERM = (
@@ -161,18 +162,19 @@ def _letting_go_entries() -> list[Any]:
 
 
 async def store_tables(ch: Any) -> list[str]:
-    """Every table that holds, or held, chunk rows of a store: the code tables keyed by
-    namespace that retiring a repository purges (`retire.code_tables_keyed_by_namespace`)
-    which have a chunk id and a model, whatever the vector mapping says today, and every
-    chunk table the mapping names, whatever its name."""
-    keyed = await retire.code_tables_keyed_by_namespace(ch)
+    """Every table that holds, or held, chunk rows: each table of the database, views left
+    out, with every column of `loom.code_chunks`, whatever its name and whatever the vector
+    mapping says today (a table of another family lacks the chunk's own columns), and every
+    chunk table the mapping names."""
     rows = await ch.query_all(
         "SELECT table FROM system.columns WHERE database = currentDatabase()"
-        " AND table IN {tables:Array(String)} AND name IN ('chunk_id', 'embedding_model')"
-        " GROUP BY table HAVING count() = 2",
-        {"tables": [t.removeprefix("loom.") for t in keyed]},
+        " AND name IN (SELECT name FROM system.columns WHERE database = currentDatabase()"
+        " AND table = 'code_chunks') AND table IN (SELECT name FROM system.tables"
+        " WHERE database = currentDatabase() AND engine NOT LIKE '%View%')"
+        " GROUP BY table HAVING count() = (SELECT count() FROM system.columns"
+        " WHERE database = currentDatabase() AND table = 'code_chunks')",
     )
-    found = {f"loom.{r['table']}" for r in rows if r["table"] != "code_chunk_members"}
+    found = {f"loom.{r['table']}" for r in rows}
     return sorted(found | set(content_store.chunk_tables()))
 
 
@@ -282,7 +284,7 @@ async def held_stores(ch: Any, org: str | None = None) -> list[tuple[str, str]]:
     here until it is freed."""
     found: set[tuple[str, str]] = set()
     # A model mapped to its own table holds its rows there alone.
-    for table in [*await store_tables(ch), _DOC_STATS, _TERM_FREQ]:
+    for table in [*await store_tables(ch), *LEXICAL_TABLES]:
         rows = await ch.query_all(
             f"SELECT DISTINCT org, namespace FROM {table}"
             f" WHERE {store_name_sql()}" + ("" if org is None else " AND org = {org:String}"),

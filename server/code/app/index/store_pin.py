@@ -61,12 +61,16 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
         async with pass_lease("code_store", org, store):
             # A shared branch holds no chunk rows of its own: those it has are what an earlier
             # try cut short copied, and a commit may have deleted a chunk since. They go
-            # before the copy. A claim or lease lost from here on stops the pin: nothing is
-            # written or published after it.
-            # Every table that holds or held chunk rows, an unmapped one too: a mapping
-            # changed since that try leaves its copy where it was (`store_sweep.store_tables`).
+            # before the copy, the lexical rows their insert made first, then the chunk rows
+            # in every table that holds or held some, an unmapped one too: a mapping changed
+            # since that try leaves its copy where it was (`store_sweep.store_tables`). A
+            # claim or lease lost from here on stops the pin: nothing is written or published
+            # after it.
             with governance_journal.not_journalled("code.repo.pin"):
-                for table in await store_sweep.store_tables(ch):
+                for table in [
+                    *store_sweep.LEXICAL_TABLES,
+                    *await store_sweep.store_tables(ch),
+                ]:
                     check_held()
                     await content_store.drop_chunk_rows(repo, org, ns, table)
             for table in content_store.own_tables():

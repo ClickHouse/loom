@@ -460,3 +460,58 @@ async def test_a_new_entry_shares_once_no_live_replica_is_behind(
     if decided:
         assert found == [(cfg, (False, False))]
         assert content_stores.CONTENT_STORE_MIGRATION < 10**6
+
+
+@pytest.mark.parametrize("self_service", [True, False])
+async def test_an_entry_that_shares_goes_on_sharing_while_a_server_is_behind(
+    configured, monkeypatch: pytest.MonkeyPatch, self_service: bool
+) -> None:
+    """An entry with member rows and no rows of its own shares already: a live server of an
+    older build does not hold its route back, with self-service on or off, and its writes go to
+    the store."""
+    from server.code.app.index import grants
+    from server.core import instances
+
+    async def behind(*_: Any) -> bool:
+        return False
+
+    async def live(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [{"schema_version": 1}]
+
+    monkeypatch.setattr("server.auth.machines.fleet_at", behind)
+    monkeypatch.setattr(instances, "read_live", live)
+    monkeypatch.setattr(settings, "code_self_service_enabled", self_service)
+    await configured["configure"](_entry("code-api-main"), member=("code-api-main",))
+
+    assert await grants.route_decided(ORG, "code-api-main")
+    assert repos.content_store_of(ORG, "code-api-main") == STORE
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="branches from another remote are grouped by their remote in repo_key/entry_tag/"
+    "the access trunk; the share groups by the repository",
+)
+async def test_a_branch_from_another_remote_is_a_branch_of_the_repository_it_shares(
+    configured,
+) -> None:
+    """Three entries of one `repo` share its store; `code-api-fork` fetches from another
+    remote, with a mirror of its own. As a branch of the repository it shares, it takes the
+    trunks readers, carries the repositorys `repo:<id>` tag, and `code.branch.diff` of
+    another branch against the trunk lists it among the siblings."""
+    from server.code.app import branch_diff
+    from server.code.domain.index.remote import entry_tag
+    from server.identity.app import directory
+
+    upstream = "https://github.com/acme/api.git"
+    fork = "https://example.net/me/api.git"
+    entries = await configured["configure"](
+        _entry("code-api-main", git_remote=upstream),
+        _entry("code-api-dev", git_remote=upstream),
+        _entry("code-api-fork", git_remote=fork, git_dir="var/code_repos/api-fork.git"),
+    )
+    assert {c.content_store for c in entries.values()} == {STORE}, "the share holds"
+
+    assert directory.access_trunk(ORG, "code-api-fork") == "code-api-main"
+    assert entry_tag(fork, REPO) == entry_tag(upstream, REPO)
+    assert "code-api-fork" in branch_diff._siblings(ORG, "code-api-dev", "code-api-main")

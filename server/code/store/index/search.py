@@ -577,6 +577,10 @@ class SearchMixin(CodeRepoBase):
         # The keys come from this branch's own shortlist: a shared branch reads the store's
         # rows of them (their versions keep their own vectors) and takes its lines after.
         src = content_store.chunk_source(org, ns)
+        from server.core.vectors.code_tables import code_vector_table
+
+        # The served model's rows are in the table its label maps to (`code_vector_table`).
+        table = code_vector_table(model)
         params = {
             "org": org,
             "ns": src.store or ns,
@@ -598,7 +602,7 @@ class SearchMixin(CodeRepoBase):
                     SELECT chunk_id, path, scope, kind, start_line, end_line,
                            content, symbol_ids, context_description,
                            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
-                    FROM loom.code_chunks
+                    FROM {table}
                     WHERE {ident}
                       AND embedding_dim > 0
                     ORDER BY version DESC
@@ -612,7 +616,7 @@ class SearchMixin(CodeRepoBase):
             self._ch.query_all(
                 f"""
                 SELECT path, chunk_id, argMax(tombstoned_at IS NULL, version) AS is_live
-                FROM loom.code_chunks
+                FROM {table}
                 WHERE {ident}
                 GROUP BY path, chunk_id
                 HAVING is_live = 1
