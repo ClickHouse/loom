@@ -153,18 +153,20 @@ async def owe_revocation(family: str, reason: str, until: int) -> None:
     )
 
 
-async def session_families(subject: str) -> dict[str, int]:
-    """Each session of `subject` that holds an unexpired refresh token, and when its newest
-    grant was written (epoch seconds)."""
-    if pg.unstorable(subject):
+async def session_families(subject: str, *, org: str = "") -> dict[str, int]:
+    """Each session of `subject` in `org` ('' for any org) that holds an unexpired refresh
+    token, and when its newest grant was written (epoch seconds)."""
+    if pg.unstorable(subject) or pg.unstorable(org):
         return {}
+    in_org = " AND org = $2" if org else ""
     rows = await pg.fetch(
         # Whole seconds down, as ClickHouse's DateTime stores them: a session written in the
         # second of a cutoff is before it.
         "SELECT family, floor(extract(epoch FROM max(created_at)))::bigint AS at "
-        f"FROM loom.oauth_state WHERE record_type = 'session_refresh' AND subject = $1 "
+        f"FROM loom.oauth_state WHERE record_type = 'session_refresh' AND subject = $1{in_org} "
         f"AND family <> '' AND expires_at > {NOW_S} GROUP BY family",
         subject,
+        *([org] if org else []),
     )
     return {str(r["family"]): int(r["at"]) for r in rows}
 

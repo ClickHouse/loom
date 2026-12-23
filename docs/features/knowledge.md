@@ -246,8 +246,8 @@ the operations reference.
 | `knowledge.restore`              | writer | Undo a delete: the document's last version and its chunks are live again.                                                                                                                                                                                                                           |
 | `knowledge.reads`                | viewer | How often agents opened each document over the last `days` (1–30).                                                                                                                                                                                                                                  |
 | `knowledge.inspect`              | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).                                                                                                                                                                                                                |
-| `knowledge.vector_search_status` | viewer | The namespace's vector search method, the state of its index and what an index costs ([document vector search method](document-vector-search.md)).                                                                                                                                                  |
-| `knowledge.vector_search_set`    | admin  | Choose `brute_force` or `hnsw` for the namespace's vector leg.                                                                                                                                                                                                                                      |
+| `knowledge.vector_search_status` | viewer | Each vector class's default method and, per scope, the method that serves, its index state and what each method costs ([document vector search method](document-vector-search.md)).                                                                                                                 |
+| `knowledge.vector_search_set`    | admin  | Choose `exact`, `codes_first`, `hnsw` or `ivf` (or `brute_force`, `default`) for a class and scope, with a dry run that builds nothing.                                                                                                                                                             |
 | `knowledge.dedup_list`           | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.                                                                                                                                                                                                                 |
 | `knowledge.dedup_resolve`        | admin  | Supersede one side of a duplicate pair.                                                                                                                                                                                                                                                             |
 | `knowledge.ingest`               | writer | Extract an uploaded file and publish it as a document revision (a job).                                                                                                                                                                                                                             |
@@ -4861,10 +4861,10 @@ under each hit, with the recording's link beside the row.
 ### How the vector leg was ranked
 
 The vector leg ranks a namespace's chunks by brute force: an exact scan of the
-namespace. A namespace whose document vector search method is `hnsw` has a vector
-index, and a search reads it when the index is verified and the request is one it can
-answer in full. An administrator of the namespace chooses the method with
-`knowledge.vector_search_set`, after reading what each costs
+namespace. A namespace whose document vector search method is `hnsw` or `ivf` has a
+vector index, and a search reads it when the index is verified and the request is one it
+can answer in full. An administrator of the namespace chooses the method with
+`knowledge.vector_search_set`, after a dry run says what it costs
 ([document vector search method](document-vector-search.md)). The index proposes the nearest chunks and Loom reads those chunks from
 the namespace's documents before it returns them, so a retired, deleted or moved
 document is never served from the index. The answer says what ranked the leg:
@@ -6958,10 +6958,11 @@ answers one of two fields beside its copy:
   catalogue card), one whose source has no reader for it, or a shared source's mirrored
   copy whose reader reads no access list, `rate_limited` when the source's budget or the
   upstream held the call, `deadline`, `unavailable`, `not_permitted` (a connected source
-  read other than in its owner's own sign-in session or by an owner whose standing no
-  longer holds, or a mirrored copy or a connected source's copy read for an audience
-  other than the caller or the person it reads as) or `excluded` (an exclusion rule of
-  the source removes the copy).
+  whose owner no longer has standing, such as an account removed, disabled or
+  deprovisioned through SCIM, or a revoked sign-in; a connected source read other than in
+  its owner's own sign-in session; or a mirrored copy or a connected source's copy read
+  for an audience other than the caller or the person it reads as) or `excluded` (an
+  exclusion rule of the source removes the copy).
 
 ```bash
 loom call knowledge.get --namespace team-docs source_uri=https://docs.example.com/d/plan \

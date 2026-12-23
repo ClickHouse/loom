@@ -658,15 +658,15 @@ def _wire(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def _nothing(*args: Any, **kw: Any) -> Any:
         return 0
 
-    async def _cold(org: str, ns: str) -> dict[str, Any]:
-        return {}
+    async def _cold(org: str, ns: str, **_: Any) -> None:
+        return None  # the vocabulary unread: no notes, no fold
 
     monkeypatch.setattr(mx, "_write_source_evidence", _evidence)
     monkeypatch.setattr(pipe, "run_pipeline", _pipeline)
     monkeypatch.setattr(mx, "_link_written_memories_to_evidence", _nothing)
     monkeypatch.setattr(mx, "write_memory_chunks", _nothing)
     monkeypatch.setattr(mx, "_write_session_summary", _nothing)
-    monkeypatch.setattr(ont, "load_namespace_ontology", _cold)
+    monkeypatch.setattr(ont, "snapshot_or_none", _cold)
     return seen
 
 
@@ -1193,8 +1193,8 @@ async def test_set_from_messages_under_a_policy_writes_no_speaker_or_path_from_t
     async def no_evidence(*a: Any, **k: Any) -> list[str]:
         return []
 
-    async def cold(org: str, ns: str) -> dict[str, Any]:
-        return {}
+    async def cold(org: str, ns: str, **_: Any) -> None:
+        return None  # the vocabulary unread: no notes, no fold
 
     async def no_conflict_policy(state: Any) -> bool:
         return False
@@ -1207,7 +1207,7 @@ async def test_set_from_messages_under_a_policy_writes_no_speaker_or_path_from_t
     monkeypatch.setattr(mx, "_link_written_memories_to_evidence", nothing)
     monkeypatch.setattr(mx, "write_memory_chunks", nothing)
     monkeypatch.setattr(mx, "_write_session_summary", nothing)
-    monkeypatch.setattr(ont, "load_namespace_ontology", cold)
+    monkeypatch.setattr(ont, "snapshot_or_none", cold)
     provider.text = (
         '{"facts": [{"key": "user_fixed_login", "value": "User fixed the login bug.",'
         ' "source_message_indices": [0]}]}'

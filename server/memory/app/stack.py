@@ -47,6 +47,7 @@ from server.memory.domain import (
     usage_score,
 )
 from server.memory.domain.event_refs import EventFlag
+from server.memory.domain.excerpt import readable_json
 from server.memory.domain.request_repo import current_request_repos
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.domain.use_guidance import (
@@ -78,9 +79,10 @@ def _value_str(v: Any) -> str:
 
 
 def _served_value(v: Any) -> str:
-    """A stored value as a stack entry prints it (`_value_str`), without the hedge an idea
-    was stored with while nobody had decided it (`memory_stage.decided_value`)."""
-    return served_label.served_json(_value_str(v), memory_stage.decided_value)
+    """A stored value as a stack entry prints it (`_value_str`), its non-ASCII characters as
+    themselves (`readable_json`), without the hedge an idea was stored with while nobody had
+    decided it (`memory_stage.decided_value`)."""
+    return served_label.served_json(readable_json(_value_str(v)), memory_stage.decided_value)
 
 
 def _est_tokens(s: str) -> int:

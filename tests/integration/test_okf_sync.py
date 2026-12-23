@@ -3,19 +3,23 @@ scheduled private → public copy runs it, with a viewer token on the source and
 token on the target (a second import of the same bundle writes no version and no audit row,
 a `high` row stays home, and `--prune` removes a copy whose source was deleted while rows
 other writers put in the target, under another agent or under the import's own agent name,
-stay; a link removed at the source leaves the target with the import's own row of it,
+stay; a row rejected at the source, which leaves the bundle and the copy as a deleted one
+does and keeps no later export from being complete; a link removed at the source leaves
+the target with the import's own row of it,
 while another author's row of that link, a link made by hand and a link between rows of
 another agent stay); every namespace into one folder and back under each row's writer; a bundle
 coming home to the namespace it was exported from; a pinned row with files and an older
 row of its key, copied to another namespace, one beside its duplicates, one beside another
 user's row with its text, and one retired by a decision at the source; a copy deleted at
 the target, which stays deleted and fails no run, beside one marked wrong there, which
-stays rejected until its content changes at the source; a raw chunk that quotes the
-deleted copy, which is left out while the chunk beside it is written; the chunks and
-digests of one call under one user and under two, of which those that quote a text their
-own user deleted are left out and no other; rows the target
-stores with other tags or another type than the bundle sends, which are written once; and
-the commands with no token on a server without sign-in, as Loom Lite runs."""
+stays rejected until its content changes at the source; a copy a prune removed, whose text
+is written again when its concept returns or its key is renamed at the source, and which
+leaves the target's own row of that text editable; a raw chunk that quotes the deleted
+copy, which is left out while the chunk beside it is written; the chunks and digests of
+one call under one user and under two, of which those that quote a text their own user
+deleted are left out and no other; rows the target stores with other tags or another type
+than the bundle sends, which are written once; and the commands with no token on a server
+without sign-in, as Loom Lite runs."""
 
 from __future__ import annotations
 
@@ -31,6 +35,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.memory.domain import okf_lint
 from server.memory.domain.procedural_contract import RETYPE_TAG
 from server.memory.domain.record_kinds import is_reserved
 from tests.integration._resources import unique_org
@@ -237,15 +242,86 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
     assert get("okf-sync", keys[0])["found"]
     assert get("bot", "bot-note")["found"]
     assert get("okf-sync", "bot-as-sync")["found"]
-    # Pruning explicitly refuses the removed copy, including restoration.
-    restored = httpx.post(
-        f"{url}/v1/memory.restore",
-        headers={"Authorization": f"Bearer {writer}"},
-        json={"org": DST_ORG, "namespace": ns, "agent": "okf-sync", "memory_key": keys[2]},
+    # The prune withdrew the copy and refused no text: a restore brings it back.
+    restored = _op(
+        url,
+        writer,
+        DST_ORG,
+        "memory.restore",
+        {"namespace": ns, "agent": "okf-sync", "memory_key": keys[2]},
     )
-    assert restored.status_code == 422, restored.text
-    assert restored.json()["detail"]["reason"] == "forgotten"
-    assert not get("okf-sync", keys[2])["found"]
+    assert (restored["restored"], restored["from_status"]) == (True, "tombstoned")
+    back = get("okf-sync", keys[2])
+    assert back["found"] and back["value"].startswith(f"{keys[2]}: the test fails")
+
+
+def test_an_export_of_a_source_that_holds_a_rejected_row_is_complete_and_drives_the_prune(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A row is rejected at the source after it was copied. The next export is marked
+    complete and removes that row's file, and `--prune` deletes its copy; with the rejected
+    row still in the source, the export after a delete removes the deleted row's file and
+    `--prune` deletes that copy too."""
+    url = control_plane_url
+    ns = f"okf-rej-{uuid.uuid4().hex[:6]}"
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    reader = mint_test_token(org=SRC_ORG, namespaces=[ns], roles=["viewer"], subject="reader")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    values = {
+        "rejected": "The staging cluster of the billing service is rebuilt every Sunday night.",
+        "deleted": "The runbook for a full disk on the queue hosts is kept in the wiki.",
+        "stays": "The release branch of the mobile client is cut on the first Tuesday.",
+    }
+    source = {"namespace": ns, "agent": "writer-a"}
+    for key, value in values.items():
+        body = {**source, "memory_key": key, "value": value}
+        _op(url, seed, SRC_ORG, "memory.set", {**body, "memory_type": "semantic"})
+    # One directory for every run, as a git checkout exported into again: a complete export
+    # removes the files of the rows that left.
+    bundle = tmp_path / "bundle"
+
+    def sync() -> tuple[str, str]:
+        exp = ["export", "--org", SRC_ORG, "--namespace", ns, "--no-evidence"]
+        exported = _loom(url, reader, *exp, "--out", str(bundle))
+        imp = ["import", str(bundle), "--org", DST_ORG, "--namespace", ns]
+        return exported, _loom(url, writer, *imp, "--agent", "okf-sync", "--prune")
+
+    def marked_complete() -> bool:
+        return okf_lint.generation_pointer(okf_lint.read_bundle(bundle)).get("complete") is True
+
+    def concept_files() -> list[str]:
+        return sorted(p.stem for p in (bundle / "semantic").glob("*.md") if p.stem != "index")
+
+    def copy(key: str) -> dict[str, Any]:
+        who = {"namespace": ns, "agent": "okf-sync", "memory_key": key}
+        return _op(url, writer, DST_ORG, "memory.get", who)
+
+    exported, imported = sync()
+    assert marked_complete() and "0 removed)" in exported
+    assert "3 written, 0 unchanged, 0 failed (" in imported
+
+    wrong = {**source, "memory_key": "rejected", "rejection_reason": "wrong"}
+    _op(url, seed, SRC_ORG, "memory.reject", wrong)
+    at_source = _op(url, seed, SRC_ORG, "memory.get", {**source, "memory_key": "rejected"})
+    assert at_source["status"] == "rejected"
+    exported, imported = sync()
+    assert "not marked complete" not in exported, exported
+    assert marked_complete() and "1 removed)" in exported
+    assert concept_files() == ["deleted", "stays"]
+    assert "0 written, 2 unchanged, 0 failed (" in imported
+    assert ", 1 pruned, " in imported and "prune skipped" not in imported
+    assert not copy("rejected")["found"]
+
+    gone = _op(url, seed, SRC_ORG, "memory.delete", {**source, "memory_key": "deleted"})
+    assert gone["tombstoned"]
+    exported, imported = sync()
+    assert "not marked complete" not in exported, exported
+    assert marked_complete() and "1 removed)" in exported
+    assert concept_files() == ["stays"]
+    assert "0 written, 1 unchanged, 0 failed (" in imported
+    assert ", 1 pruned, " in imported and "prune skipped" not in imported
+    assert not copy("deleted")["found"]
+    assert copy("stays")["value"] == values["stays"]
 
 
 def _links(url: str, token: str, ns: str, **asked: Any) -> list[tuple[str, str, str]]:
@@ -700,6 +776,91 @@ def test_a_copy_deleted_at_the_target_is_refused_and_a_rejected_one_stays_reject
     assert (back["status"], back["value"]) == ("active", changed)
     assert (back["source_class"], back["source_trace"]) == ("imported", "okf:semantic/rejected.md")
     assert f"0 written, 2 unchanged, {refused}" in sync(5)
+
+
+def test_a_pruned_copy_is_withdrawn_so_its_text_returns_and_a_renamed_key_is_written(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """The source loses one concept, deletes a second and later renames a third with its
+    text unchanged; the writer of the first then states it again. Fails when a prune
+    leaves the copy of a key that left the bundle, when a concept that returns with the
+    same text is not written and served by the next run or is sent again by the run after
+    it, when a renamed concept is not served under its new key by the run that prunes
+    its old one, or when a row another agent of the target holds with a pruned copy's key
+    and text can no longer be edited."""
+    url = control_plane_url
+    ns = f"okf-wd-{uuid.uuid4().hex[:6]}"
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    values = {
+        "returns": "The deploy window for the billing service opens on Tuesday at nine.",
+        "own": "The staging cluster for the ledger service runs three replicas.",
+        "renamed": "The audit export for the ledger service is written every night.",
+        "stays": "The backup of the invoices database is verified each Sunday.",
+    }
+    src = {"namespace": ns, "agent": "writer-a"}
+
+    def state(key: str, value: str) -> None:
+        body = {**src, "memory_key": key, "memory_type": "semantic", "value": value}
+        assert _op(url, seed, SRC_ORG, "memory.set", body)["status"] == "active"
+
+    for key, value in values.items():
+        state(key, value)
+    # A row of the target's own, under another agent, with the key and text of a copy.
+    local = {"namespace": ns, "agent": "local", "memory_key": "own"}
+    _op(url, writer, DST_ORG, "memory.set", {**local, "value": values["own"]})
+
+    def sync(run: int) -> str:
+        bundle = tmp_path / str(run)
+        exp = ["export", "--org", SRC_ORG, "--namespace", ns, "--no-evidence"]
+        _loom(url, seed, *exp, "--out", str(bundle))
+        imp = ["import", str(bundle), "--org", DST_ORG, "--namespace", ns]
+        return _loom(url, writer, *imp, "--agent", "okf-sync", "--prune")
+
+    def copy(key: str) -> dict[str, Any]:
+        """The import's own row of `key`. memory.get answers another agent's row of the
+        key when the agent asked for has none, which is no copy."""
+        asked = {"namespace": ns, "agent": "okf-sync", "memory_key": key}
+        got = _op(url, writer, DST_ORG, "memory.get", asked)
+        return got if got["found"] and got["agent"] == "okf-sync" else {"found": False}
+
+    def served(key: str, value: str) -> None:
+        got = copy(key)
+        assert (got["found"], got["status"], got["value"]) == (True, "active", value), got
+        assert got["source_trace"] == f"okf:semantic/{key}.md", got
+
+    assert "4 written, 0 unchanged, 0 failed (" in sync(1)
+
+    # The first leaves the source with no refusal of its text there, as an expiry leaves
+    # it, so its writer can state it again; the second is deleted at the source.
+    head = _op(url, seed, SRC_ORG, "memory.get", {**src, "memory_key": "returns"})["version"]
+    withdrawn = {**src, "memory_key": "returns", "version": str(head), "withdraw_version": True}
+    assert _op(url, seed, SRC_ORG, "memory.delete_version", withdrawn)["tombstoned"]
+    assert _op(url, seed, SRC_ORG, "memory.delete", {**src, "memory_key": "own"})["tombstoned"]
+    second = sync(2)
+    assert "0 written, 2 unchanged, 0 failed (" in second and ", 2 pruned" in second
+    assert not copy("returns")["found"] and not copy("own")["found"]
+
+    # The prune refused no text: the target's own row of a pruned copy's text is edited.
+    assert _op(url, writer, DST_ORG, "memory.update", {**local, "tags": ["reviewed"]})["updated"]
+    assert "reviewed" in _op(url, writer, DST_ORG, "memory.get", local)["tags"]
+
+    state("returns", values["returns"])
+    third = sync(3)
+    assert "refused by a previous deletion" not in third
+    assert "1 written, 2 unchanged, 0 failed (" in third and ", 0 pruned" in third
+    served("returns", values["returns"])
+    assert "0 written, 3 unchanged, 0 failed (" in sync(4)
+
+    # A rename at the source: the old key's row is tombstoned and the new key holds its text.
+    moved = {**src, "from_key": "renamed", "to_key": "renamed-to", "keep_redirect": False}
+    _op(url, seed, SRC_ORG, "memory.move", moved)
+    fifth = sync(5)
+    assert "refused by a previous deletion" not in fifth
+    assert "1 written, 2 unchanged, 0 failed (" in fifth and ", 1 pruned" in fifth
+    assert not copy("renamed")["found"]
+    served("renamed-to", values["renamed"])
+    assert "0 written, 3 unchanged, 0 failed (" in sync(6)
 
 
 def test_a_row_the_target_stores_with_its_own_tags_or_type_is_written_once(

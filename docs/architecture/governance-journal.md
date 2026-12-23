@@ -96,6 +96,9 @@ It is also the id of the record `loom reconcile` writes before it runs an erasur
 or requeues it. The record of a `memory.delete_version` that withdraws its version
 (`withdraw_version`) says so in its body (`withdrawn: true`), since that removal refuses
 no text; a delete's body holds no such key.
+A run again of an abandoned erasure under the Postgres authority
+(`loom erasure-re-verify --resume`) writes the erasure's record under the erasure's record
+id too, before the run's first write.
 
 `committed_at` is the store's clock, never the server's: ClickHouse's `now64(6)` or
 Postgres's `clock_timestamp()`.
@@ -120,7 +123,9 @@ of ids, usually under 1 KB. A deployment that serves ten removals a second adds 
 million rows, a few hundred MB before compression, a day.
 
 `record_id`, `kind`, `effect` (`restrictive` for a removal), `filed_on` (`namespace`,
-`org` or `deployment`), `change_id` (the request id), `actor` and the identity columns
+`org` or `deployment`), `change_id` (the request id), `actor`, `config_generation` (the
+configuration generation a change the deployment's configuration made applied, inside
+`governance_journal.configuration`; empty for any other change) and the identity columns
 `agent`, `user_id` and `session_id` sit beside `body`.
 
 ## Quorum writes
@@ -265,7 +270,9 @@ One record covers one effect of one write in one filing place. Its body is alway
 `{"rows": [{"key": {...}, "fields": {...}}, ...]}`: one entry per changed row, naming the
 row's key and each changed field, with the old and new value (a `presence` rule records only
 whether the field is set), and a set difference only the members whose change has the
-record's effect.
+record's effect. A collection moved to a parent whose reach some subjects lose and others
+gain records its detach as the restrictive part, which leaves the collection its own grants
+alone, and its attach under the new parent as the widening part.
 A body stays within the outbox's bounds by construction: a change too large for one body
 is paged across records, each long member list in pages of its own, a row record carries a
 long value (a person erasure's selection, say) as its SHA-256 and length, and so does a
@@ -307,8 +314,8 @@ the table, and only when a journal store is configured: without one nothing read
 nothing is recorded. A caller that holds the rows it just read passes them (`stored`), a
 table whose Postgres head keys its rows otherwise passes the reader of its own head, and an
 in-place update passes the columns it sets (`sets`) and the keys. Under the Postgres
-authority the table's own read refuses such a table (`stored_rows`): its ClickHouse rows are
-not the head, and a narrowing compared with them could record nothing.
+authority `stored_rows` refuses a table whose head keys its rows apart: its ClickHouse rows
+are not the head, and a narrowing compared with them could record nothing.
 
 ### Governed settings
 
@@ -535,8 +542,10 @@ reordered or altered note breaks the chain at that seq. The record is the outbox
 body parsed. Three control kinds hold no person data:
 
 - `genesis`, record 1: the coverage start (the outbox store's clock when every live
-  replica runs the outbox migration), the store, the failure domain, and every audit key
-  with the one that signs from here on;
+  replica runs the outbox migration), the store, the failure domain, every audit key with
+  the one that signs from here on, and the store the deployment journalled to before
+  (`previous_store`: its kind, last seq and that record's hash), when the deployment can
+  open the other store and it holds a journal;
 - `coverage`: a migration that brought governed fields, appended once every live replica
   runs it, with the fields it covers;
 - `rotation`: a new audit key from the record it is appended at, signed by the key it
@@ -573,8 +582,9 @@ appended in.
 `governance_journal_drainer` runs every 5 seconds in the workers process, under the
 cluster lease `governance_journal_drain`, so one process appends at a time. A pass:
 
-1. with no genesis yet, waits until every live replica runs the outbox migration, then
-   appends it;
+1. with no genesis yet, waits until every live replica runs the outbox migration, reads
+   the head of the other store when one holds a journal (a pass whose read fails appends
+   no genesis), then appends it;
 2. appends a rotation when the active audit key is new, and a coverage record for each
    governed-field migration every replica now runs;
 3. reads the outbox in `(committed_at, record_id)` order from its watermark, the latest
@@ -682,7 +692,11 @@ else makes them again in the restored store. An evidence record
 ([evidence records](#evidence-records)) changes nothing and is never made again. Governed
 writes run before every removal, so holds and revocations are in force first. A genesis
 whose coverage start is after the earliest replay start, or no genesis, leaves the
-recovery target not met: a change in between is in no record.
+recovery target not met: a change in between is in no record. When the genesis names the
+store the journal followed before a change of store, that store is opened read-only and
+verified from its own anchor through the record the genesis names, its records are taken
+before the journal's own, each record once, and the journal's coverage starts at that
+store's genesis.
 
 A governed write's record holds the row's key and each restrictive field's committed value,
 not the row's version. `governance_replay` (`server/core/governance_replay.py`) therefore
@@ -747,6 +761,31 @@ outbox row and answers that record's id, so a change made again is not journalle
 time. A `--journal-read-only` drill runs whole inside `governance_journal.drilling()`:
 `record` writes no outbox row at all, so no change the drill makes over its restored copies
 reaches, through a drainer of its outbox, the journal it reads.
+
+A widening change is never made again: whether it should still hold is a decision for the
+people who own it. After the restrictive records the run lists each widening record from
+the governance tables' replay start whose change the restored store lacks
+(`server/cli/journal_widening.py`), and with `--apply` writes one
+`governance.restore_not_reapplied` audit event per row, filed where the change's record
+was. It decides from the restored rows read once the outbox is drained, before any step
+writes to the restored store, so a version the replay or the source cleanup writes never
+reads as holding a lost change. A row's version alone says it holds a change only when the
+restored copy could hold that version: drawn before the group's point plus the write
+margin and before each restrictive record of the row whose replay may version the row after
+the change. Any other row is decided by its values, so a second run of the same restore lists
+every change the first did, and as superseded a change the first found held in a row that
+a later restriction's replay then wrote. The event names a set's members only where every
+reader of its scope sees them, and counts any other set's, a namespace among them; the
+report names the counted ones for the operator, unless they are values. The event
+of a change of a namespace the restore lacks is filed on its org and says so, naming neither
+that namespace nor the row, since the org's admins may not read them. A change the
+deployment's configuration made (its record carries `config_generation`) gets no event: the
+configuration writes it again at the next start, and the report lists it as re-applied from
+configuration. An applied run also writes its
+outcome as the restored store's row of `loom.deployment_config` (`last_restore:clickhouse`
+or `last_restore:postgres`), which the reported readiness check `restore_recovery_target`
+and the `loom doctor` line `last_restore` read
+([widening changes after a restore](../operations/backup-and-recovery.md#widening-changes-after-a-restore)).
 
 ## Erasure
 

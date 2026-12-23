@@ -477,10 +477,14 @@ def _no_governance_reads() -> Iterator[None]:
     """A governance table's write reads the stored rows of the keys it writes
     (`governance_journal._held`) when the deployment has a journal store. The unit fakes
     answer no such read, so here each key reads as the rows its caller passed, else as new;
-    a test of the comparison puts the read back (`tests/unit/test_governed_write.py`)."""
+    a test of the comparison puts the read back (`tests/unit/test_governed_write.py`). A
+    write that passes no `stored` refuses where the table's own read would
+    (`governance_journal.refuse_keyed_apart`)."""
     from server.core import governance_journal
 
-    async def _passed(_table: str, _keyed: Any, _conn: Any, stored: Any) -> Any:
+    async def _passed(table: str, _keyed: Any, _conn: Any, stored: Any) -> Any:
+        if stored is None:
+            governance_journal.refuse_keyed_apart(table)
         return stored if stored is not None and not callable(stored) else []
 
     before = governance_journal._held

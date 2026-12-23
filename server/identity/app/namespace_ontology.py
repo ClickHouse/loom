@@ -7,9 +7,12 @@ type's aliases and a relation verb's transitive flag. The statements are in
 and cached (`load_snapshot`): the extraction prompt offers the accepted entity types and
 verbs, `facts.list` and `facts.related` read the accepted types (`load_ontology`), link
 writers and readers read the relation registry, the seed vocabulary merged under the
-namespace's relation verbs (`load_relations`), and the triple writer's cardinality
+namespace's relation verbs (`load_relations`), and the cardinality of stored triples
 (`load_relation_cardinality`) and a closure walk read the relation map, the namespace's
-own verbs in the form triples store them (`relation_map`).
+own verbs in the form triples store them (`relation_map`). A memory write folds an alias
+into its verb's stored form, judges its closes on that map's cardinality, and answers its
+ontology notes from the snapshot (`snapshot_or_none`): the relation map, the type tree
+(`types`) and the pending and retired verbs (`relation_state`).
 
 A register holds the namespace's vocabulary claim (`ontology_lease`) from its read to its
 insert, so two saves of one namespace take turns and each checks the rows the other
@@ -26,12 +29,12 @@ import logging
 import shlex
 import time
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import cached_property
 from hashlib import sha256
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from server.auth import authz, machines
 from server.auth.fail_closed import answered_unverified
@@ -40,6 +43,7 @@ from server.code.domain.anchor import names_symbol
 from server.code.domain.index.repos import RegistryUnread
 from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import ago, iso_utc_ms, naive_utc_now_seconds, to_naive_utc
+from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.ttl_cache import TtlCache
 from server.identity.api.models_namespace_catalog import (
@@ -55,11 +59,12 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app import code_refs, ontology_lease, ontology_refs, vocabulary
 from server.identity.app.code_refs import ResolvedRef
-from server.identity.domain import ontology_hash, relation_map, relations
+from server.identity.domain import ontology_hash, relation_map, relations, type_tree
 from server.identity.domain.code_refs import shown_ref, split_stored
 from server.identity.domain.ontology_refs import STALE_SHOWN
 from server.identity.domain.relation_map import Collision, RelationMap
 from server.identity.domain.relations import AttributeDef, RelationDef, RelationIndex
+from server.identity.domain.type_tree import TypeEntry, TypeTree
 from server.identity.domain.vocabulary import (
     CODE_REFS_MAX,
     DESCRIPTION_CHARS,
@@ -1527,6 +1532,9 @@ class OntologyEntry(NamedTuple):
     cardinality: str
 
 
+RelationState = Literal["pending", "retired"]
+
+
 @dataclass(frozen=True, slots=True)
 class OntologySnapshot:
     # accepted entries of every kind, the seed left out: what load_ontology answers
@@ -1538,6 +1546,24 @@ class OntologySnapshot:
     relation_map: RelationMap
     # the accepted entity types whose spec this build reads: the namespace's entity kinds
     entity_kinds: Mapping[str, EntitySpec] = field(default_factory=dict)
+    # the namespace's accepted and pending entity types, by name and alias
+    types: TypeTree = type_tree.EMPTY
+    # each spelling of the namespace's pending and retired verbs -> its state, by `key_text`
+    # and by stored form apart: one spelling's key may be another's stored form ("found by"
+    # keys as `found_by`, the stored form of "founded by"). Pending first where both claim one.
+    states_by_key: Mapping[str, RelationState] = field(default_factory=dict)
+    states_by_stored: Mapping[str, RelationState] = field(default_factory=dict)
+
+    @property
+    def cold(self) -> bool:
+        """Whether the namespace accepts no verb and no entity type: a write gets no notes."""
+        return not self.relation_map.defs and self.types.empty
+
+    def relation_state(self, spelling: str, stored: str) -> RelationState | None:
+        """Whether a verb spelled `spelling`, by `key_text` or by its stored form `stored`
+        (`lemma_relation`, which the caller has), is one of the namespace's pending or
+        retired verbs; None for neither."""
+        return self.states_by_key.get(key_text(spelling)) or self.states_by_stored.get(stored)
 
 
 # (org, namespace) -> (loaded_at_monotonic, snapshot), kept the TTL read at the put; the
@@ -1578,6 +1604,7 @@ async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
         rows = await store.read_snapshot(org, namespace, chars=DESCRIPTION_CHARS)
     defs, unreadable = _relation_defs(rows)
     index = relations.index(defs, unreadable=unreadable)
+    own = [d for d in index.relations.values() if d.origin == "namespace"]
     snapshot = OntologySnapshot(
         entries=tuple(
             OntologyEntry(
@@ -1590,22 +1617,29 @@ async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
             if r["status"] == "accepted"
         ),
         relations=index,
-        relation_map=_relation_map(org, namespace, index),
+        relation_map=_relation_map(org, namespace, own),
         entity_kinds=_entity_kinds(org, namespace, rows),
+        types=type_tree.build(
+            TypeEntry(str(r["name"]), str(r["status"]), tuple(r.get("aliases") or ()))
+            for r in rows
+            if r["kind"] == "entity_type"
+        ),
+        states_by_key=_relation_states(own, key_text),
+        states_by_stored=_relation_states(own, relation_map.stored_form),
     )
     if _registrations == registrations:
         _ontology_cache.put(key, (now, snapshot), started=now)
     return snapshot
 
 
-def _relation_map(org: str, namespace: str, index: RelationIndex) -> RelationMap:
+def _relation_map(org: str, namespace: str, own: Iterable[RelationDef]) -> RelationMap:
     """The relation map of the namespace's own verbs; an entry of a seed name that sets no
     relation field carries the seed's aliases and inverse (`relations.inherited`). A form
     the map leaves out declares no cardinality and refuses a closure, and nothing else
     shows it: one warning per snapshot build names the first, so the line repeats about
     once per `namespace_ontology_cardinality_ttl_s` per process, and on every build that
     races a register or another miss."""
-    rmap = relation_map.build(d for d in index.relations.values() if d.origin == "namespace")
+    rmap = relation_map.build(own)
     if rmap.collisions:
         stored, names = min(rmap.collisions.items())
         log.warning(
@@ -1619,6 +1653,24 @@ def _relation_map(org: str, namespace: str, index: RelationIndex) -> RelationMap
             len(rmap.collisions),
         )
     return rmap
+
+
+def _relation_states(
+    own: Iterable[RelationDef], keyed: Callable[[str], str]
+) -> dict[str, RelationState]:
+    """Each spelling of the namespace's pending and retired verbs, by `keyed` of it
+    (`key_text` or the stored form), with its state; a key both claim reads as pending."""
+    states: dict[str, RelationState] = {}
+    for d in own:
+        state: RelationState | None = (
+            "pending" if d.status == "pending" else "retired" if d.status == "tombstoned" else None
+        )
+        if state is None:
+            continue
+        for spelling, _ in d.spellings():
+            if (key := keyed(spelling)) and states.get(key) != "pending":
+                states[key] = state
+    return states
 
 
 def _entity_kinds(
@@ -1725,31 +1777,34 @@ async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
     return hit[0]
 
 
-async def load_namespace_ontology(org: str, namespace: str) -> dict[str, list[str]]:
-    """{kind: [accepted names]} for the namespace, but under `relation_verb` the form
-    triples store each accepted verb's name and alias in (`relation_map.stored_form`), as
-    declared cardinality and a closure read them; empty lists on a cold one. A failed read
-    raises, for the warnings check that reports it."""
-    snapshot = await load_snapshot(org, namespace)
-    out: dict[str, list[str]] = {"entity_type": []}
-    for entry in snapshot.entries:
-        if entry.kind != "relation_verb":
-            out.setdefault(entry.kind, []).append(entry.name)
-    out["relation_verb"] = sorted(
-        {
-            relation_map.stored_form(spelling)
-            for d in snapshot.relation_map.defs.values()
-            for spelling, inverse in d.spellings()
-            if not inverse
-        }
-    )
-    return out
+async def snapshot_or_none(org: str, namespace: str) -> OntologySnapshot | None:
+    """The namespace's snapshot for a memory write, or None when it cannot be read, noted
+    `identity: ontology_unread` on the answer: a write is never refused for its vocabulary,
+    so it proceeds with no alias folded, the seed list's cardinality and no notes. The
+    handler's read and its triple projection's note one entry: the provider is the
+    vocabulary's plane, not the op."""
+    try:
+        return await load_snapshot(org, namespace)
+    except Exception as e:  # noqa: BLE001 — a vocabulary read never blocks a write
+        degradations.partial("identity", "ontology_unread", e)
+        log.warning("the ontology of %s/%s is unread: %s", org, namespace, error_summary(e))
+        return None
+
+
+async def relation_map_or_identity(org: str, namespace: str) -> RelationMap:
+    """The namespace's relation map for a triple write, its repair, a follow, an Undo or a
+    settle; the identity map when the snapshot is unread (`snapshot_or_none`), so the verbs
+    are stored and read as stated and judged on the seed list's cardinality."""
+    snap = await snapshot_or_none(org, namespace)
+    return snap.relation_map if snap else relation_map.IDENTITY
 
 
 async def load_relation_cardinality(org: str, namespace: str) -> Mapping[str, str]:
     """{stored form: "one" | "many"} declared for the namespace's verbs, each name and
-    alias in the form triples store it (`RelationMap.cardinality`), read by the triple
-    writer before its seed list on every write; empty when the read fails, so the writer
+    alias in the form triples store it (`RelationMap.cardinality`), read before the seed
+    list by the judges of stored triples that compare no two forms of a verb (a replay's
+    recorded closes, a merged fact); the interval repair, an Undo and a settle read the
+    map itself (`relation_map_or_identity`). Empty when the read fails, so the caller
     falls through to its seed list, never to a guess."""
     try:
         snapshot = await load_snapshot(org, namespace)

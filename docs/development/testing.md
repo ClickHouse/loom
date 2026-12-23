@@ -288,6 +288,28 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   under the Postgres authority, in databases of its own and a Postgres database it creates
   on `LOOM_PG_DSN`'s server, and skips without `LOOM_PG_DSN`.
   `docker compose -f <file> down -v` removes the stack.
+- **Recovery from a lost replica and the restore drill.**
+  `tests/integration/test_two_replica_recovery.py` loses a replica of the two-replica
+  stack and follows the `LoomReplicaDown` runbook back; it runs only with
+  `LOOM_TEST_REPLICA_LOSS=1`, and its ClickHouse authority case needs
+  `LOOM_TEST_S3_ENDPOINT`, a local S3-compatible store that holds the governance journal.
+  `tests/integration/test_restore_drill.py` runs `loom restore-drill` into a second, empty
+  ClickHouse at `LOOM_TEST_DRILL_CH_PORT` that shares the first's `backups` directory
+  (`LOOM_CH_BACKUPS_DIR` for `dev/ci_start_clickhouse.sh`); its ClickHouse authority case
+  needs `LOOM_TEST_S3_ENDPOINT` and its Postgres authority case `LOOM_PG_DSN`. The
+  `ClickHouse nightly` workflow runs both under each authority, with `-p tests._no_skips`,
+  which fails a run where a case skipped. It runs each night, and on a pull request that
+  changes these tests, the backup, restore, reconcile, upgrade and vector index build code
+  they run, or the scripts that start their stacks (its `paths` list).
+- **The mixed-version pair.** `dev/clickhouse_mixed_pair.sh up` starts the two-replica
+  stack with its first replica on the oldest release Loom runs on and its second on the
+  release `latest` names, both pinned with `compatibility` to the older line, and prints
+  the `LOOM_CH_*` exports; `eval "$(dev/clickhouse_mixed_pair.sh up)"` takes them.
+  `tests/integration/test_clickhouse_mixed_versions.py` writes through each replica, reads
+  through the other, then runs `dev/clickhouse_mixed_pair.sh roll`, which restarts the
+  first replica on the second's release, as an upgrade's last restart does. The
+  `ClickHouse nightly` workflow runs it too; `dev/clickhouse_mixed_pair.sh down` removes
+  the stack.
 - **The oldest release.** The parts run on the release `latest` names. The
   `integration-oldest` job starts the newest patch release of the oldest minor Loom runs
   on, which is at or above that minor's floor patch
@@ -494,9 +516,12 @@ a pull request that changes a statement's shape shows the new head in its diff.
 
 ```bash
 pytest tests/analyzer -q                              # what CI runs
-python -m tests.analyzer.corpus --write               # regenerate shapes.txt (review the diff)
+LOOM_ENV_FILE= python -m tests.analyzer.corpus --write   # regenerate shapes.txt (review the diff)
 python -m tests.analyzer.corpus --case erasure --errors
 ```
+
+`--write` needs no ClickHouse. `LOOM_ENV_FILE=` loads no `.env`, so a local one does not
+change what it renders.
 
 The [analyzer README](../../tests/analyzer/README.md) covers the case format, the
 migrated-target requirement and importing production shapes captured with

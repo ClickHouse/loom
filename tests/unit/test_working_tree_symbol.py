@@ -12,6 +12,8 @@ import pytest
 
 from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.index import pr_overlay as po
+from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.treesitter import parse_cpp
 from server.code.domain.index.overlay_merge import Definition, definition_changes
 from server.code.store.index import collapse_outline_rows
 from server.code.store.index.symbol_rank import _prefer_scip
@@ -571,6 +573,19 @@ def test_a_large_edited_class_lists_its_sent_members(repo: _Repo) -> None:
     assert {e["tier"] for e in d["outline"]} == {"overlay"} and repo.lines == []
     whole = _symbol("Box", working_files={UTIL: f"class Box:\n{methods}"})
     assert whole["definitions"][0]["body"] == f"class Box:\n{methods}".rstrip("\n")
+
+
+def test_the_skeleton_of_a_sent_class_is_the_one_the_index_keeps(repo: _Repo) -> None:
+    """The plugin compares the two answers for what an edit changed."""
+    methods = "".join(
+        f"    int m{i}()\n    {{\n" + "        work();\n" * 40 + "    }\n" for i in range(6)
+    )
+    text = f"/// Holds things.\nclass Box\n{{\npublic:\n{methods}}};\n"
+    [d] = _symbol("Box", token_budget=900, working_files={CPP: text})["definitions"]
+    chunks = chunk_file(parse_cpp(CPP, text.encode()))
+    [kept] = [c.content for c in chunks if c.kind == "class_skeleton"]
+    assert kept.startswith("/// Holds things.\nclass Box\n")
+    assert (d["granularity"], d["body"]) == ("skeleton", kept)
 
 
 def test_a_dependency_is_asked_without_the_sent_files(

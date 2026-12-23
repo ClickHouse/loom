@@ -172,6 +172,7 @@ class Change:
     body: Mapping[str, Any]
     change_id: str = ""  # '' -> the request id, else a fresh id
     actor: str = ""
+    config_generation: str = ""  # the configuration generation it applied ('' for none)
     agent: str = "-"
     user_id: str = "-"
     session_id: str = "-"
@@ -407,6 +408,15 @@ _PATHS: dict[str, PathRule] = {
         "op",
         reason=(
             "the moved copy is the row a restore lacks; the source key stays live in a "
+            "restore, as the recovery point left it"
+        ),
+    ),
+    "memory.move_to_team": PathRule(
+        "replace",
+        _MEMORY_RETIRE,
+        "op",
+        reason=(
+            "the team's memory is the row a restore lacks; the private note stays live in a "
             "restore, as the recovery point left it"
         ),
     ),
@@ -923,14 +933,16 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.context_offloads",
                 "pg:loom.jobs",
                 "pg:loom.tasks",
+                "pg:loom.run_reads",
             }
         ),
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
-            "deliveries, finished jobs, expired replay keys, uploads and offload heads, and "
-            "conversation heads and ended tasks past their retention, which a restore brings "
-            "back past it again"
+            "deliveries, finished jobs, expired replay keys, uploads and offload heads, "
+            "run-read records past their expiry, which a reply writing their run key drops "
+            "too, and conversation heads and ended tasks past their retention, which a "
+            "restore brings back past it again"
         ),
     ),
     "store.settled": PathRule(
@@ -1143,6 +1155,8 @@ _WARNED: dict[str, float] = {}
 _replaying: ContextVar[str] = ContextVar("governance_replaying", default="")
 # Whether a restore drill is running (`drilling`).
 _drilling: ContextVar[bool] = ContextVar("governance_drilling", default=False)
+# The (actor, generation) of the deployment configuration a block applies (`configuration`).
+_configured: ContextVar[tuple[str, str] | None] = ContextVar("governance_configured", default=None)
 
 
 @contextmanager
@@ -1170,6 +1184,19 @@ def drilling() -> Iterator[None]:
         _drilling.reset(token)
 
 
+@contextmanager
+def configuration(actor: str, generation: int) -> Iterator[None]:
+    """Inside the block the governed writes apply the deployment's configuration at
+    `generation`: their records name `actor` and carry the generation. The configuration
+    writes such a change again at the next start, so a restore that lacks it reports it as
+    re-applied from configuration and lists nothing to make again."""
+    token = _configured.set((actor, str(generation)))
+    try:
+        yield
+    finally:
+        _configured.reset(token)
+
+
 def _row(change: Change, n: int) -> dict[str, Any]:
     change_id = change.change_id or request_id_var.get() or uuid.uuid4().hex
     record_id = change.record_id or (
@@ -1186,6 +1213,7 @@ def _row(change: Change, n: int) -> dict[str, Any]:
         "filed_on": change.filed_on,
         "change_id": change_id,
         "actor": change.actor,
+        "config_generation": change.config_generation,
         "body": canonical(change.body, change.kind),
         "agent": change.agent,
         "user_id": change.user_id,
@@ -1468,23 +1496,29 @@ def _kind(table: str) -> str:
     return table.removeprefix("loom.")
 
 
+def refuse_keyed_apart(table: str) -> None:
+    """Under the Postgres authority, refuse the table's own stored-row read of a table whose
+    head keys its rows apart from the ClickHouse table (in `PG_GOVERNANCE_TABLES`, not
+    `in_postgres`): its caller passes the head's rows (`governed_write`'s `stored`). Its
+    ClickHouse rows are not the head: a narrowing compared with them could be read as no
+    change, and its restrictive record never written. The unit suite's stand-in for the
+    read refuses by this too (`tests/unit/conftest.py`)."""
+    if pg.enabled() and table in PG_GOVERNANCE_TABLES and not TABLE_KEYS[table].in_postgres:
+        raise RuntimeError(
+            f"{table}'s Postgres head keys its rows apart from its ClickHouse table: "
+            "pass the head's rows as the governed write's stored rows"
+        )
+
+
 async def stored_rows(
     table: str, rows: Sequence[Mapping[str, Any]], pg_conn: Any = None, *, client: Any = None
 ) -> Sequence[Mapping[str, Any]]:
     """The stored rows of the keys `rows` name, read from the table's store at sequential
     consistency, never a cache: a Postgres head on the caller's connection when there is
-    one, else ClickHouse's newest version, through `client` when given. Under the Postgres
-    authority a table whose head keys its rows apart from the ClickHouse table (in
-    `PG_GOVERNANCE_TABLES`, not `in_postgres`) refuses: its caller passes the head's rows
-    (`governed_write`'s `stored`)."""
+    one, else ClickHouse's newest version, through `client` when given. Refused under the
+    Postgres authority for a head keyed apart (`refuse_keyed_apart`)."""
     spec = TABLE_KEYS[table]
-    if pg.enabled() and not spec.in_postgres and table in PG_GOVERNANCE_TABLES:
-        # Its ClickHouse rows are not the head: a narrowing compared with them could be
-        # read as no change, and its restrictive record never written.
-        raise RuntimeError(
-            f"{table}'s Postgres head keys its rows apart from its ClickHouse table: "
-            "pass the head's rows as the governed write's stored rows"
-        )
+    refuse_keyed_apart(table)
     keys = list(rows_by_key(table, rows))
     if not keys:
         return []
@@ -1592,6 +1626,7 @@ def _changes(
                 by.setdefault(place, []).extend(_entries(record_key(table, row), fields))  # type: ignore[arg-type]
     out: dict[Effect, list[Change]] = {"restrictive": [], "widening": []}
     change_id = request_id_var.get() or uuid.uuid4().hex
+    recorded_actor, generation = _configured.get() or (actor, "")
     for (effect, filed, org, namespace), entries in by.items():
         for body in paged("rows", entries):
             digest = hashlib.sha256(dumps(body).encode()).hexdigest()
@@ -1605,7 +1640,8 @@ def _changes(
                     filed,
                     body,
                     change_id=change_id,
-                    actor=actor,
+                    actor=recorded_actor,
+                    config_generation=generation,
                     record_id=str(uuid.uuid5(OUTBOX_NS, widening_id))
                     if effect == "widening"
                     else "",

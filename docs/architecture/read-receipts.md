@@ -49,23 +49,45 @@ one branch of an op that answers item text: the dry run of a source's profile ch
   search that abstains are items: `memory.search` returns them and a context pack prints
   them, so each has its receipt, although the pack does not count them as served.
 
-| Op                                                  | Items of the answer                                                                               | Where the revision is noted                                                              |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `memory.search`                                     | the hits returned                                                                                 | the fact leg, the term leg, a whole-body read                                            |
-| `memory.ask`                                        | the hits returned, and the document passages of the block the model was given                     | the same search; the document search                                                     |
-| `memory.brief`                                      | the hits its evidence is made from, and the passages of its ask                                   | the same searches                                                                        |
-| `search.query`                                      | the memory hits and document hits it keeps, and the copies those list                             | the memory search; the document search                                                   |
-| `memory.get`, `memory.get_by_id`, `memory.bulk_get` | the rows served                                                                                   | the handler                                                                              |
-| `context.pack`                                      | the stored rows its text prints, and the document passages its knowledge and stack sections print | its searches, its pinned and recent row reads; the document search, the stack's render   |
-| `memory.stack`                                      | its pinned, recent and procedure entries, and the passage of each knowledge entry                 | its row reads; its render, for a knowledge entry                                         |
-| `memory.for_file`                                   | the rows its block prints                                                                         | the handler, over the rows its reads return                                              |
-| `procedure.match`                                   | the procedures matched                                                                            | its row read                                                                             |
-| `knowledge.search`                                  | the chunks returned, and the copies they list                                                     | where the search builds its hits                                                         |
-| `knowledge.get`                                     | the document, or the source's copy it serves                                                      | the handler, for an ordinary document; the answer names a copy                           |
-| `knowledge.list`                                    | each document listed, a source's copy where its mirror stores it                                  | none: each entry carries its revision                                                    |
-| `memory.list`                                       | each entry listed                                                                                 | none: each entry carries its version                                                     |
-| `skill.get`                                         | the revision of a namespace's skill whose text it answers                                         | the handler: the served text, or with `known_as_of` the text of the revision served then |
-| `knowledge.source.update` with `dry_run`            | each stored item its profile preview lists, whose title and match context it answers              | the preview, as it reads each item                                                       |
+| Op                                                                        | Items of the answer                                                                                                                                        | Where the revision is noted                                                                     |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `memory.search`                                                           | the hits returned                                                                                                                                          | the fact leg, the term leg, a whole-body read                                                   |
+| `memory.ask`                                                              | the hits returned, and the document passages of the block the model was given                                                                              | the same search; the document search                                                            |
+| `memory.brief`                                                            | the hits its evidence is made from, and the passages of its ask                                                                                            | the same searches                                                                               |
+| `search.query`                                                            | the memory hits and document hits it keeps, and the copies those list                                                                                      | the memory search; the document search                                                          |
+| `memory.get`, `memory.get_by_id`, `memory.bulk_get`                       | the rows served                                                                                                                                            | the handler                                                                                     |
+| `context.pack`                                                            | the stored rows its text prints, and the document passages its knowledge and stack sections print                                                          | its searches, its pinned and recent row reads; the document search, the stack's render          |
+| `memory.stack`                                                            | its pinned, recent and procedure entries, and the passage of each knowledge entry                                                                          | its row reads; its render, for a knowledge entry                                                |
+| `memory.for_file`                                                         | the rows its block prints                                                                                                                                  | the handler, over the rows its reads return                                                     |
+| `procedure.match`                                                         | the procedures matched                                                                                                                                     | its row read                                                                                    |
+| `knowledge.search`                                                        | the chunks returned, and the copies they list                                                                                                              | where the search builds its hits                                                                |
+| `knowledge.get`                                                           | the document, or the source's copy it serves                                                                                                               | the handler, for an ordinary document; the answer names a copy                                  |
+| `knowledge.list`                                                          | each document listed, a source's copy where its mirror stores it                                                                                           | none: each entry carries its revision                                                           |
+| `memory.list`                                                             | each entry listed                                                                                                                                          | none: each entry carries its version                                                            |
+| `skill.get`                                                               | the revision of a namespace's skill whose text it answers                                                                                                  | the handler: the served text, or with `known_as_of` the text of the revision served then        |
+| `knowledge.source.update` with `dry_run`                                  | each stored item its profile preview lists, whose title and match context it answers                                                                       | the preview, as it reads each item                                                              |
+| `memory.history`                                                          | each version listed                                                                                                                                        | none: each version carries its number                                                           |
+| `knowledge.grep`                                                          | each document a matching line was served from                                                                                                              | the scan, over the text it matched                                                              |
+| `live.query`                                                              | each live leg its calls ran ([live legs](#live-legs))                                                                                                      | none: the answer names its legs                                                                 |
+| `code.search`, `code.symbol`, `code.edit_context`, `code.trace`           | each unit of code served (a result or a definition), and each memory row printed as a lesson beside one                                                    | none for a unit: the answer carries its id and body hash; the lesson read, for a lesson         |
+| `code.ask`                                                                | each unit of code its answer cites                                                                                                                         | none: a citation carries the unit's id                                                          |
+| `code.why`, `code.catch_up`                                               | each decision they print, and each decision a linked run lists                                                                                             | the path read, for a decision linked to a path; none for a run's: it carries its head's version |
+| `code.review_brief`                                                       | each rationale row, the decision of each reading step, and each decision a linked run lists, in the namespace that holds it (a run row cites one of those) | the rationale's read of the trunk; none for a run's                                             |
+| `decision.pr_block`                                                       | each decision its block prints                                                                                                                             | none: the decision's record holds no version of the row                                         |
+| `run.get`                                                                 | each decision recorded under the run                                                                                                                       | none: each carries the version of the live row it was read from, 0 where none was read          |
+| `memory.timeline`, `memory.related`                                       | each event, or each related row                                                                                                                            | the statement, which selects the version and no hash                                            |
+| `memory.inspect`                                                          | the newest rows each view lists                                                                                                                            | none: each row carries its version                                                              |
+| `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages` | the close rows the conflict check served as `peers`, a dry run's included                                                                                  | none: the check reads no version                                                                |
+| `decision.record`                                                         | each document its answer names as resting on a decision the call changed (`resting_documents`)                                                             | the listing, as it reads each document's title (`resting_documents`)                            |
+
+An answer that names a stored row by key alone (a decision, an event, a related row, a
+code read's lesson, a write's close row) gives it the revision a read of the request
+noted, and where none did, a receipt at version 0 with no hash: the row was served, at a
+revision not recorded (`keyed_items`). A decision a brief stored, or a decision record
+read for a block, holds no version of its row. A write's receipts name what its answer
+showed the caller beside the write, not the row it wrote: the close rows its conflict
+check served, or, for `decision.record`, which runs no conflict check, the documents
+resting on the decision it changed.
 
 A search hit that is a disputed definition carries the other definitions of its name
 ([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
@@ -103,7 +125,12 @@ position earlier pages served, a `reply_offset` past 0 or a `reply_item_offset`,
 alone is a first call. A receipt held from an answer made under private work is written
 under private work again, so it goes to the private store. A held receipt names the same
 reader as one written with the answer, since the flush reads the identity of the same
-request. A refused reply, or one that ends in an error, writes none.
+request. A refused reply, or one that ends in an error, writes none. Over MCP the
+lean reply of `code.search` in places mode drops the places past its token budget
+before the fit (`_search_places` in `server/transport/code_lean.py`), so the transport
+names the answer's results as cut to the places it kept
+(`request_work.note_reply_carried`, which the op ledger row counts too), with any cut of
+the fit on top: a unit of a dropped place, and its lessons, get no receipt.
 
 The server takes a continuation's position as sent, and cannot tell one a caller sets on
 its first call from one a `cut.next` gave. Such a call is served from that position and
@@ -125,31 +152,57 @@ may read.
 | `catalog_card`  | `<card type>:<card name>`                                                                 | 0                                                             | a catalogue card `knowledge.get` reads from its start          |
 | `live_op`       | the operation id, empty for a source's own search                                         | 0                                                             | each live leg an answer served from                            |
 | `live_item`     | the hit's locator (`<namespace>/<source>/<id>`)                                           | 0                                                             | each hit a live leg served                                     |
+| `code_unit`     | the unit's id: a chunk's (`chunk_id`) or a symbol's (`symbol_id`)                         | 0                                                             | each unit of code a code read served or cited                  |
 
-A list read's entry, a source's copy, a catalogue card read and a live leg are receipts of
-their own kinds. `run.reliance` lists the recalled memory rows, documents and skills and
-the kept catch-up positions (`RECALLED_KINDS` in `server/tasks/store/runs.py`), and a copy
-rule's `served_to` counts memory rows, so a run that listed a namespace's keys is not
-served each of them ([reading the table](#reading-the-table)). A `list_entry` and a
-`source_copy` row carry the source's id (`source_id`) for a source's copy, empty for a
-namespace's own document or a memory row.
+A list read's entry, a source's copy, a catalogue card read, a live leg and a unit of
+code are receipts of their own kinds. `run.reliance` lists the recalled memory rows,
+documents and skills and the kept catch-up positions (`RECALLED_KINDS` in
+`server/tasks/store/runs.py`), and a copy rule's `served_to` counts memory rows, so a
+run that listed a namespace's keys is not served each of them ([reading the
+table](#reading-the-table)). A `list_entry` and a `source_copy` row carry the source's
+id (`source_id`) for a source's copy, empty for a namespace's own document or a memory
+row.
+
+A unit of code has no revision number. A chunk's id is derived from its path, scope and
+content hash, so it names one body; a symbol's id from its qualified name and signature,
+so one id can name several bodies. A `code_unit` row's `content_sha256` is the hash of
+the body the answer carried (`body_hash`, the hash of the defining chunk's text), which
+tells those apart, and is empty for a `code.ask` citation, which carries none. Its path
+is not stored: a path is content of the repository, and the id names the unit without
+it. A unit under a code store's reserved name sends its answer to the private store
+([the private store](#the-private-store)).
 
 ### Live legs
 
 An answer that served from live legs names them, as served, off the wire (`_live_legs`
 on its model): `search.query` with `live` and `knowledge.search` with `live_sources`
-name the legs of their live section after the hit budget and the publication check.
+name the legs of their live section after the hit budget and the publication check, and
+`live.query` names the leg of each call it ran but one the reply budget refused
+(`reply_budget_too_small`), each matched to its call by the call's place in the request,
+since a call's `id` is a label the caller may repeat or set to another call's automatic
+id. A `live.query` call whose rows the reply budget cut stores the rest in a handle for
+its `next`, and its leg names every row it read, the rows its reply did not carry
+included, whether or not the caller pages them. That is on purpose: the leg read those
+rows from the source for this caller and stored them where its principal set alone reads
+them, so they are within its reach as the inline rows are, and the call is the one read
+of the source that fetched them. A page read or a reduction of the handle (`handle`)
+runs no leg and writes no receipt: the handle's rows keep the call's address and digest
+but not the leg's credential mode or the hits' locators a receipt names, so the call
+that read the rows records them, once. A cut call's `live_op` row thus counts the rows
+its leg read, which can be more than its reply carried. A cut whose rest could not be
+stored names only the rows its reply carries inline (`_first_rows`), as a cut of
+`search.query`'s live list does; a reduction's groups stand for every row its leg read.
 Each leg that answered (`searched` or `partial`) leaves a `live_op` row and one
 `live_item` row for each hit it served. Each row names the leg's source (`source_id`,
 the registration), `leg` `live`, the credential mode, and the digest of the call
 (`op_digest`: of the operation and its parameters, or of an ad hoc statement's text);
 the `live_op` row also holds the number of hits the leg served and their bytes. A leg
 that was refused, skipped, cut off or unavailable read nothing and leaves none. A hit a
-reply budget's cut left out has no `live_item` row, and its leg keeps its `live_op` row,
-counting the hits the reply served and their bytes: the legs' hits, in order, are the
-answer's live list, so they are cut with it. Two calls of one operation with different
-parameters are two rows; one call made twice is one. A locator past 1,024 characters is
-stored as `sha256:` and its digest.
+reply budget's cut of a search's live list left out has no `live_item` row, and its leg
+keeps its `live_op` row, counting the hits the reply served and their bytes: the legs'
+hits, in order, are the answer's live list, so they are cut with it. Two calls of one
+operation with different parameters are two rows; one call made twice is one. A locator
+past 1,024 characters is stored as `sha256:` and its digest.
 
 A leg the live broker answered from its cache, or from the call an identical leg made,
 leaves the same rows as the leg whose call read the upstream, so a `live` row can stand
@@ -364,10 +417,32 @@ namespaces ([the op that lists receipts](#the-op-that-lists-receipts)).
 - **A `memory.get` of a `chunk:` key**, which serves a passage and its neighbours.
 - **A `memory.list` that lists no entry**: `count_only`, and a poll answered
   `unchanged`.
-- **Reads that inspect rather than recall or list**: `memory.keys`,
-  `memory.inspect`, exports, version history, `memory.related`, `memory.recall`,
-  `memory.timeline`, `facts.*`, `memory.record.query`, `procedure.list`,
-  `knowledge.synthesize`, `knowledge.query`, and code answers that print memories.
+- **The content ops named in the census of exemptions** (`NO_RECEIPT` in
+  `server/operations/receipt_census.py`), each with its reason: inspections of memory or
+  knowledge state rather than recalls (`memory.lineage`, `memory.provenance`), directory
+  listings (`namespace.list`, `procedure.list`), exports, a graph's entities and edges
+  (`facts.*`, which name no stored row at a revision), records of a kind the store does
+  not model (`memory.record.query`, tasks, trackers, conversations, digests), the code
+  index's history and derived reports, configuration a namespace's writers set, and a
+  write or state change whose answer is the record the call wrote or changed. Ops that
+  serve items a receipt can name and do not receipt them yet (`code.read`, `code.grep`,
+  `knowledge.synthesize`, `memory.recall`, `memory.instructions_plan`,
+  `decision.outcome`, `session.brief_get` and `knowledge.source.live` among them) are
+  named there as not receipted yet.
+- **The parts of a code read beside its units**: the cross-file source
+  `code.edit_context` serves (`read_sources`), which carries no unit's id; every block
+  of a `code.symbol` or `code.edit_context` answer beside its definitions: the call
+  sites (`uses`), the first definition's callers, tests and pull requests (`lead`), its
+  type hierarchy (`hierarchy`), the source pointers of an unresolved name
+  (`candidates`), the document sections that cite it (`documented_in`), its graph
+  neighbours (`neighbours`), the per-namespace presence rows (`presence`), the same four
+  blocks of each name of a batch (`edit_targets`), where each name sits at the head past
+  the commit it was asked at (`at_commit`) and the names left unread (`names_not_read`);
+  and the frames `code.trace` resolved (`frames`). The call sites quote lines, and the
+  rest are symbol locations (a path, a line and a name) or counts over them; a frame
+  names its definition's id beside its location, and the definition's body is served
+  only in `definitions`. None of these has a receipt. The definitions of the same answer
+  do, a frame's among them when `token_budget` kept it.
 - **A `skill.get` that answers no served text and names no time**: a built-in skill,
   and a draft or any other revision answered as unserved text. A read with
   `known_as_of` leaves a receipt of the revision it answers, stamped with its record
@@ -377,7 +452,8 @@ namespaces ([the op that lists receipts](#the-op-that-lists-receipts)).
   inspection commands' (`loom-cli-inspect`). A look at a skill is not a use of it
   ([skill packages](skills.md#reading-team-skills)).
 - **An item a reply budget's cut left out**, and every item of a reply the budget
-  refused (`reply_budget_too_small`).
+  refused (`reply_budget_too_small`). Rows of a `live.query` call that the cut stored in
+  a handle are not left out: the call's leg names them ([live legs](#live-legs)).
 - **A check of a quote** (`knowledge.citations.check`). It compares the quote with the
   cited document's text and answers a verdict: the answer carries no part of the
   document.
@@ -405,24 +481,24 @@ those filters. Neither table carries a projection: their erasure deletes are lig
 which a projection would refuse. Parts written before the indexes existed are not
 indexed; they are read whole until retention drops them.
 
-| Column                              | Meaning                                                                                                                                                                                                                                                                                                                          |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ts`                                | When the receipt was built, to the second.                                                                                                                                                                                                                                                                                       |
-| `org`, `namespace`                  | The namespace that holds the item.                                                                                                                                                                                                                                                                                               |
-| `kind`, `item_key`                  | `memory` and the memory key, `document` and the source URI, `skill` and the skill's name, `code_catch_up` and a catch-up scope ([catch-up cursors](#catch-up-cursors)), or a list entry, a source's copy, a catalogue card (`<card type>:<card name>`) or a live leg or hit ([kinds](#kinds)).                                   |
-| `version`                           | Memory: the version of the stored row the read held. Document: its revision, `revision` in `loom.documents`, not that table's `version`. Skill: the revision served. Catch-up: the position. List entry: the revision or version listed. Source's copy: its revision. A catalogue card or a live leg or hit: 0. 0: not recorded. |
-| `content_sha256`                    | Memory: the stored content hash. Skill: the content hash of the revision's files. Empty: not recorded.                                                                                                                                                                                                                           |
-| `doc_version`, `chunk_idx`          | Document: the version of the stored document the read held, which its chunks carry as `doc_version` in `loom.chunks` (0: not recorded), and the chunk; `-1` is the whole.                                                                                                                                                        |
-| `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                                                                                                                                                                      |
-| `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                                                                                                                                                                      |
-| `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's. A session the request does not name is the conversation its client declared ([the session](#the-session-of-a-read-that-names-none)).                                                                                                 |
-| `as_of_ns`                          | The record time the read answered for, in epoch nanoseconds, when the request carried a time field (`known_as_of`, `as_of`, `version` or `revision`). 0: a read of the current state.                                                                                                                                            |
-| `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                                                                                                                                                              |
-| `receipt_id`                        | The row's id: a random UUID, or for a row an older build wrote, a hash of its identity columns, which reads the same each time.                                                                                                                                                                                                  |
-| `bot`, `person`, `audience`         | The bot behind the read, the person it was made for, and the one principal its answer was addressed to ([who read and for whom](#who-read-and-for-whom)); erasure matches `person` and each `user:` entry of `audience`. Empty: none.                                                                                            |
-| `source_id`, `leg`                  | The source an item came from (a source's copy, a live leg's registration; empty for a namespace's own item), and where it was read: `indexed` (Loom's stored copy) or `live` (the source itself, at read time; a cached or shared answer can be up to the leg's serve bound old: [live legs](#live-legs)).                       |
-| `credential_mode`, `op_digest`      | For a live leg or hit: the credential the leg used, and a digest of its operation and parameters, which keeps apart two calls of one operation by one request. Empty: an indexed read.                                                                                                                                           |
-| `rows`, `bytes`                     | What a live leg returned (on its `live_op` row). 0: any other row.                                                                                                                                                                                                                                                               |
+| Column                              | Meaning                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ts`                                | When the receipt was built, to the second.                                                                                                                                                                                                                                                                                                       |
+| `org`, `namespace`                  | The namespace that holds the item.                                                                                                                                                                                                                                                                                                               |
+| `kind`, `item_key`                  | `memory` and the memory key, `document` and the source URI, `skill` and the skill's name, `code_catch_up` and a catch-up scope ([catch-up cursors](#catch-up-cursors)), `code_unit` and a unit of code's id, or a list entry, a source's copy, a catalogue card (`<card type>:<card name>`) or a live leg or hit ([kinds](#kinds)).              |
+| `version`                           | Memory: the version of the stored row the read held. Document: its revision, `revision` in `loom.documents`, not that table's `version`. Skill: the revision served. Catch-up: the position. List entry: the revision or version listed. Source's copy: its revision. A catalogue card, a unit of code or a live leg or hit: 0. 0: not recorded. |
+| `content_sha256`                    | Memory: the stored content hash. Skill: the content hash of the revision's files. Unit of code: the hash of the body the answer carried. Empty: not recorded.                                                                                                                                                                                    |
+| `doc_version`, `chunk_idx`          | Document: the version of the stored document the read held, which its chunks carry as `doc_version` in `loom.chunks` (0: not recorded), and the chunk; `-1` is the whole.                                                                                                                                                                        |
+| `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                                                                                                                                                                                      |
+| `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                                                                                                                                                                                      |
+| `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's. A session the request does not name is the conversation its client declared ([the session](#the-session-of-a-read-that-names-none)).                                                                                                                 |
+| `as_of_ns`                          | The record time the read answered for, in epoch nanoseconds, when the request carried a time field (`known_as_of`, `as_of`, `version` or `revision`). 0: a read of the current state.                                                                                                                                                            |
+| `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                                                                                                                                                                              |
+| `receipt_id`                        | The row's id: a random UUID, or for a row an older build wrote, a hash of its identity columns, which reads the same each time.                                                                                                                                                                                                                  |
+| `bot`, `person`, `audience`         | The bot behind the read, the person it was made for, and the one principal its answer was addressed to ([who read and for whom](#who-read-and-for-whom)); erasure matches `person` and each `user:` entry of `audience`. Empty: none.                                                                                                            |
+| `source_id`, `leg`                  | The source an item came from (a source's copy, a live leg's registration; empty for a namespace's own item), and where it was read: `indexed` (Loom's stored copy) or `live` (the source itself, at read time; a cached or shared answer can be up to the leg's serve bound old: [live legs](#live-legs)).                                       |
+| `credential_mode`, `op_digest`      | For a live leg or hit: the credential the leg used, and a digest of its operation and parameters, which keeps apart two calls of one operation by one request. Empty: an indexed read.                                                                                                                                                           |
+| `rows`, `bytes`                     | What a live leg returned (on its `live_op` row). 0: any other row.                                                                                                                                                                                                                                                                               |
 
 The reader comes from the request: `actor` and `token_id` from the token, `agent` as the
 served-reads log names it (`reader` in `server/memory/app/served_reads.py`). A read that
@@ -433,33 +509,37 @@ other receipt, the identity the transport recorded for its request included: pri
 work keeps what a read held out of logs, spans and metrics, and its receipt goes to
 [the private store](#the-private-store).
 
-Seven ops have no user or session field in their input, and all but `search.query` no
-agent field: `knowledge.search`, `knowledge.get`, `knowledge.list`, `search.query`,
-`memory.get_by_id`, `memory.for_file` and `skill.get`. A read through one of them is filed under the agent, user and session
-the request names: in its body over HTTP, and in the op's arguments over MCP (under
-`loom_op`, the inner `arguments`; `_span_identity` in `server/transport/mcp_outcome.py`).
-An MCP request to one of the six with no agent field that names no agent is filed under
-the agent of its connection, the one its op ledger row carries
-([sessions and identity](../reference/mcp.md#sessions-and-identity)). A read through an op
-whose input declares `agent` is filed under the agent its handler receives, or, where
-that agent is `*` or `-` and the request names a consumer, under the consumer: over MCP
-the handler of a read across agents that names none receives `*`, while its op ledger row
-carries the connection's agent.
-A token pinned to a user is filed as that user, whatever the request names, where its
-read scope resolves ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)
-says how a read is filed where it does not). A request with a named consumer
-(the token's `consumer` claim, else the request's `consumer`, which the assistant toolset
-sets to `loom-assistant`) is filed under that consumer as its `agent` on the six ops
-with no agent field, whatever agent it names, and on `search.query` when its input names
-no agent; the op ledger row of the same request names the agent the request names, or
-over MCP the connection's where it names none.
+Twenty ops have no session field in their input: `knowledge.search`, `knowledge.get`,
+`knowledge.list`, `knowledge.grep`, `search.query`, `memory.get_by_id`,
+`memory.for_file`, `skill.get`, `live.query`, `decision.pr_block`, `memory.inspect`,
+`run.get`, and the code reads `code.search`, `code.symbol`, `code.edit_context`,
+`code.trace`, `code.ask`, `code.why`, `code.catch_up` and `code.review_brief`. The eight
+code reads have a user field and an agent field; the twelve others have no user field,
+and all but `search.query` have no agent field. A read through one of them is filed
+under the agent, user and session the request names: in its body over HTTP, and in the
+op's arguments over MCP (under `loom_op`, the inner `arguments`; `_span_identity` in
+`server/transport/mcp_outcome.py`). An MCP request to one of the eleven with no agent
+field that names no agent is filed under the agent of its connection, the one its op
+ledger row carries ([sessions and identity](../reference/mcp.md#sessions-and-identity)).
+A read through an op whose input declares `agent` is filed under the agent its handler
+receives, or, where that agent is `*` or `-` and the request names a consumer, under the
+consumer: over MCP the handler of a read across agents that names none receives `*`,
+while its op ledger row carries the connection's agent. A token pinned to a user is
+filed as that user, whatever the request names, where its read scope resolves ([a read
+scope that does not resolve](#a-read-scope-that-does-not-resolve) says how a read is
+filed where it does not). A request with a named consumer (the token's `consumer` claim,
+else the request's `consumer`, which the assistant toolset sets to `loom-assistant`) is
+filed under that consumer as its `agent` on the eleven ops with no agent field, whatever
+agent it names, and on `search.query` when its input names no agent; the op ledger row
+of the same request names the agent the request names, or over MCP the connection's
+where it names none.
 
 A read that names no user has `user_id` `-`: the token's subject is in `actor`, so reads
 made as an end user stay apart from reads a token of the same name made. A request that
-names the token's subject itself as the user, through one of the seven ops, is filed
-under `-` too: the transport traces an unnamed user as the subject, and the two are one
-string when the receipt is built. To find one person's reads, match `user_id`, `actor`,
-`person` and the person's `user:` entry in `audience`.
+names the token's subject itself as the user, through one of the twelve ops above with
+no user field, is filed under `-` too: the transport traces an unnamed user as the
+subject, and the two are one string when the receipt is built. To find one person's
+reads, match `user_id`, `actor`, `person` and the person's `user:` entry in `audience`.
 
 ### Who read and for whom
 
@@ -549,7 +629,11 @@ the op ledger row and the exposure row of one request therefore name one run. A 
 named on an op whose input has no such field names no run on any of the three, over
 either transport: the request is filed under the run bound to it. A read's `run_id` also
 filters the rows it reads, so a read that filters on another run's rows is filed under
-that run.
+that run. `run.get` and `decision.pr_block` are the exceptions: their `run_id` names the
+run they read, not the run the call is made in, so their receipts take the run bound to
+the request, the claimed run of an SDK connection included, while their op ledger row
+names the run read (`RUN_ID_NAMES_RUN_READ` in `server/observability/run_context.py`,
+which the receipt reader and `_held_claim` both read).
 
 A run opened over MCP with `run.begin` has an id of its own. A read of the session is
 filed under that id only when it names it in `run_id`; its other reads are filed under
@@ -607,12 +691,16 @@ namespace.
 
 ### A read scope that does not resolve
 
-`knowledge.search`, `knowledge.get` and `knowledge.list` take no `user_id` or
-`session_id`, so a call cannot complete the scope of an `own_session` token, or of an
-`own_user` token with no `read_user_id`. The read is served: documents are the
-namespace's under any scope. They are the only receipted ops such a token reaches with a
-scope that does not resolve; the read scope gate refuses every other one before it
-reads.
+`knowledge.search`, `knowledge.get`, `knowledge.list` and `knowledge.grep` take no
+`user_id` or `session_id`, so a call cannot complete the scope of an `own_session`
+token, or of an `own_user` token with no `read_user_id`. The read is served: documents
+are the namespace's under any scope. The code reads that honour a read scope
+(`code.search`, `code.symbol`, `code.edit_context`, `code.trace`, `code.ask` and
+`code.review_brief`) are admitted too (`read_scope` in `server/transport/gates.py`): a
+unit of code is the code namespace's under any scope, and a memory read inside one
+raises the refusal or is not made. They are the only receipted ops such a token reaches
+with a scope that does not resolve; the read scope gate refuses every other one before
+it reads.
 
 The receipt of such a read names who the token is and no end user:
 
@@ -653,11 +741,12 @@ ledgers fall back to (`user`, `service-account`, `anonymous`) is never stored, s
 none" is one value.
 
 The column is a label, not an identity. A client whose token carries no claim can name
-itself an inspecting consumer, and its reads then leave a
-[count of served reads](#reading-the-table); a token minted with a `consumer` claim
-cannot. The column decides no access and no erasure, and it holds a client's name and no
-content. It is stored beside the identity columns and replaces none of them; on the seven
-ops above, the named consumer also stands in for an agent the input cannot name.
+itself an inspecting consumer, and its reads then leave a [count of served
+reads](#reading-the-table); a token minted with a `consumer` claim cannot. The column
+decides no access and no erasure, and it holds a client's name and no content. It is
+stored beside the identity columns and replaces none of them; on the eleven ops above
+with no agent field, the named consumer also stands in for an agent the input cannot
+name.
 
 **Lifetime.** A receipt is a trace, not memory, and it expires
 ([retention](#retention)).
@@ -912,34 +1001,42 @@ When writing a statement over the table:
 - **Never ask for `run_id = '-'` alone.** It is every read made outside a run. A
   statement that filters on a run prunes by month and org and then tests the bloom
   filter on what is left.
-- **Over MCP, a receipted read has the session's run, with exceptions.** The
-  session's run labels an op whose input has a `run_id` field (`run.*` and `code.*`
-  apart) and, by name, each receipted op whose input has none: `search.query`,
-  `knowledge.search`, `knowledge.get`, `knowledge.list`, `memory.get_by_id`,
-  `memory.for_file`, `procedure.match` and `skill.get` (`_LABELLED_READS` in
-  `server/transport/mcp_runs.py`). The op ledger row of
-  a call names the run its receipts name, and no run where they name `-`: both read
-  the run from the op's input, so a `run_id` named on an op whose input has no such
-  field, as on the reads listed by name, names no run on either. Four kinds of call
-  are filed otherwise: a read that names a `run_id` its input has a field for, under
-  that run; a call of the assistant toolset, under the answer it serves; a call in a
-  session that has no run, under `-`; and a profile dry run (`knowledge.source.update`
-  with `dry_run`), a write whose input takes no run, under `-`. A session has no run when its calls send
-  no `Mcp-Session-Id` and when its token has no default namespace (`session_label`);
-  a `run.begin` in such a session records no `session_run`. In a session that has a
-  run, a call of a labelled op joins it exactly when the read scope gate resolves the
-  call's read scope: the run's caller (`Caller.of_call`) and the gate read the same
-  keys, those the op's input declares, so a `user_id`, `session_id` or `read_scope`
-  named on an op whose input has no such field changes neither. A read the gate
-  serves under a scope it cannot complete joins no run, and its receipt names none
-  ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)). For up to
-  a minute after a web process failed
-  to begin the session's run, the session's reads that reach that process are filed
-  under `-` too (`run_id_for`). A `run.begin` in that minute still records the
-  session's run: the id is the same on every process, and the reads after the minute,
-  or on another process, carry it. A run opened with `run.begin` is read through its
-  own id and the session's run its row names, as the statement above and `run.reliance`
-  do.
+- **Over MCP, a receipted read has the session's run, with exceptions.** The session's
+  run labels an op whose input has a `run_id` field (`run.*` and `code.*` apart) and, by
+  name, each receipted op whose input has none, that the code plane serves, or whose
+  `run_id` names the run it reads: `run.get`, `search.query`, `knowledge.search`,
+  `knowledge.get`, `knowledge.list`, `knowledge.grep`, `memory.get_by_id`,
+  `memory.for_file`, `memory.inspect`, `procedure.match`, `skill.get`, `live.query`,
+  `code.search`, `code.symbol`, `code.edit_context`, `code.trace`, `code.ask`,
+  `code.why`, `code.catch_up` and `code.review_brief` (`_LABELLED_READS` in
+  `server/transport/mcp_runs.py`). The first such call of a session begins its run, so a
+  session of code reads alone has one. A receipted write whose input takes a run
+  (`memory.set`, the other writes that serve `peers`, and `decision.record`) is stamped
+  with the session's run, which its receipts name. The op ledger row of a call names the
+  run its receipts name, and no run where they name `-`: both read the run from the op's
+  input, so a `run_id` named on an op whose input has no such field, as on the reads
+  listed by name, names no run on either. `run.get` and `decision.pr_block` are the
+  exceptions: their ledger row names the run they read, and their receipts the run the
+  call is made in, as a read that names no run (`RUN_ID_NAMES_RUN_READ`), so a run read
+  on the dashboard or from another session, or whose block is rendered there, is not
+  served its own decisions. Four kinds of call are filed otherwise: a read other than
+  those two that names a `run_id` its input has a field for, under that run; a call of
+  the assistant toolset, under the answer it serves; a call in a session that has no
+  run, under `-`; and a profile dry run (`knowledge.source.update` with `dry_run`), a
+  write whose input takes no run, under `-`. A session has no run when its calls send no
+  `Mcp-Session-Id` and when its token has no default namespace (`session_label`); a
+  `run.begin` in such a session records no `session_run`. In a session that has a run, a
+  call of a labelled op joins it exactly when the read scope gate resolves the call's
+  read scope: the run's caller (`Caller.of_call`) and the gate read the same keys, those
+  the op's input declares, so a `user_id`, `session_id` or `read_scope` named on an op
+  whose input has no such field changes neither. A read the gate serves under a scope it
+  cannot complete joins no run, and its receipt names none ([a read scope that does not
+  resolve](#a-read-scope-that-does-not-resolve)). For up to a minute after a web process
+  failed to begin the session's run, the session's reads that reach that process are
+  filed under `-` too (`run_id_for`). A `run.begin` in that minute still records the
+  session's run: the id is the same on every process, and the reads after the minute, or
+  on another process, carry it. A run opened with `run.begin` is read through its own id
+  and the session's run its row names, as the statement above and `run.reliance` do.
 - **The query behind a read** is not in a receipt. The exposure row of the same
   `request_id` in `loom.memory_exposures` carries the query's digest and the keys
   returned.
@@ -1538,6 +1635,12 @@ groups by the set of the two revisions each label was served.
   page and 500 for a `knowledge.list` page. A busy listing loop fills the read batch's
   queue faster than recalls do, and past its bound an answer's rows are dropped as any
   answer's are. A live leg writes one row, and one more for each hit it served.
+- **A content read outside memory** writes a row for each item its answer carries and
+  reads nothing more: `memory.history` one for each version on its page (at most 500),
+  `knowledge.grep` one for each document its lines came from (at most 1,000 lines), and
+  a code read one for each unit of code and lesson it serves. A unit's row takes the id
+  and body hash its answer already holds; a lesson's row takes the version the lesson
+  read selected.
 
 | Setting                        | Default | Effect                                                                                                                                                          |
 | ------------------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1620,6 +1723,29 @@ second than the bound, keeps the table's active parts in a partition below a ten
 `LoomReadReceiptsRefused` alert reads
 ([alerts](../operations/alerts.md#loomreadreceiptsrefused)). A failed commit is logged
 at most once a minute for each table (`read receipts not committed to <table>`).
+
+Not every receipted op is covered alike. `memory.history`, `knowledge.grep`,
+`live.query`, the code reads, `decision.pr_block`, `run.get`, `memory.timeline`,
+`memory.related` and `memory.inspect` are receipted from `RECEIPT_COVERAGE_MIGRATION`
+(`374_receipt_coverage_gate.sql`) on, and an older release serves them with no receipt.
+While a live process is known to run one, a covered read of those ops queues its
+receipts as at `off` while `read_receipts_enabled` is on, and writes none while it is
+off; once every live process runs this release it commits them, and with no recent read
+of the replica list it commits or is refused as any covered read is (`required_from` on
+`records_receipts`, `_covered_at_start`). A write that runs the conflict check
+(`memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages`),
+`decision.record`, and a `code.catch_up` that has kept its caller's position
+(`remembered: true`) when its receipts are committed, never commits its receipts first:
+it queues them as an uncovered read does, and writes none while `read_receipts_enabled`
+is off. The write, or the position, has landed by then, and a refusal would not undo it;
+a refused catch-up would leave the position past pull requests it never served. A
+catch-up keeps its position once its reply may leave (`once_served`): where the
+transport holds its receipts for the run record, after it commits them, so a refusal
+keeps nothing; under a reply budget, before the flush that commits them, which then
+queues them. A catch-up that asks with `remember` and keeps nothing
+(`remembered: false`) moved nothing, and commits as a covered read does. A write's dry
+run (`dry_run` on `memory.set` and `memory.pin`) writes nothing, and commits them as a
+covered read does.
 
 A value other than `off` is refused at save with 409 `PRECONDITION_FAILED`, reason
 `fleet_not_ready`, until every live process runs the release that commits receipts
@@ -2111,6 +2237,19 @@ of any receipt, and both builds erase them by namespace and by reader. An older 
 that listed a namespace also lists each entry, under its kind. No gate holds the
 rollout, and a rollback has nothing to undo.
 
+An older build writes no receipt for `memory.history`, `knowledge.grep`, `live.query`, a
+code read, `decision.pr_block`, `run.get`, `memory.timeline`, `memory.related`,
+`memory.inspect`, a write's `peers` or `decision.record`'s resting documents, and over
+MCP labels none of `knowledge.grep`, `live.query`, `memory.inspect`, `run.get` and the
+code reads with the session's run, so a session of code reads alone begins no run there
+(rule 734). While both builds serve, such a read has receipts or none by the replica
+that answered it, and a missing receipt means "not recorded". A `code_unit` row has the
+columns of any receipt, so both builds erase it by namespace and by reader, and neither
+build's `run.reliance` lists it. Under `audit_reads_required` those ops queue their
+receipts until no older process is live while `read_receipts_enabled` is on, and write
+none while it is off ([required receipts](#required-receipts)). No gate holds the
+rollout, and a rollback has nothing to undo.
+
 An older build files the receipt of an op run whole under private work under `-` for
 each of the agent, user and session that the request named to the transport alone
 (rule 615). While both builds serve, such a receipt names its reader or not by the
@@ -2153,12 +2292,18 @@ on an insert only, so the rows already stored stay, and a rollback keeps it.
   afterwards and never inferred from the item's latest value or from another row under
   the same key.
 - A receipt holds no content, no prompt and no query text.
+- Every op whose answer carries content (`Operation.returns_content`) writes receipts
+  for the items it serves or is named in `NO_RECEIPT`
+  (`server/operations/receipt_census.py`) with its reason;
+  `test_every_content_op_writes_receipts_or_names_why_not` in
+  `tests/unit/test_read_receipts.py` checks the registry against both.
 - A request that runs a mirror leg, an answer made under private work and an answer
   that carries an item under a reserved name write their receipts to
   `loom.read_receipts_private` alone, with no content hash, under the reader any other
   receipt of the request would name.
 - Over MCP the session's run labels every receipted read, not every call of one: a
-  read whose input takes no `run_id` is in `_LABELLED_READS`, and
+  read whose input takes no `run_id`, or whose `run_id` names the run it reads, is in
+  `_LABELLED_READS`, and
   [reading the table](#reading-the-table) lists the calls that are filed otherwise. A
   call has a caller for the session's run exactly when the read scope gate resolves its
   read scope from the op's input: an argument the input does not declare changes
@@ -2177,7 +2322,8 @@ on an insert only, so the rows already stored stay, and a rollback keeps it.
   process and send at most two inserts a second, so they do not take connections from
   reads. A catch-up position is a row a request inserts itself, and only when the call
   asks. The one exception is a read `audit_reads_required` covers: it inserts its own
-  rows before the reply and is refused, serving nothing, when they are not committed.
+  rows before the reply and is refused, serving nothing, when they are not committed. A
+  write is never refused for its receipts.
 
 ## Source entry points
 
@@ -2210,7 +2356,12 @@ on an insert only, so the rows already stored stay, and a rollback keeps it.
   the runs of two revisions and what they cost, for `run.compare_revisions`; `broad_readers`: the readers of every memory key
   of a namespace, for the `pin` section of `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
-- `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
+- `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers, and
+  `knowledge.grep`'s), `server/code/app/read_receipts.py` (the code reads':
+  `unit_items`, `cited_items`), `server/live/app/read_receipts.py` (`live.query`'s) and
+  `server/tasks/app/read_receipts.py` (`run.get`'s)
+- `server/operations/receipt_census.py` (`NO_RECEIPT`: the content ops that write no
+  receipt, each with its reason)
 - `server/insights/domain/audit_chain.py` (`RECEIPT_TABLES`, the record hash, the seal's
   digest, `classify_window`) and `server/insights/store/audit_markers.py` (the seal, the recount,
   the expiry coverage): the receipts in the audit chain

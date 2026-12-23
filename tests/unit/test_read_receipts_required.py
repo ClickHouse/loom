@@ -22,11 +22,19 @@ from server.core.read_envelope import ReplyBudget, bind_budget
 from server.memory.app import after_write, read_batch, receipt_commit
 from server.memory.app import read_receipts as rr
 from server.memory.app.receipt_commit import ReceiptsUnavailable, receipt_required
-from server.memory.domain.read_receipts import MEMORY, Item
+from server.memory.domain.read_receipts import MEMORY, RECEIPT_COVERAGE_MIGRATION, Item
 from server.memory.store import read_receipts as store
 from server.observability import metrics
 from server.settings import settings
 from tests.unit.bot_auth_shapes import auth_shapes, person
+from tests.unit.test_read_receipts import (
+    _WRITES,
+    RECEIPTED,
+    RECEIPTED_BEFORE,
+    RECEIPTED_GATED,
+    _answers,
+    _receipts_wrapper,
+)
 
 SHA = "a" * 64
 # The commit through the client, which the `stored` fixture stands in for.
@@ -85,12 +93,12 @@ def _op(note: Callable[[], None] = _note_k, out: Any = None, items_of: Any = Non
     return rr.records_receipts(items_of)(handler)
 
 
-def _read(auth: AuthInfo | None, op: Any = None) -> Any:
+def _read(auth: AuthInfo | None, op: Any = None, input: Any = _INPUT) -> Any:
     """One read through `op` (a read of memory `k`) by `auth`, then the writes it queued."""
 
     async def go() -> Any:
         set_current_auth(auth)
-        out = await (op or _op())(_INPUT)
+        out = await (op or _op())(input)
         await after_write.drain()
         return out
 
@@ -109,6 +117,336 @@ def test_the_gate_constant_names_its_migration() -> None:
     migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
     [path] = migrations.glob("*_receipt_commit_gate.sql")
     assert int(path.name.split("_")[0]) == RECEIPT_COMMIT_MIGRATION
+
+
+def test_the_coverage_gate_constant_names_its_migration() -> None:
+    from pathlib import Path
+
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    [path] = migrations.glob("*_receipt_coverage_gate.sql")
+    assert int(path.name.split("_")[0]) == RECEIPT_COVERAGE_MIGRATION
+
+
+def _registered(monkeypatch: pytest.MonkeyPatch, name: str, answer: Any) -> Any:
+    """The registered op `name`, its read stood in by one that notes memory `k` and
+    answers `answer`."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME[name].handler
+
+    async def read(_input: Any) -> Any:
+        _note_k()
+        return answer
+
+    monkeypatch.setattr(op, "__wrapped__", read)
+    return op
+
+
+def _live_at(monkeypatch: pytest.MonkeyPatch, *versions: int) -> None:
+    rows = [{"schema_version": v} for v in versions]
+    monkeypatch.setattr(instances, "live_rows", lambda: rows)
+
+
+def _timeline(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any]:
+    """memory.timeline, receipted from the coverage migration on, its read answering an
+    event of memory `k`: (the op, its input, its answer)."""
+    from server.memory.api.models_temporal import MemoryTimelineInput, MemoryTimelineOutput
+
+    event = {"memory_key": "k", "memory_type": "semantic", "content_excerpt": "x"}
+    event |= {"created_at": "2026-01-01T00:00:00Z", "namespace": "n"}
+    answer = MemoryTimelineOutput.model_validate({"events": [event], "total_matching": 1})
+    timeline = MemoryTimelineInput(org="o", namespace="n", agent="codex")
+    return _registered(monkeypatch, "memory.timeline", answer), timeline, answer
+
+
+def test_each_receipted_op_is_an_older_read_a_gated_read_or_a_write() -> None:
+    """The three groups split `RECEIPTED`, and each read is a read-only op."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    groups = (RECEIPTED_BEFORE, RECEIPTED_GATED, _WRITES)
+    assert set().union(*groups) == RECEIPTED and sum(map(len, groups)) == len(RECEIPTED)
+    reads = RECEIPTED_BEFORE | RECEIPTED_GATED
+    assert {name for name in reads if not OPERATIONS_BY_NAME[name].read_only} == set()
+    assert {name for name in _WRITES if OPERATIONS_BY_NAME[name].read_only} == set()
+
+
+def _stand_in(monkeypatch: pytest.MonkeyPatch, name: str) -> tuple[Any, Any, Any, list[str]]:
+    """The registered op `name`, its read stood in by its answer of `_answers`, receipts on:
+    (the op, its input, its answer, the keys of the receipts it writes)."""
+    from server.memory.store import served
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    input, answer, note, expected = _answers()[name]
+    op = OPERATIONS_BY_NAME[name].handler
+
+    async def read(_input: Any) -> Any:
+        note()
+        return answer
+
+    async def no_served_rows(*_a: Any, **_kw: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(_receipts_wrapper(op), "__wrapped__", read)
+    monkeypatch.setattr(served, "record_served", no_served_rows)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    return op, input, answer, [receipt[2] for receipt in expected]
+
+
+@pytest.mark.parametrize("name", sorted(RECEIPTED_GATED))
+def test_a_read_an_older_release_serves_unreceipted_commits_first_once_none_is_live(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Fails when a bot's read of a newly receipted op waits on its receipts while an
+    older process is live, which serves the op with none (`required_from` dropped from
+    its wrapper), or does not wait once every live process receipts it."""
+    op, input, answer, keys = _stand_in(monkeypatch, name)
+    bot = auth_shapes("b1")["own"]
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION - 1)
+    assert _read(bot, op, input) is answer
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [keys]
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION)
+    assert _read(bot, op, input) is answer
+    assert [_keys(rows) for _, rows in stored.committed] == [keys]
+    assert len(stored.queued) == 1 and stored.refused == []
+
+
+@pytest.mark.parametrize("name", sorted(RECEIPTED_BEFORE))
+def test_a_read_every_release_receipts_commits_first_beside_an_older_process(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Fails when a bot's read of an op receipted before the coverage migration queues
+    its receipts while a process below that migration is live: that process receipts
+    the op too, so the gate does not apply to it (a `required_from` added to its
+    wrapper)."""
+    op, input, answer, keys = _stand_in(monkeypatch, name)
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION - 1)
+    assert _read(auth_shapes("b1")["own"], op, input) is answer
+    assert [_keys(rows) for _, rows in stored.committed] == [keys]
+    assert stored.queued == [] and stored.refused == []
+
+
+@pytest.mark.parametrize("name", ["memory.pin", "memory.set"])
+def test_a_dry_run_queues_its_receipts_while_an_older_process_is_live(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A write's dry run is a read of the close rows, and an older process serves it with
+    no receipt: fails when it waits on its receipts while such a process is live."""
+    op, input, _answer, keys = _stand_in(monkeypatch, name)
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION - 1)
+    _read(auth_shapes("b1")["own"], op, input.model_copy(update={"dry_run": True}))
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [keys]
+
+
+def test_a_read_an_older_release_serves_unreceipted_is_refused_with_no_process_list(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no read of the live processes, such a read is refused as every covered read
+    is: whether an older process is live is not known."""
+    op, timeline, _ = _timeline(monkeypatch)
+    _live_at(monkeypatch)
+    with pytest.raises(ReceiptsUnavailable):
+        _read(auth_shapes("b1")["own"], op, timeline)
+    assert stored.committed == [] and stored.queued == [] and stored.refused == [store.TABLE]
+
+
+@pytest.mark.parametrize("name", sorted(_WRITES))
+def test_a_write_queues_its_receipts_and_a_dry_run_commits_them(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A write's receipts are what its answer names beside the write: the close rows its
+    conflict check served (`peers`), or the documents resting on a decision. Fails when a
+    bot's write waits on them, which a refusal would answer after the write landed, or
+    when the dry run of a write that has one, a similarity read that writes nothing, does
+    not."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    write, answer, note, expected = _answers()[name]
+    keys = [receipt[2] for receipt in expected]
+    op = OPERATIONS_BY_NAME[name].handler
+
+    async def read(_input: Any) -> Any:
+        note()
+        return answer
+
+    monkeypatch.setattr(_receipts_wrapper(op), "__wrapped__", read)
+    bot = auth_shapes("b1")["own"]
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION)
+    _read(bot, op, write)
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [keys]
+    if "dry_run" in type(write).model_fields:
+        _read(bot, op, write.model_copy(update={"dry_run": True}))
+        assert [_keys(rows) for _, rows in stored.committed] == [keys]
+
+
+def test_a_catch_up_that_moves_the_position_queues_its_receipts(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bot's code.catch_up that kept its position (`remembered`) waits on its
+    receipts: its handler has moved the caller's position by then, so a refusal would
+    leave the list unserved and a retry from the position would skip it. Fails too when a
+    call that asked with `remember` and kept nothing queues them: it moved nothing, so it
+    is a read and commits them first, as the call without `remember` does."""
+    from server.code.api.models_history import CodeCatchUpInput, CodeCatchUpOutput
+
+    ref = {"memory_key": "k", "namespace": "n"}
+    kept = CodeCatchUpOutput(
+        groups=[{"module": "m", "prs": [{"pr_number": 1, "decisions": [ref]}]}],
+        remembered=True,
+    )
+    unkept = kept.model_copy(update={"remembered": False, "remember_cause": "already_past"})
+    op = _registered(monkeypatch, "code.catch_up", kept)
+    catch_up = CodeCatchUpInput(org="o", namespace="n", remember=True)
+    bot = auth_shapes("b1")["own"]
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION)
+    assert _read(bot, op, catch_up) is kept
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
+    op = _registered(monkeypatch, "code.catch_up", unkept)
+    assert _read(bot, op, catch_up) is unkept
+    assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
+    _read(bot, op, catch_up.model_copy(update={"remember": False}))
+    assert [_keys(rows) for _, rows in stored.committed] == [["k"], ["k"]]
+    assert len(stored.queued) == 1
+
+
+@pytest.mark.parametrize("stores", [True, False])
+def test_a_held_catch_up_commits_before_it_keeps_the_position(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, stores: bool
+) -> None:
+    """While the transport holds a call's receipts for its run record (`holding`), the
+    position a bot's code.catch_up keeps waits for the release (`once_served`), which
+    commits the receipts first. Fails when the receipts queue, or when a refused commit
+    still moves the position."""
+    from server.code.api.models_history import CodeCatchUpInput
+
+    op, moved = _keeping_catch_up(monkeypatch)
+
+    async def down(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError("quorum not reached")
+
+    if not stores:
+        monkeypatch.setattr(store, "insert_committed", down)
+
+    async def go() -> None:
+        set_current_auth(auth_shapes("b1")["own"])
+        with rr.holding() as release:
+            await op(CodeCatchUpInput(org="o", namespace="n", remember=True))
+            assert moved == [] and stored.committed == []
+            if stores:
+                await release()
+            else:
+                with pytest.raises(ReceiptsUnavailable):
+                    await release()
+        await after_write.drain()
+
+    asyncio.run(go())
+    assert stored.queued == []
+    assert moved == ([True] if stores else [])
+    assert [_keys(rows) for _, rows in stored.committed] == ([["k"]] if stores else [])
+
+
+def test_a_catch_up_held_to_a_budgets_flush_queues_once_its_position_moved(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a reply budget, the release hands a held catch-up's receipts to the flush and
+    keeps its position before the reply is fitted. Fails when the flush then waits on its
+    receipts, which a refusal would answer with the position moved."""
+    from server.code.api.models_history import CodeCatchUpInput
+
+    op, moved = _keeping_catch_up(monkeypatch)
+
+    async def go() -> None:
+        with rr.holding() as release:
+            answer = await op(CodeCatchUpInput(org="o", namespace="n", remember=True))
+            await release()
+        assert moved == [True] and stored.committed == []
+        await rr.flush_deferred(answer.model_dump(mode="json"))
+
+    _budgeted(auth_shapes("b1")["own"], go)
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
+
+
+def _keeping_catch_up(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[bool]]:
+    """The registered code.catch_up, receipts on and every process at the coverage gate,
+    its read stood in by one that lists a decision of memory `k` and keeps the position
+    once the reply may leave; with the list of positions kept."""
+    from server.code.api.models_history import CodeCatchUpOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    moved: list[bool] = []
+    ref = {"memory_key": "k", "namespace": "n"}
+
+    async def read(_input: Any) -> Any:
+        _note_k()
+        out = CodeCatchUpOutput(
+            groups=[{"module": "m", "prs": [{"pr_number": 1, "decisions": [ref]}]}]
+        )
+
+        async def remember() -> None:
+            moved.append(True)
+            out.remembered = True
+
+        await rr.once_served(remember)
+        return out
+
+    op = OPERATIONS_BY_NAME["code.catch_up"].handler
+    monkeypatch.setattr(op, "__wrapped__", read)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION)
+    return op, moved
+
+
+def test_a_catch_up_whose_position_write_lost_its_ack_commits_first_and_may_be_refused(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The position's insert lands and its acknowledgement is lost: the call answers
+    `write_failed`, so its answer says it kept nothing, and a bot's receipts commit
+    first. When that commit is refused, the call answers 503 with the position moved,
+    and a retry from it (`since="last"`) skips the pull requests the refused answer
+    listed. This pins that behaviour: under `audit_reads_required` the read fails closed,
+    and the cost is a list a retry can ask for again from a date."""
+    from server.code.api.models_history import CodeCatchUpInput, CodeCatchUpOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    landed: list[dict[str, Any]] = []
+    answers: list[Any] = []
+
+    async def lost_ack(rows: list[dict[str, Any]], **_kw: Any) -> None:
+        landed.extend(rows)
+        raise TimeoutError("the insert's acknowledgement was lost")
+
+    async def refused(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError("quorum not reached")
+
+    async def read(input: Any) -> Any:
+        _note_k()
+        ref = {"memory_key": "k", "namespace": "n"}
+        out = CodeCatchUpOutput(
+            groups=[{"module": "m", "prs": [{"pr_number": 1, "decisions": [ref]}]}]
+        )
+        answers.append(out)
+
+        async def remember() -> None:
+            out.remembered, out.remember_cause = await rr.note_catch_up(
+                input, "o", "n", "path:a.py", 7, past_kept=True
+            )
+
+        await rr.once_served(remember)
+        return out
+
+    op = OPERATIONS_BY_NAME["code.catch_up"].handler
+    monkeypatch.setattr(op, "__wrapped__", read)
+    monkeypatch.setattr(store, "insert_cursor", lost_ack)
+    monkeypatch.setattr(store, "insert_committed", refused)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION)
+    with pytest.raises(ReceiptsUnavailable):
+        _read(auth_shapes("b1")["own"], op, CodeCatchUpInput(org="o", namespace="n", remember=True))
+    [out] = answers
+    assert (out.remembered, out.remember_cause) == (False, "write_failed")
+    assert [(r["item_key"], r["version"]) for r in landed] == [("path:a.py", 7)]
+    assert stored.queued == [] and stored.refused == [store.TABLE]
 
 
 @pytest.mark.parametrize("table", [store.TABLE, store.PRIVATE_TABLE])
@@ -492,6 +830,29 @@ def test_under_a_budget_the_kept_items_commit_once_at_the_flush(stored: SimpleNa
 
     _budgeted(auth_shapes("b1")["own"], go)
     assert [_keys(rows) for _, rows in stored.committed] == [["a"]]
+
+
+def test_under_a_budget_a_held_read_an_older_release_serves_unreceipted_queues(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bot's held answer of memory.timeline commits its receipts at the
+    flush while an older process is live, which serves the op with none, or when it does
+    not once every live process receipts it."""
+    op, timeline, answer = _timeline(monkeypatch)
+    bot = auth_shapes("b1")["own"]
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+
+    async def go() -> None:
+        assert await op(timeline) is answer
+        await rr.flush_deferred(answer.model_dump(mode="json"))
+
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION - 1)
+    _budgeted(bot, go)
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION)
+    _budgeted(bot, go)
+    assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
+    assert len(stored.queued) == 1 and stored.refused == []
 
 
 def test_under_a_budget_a_flush_whose_receipts_are_not_stored_raises(

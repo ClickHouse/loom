@@ -336,7 +336,12 @@ part, is still running 0.25 seconds after the page it counts for is read, or is 
 because the ClickHouse pool has no free slot for each statement it sends at once, leaves
 the page served, names `knowledge: audience_uncounted` or
 `memory.search: audience_uncounted` in `degraded`, and leaves the leg `partial` with
-`audience`. An audience also costs a read what no count covers, and the leg is then
+`audience`. A `code.search` over several namespaces or a repository group counts the
+lexical candidates of the namespaces the audience cut, a lower bound since the vector
+leg's are not counted, and names `code_index: audience_uncounted` in `degraded` when that
+count fails or does not finish inside the fan-out's deadline
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). An
+audience also costs a read what no count covers, and the leg is then
 `partial` with `audience` too: the documents leg, the mirrored copies of the namespaces it
 reads, when one of them holds an active mirrored source and the caller's own read would
 serve mirrored copies; the memory leg, the memories of one user (`user_id` other than

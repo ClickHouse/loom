@@ -583,6 +583,7 @@ async def test_backfill_prs_without_a_namespace_writes_under_the_entry_it_reads(
         patch.object(r, "repo_for_namespace", return_value=None),
         patch.object(r, "page_namespaces", return_value=set()),
         patch.object(r, "configured_repos", return_value=[_entry("code-a")]),
+        patch.object(r, "config_errors_for", return_value=[]),
     ):
         assert await _backfill_prs(args, repo, _two_a_day([])) == 0
     assert set(namespaces) == {"code-a"}

@@ -180,6 +180,10 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     # Document drafts: two 409s the SDK maps by code, told apart by `.code`.
     "DRAFT_LIMIT": PreconditionFailed,
     "DRAFT_OUTDATED": PreconditionFailed,
+    # A private note that was not saved or not moved: the SDK maps each by code.
+    "PRIVATE_UNAVAILABLE": AuthInsufficient,
+    "KEY_IN_USE": PreconditionFailed,
+    "KEY_TAKEN": PreconditionFailed,
     "LEGAL_HOLD": Locked,  # a 423 with no SDK class: mapped by status
     "HOLDS_UNREADABLE": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GRANT_WOULD_DOWNGRADE": PreconditionFailed,
