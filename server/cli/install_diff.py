@@ -14,7 +14,13 @@ _TOML_PAIR = re.compile(r"""^(\s*(?:[A-Za-z0-9_.-]+|"(?:\\.|[^"\\])*"|'[^']*')\s
 _BEARER = re.compile(r"(?i)\b(Bearer)\s+[^\s\"',}]+")
 _AUTH_HEADER = re.compile(r"(?i)\b(Authorization\s*:\s*)(?:(?:Bearer)\s+)?[^\s\"',}]+")
 # Userinfo belongs to the authority; @ in a path, query or fragment stays untouched.
-_URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@?#\s\"']+@")
+_URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/@?#\s\"\\<>\[\]]+)@")
+_URL_TEXT = re.compile(r""""(?:\\.|[^"\\])*"|'[^']*'|""" + _URL_USERINFO.pattern)
+# A surrogate pair occupies one decoded character, just like a single JSON escape.
+_JSON_CHARACTER = re.compile(
+    r"\\u[dD][89aAbB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}"
+    r"|\\u[0-9a-fA-F]{4}|\\.|[^\\]"
+)
 _URL_QUERY_SECRET = re.compile(
     r"(?i)([?&](?:token|access_token|api_key|apikey|key|secret|password|auth)=)[^&\s\"']+"
 )
@@ -145,6 +151,28 @@ def _redact_json_credentials(text: str) -> str:
     return text
 
 
+def _redact_uri_token(match: re.Match[str]) -> str:
+    text = match.group()
+    if text.startswith("'"):
+        return "'" + _URL_USERINFO.sub(r"\1<redacted>@", text[1:-1]) + "'"
+    if not text.startswith('"'):
+        return _URL_USERINFO.sub(r"\1<redacted>@", text)
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return _URL_USERINFO.sub(r"\1<redacted>@", text)
+    matches = list(_URL_USERINFO.finditer(value))
+    if not matches:
+        return text
+    # Replace only userinfo, retaining escaped separators and all surrounding JSON bytes.
+    positions = [char.start() + 1 for char in _JSON_CHARACTER.finditer(text[1:-1])]
+    positions.append(len(text) - 1)
+    for uri in reversed(matches):
+        start, end = uri.span(2)
+        text = text[: positions[start]] + "<redacted>" + text[positions[end] :]
+    return text
+
+
 def _redact_line(line: str, secrets: tuple[str, ...]) -> str:
     redacted = line
     for secret in secrets:
@@ -154,7 +182,7 @@ def _redact_line(line: str, secrets: tuple[str, ...]) -> str:
         encoded = json.dumps(secret)[1:-1]
         if encoded != secret:
             redacted = redacted.replace(encoded, "<redacted>")
-    redacted = _URL_USERINFO.sub(r"\1<redacted>@", redacted)
+    redacted = _URL_TEXT.sub(_redact_uri_token, redacted)
     redacted = _URL_QUERY_SECRET.sub(r"\1<redacted>", redacted)
     redacted = _BEARER.sub(r"\1 <redacted>", redacted)
     redacted = _AUTH_HEADER.sub(r"\1<redacted>", redacted)

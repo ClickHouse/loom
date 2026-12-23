@@ -481,7 +481,14 @@ def test_preview_redacts_arbitrary_headers_and_quoted_toml(
 @pytest.mark.parametrize("host", ["localhost:5432", "[2001:db8::1]:5432"])
 @pytest.mark.parametrize(
     "userinfo",
-    ["alice:private-password", "alice:p%40ss%2Fword%3F%23", ":private-password", "alice:p!&=ss"],
+    [
+        "alice:private-password",
+        "alice:p%40ss%2Fword%3F%23",
+        ":private-password",
+        "al'ice:pri'vate-password",
+        "alice:p!$&'()*+,;=ss",
+        "alice",
+    ],
 )
 def test_connection_url_credentials_are_redacted_on_both_diff_sides(
     scheme: str, host: str, userinfo: str
@@ -523,52 +530,155 @@ def test_connection_urls_without_userinfo_are_preserved(url: str) -> None:
     assert redact_text(text) == text
 
 
+_SERIALIZED_URI_CASES = [
+    (
+        r"postgresql:\/\/alice:private-password@localhost/db",
+        r"postgresql:\/\/<redacted>@localhost/db",
+    ),
+    (
+        "postgresql://al'ice:pri'vate-password@localhost/db",
+        "postgresql://<redacted>@localhost/db",
+    ),
+    (
+        r"https:\/\/al'ice:pri'vate-password@[2001:db8::1]:443/path",
+        r"https:\/\/<redacted>@[2001:db8::1]:443/path",
+    ),
+    (
+        r"mysql:\/\/alice:p%40ss%2Fword@[2001:db8::1]:3306/db",
+        r"mysql:\/\/<redacted>@[2001:db8::1]:3306/db",
+    ),
+    (
+        r"mongodb+srv:\u002f\/al\u0027ice:pri\u0027vate-password\u0040cluster.example/db",
+        r"mongodb+srv:\u002f\/<redacted>\u0040cluster.example/db",
+    ),
+    (
+        r"p\u006fstgresql\u003a\/\u002falice\u003aprivate-password\u0040localhost\u002fdb",
+        r"p\u006fstgresql\u003a\/\u002f<redacted>\u0040localhost\u002fdb",
+    ),
+    (
+        r"http:\/\u002falice:private\u002dpassword@localhost/path",
+        r"http:\/\u002f<redacted>@localhost/path",
+    ),
+    (
+        r"\ud83d\udd12 postgresql:\/\/alice:private-password@localhost/db",
+        r"\ud83d\udd12 postgresql:\/\/<redacted>@localhost/db",
+    ),
+    (
+        r"redis:\/\/:private-password@localhost/0 https://alice:other-password@localhost/path",
+        r"redis:\/\/<redacted>@localhost/0 https://<redacted>@localhost/path",
+    ),
+]
+
+
+@pytest.mark.parametrize("serialized,masked", _SERIALIZED_URI_CASES)
+def test_serialized_uri_credentials_are_absent_from_both_diff_sides(
+    serialized: str, masked: str
+) -> None:
+    from server.cli.install_diff import redact_text, unified_diff
+
+    before = '{"args" : ["' + serialized + '"], "mode": 1}\n'
+    after = json.dumps({"args": [json.loads('"' + serialized + '"')], "mode": 2}) + "\n"
+    expected_before = before.replace(serialized, masked)
+    expected_after = json.dumps({"args": [json.loads('"' + masked + '"')], "mode": 2}) + "\n"
+    assert redact_text(before) == expected_before
+    assert redact_text(after) == expected_after
+    for old, new, expected_old, expected_new in (
+        (before, after, expected_before, expected_after),
+        (after, before, expected_after, expected_before),
+    ):
+        rendered = unified_diff(Path("client.json"), old, new)
+        assert "-" + expected_old.strip() in rendered
+        assert "+" + expected_new.strip() in rendered
+        for secret in (
+            "alice",
+            "al'ice",
+            r"al\u0027ice",
+            "private-password",
+            r"private\u002dpassword",
+            "pri'vate-password",
+        ):
+            assert secret not in rendered
+        assert r"pri\u0027vate-password" not in rendered
+        assert "p%40ss%2Fword" not in rendered
+        assert "other-password" not in rendered
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        r'{"args": ["postgresql:\/\/localhost/db?owner=alice@example.com"]}',
+        r'{"args": ["https\u003a/\u002flocalhost/path#alice@example.com"]}',
+        "args = ['https://localhost','alice@example.com']",
+        'args = ["https://localhost", "alice@example.com"]',
+    ],
+)
+def test_uri_redaction_preserves_credential_free_serialization(text: str) -> None:
+    from server.cli.install_diff import redact_text
+
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize("serialized,masked", _SERIALIZED_URI_CASES[:6])
 def test_vscode_previews_redact_unrelated_connection_credentials(
-    home: Path, capsys: pytest.CaptureFixture[str]
+    home: Path, capsys: pytest.CaptureFixture[str], serialized: str, masked: str
 ) -> None:
     path = cli.resolve_install_path("vscode")
     path.parent.mkdir(parents=True)
-    url = "postgresql://alice:private-password@localhost/db"
+    url = json.loads('"' + serialized + '"')
     server = {"command": "postgres-mcp", "args": [url]}
-    path.write_text(json.dumps({"servers": {"db": server}}, separators=(",", ":")))
+    original = json.dumps({"servers": {"db": server}}, separators=(",", ":"))
+    path.write_text(original.replace(json.dumps(url), '"' + serialized + '"'))
     before = _complete_snapshot(home)
     capsys.readouterr()
 
     assert _install("--client", "vscode", "--no-hook", "--diff") == 0
     output = capsys.readouterr()
-    assert "private-password" not in output.out + output.err
-    assert "postgresql://<redacted>@localhost/db" in output.out
+    assert "password" not in output.out + output.err
+    assert "p%40ss%2Fword" not in output.out + output.err
+    assert masked in output.out
     assert f"--- {path}" in output.out
     assert _complete_snapshot(home) == before
 
     assert _install("--client", "vscode", "--no-hook") == 0
     assert json.loads(path.read_text())["servers"]["db"] == server
+    path.write_text(path.read_text().replace(json.dumps(url), '"' + serialized + '"'))
     before = _complete_snapshot(home)
     capsys.readouterr()
     assert _uninstall("--client", "vscode", "--diff") == 0
     output = capsys.readouterr()
-    assert "private-password" not in output.out + output.err
-    assert "postgresql://<redacted>@localhost/db" in output.out
+    assert "password" not in output.out + output.err
+    assert "p%40ss%2Fword" not in output.out + output.err
+    assert masked in output.out
     assert _complete_snapshot(home) == before
 
 
 @pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("serialized,masked", _SERIALIZED_URI_CASES)
 def test_registration_diagnostics_redact_connection_credentials(
-    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    client: str,
+    serialized: str,
+    masked: str,
 ) -> None:
     import subprocess
 
-    url = "postgresql://alice:p%40ss%2Fword@[2001:db8::1]:5432/db"
+    url = json.loads('"' + serialized + '"')
 
     def fail(argv, **kwargs):
-        return subprocess.CompletedProcess(argv, 1, stdout=url + "\n", stderr=url + "\n")
+        return subprocess.CompletedProcess(
+            argv, 1, stdout=url + "\n", stderr='"' + serialized + '"\n'
+        )
 
     monkeypatch.setattr(subprocess, "run", fail)
     assert cli._run_registration([client, "mcp", "add", "loom"], client) == 1
     output = capsys.readouterr()
+    assert output.out == json.loads('"' + masked + '"') + "\n"
+    assert output.err == '"' + masked + '"\n'
     for text in (output.out, output.err):
-        assert "alice" not in text and "p%40ss%2Fword" not in text
-        assert "postgresql://<redacted>@[2001:db8::1]:5432/db" in text
+        assert "password" not in text and "p%40ss%2Fword" not in text
+        assert "alice" not in text and "al'ice" not in text
 
 
 def test_token_only_preview_still_shows_a_change() -> None:
