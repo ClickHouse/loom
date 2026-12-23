@@ -17,6 +17,7 @@ or reads one only a link output checks."""
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from collections.abc import Callable, Sequence
 from datetime import datetime
@@ -492,6 +493,32 @@ async def test_a_large_write_matches_keys_in_one_worker_thread(
     got = await _keyed(content)
     assert got.chunks[0].keys == ("error_code:62",)
     assert len(threads) == 1 and threads[0] != threading.get_ident()
+
+
+async def test_a_write_compiles_and_matches_only_its_key_rules_in_one_worker_thread_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A link extractor beside a key extractor, neither checking a range: the write's key
+    step is one worker-thread call, which compiles the key extractor alone; a defect: a
+    thread hop to compile and another to match, or a compile of a rule no write runs."""
+    _governed(monkeypatch, SourceProfile.model_validate({"extractors": [TICKETS, ERROR_KEYS]}))
+    real_thread, real_compile = asyncio.to_thread, reference_rules.compiled_json
+    hops: list[str] = []
+    compiled: list[str] = []
+
+    async def to_thread(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        hops.append(fn.__name__)
+        return await real_thread(fn, *args, **kwargs)
+
+    def compiled_json(rule_json: str, fields: frozenset[str]) -> Any:
+        compiled.append(json.loads(rule_json)["id"])
+        return real_compile(rule_json, fields)
+
+    monkeypatch.setattr(key_outputs.asyncio, "to_thread", to_thread)
+    monkeypatch.setattr(reference_rules, "compiled_json", compiled_json)
+    got = await _keyed("error 62 in OPS-7")
+    assert got.chunks[0].keys == ("error_code:62",)
+    assert hops == ["_compiled_spans"] and compiled == ["error_codes"]
 
 
 async def test_a_sync_write_keyed_by_no_profile_names_an_empty_digest(

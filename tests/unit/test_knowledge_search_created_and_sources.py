@@ -188,7 +188,7 @@ def _registered(monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]
     those of the namespaces asked for, by the names and kinds sent; no profile of theirs
     declares a key kind."""
 
-    async def no_key_kinds(org: str, keys: Sequence[tuple[str, str]]) -> list[Any]:
+    async def no_key_kinds(org: str) -> list[Any]:
         return []
 
     monkeypatch.setattr(rules_store, "declared_key_kinds", no_key_kinds)
@@ -273,7 +273,7 @@ async def test_a_key_kind_needs_a_term_and_keeps_its_keys_of_the_query(
     async def fan_out(_input: Any) -> tuple[Split, AudienceCut]:
         return Split(["team"], []), AudienceCut()
 
-    async def declared(org: str, keys: Sequence[tuple[str, str]]) -> list[Any]:
+    async def declared(org: str) -> list[Any]:
         return [("team", "team-wiki", "id-team-wiki", ["error_code"])]
 
     _registered(monkeypatch, [_source("team-wiki"), _source("team-docs")])
@@ -289,7 +289,7 @@ async def test_a_key_kind_needs_a_term_and_keeps_its_keys_of_the_query(
     assert scope.sources is not None
     assert [s.name for s in scope.sources.sources] == ["team-wiki"]
     request = ks.SearchRequest(asked, scope.namespaces, scope.skipped, sources=scope.sources)
-    assert request.kind_keys() == ("error_code:error", "error_code:62")
+    assert request.kind_keys() == ("error_code:62", "error_code:error")
     assert ks.SearchRequest(asked, ("team",), ()).kind_keys() == ()
 
 

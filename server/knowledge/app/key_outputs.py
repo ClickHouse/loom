@@ -24,8 +24,9 @@ from server.knowledge.app import item_links_write, source_profile
 from server.knowledge.domain import extraction, hidden_text, item_keys, reference_rules
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.extraction import CompiledExtractor
-from server.knowledge.domain.item_keys import KeyRun
+from server.knowledge.domain.item_keys import KeyRun, KeySpan
 from server.knowledge.domain.item_links import DeriveInput, ItemRef
+from server.knowledge.domain.reference_rules import Range
 from server.knowledge.domain.source_profile import (
     KEYS_CLASS,
     ProfileUnreadable,
@@ -39,10 +40,11 @@ from server.knowledge.store import source_rules
 from server.knowledge.store.documents import DocumentRow
 from server.settings import settings
 
-# The key kinds each source's live profile declares, by (registration namespace, name),
-# for a set of sources: (org, their sorted (namespace, name, source id)).
-type _Declared = Mapping[tuple[str, str], frozenset[str]]
-_DECLARED: TtlCache[tuple[str, tuple[tuple[str, str, str], ...]], _Declared] = TtlCache(
+# The key kinds the live profile of each source of an org declares, for the org's
+# sources that declare any, by (registration namespace, name), with the id of the source
+# that wrote the profile row.
+type _Declaring = Mapping[tuple[str, str], tuple[str, frozenset[str]]]
+_DECLARED: TtlCache[str, _Declaring] = TtlCache(
     60, name="knowledge.declared_key_kinds", maxsize=1_024
 )
 
@@ -133,33 +135,48 @@ async def keyed(
     `keys` digest, which the write's derive stamps on the item's record; with no
     profile, `chunks` as they are, digest ''. The digest is '' too when this build does
     not run an extractor of the profile with a key output (`_runs_every_key_rule`): the
-    record then reads behind on `keys`, so a build that runs it keys the item again. A
-    range check of a key output reads the highest number stored in the item's container
-    (`source_profile.known_numbers`, which reads none when no key output checks a
-    range). The extractors compile and match in worker threads however short the text,
-    as the derive's do, since a deployment's rule may scan even a short text slowly."""
+    record then reads behind on `keys`, so a build that runs it keys the item again. The
+    extractors with a key output, and no other, compile and match in one worker-thread
+    call however short the text (`_compiled_spans`), as the derive's run, since a
+    deployment's rule may scan even a short text slowly. Only a range check of a key
+    output reads first, the highest number stored in the item's container
+    (`_known_numbers`)."""
     if profile is None:
         return Keyed(chunks, "")
     item, stored = profile.item, profile.stored
-    loaded = await asyncio.to_thread(source_profile.compiled_extractors, stored.profile)
-    keying = replace(loaded, compiled=tuple(e for e in loaded.compiled if e.emits_keys))
-    owner = item_links_write.owner_address(item.owner_uri)
-    known = await source_profile.known_numbers(
-        item.org, item.namespace, stored.profile, keying, [owner]
-    )
+    known = await _known_numbers(item, stored.profile)
     inp = _key_input(
-        item,
-        stored,
-        keying.compiled,
-        known,
-        title=title,
-        text=content,
-        tags=tags,
-        metadata=metadata,
+        item, stored, (), known, title=title, text=content, tags=tags, metadata=metadata
     )
-    spans, _ = await asyncio.to_thread(key_spans, stored, inp, hidden)
-    digest = profile.digest if _runs_every_key_rule(stored.profile, loaded) else ""
+    spans, every = await asyncio.to_thread(_compiled_spans, stored, inp, hidden)
+    digest = profile.digest if every else ""
     return Keyed(item_keys.assign(chunks, spans) if spans else chunks, digest)
+
+
+async def _known_numbers(item: ItemRef, p: SourceProfile) -> Mapping[str, int]:
+    """The highest numbers a range check of a key output of `p` reads for `item`
+    (`source_profile.known_numbers`, which takes those extractors and the container rule
+    compiled, in a worker thread as the derive's); none, with no compile, when no key
+    output checks a range under a container rule."""
+    if p.container is None or not any(
+        s.emits_keys and any(isinstance(v, Range) for v in s.rule.validators)
+        for s in extractor_specs(p.extractors, reference_rules.default_rules())
+    ):
+        return {}
+    loaded = await asyncio.to_thread(source_profile.compiled_extractors, p, keys=True)
+    owner = item_links_write.owner_address(item.owner_uri)
+    return await source_profile.known_numbers(item.org, item.namespace, p, loaded, [owner])
+
+
+def _compiled_spans(
+    stored: StoredProfile, inp: DeriveInput, hidden: Sequence[tuple[int, int]]
+) -> tuple[list[KeySpan], bool]:
+    """The key spans of `inp` (`key_spans`) under the extractors of `stored` with a key
+    output, compiled here (`source_profile.compiled_extractors`), and whether this build
+    runs every one of them (`_runs_every_key_rule`): a write's one worker-thread step."""
+    loaded = source_profile.compiled_extractors(stored.profile, keys=True)
+    spans, _ = key_spans(stored, replace(inp, extractors=loaded.compiled), hidden)
+    return spans, _runs_every_key_rule(stored.profile, loaded)
 
 
 def _runs_every_key_rule(p: SourceProfile, loaded: source_profile.Loaded) -> bool:
@@ -249,34 +266,39 @@ def document_keys(
     return frozenset(s.key for s in spans)
 
 
-async def declared_key_kinds(org: str, sources: Iterable[KnowledgeSource]) -> _Declared:
+async def declared_key_kinds(
+    org: str, sources: Iterable[KnowledgeSource]
+) -> Mapping[tuple[str, str], frozenset[str]]:
     """The key kinds the live profile of each of `sources` declares, by (registration
     namespace, name), from the rows its own id wrote; a source that declares none is left
-    out. One statement for the set (`source_rules.declared_key_kinds`), kept 60 s, so a
-    search's source filter reads it at most once a minute for the sources it reads. A
-    profile applied on this replica drops the org's entries (`forget_declared`), and
-    another replica reads a new key kind within 60 s. A failed read raises and keeps
-    nothing."""
-    ids = tuple(sorted({(s.namespace, s.name, s.source_id) for s in sources}))
-    if not ids:
-        return {}
-    key = (org, ids)
-    found = _DECLARED.get(key, MISS)
+    out. The org's sources whose profiles declare any are read in one statement and kept
+    60 s (`_declaring`), whatever sources a caller reads, so a search's source filter
+    reads them at most once a minute per replica; only those of `sources`, the ones the
+    caller reads, are answered."""
+    declaring = await _declaring(org)
+    return {
+        (s.namespace, s.name): held[1]
+        for s in sources
+        if (held := declaring.get((s.namespace, s.name))) is not None and held[0] == s.source_id
+    }
+
+
+async def _declaring(org: str) -> _Declaring:
+    """The org's sources whose live profiles declare a key kind
+    (`source_rules.declared_key_kinds`), kept 60 s. A profile applied on this replica
+    drops the org's entry (`forget_declared`), and another replica reads a new key kind
+    within 60 s. A failed read raises and keeps nothing."""
+    found = _DECLARED.get(org, MISS)
     if found is not MISS:
         return found
     generation, started = _DECLARED.generation, time.monotonic()
     with query_step_tag("knowledge.source.key_kinds"):
-        rows = await source_rules.declared_key_kinds(org, [(ns, name) for ns, name, _ in ids])
-    owners = {(ns, name): source_id for ns, name, source_id in ids}
-    found = {
-        (ns, name): frozenset(kinds)
-        for ns, name, source_id, kinds in rows
-        if owners.get((ns, name)) == source_id
-    }
-    _DECLARED.put(key, found, generation=generation, started=started)
+        rows = await source_rules.declared_key_kinds(org)
+    found = {(ns, name): (source_id, frozenset(kinds)) for ns, name, source_id, kinds in rows}
+    _DECLARED.put(org, found, generation=generation, started=started)
     return found
 
 
 def forget_declared(org: str) -> None:
     """Drop the org's declared key kinds (`declared_key_kinds`), after a profile apply."""
-    _DECLARED.pop_where(lambda key, _: key[0] == org)
+    _DECLARED.pop(org)

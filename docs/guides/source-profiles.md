@@ -216,8 +216,8 @@ the key kind in `kinds` looks the query's terms up as its keys, so `search.query
 
 - **Kinds.** A key kind is lowercase letters, digits and `_`, starting with a letter,
   as the profile's schema checks every kind, and at most 32 characters
-  (`profile_key_kind`). It is not the name of a source kind, such as `recording`
-  (`profile_key_kind_reserved`).
+  (`profile_key_kind`). It is not a kind a source carries, such as `recording`, or
+  `mcp` for a worker's source (`profile_key_kind_reserved`).
 - **Text.** Keys come from the body only, and never from a passage the text hides, so
   no key holds hidden text. A value longer than 128 characters gives no key. A `range`
   validator reads the highest number stored in the item's container, as it does for a

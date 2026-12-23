@@ -256,6 +256,20 @@ async def _refusal(
             "profile.extractors[0].output[0].kind",
             "ticket_refs",
         ),
+        # The kind a worker's source carries, which a search's `kinds` selects it by.
+        (
+            {
+                "extractors": [
+                    {
+                        **TICKET,
+                        "output": [{"type": "key", "kind": "mcp", "capture": "number"}],
+                    }
+                ]
+            },
+            "profile_key_kind_reserved",
+            "profile.extractors[0].output[0].kind",
+            "ticket_refs",
+        ),
         (
             {
                 "extractors": [
@@ -509,8 +523,12 @@ def test_compiled_extractors_take_each_rule_from_the_one_compile_cache() -> None
     # An extractor of keys alone is in the `keys` class only, and is compiled all the same.
     keys = {**TICKET, "id": "ticket_keys", "output": [KEY_OUTPUT]}
     assert [c.id for c in _loaded(_profile(extractors=[keys])).compiled] == ["ticket_keys"]
-    beside = _loaded(_profile(extractors=[TICKET, {"default": "url_references"}, keys]))
+    mixed = _profile(extractors=[TICKET, {"default": "url_references"}, keys])
+    beside = _loaded(mixed)
     assert [c.id for c in beside.compiled] == ["ticket_refs", "url_references", "ticket_keys"]
+    # A write compiles the extractors with a key output alone.
+    keying = source_profile.compiled_extractors(mixed, keys=True)
+    assert [c.id for c in keying.compiled] == ["ticket_keys"]
 
 
 async def test_dry_runs_keep_no_compiled_rule_past_the_compile_caches_bound(
@@ -638,8 +656,7 @@ async def test_a_derive_reads_no_number_for_a_range_only_a_key_output_checks(
     )
     assert [c.id for c in derive.extractors] == ["ticket_refs"]
     assert derive.known == {} and reads == []
-    loaded = _loaded(stored_.profile)
-    keys = replace(loaded, compiled=tuple(c for c in loaded.compiled if c.emits_keys))
+    keys = source_profile.compiled_extractors(stored_.profile, keys=True)
     known = await source_profile.known_numbers("acme", NS, stored_.profile, keys, owners)
     assert known == {"https://tracker.example.com/OPS/": 90}
     assert reads == ["https://tracker.example.com/OPS/"]

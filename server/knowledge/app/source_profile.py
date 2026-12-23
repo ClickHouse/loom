@@ -371,7 +371,8 @@ async def validate_extractors(
     origin (`rule_id_shared`, and `rule_id_reserved` for the stated links' id), a rule and
     container rule that compile (`reference_rules.compile`'s and `container_of`'s
     refusals), each key output's kind at most 32 characters (`profile_key_kind`) and
-    naming no source kind, a name a key kind may not take (`profile_key_kind_reserved`),
+    naming no kind a source row carries, a name a key kind may not take
+    (`profile_key_kind_reserved`),
     no output naming people while `person_edges` is off (`person_edges_off`), and each
     other output's relation registered and active with ends that fit
     (`relation_unknown`, `relation_retired`, `profile_endpoint_type`). Each a
@@ -518,8 +519,9 @@ def _check_rule(s: ExtractorSpec, i: int, context: frozenset[str], index: Relati
 
 
 def _check_key_kind(where: str, rule_id: str, kind: str) -> None:
-    """Refuse a key output's kind that is longer than a key kind, or that names a source
-    kind; the profile's schema checks its characters."""
+    """Refuse a key output's kind that is longer than a key kind, or that names a kind a
+    source row carries (`sources.ROW_KINDS`, the worker kind among them), which a search's
+    `kinds` would read as that source kind; the profile's schema checks its characters."""
     if len(kind) > KEY_KIND_CHARS_MAX:
         raise _extractor_refused(
             where,
@@ -527,7 +529,7 @@ def _check_key_kind(where: str, rule_id: str, kind: str) -> None:
             f'kind "{kind}" is not a key kind: at most {KEY_KIND_CHARS_MAX} characters',
             "profile_key_kind",
         )
-    if kind in domain.KINDS:
+    if kind in domain.ROW_KINDS:
         raise _extractor_refused(
             where,
             rule_id,
@@ -569,17 +571,18 @@ class Loaded:
 NOT_LOADED: Final = Loaded()
 
 
-def compiled_extractors(p: SourceProfile) -> Loaded:
+def compiled_extractors(p: SourceProfile, *, keys: bool = False) -> Loaded:
     """The effective extractors of `p` and its container rule compiled, and the defaults
-    it names that this build does not ship. Each rule comes from
-    `reference_rules.compiled_json`, the one cache of compiled rules, so its bound holds
-    every rule a replica keeps compiled: nothing here outlives the derive or preview that
-    asked, and a profile shares each rule with every other that runs it, whatever their
-    trust policies. A rule that cache no longer holds compiles again, so the derive and
-    the preview call this in a worker thread (both caches are thread-safe) and pass the
-    result to the derive (`DeriveInput.extractors`, `.container`). A stored rule this
-    build cannot compile (a later build's, or one an older check let through) and a
-    default it does not ship are left `unloaded`."""
+    it names that this build does not ship; with `keys`, of the extractors only those
+    with a key output, which a write keys its chunks by (`key_outputs.keyed`). Each rule
+    comes from `reference_rules.compiled_json`, the one cache of compiled rules, so its
+    bound holds every rule a replica keeps compiled: nothing here outlives the derive or
+    preview that asked, and a profile shares each rule with every other that runs it,
+    whatever their trust policies. A rule that cache no longer holds compiles again, so
+    the derive, the preview and a write call this in a worker thread (both caches are
+    thread-safe) and pass the result to the matcher (`DeriveInput.extractors`,
+    `.container`). A stored rule this build cannot compile (a later build's, or one an
+    older check let through) and a default it does not ship are left `unloaded`."""
     if not p.extractors:
         return NOT_LOADED
     shipped = reference_rules.default_rules()
@@ -592,6 +595,8 @@ def compiled_extractors(p: SourceProfile) -> Loaded:
     container = container_spec(p)
     compiled: list[CompiledExtractor] = []
     for spec in profiles.extractor_specs(p.extractors, shipped):
+        if keys and not spec.emits_keys:
+            continue
         try:
             rule = reference_rules.compiled_json(spec.rule_json, container.fields)
         except ValidationError:

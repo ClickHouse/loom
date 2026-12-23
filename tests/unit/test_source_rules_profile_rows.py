@@ -108,12 +108,12 @@ async def test_the_rule_number_and_the_next_version_pass_every_row(tmp_path: Pat
     assert await store.rules_next_version(ORG, NS, ch=ch) == AHEAD + 2
 
 
-async def test_the_declared_key_kinds_of_the_asked_sources_with_their_ids(
+async def test_the_declared_key_kinds_of_the_orgs_sources_with_their_ids(
     tmp_path: Path,
 ) -> None:
     """A search's source filter reads them. Fails when a profile row that declares no key
-    kind, a removed one, one of a source not asked for, of another org or another
-    namespace, or an exclusion rule is read, or a row comes back without the id that
+    kind, a removed one, one of another org or an exclusion rule is read, a source of
+    another namespace of the org is left out, or a row comes back without the id that
     wrote it."""
     # Typed loosely: the local server's client takes fewer statement options.
     ch: Any = KeptCH(tmp_path, ddl("knowledge_source_rules"))
@@ -151,12 +151,12 @@ async def test_the_declared_key_kinds_of_the_asked_sources_with_their_ids(
             profile(NOTES, []),
             profile(sheets, ["error_code"]),
             removed,
-            profile(other_ns, ["error_code"]),
+            profile(other_ns, ["release"]),
             profile(other_org, ["error_code"]),
         ],
         ch=ch,
     )
-    keys = [(NS, "decks"), (NS, "notes"), (NS, "sheets")]
-    assert await store.declared_key_kinds(ORG, keys, ch=ch) == [
-        (NS, "decks", DECKS.source_id, ["error_code", "ticket"])
+    assert sorted(await store.declared_key_kinds(ORG, ch=ch)) == [
+        (NS, "decks", DECKS.source_id, ["error_code", "ticket"]),
+        ("ops", "decks", other_ns.source_id, ["release"]),
     ]

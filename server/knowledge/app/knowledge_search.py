@@ -855,11 +855,9 @@ class SearchRequest:
 
     def kind_keys(self) -> tuple[str, ...]:
         """The keys `<kind>:<term>` of the source filter's key kinds and the query's terms
-        (`exact_keys.kind_keys`), one of which every leg keeps a chunk by; () without a
-        key kind."""
-        if self.sources is None:
-            return ()
-        return tuple(exact_keys.kind_keys(self.input.query, self.sources.key_kinds))
+        (`kind_keys_of`), one of which every leg keeps a chunk by; () without a key
+        kind."""
+        return kind_keys_of(self.input.query, self.sources)
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -1235,9 +1233,7 @@ async def resolve_scope(input: KnowledgeSearchInput, *, refuse: bool = True) -> 
     selection = await source_filter.resolve(
         input.org, readable, sources=input.sources, kinds=input.kinds, refuse=refuse
     )
-    key_kinds = selection.key_kinds if selection is not None else ()
-    if key_kinds and not exact_keys.kind_keys(input.query, key_kinds):
-        raise ValidationError(KEY_KIND_NEEDS_QUERY, reason="key_kind_needs_query", field="kinds")
+    kind_keys_of(input.query, selection)
     if selection is not None:
         # The limit is what was read: every readable namespace when none was left unread.
         limit = len(namespaces)
@@ -1255,6 +1251,18 @@ KEY_KIND_NEEDS_QUERY = (
     "a key kind in kinds matches the query's terms against exact keys; add a term to the "
     "query or leave the key kind out"
 )
+
+
+def kind_keys_of(query: str, selection: SourceSelection | None) -> tuple[str, ...]:
+    """The keys `<kind>:<term>` of `query`'s terms under the key kinds of `selection`
+    (`exact_keys.kind_keys`), one of which every leg keeps a chunk by; () without a key
+    kind. Key kinds beside a query with no term are refused (`key_kind_needs_query`), by
+    a search and by a document set alike."""
+    key_kinds = selection.key_kinds if selection is not None else ()
+    keys = tuple(exact_keys.kind_keys(query, key_kinds))
+    if key_kinds and not keys:
+        raise ValidationError(KEY_KIND_NEEDS_QUERY, reason="key_kind_needs_query", field="kinds")
+    return keys
 
 
 def link_filtered(input: KnowledgeSearchInput) -> bool:

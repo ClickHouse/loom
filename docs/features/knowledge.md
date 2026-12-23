@@ -5220,11 +5220,15 @@ loom call search.query query=62 kinds:='["error_code"]'
 
 - **A term is needed.** A key kind with a query that holds no term is refused with 422
   `VALIDATION_FAILED`, `reason` `key_kind_needs_query` and `field` `kinds`.
+- **At most 32 keys.** Each term is looked up under each key kind sent, up to 32 keys:
+  the terms that hold a digit first, then those that hold `_`, `.`, `:`, `/` or `-`,
+  then the other words, so a long question keeps the code it holds.
 - **With other kinds and names.** A source kind sent beside a key kind keeps the
   sources of that kind, and `sources` keeps the sources it names: a source must hold
   each, and a kept chunk must hold one key of the key kinds sent.
 - **Who declares it.** A kind is a key kind when a profile of an active source of a
-  namespace the search reads declares it. A key kind declared only where the caller
+  namespace the search reads declares it. A kind a source row carries, such as `gdrive`
+  or `mcp`, is never a key kind. A key kind declared only where the caller
   cannot read is treated as a kind no source has: the search answers an empty page and
   refuses nothing. A replica reads the declared key kinds at most once a minute, so a
   new key kind reaches another replica within a minute of its apply.

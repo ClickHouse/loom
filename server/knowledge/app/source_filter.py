@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 from server.core.errors import NEAREST_SOURCES_MAX, unknown_source
 from server.knowledge.app import key_outputs, mirrors
-from server.knowledge.domain.sources import KINDS, KnowledgeSource, has_home, home
+from server.knowledge.domain.sources import ROW_KINDS, KnowledgeSource, has_home, home
 from server.knowledge.store import sources as store
 
 
@@ -76,18 +76,16 @@ async def resolve(
 ) -> SourceSelection | None:
     """The active sources of `readable` that `sources` and `kinds` name, both holding;
     None when neither is sent. Only the named sources are read, or with no name those of
-    the kinds sent, or every readable one when a kind sent is no source kind
-    (`sources.KINDS`), since it may be a key kind one of them declares (`_kept`), read
-    from their profiles (`key_outputs.declared_key_kinds`). The first name of
-    `sources` that no readable active source has is refused, before any other read; with
-    `refuse` off it selects nothing, as on a later page of a listing, which serves what
-    is left and says the listing changed. A mirrored source keeps the copies in its
-    namespace's live mirror; in a namespace with none it holds no copy to keep."""
+    the kinds sent, or every readable one when a kind sent is no kind a source row
+    carries (`reads_key_kinds`), since it may be a key kind one of them declares
+    (`_kept`), read from their profiles (`key_outputs.declared_key_kinds`). The first
+    name of `sources` that no readable active source has is refused, before any other
+    read; with `refuse` off it selects nothing, as on a later page of a listing, which
+    serves what is left and says the listing changed. A mirrored source keeps the copies
+    in its namespace's live mirror; in a namespace with none it holds no copy to keep."""
     if not sources and not kinds:
         return None
-    # A key kind never takes a source kind's name (`profile_key_kind_reserved`), so a
-    # filter of those kinds alone reads no profile.
-    keyed = not set(kinds) <= set(KINDS)
+    keyed = reads_key_kinds(kinds)
     if not sources and not keyed:
         found = await store.selectable_sources_in(org, readable, kinds=kinds)
         return SourceSelection.of(await mirrors.homed_all(org, found))
@@ -100,6 +98,13 @@ async def resolve(
     return SourceSelection.of(await mirrors.homed_all(org, kept), key_kinds)
 
 
+def reads_key_kinds(kinds: Sequence[str]) -> bool:
+    """Whether `kinds` may name a key kind, so the selected sources' declared key kinds
+    are read: one of them is no kind a source row carries (`sources.ROW_KINDS`), which a
+    key kind never takes (`profile_key_kind_reserved`)."""
+    return not ROW_KINDS.issuperset(kinds)
+
+
 def _kept(
     found: Sequence[KnowledgeSource],
     kinds: Sequence[str],
@@ -107,9 +112,10 @@ def _kept(
 ) -> tuple[list[KnowledgeSource], tuple[str, ...]]:
     """The sources of `found` that `kinds` keep, and the key kinds among `kinds`: those
     the profile of a source of `found` declares (`declared`, by namespace and name), each
-    keeping the sources that declare it. Every other kind is a source kind, keeping the
-    sources of that kind. Sent both, a source must hold both."""
-    every = frozenset[str]().union(*declared.values())
+    keeping the sources that declare it. Every other kind, and a kind a source row
+    carries whatever a profile declares, is a source kind, keeping the sources of that
+    kind. Sent both, a source must hold both."""
+    every = frozenset[str]().union(*declared.values()) - ROW_KINDS
     key_kinds = tuple(k for k in kinds if k in every)
     of_kind = {k for k in kinds if k not in every}
     declaring = {source for source, held in declared.items() if not held.isdisjoint(key_kinds)}
@@ -142,21 +148,27 @@ async def selectable(org: str, readable: Sequence[str]) -> tuple[KnowledgeSource
 
 
 def select(
-    found: Sequence[KnowledgeSource], *, sources: Sequence[str], kinds: Sequence[str]
+    found: Sequence[KnowledgeSource],
+    *,
+    sources: Sequence[str],
+    kinds: Sequence[str],
+    declared: Mapping[tuple[str, str], frozenset[str]] | None = None,
 ) -> SourceSelection:
     """The sources of `found` (`selectable`) that `sources` and `kinds` name, as `resolve`
-    selects them by name and source kind; a document set reads no key kind, so one sent
-    is a kind no source has. The first name of `sources` that none of `found` has is
-    refused, with the names close to it."""
+    selects them: a kind the profile of one of them declares is a key kind (`declared`,
+    `key_outputs.declared_key_kinds` of `found`, which the caller reads when
+    `reads_key_kinds`). The first name of `sources` that none of `found` has is refused,
+    with the names close to it."""
     known = {s.name for s in found}
     for index, name in enumerate(sources):
         if name not in known:
             nearest = difflib.get_close_matches(name, sorted(known), n=NEAREST_SOURCES_MAX)
             raise unknown_source("sources", index, nearest)
-    named, of_kind = set(sources), set(kinds)
-    return SourceSelection.of(
-        s for s in found if (not named or s.name in named) and (not of_kind or s.kind in of_kind)
+    named = set(sources)
+    kept, key_kinds = _kept(
+        [s for s in found if not named or s.name in named], kinds, declared or {}
     )
+    return SourceSelection.of(kept, key_kinds)
 
 
-__all__ = ["SourceSelection", "resolve", "select", "selectable"]
+__all__ = ["SourceSelection", "reads_key_kinds", "resolve", "select", "selectable"]

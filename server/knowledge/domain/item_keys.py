@@ -19,7 +19,9 @@ from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.extraction import KeyMatch
 
 # The longest key kind. The profile's schema holds a kind to lowercase letters, digits
-# and `_`, starting with a letter; a key kind may not name a source kind either.
+# and `_`, starting with a letter; a key kind may not take a kind a source row carries
+# either.
+# not a setting: stored profiles and the keys their writes stored hold kinds up to it
 KEY_KIND_CHARS_MAX: Final = 32
 # not a setting: a key is an identifier, and the keys bloom index matches whole values
 KEY_VALUE_CHARS_MAX: Final = 128

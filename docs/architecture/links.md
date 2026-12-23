@@ -816,16 +816,19 @@ it cannot decode refuses an apply and a dry run (409 `profile_unreadable`, namin
 row), since a change merged over the defaults would drop what that row holds. A
 governance drop of the source writes its profile rows removed with its rules.
 
-**Search by key kind.** A kind in a search's `kinds` that the `key_kinds` of a readable
-active source's profile row hold is a key kind (`source_filter.resolve`): it keeps the
-sources that declare it, and every leg keeps the chunks whose `keys` hold one of
-`<kind>:<term>` for the query's terms (`exact_keys.kind_keys`, bound as `kind_keys`),
-which the exact-key leg ranks first. A filter of kinds Loom registers as source kinds
-reads no profile, since a key kind never takes their names. The declared kinds of a set
-of sources are read in one statement and kept 60 s (`key_outputs.declared_key_kinds`);
-an apply drops this replica's entries of the org. A key kind declared only where the
-caller cannot read selects nothing, as an unknown kind does, so no answer tells it
-exists, and a key kind with no term in the query is refused (`key_kind_needs_query`).
+**Search by key kind.** A kind in a search's or a document set's `kinds` that the
+`key_kinds` of a readable active source's profile row hold is a key kind
+(`source_filter.resolve`, `source_filter.select`): it keeps the sources that declare it,
+and every leg keeps the chunks whose `keys` hold one of `<kind>:<term>` for the query's
+terms (`exact_keys.kind_keys`, bound as `kind_keys`; at most 32, the terms holding a
+digit first, then those holding a mark), which the exact-key leg ranks first. A kind a
+source row carries (`sources.ROW_KINDS`, the worker kind `mcp` among them) is never a key
+kind, so a filter of those kinds alone reads no profile. The org's profile rows that
+declare a key kind are read in one statement and kept 60 s per org
+(`key_outputs.declared_key_kinds`), and only the readable sources' are answered; an
+apply drops this replica's entry of the org. A key kind declared only where the caller
+cannot read selects nothing, as an unknown kind does, so no answer tells it exists, and
+a key kind with no term in the query is refused (`key_kind_needs_query`).
 
 **Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
 one statement per namespace, plus one for the registered ids of the names that hold rows,
@@ -962,8 +965,10 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   match, or else to the chunk its start falls in, or, for a start in the padding before
   a chunk the match reaches, to that chunk: a write cuts each hidden passage into chunks
   of its own, so no key goes to one, nor to a held value's chunk, whose keys the insert
-  clears. The extractors compile and match in worker threads however short the text, as
-  the derive's do. A write whose row names another author, of a worker's copy, or of an
+  clears. The extractors with a key output, and no other, compile and match in one
+  worker-thread call however short the text, as the derive's run in a worker thread; a
+  range check reads its numbers first, with the rules compiled in a thread of their own.
+  A write whose row names another author, of a worker's copy, or of an
   item no source names keys nothing; a profile read that fails fails the write, and a
   stored row this build cannot decode keys nothing, as its derive fails and leaves the
   record `pending`. A write whose head moved before its claim, planned again there, is
@@ -985,10 +990,10 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   (`extractor_duplicate`), an unknown default, more extractors than the deployment runs,
   an id a field rule has, a rule or container rule that does not compile, a key output
   whose kind is longer than 32 characters (`profile_key_kind`; the profile's schema
-  holds every kind to lowercase letters, digits and `_`) or names a source kind
-  (`profile_key_kind_reserved`), an output naming people while `person_edges` is off,
-  and a relation the registry does not hold, has retired or whose ends do not fit, each
-  with its `field` and `extractor`;
+  holds every kind to lowercase letters, digits and `_`) or names a kind a source row
+  carries (`profile_key_kind_reserved`), an output naming people while `person_edges`
+  is off, and a relation the registry does not hold, has retired or whose ends do not
+  fit, each with its `field` and `extractor`;
   a refused part of a rule is named by its path (`profile.extractors[0].validators[1]`).
   A change that sends neither `extractors` nor `container` checks only what its other
   keys can fail: an id a field rule takes and an output naming people. The stored

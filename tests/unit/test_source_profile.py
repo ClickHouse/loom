@@ -435,12 +435,10 @@ async def test_an_apply_drops_this_replicas_declared_key_kinds_of_the_org(
 ) -> None:
     """Fails when a search after an apply on this replica reads the key kinds the profile
     declared before it, until the cache's life ends, or another org's entry is dropped."""
-    ours = (SOURCE.org, ((SOURCE.namespace, SOURCE.name, SOURCE.source_id),))
-    theirs = ("globex", ((SOURCE.namespace, SOURCE.name, SOURCE.source_id),))
-    for key in (ours, theirs):
-        key_outputs._DECLARED.put(key, {})
+    for org in (SOURCE.org, "globex"):
+        key_outputs._DECLARED.put(org, {})
     await source_profile.apply(SOURCE, SourceProfile.model_validate({"links": [PARENT]}))
-    assert ours not in key_outputs._DECLARED and theirs in key_outputs._DECLARED
+    assert SOURCE.org not in key_outputs._DECLARED and "globex" in key_outputs._DECLARED
 
 
 async def test_the_defaults_on_a_source_with_none_write_nothing(
