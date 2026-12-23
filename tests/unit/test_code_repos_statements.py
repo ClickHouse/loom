@@ -38,6 +38,8 @@ _NAMED = re.compile(r"loom\.code_repos(?!\w)")
 
 SITES = {
     "server/cli/instance_export.py::_left_behind": "ch_only",
+    # The heads `loom reconcile` rebuilds a mirror of, keyed by table.
+    "server/cli/journal_replay.py::rebuild_mirrors": "mention",
     "server/code/app/index/repo_registry.py::upsert_access": "journal",
     "server/code/app/index/retire.py::code_tables_keyed_by_namespace": "mention",
     "server/code/store/index/code_repos.py::registry_rows": "ch_only",
@@ -51,6 +53,8 @@ SITES = {
     "server/code/store/index/code_repos.py::_deactivate": "ch_only",
     "server/code/store/index/code_repos.py::decide_inheritance": "journal",
     "server/code/store/index/code_repos.py::_decide_inheritance": "ch_only",
+    # The backup groups, whose table lists it reads.
+    "server/core/backup_groups.py::group_of": "mention",
     # The governance inventories, keyed by table.
     "server/core/governance_fields.py::_settled": "mention",
     "server/core/governance_fields.py::_rules": "mention",
