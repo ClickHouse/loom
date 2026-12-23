@@ -833,6 +833,31 @@ async def test_a_carried_column_rewrites_a_vector_whose_status_already_matches()
 
 
 @pytest.mark.asyncio
+async def test_a_carried_verified_is_whether_the_attestation_binds_the_rows_text() -> None:
+    """A search reads `verified` from the vector row, and loom.memory stores an attestation
+    in its place. Fails when the mirror writes anything but 1 for a row whose attestation
+    binds its stored content hash and 0 for any other, or writes a vector that holds the
+    flag already."""
+    ch = _RMTCH()
+    ch.emb.append({**_LIVE, "verified": 0})
+    attested = {**_LIVE, "verified_by": "human:reviewer", "verified_sha256": sha256_value("text")}
+    attested.pop("version")
+    unbound = [
+        attested | {"verified_by": "", "verified_sha256": ""},
+        attested | {"verified_sha256": sha256_value("an earlier text")},
+        # A row stored with no content hash proves no text the attestation could bind.
+        attested | {"content_sha256": "0"},
+    ]
+    for head in unbound:
+        assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("verified",)) == 0
+        assert await M.mirror_status_to_embeddings([attested], ch=ch, carry=("verified",)) == 1
+        assert [r["verified"] for r in ch.live_emb()] == [1]
+        assert await M.mirror_status_to_embeddings([attested], ch=ch, carry=("verified",)) == 0
+        assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("verified",)) == 1
+        assert [r["verified"] for r in ch.live_emb()] == [0]
+
+
+@pytest.mark.asyncio
 async def test_an_explicit_version_override_is_kept() -> None:
     ch = _CH([dict(_LIVE)])
     await M.reemit_embedding_rows_for_key(*_KEY, ch=ch, tombstoned_at=datetime.now(), version=99)

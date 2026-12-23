@@ -18,6 +18,7 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.domain.trust import attests
 from server.memory.store.inserts import insert_embedding_rows
 from server.memory.store.rows import (
     EMBEDDING_PERSISTED_COLS,
@@ -150,6 +151,8 @@ async def mirror_status_to_embeddings(
 
     `carry` names more columns copied from the memory row (a decision's `tags`): a vector
     whose carried column differs is re-emitted even when its status is mirrored already.
+    `verified` among them is derived (`_carried`): loom.memory holds the attestation, and
+    a search reads the flag from the vector row.
 
     `judged` (a verdict reached after the write): only the vectors of the memory row's
     `content_sha256` are copied, at a version drawn before a sequential read, so a
@@ -170,7 +173,7 @@ async def mirror_status_to_embeddings(
         )
         overrides: dict[str, Any] = {
             "status": m.get("status"),
-            **{column: m.get(column) for column in carry},
+            **{column: _carried(m, column) for column in carry},
         }
         # A served head's None is its value too: a vector served again loses the end a
         # retirement stamped on it.
@@ -233,6 +236,23 @@ async def mirror_status_to_embeddings(
             _log.warning("status mirror: embeddings re-emit failed (%d rows): %s", len(out), e)
             return 0
     return len(out)
+
+
+def _carried(memory_row: Mapping[str, Any], column: str) -> Any:
+    """What a vector row takes for a carried `column` of `memory_row`: the row's value.
+    `verified` is no loom.memory column: it is whether the row's attestation binds its
+    stored content hash (`sql.attested_sql`), as the row's search document is written
+    with (`rows.search_document_row`) and as the drift repair reads it, so a decision
+    that attests sets it and one that removes the attestation clears it."""
+    if column != "verified":
+        return memory_row.get(column)
+    return int(
+        attests(
+            memory_row.get("verified_by"),
+            memory_row.get("verified_sha256"),
+            hash_text(memory_row.get("content_sha256")),
+        )
+    )
 
 
 async def _retire_held_status_copies(

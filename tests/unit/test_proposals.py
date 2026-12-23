@@ -300,6 +300,92 @@ def test_decide_changes_only_proposals_and_mirrors_every_decided_row(repo: dict[
     assert repo["audit"] == [("memory.proposal_accept", "human:t", "p1")]
 
 
+def _vector_rows(monkeypatch: pytest.MonkeyPatch, **verified: int) -> Any:
+    """The status mirror as the store runs it, over one vector row per proposal key
+    (`verified`: the flag it holds) in a store that reads as FINAL does."""
+    from server.memory import store as memory_repo
+    from server.memory.store.embeddings import mirror_status_to_embeddings
+    from tests.unit.test_embedding_reemit import _LIVE, _RMTCH
+
+    vectors = _RMTCH()
+    vectors.emb.extend(
+        _LIVE
+        | {
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": key,
+            "content_excerpt": "candidate fact",
+            "content_sha256": _HASH,
+            "status": "proposed",
+            "verified": flag,
+            "version": 1,
+        }
+        for key, flag in verified.items()
+    )
+
+    async def mirror(batch: list[dict[str, Any]], *, ch: Any = None, **how: Any) -> int:
+        vectors.remember(batch)  # the versions the decision wrote are the keys' heads
+        return await mirror_status_to_embeddings(batch, ch=vectors, **how)
+
+    async def none_above(*_a: Any, **_k: Any) -> dict[Any, int]:
+        return {}
+
+    monkeypatch.setattr(memory_repo, "mirror_status_to_embeddings", mirror)
+    monkeypatch.setattr("server.memory.store.versions_above", none_above)
+    return vectors
+
+
+def test_an_accept_returns_with_the_vector_row_saying_what_it_attests(
+    repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search hit's `verified` and the `reviewed_only` scan read the vector row, never
+    the memory row. Fails when a reviewer's accept returns with the vector row of the
+    proposal it attested at `verified` 0, or when the proposer's own accept, which
+    removes the attestation the proposal held, returns with one at 1."""
+    from server.memory.app import review_routes
+    from tests.unit.principals import over_http
+
+    async def rule_off(org: str, namespace: str) -> bool:
+        return False
+
+    monkeypatch.setattr(review_routes, "rule_on", rule_off)
+    # `mine`: the reviewer's own proposal, of a text a pipeline attested before.
+    repo["rows"]["mine"] = _proposal_row("mine", "proposed").model_copy(
+        update={"actor": "human:t", "verified_by": "process:ci", "verified_sha256": _HASH}
+    )
+    vectors = _vector_rows(monkeypatch, p1=0, mine=1)
+    ch = _CH()
+    with over_http():
+        out = asyncio.run(
+            decide_as_caller(
+                "o",
+                "n",
+                ["p1", "mine"],
+                "accept",
+                actor="human:t",
+                approved_sha256={"p1": _HASH, "mine": _HASH},
+                ch=ch,
+            )
+        )
+    assert [(r.memory_key, r.decided, r.self_accepted) for r in out] == [
+        ("p1", True, False),
+        ("mine", True, True),
+    ]
+    assert [(r["memory_key"], r["verified_by"]) for r in ch.inserts[0]] == [
+        ("p1", "human:t"),
+        ("mine", ""),
+    ]
+    # Each vector row at the version of the memory row the accept wrote.
+    written = {r["memory_key"]: r["version"] for r in ch.inserts[0]}
+    copies = {
+        r["memory_key"]: (r["status"], r["verified"], r["version"]) for r in vectors.live_emb()
+    }
+    assert copies == {
+        "p1": ("active", 1, written["p1"]),
+        "mine": ("active", 0, written["mine"]),
+    }
+
+
 def test_an_accepted_proposal_that_met_a_contradiction_lands_conflicted(
     repo: dict[str, Any],
 ) -> None:
