@@ -56,7 +56,7 @@ def test_a_platform_extra_adds_its_pins_under_its_marker(
     ]
 
 
-def test_lite_pins_the_engine_release_the_preflight_names_and_says_when_pypi_lacks_it(
+def test_lite_checks_both_pypi_pins_before_publication(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     import urllib.error
@@ -66,19 +66,26 @@ def test_lite_pins_the_engine_release_the_preflight_names_and_says_when_pypi_lac
 
     output = tmp_path / "github_output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    assert lite_engine.pinned() == chdb.MIN_CHDB_CORE
-    monkeypatch.setattr(lite_engine, "published", lambda version: False)
+    pins = lite_engine.pinned()
+    assert pins["chdb-core"] == chdb.MIN_CHDB_CORE
+    lock = tomllib.loads((paths.REPO_ROOT / "uv.lock").read_text())
+    (pillow,) = [pkg for pkg in lock["package"] if pkg["name"] == "pillow"]
+    assert pins["pillow"] == pillow["version"].removesuffix(".dev0")
+    monkeypatch.setattr(lite_engine, "published", lambda package, version: False)
     assert lite_engine.main([]) == 1
     assert capsys.readouterr().out.startswith(
         f"::error title=chdb-core {chdb.MIN_CHDB_CORE} is not on PyPI::"
     )
     assert lite_engine.main(["--report"]) == 0  # a pull request's warning
     assert lite_engine.main(["--release"]) == 0  # a release before it: no Lite, no wait
-    monkeypatch.setattr(lite_engine, "published", lambda version: True)
+    monkeypatch.setattr(lite_engine, "published", lambda package, version: package == "chdb-core")
+    assert lite_engine.main(["--release"]) == 0
+    assert f"pillow {pins['pillow']} is not on PyPI" in capsys.readouterr().out
+    monkeypatch.setattr(lite_engine, "published", lambda package, version: True)
     assert lite_engine.main([]) == 0
-    assert output.read_text().split() == ["published=false"] * 3 + ["published=true"]
+    assert output.read_text().split() == ["published=false"] * 4 + ["published=true"]
 
-    def outage(version: str) -> bool:
+    def outage(package: str, version: str) -> bool:
         raise urllib.error.URLError("temporary failure in name resolution")
 
     # A PyPI outage warns in a report and fails a strict check: it proves nothing. A
@@ -92,6 +99,28 @@ def test_lite_pins_the_engine_release_the_preflight_names_and_says_when_pypi_lac
     assert output.read_text().split()[-2:] == ["published=unknown"] * 2
     with pytest.raises(urllib.error.URLError):
         lite_engine.main([])
+
+
+def test_manual_lite_integration_only_needs_the_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from scripts.gates import lite_engine
+
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(lite_engine, "published", lambda package, version: package == "chdb-core")
+    assert lite_engine.main([""]) == 0
+    assert output.read_text().split() == ["published=false"]
+
+    def offline(package: str, version: str) -> bool:
+        if package == "pillow":
+            raise OSError("offline")
+        return True
+
+    monkeypatch.setattr(lite_engine, "published", offline)
+    assert lite_engine.main([""]) == 0
+    assert lite_engine.main(["--release"]) == 1
+    assert output.read_text().split()[-2:] == ["published=unknown"] * 2
 
 
 def _runs(job: dict[str, Any]) -> list[str]:
