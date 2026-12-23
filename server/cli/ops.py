@@ -217,8 +217,9 @@ class _Rechunk:
         self.private = is_mirror_name(counts.home)
 
     async def pages(self) -> None:
-        """The documents newest first, a page at a time. A rewritten document moves above
-        the cursor, so no page reads it again. A write checks the spend cap before the
+        """The documents newest first by the time of their text, a page at a time. A
+        rewritten document keeps its place, at or above the cursor its page set, so no
+        page reads it again. A write checks the spend cap before the
         first page and before each page after one that spent, and stops when it holds."""
         # not served: lists addresses; `_page` reads each row's text to cut it again
         from server.knowledge.domain import list_order

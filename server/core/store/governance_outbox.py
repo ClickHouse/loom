@@ -42,10 +42,10 @@ async def insert_ch(rows: list[dict[str, Any]], *, ch: CHClient | None = None) -
 
 
 async def insert_pg(rows: list[dict[str, Any]], *, conn: Any | None) -> None:
-    """The rows, one statement: on `conn`, in the caller's transaction, or else on a
-    pooled connection, committed on its own."""
+    """The rows, one statement: on `conn`, in the caller's transaction, or else in a
+    transaction of its own."""
     args = [[r[c] for r in rows] for c in COLUMNS]
     if conn is None:
-        await pg.execute(INSERT_PG, *args)
+        await pg.execute_in_transaction(INSERT_PG, *args)
     else:
         await conn.execute(INSERT_PG, *args)

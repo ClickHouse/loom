@@ -915,6 +915,42 @@ async def test_an_idp_bind_whose_grant_fails_says_the_claim_is_spent_and_revokes
     assert revoked == [] and cell_writes.events == []
 
 
+@pytest.mark.parametrize(
+    "unknown",
+    [
+        pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True),
+        # With no router, the grant's insert under the org's lease (`leases.holding`).
+        leases.LeaseUnavailable(
+            "a write under this claim was sent and not answered",
+            operation="org-directory:acme",
+            outcome_unknown=True,
+        ),
+        leases.ClaimExpired(
+            "the work under this claim was cut off at a write that may be in force",
+            operation="org-directory:acme",
+            outcome_unknown=True,
+        ),
+    ],
+    ids=["commit answer lost", "insert unanswered under the lease", "claim cut at the insert"],
+)
+async def test_an_idp_bind_whose_grant_may_be_in_force_says_so(
+    directory: _Directory,
+    cell_writes: _Cell,
+    identities: _Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    unknown: Exception,
+) -> None:
+    async def _grant(org: str, subject: str) -> None:
+        raise unknown
+
+    monkeypatch.setattr(org_admins, "grant", _grant)
+    identities.add("acme", _base(), "owner@x.com")
+    page = await _idp_redeem(directory)
+    assert page.status_code == 503 and b"you may be the org's admin" in page.body
+    assert b"not made the org's admin" not in page.body
+    assert "/claimed" in directory.calls and cell_writes.events == []
+
+
 @pytest.mark.parametrize("why", ["revoked", "scim", "reserved_handle"])
 async def test_an_idp_redeem_refuses_an_sso_account_that_cannot_sign_in(
     directory: _Directory, cell_writes: _Cell, identities: _Accounts, why: str
@@ -2277,6 +2313,29 @@ async def test_with_no_router_an_admin_write_that_has_not_the_lease_writes_nothi
     assert len(admin_table.rows) == 1
 
 
+async def test_with_no_router_a_bind_says_the_grant_may_be_in_force_unless_its_lease_was_refused(
+    admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An insert whose reply was lost raises an error nothing marks, and its row is live."""
+
+    async def _spent(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(org_claims, "_spend", _spent)
+    monkeypatch.setattr(org_admins, "LEASE_WAIT_S", 0.0)
+    found: Any = SimpleNamespace(org="acme")
+    admin_table.claims.held.add(org_admins.lease_name("acme"))  # another change holds it
+    page = await org_claims._bind(found, "claim", "ann@x.com", "ann")
+    assert page.status_code == 503 and b"not made the org's admin" in page.body
+    assert not await org_admins.is_admin("acme", "ann")
+    admin_table.claims.held.clear()
+    admin_table.after_insert = ConnectionError("the reply was lost")
+    page = await org_claims._bind(found, "claim", "ann@x.com", "ann")
+    assert page.status_code == 503 and b"you may be the org's admin" in page.body
+    assert b"not made the org's admin" not in page.body
+    assert await org_admins.is_admin("acme", "ann")
+
+
 @pytest.mark.parametrize(
     "cut_off",
     [ConnectionError("the reply was lost"), leases.ClaimExpired("cut off", operation="acme")],
@@ -2364,15 +2423,20 @@ async def test_on_a_cell_an_admin_write_is_one_postgres_statement_and_takes_no_l
     async def _execute(sql: str, *args: Any) -> None:
         sent.append(sql)
 
-    async def _fetchval(sql: str, *args: Any) -> datetime:
-        sent.append(sql)
-        return datetime.now(UTC)
+    class _Conn:
+        async def fetchval(self, sql: str, *args: Any) -> datetime:
+            sent.append(sql)
+            return datetime.now(UTC)
+
+    @contextlib.asynccontextmanager
+    async def _transaction() -> AsyncIterator[_Conn]:
+        yield _Conn()
 
     def _none(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("no lease and no ClickHouse statement on a cell")
 
-    monkeypatch.setattr(pg, "execute", _execute)
-    monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "execute_in_transaction", _execute)
+    monkeypatch.setattr(pg, "transaction", _transaction)
     monkeypatch.setattr(leases, "holding", _none)
     monkeypatch.setattr(org_admins, "get_client", _none)
     await org_admins.grant("acme", "ann")

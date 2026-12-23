@@ -15352,7 +15352,27 @@ in ClickHouse as before.
      checks that N-1's list and inspect answers to a platform admin and to a namespace
      admin are within N's and that neither shows a viewer the channel
      (`private_channels_across`).
-673. **The compiler tiers a head's tree calls for** (`tree_producers` in
+
+673. **A write that keeps a document's text keeps the time of that text** (no migration,
+     no stored form, no wire field). N stores the document's own `ingested_at` on the
+     `loom.documents` row and on every `loom.chunks` row of a write that leaves a live
+     document's text and file as they are: a save of the same text,
+     `knowledge.update_metadata` with `reindex`, `loom rechunk`. A write of new text or
+     of a new original, a write over a deleted document or at a new address, and a
+     draft's publish store the time of the write, which N-1 stores for every write of
+     text. Each build reads a row of either kind as it reads the row of a metadata edit
+     or a move, whose `ingested_at` is older than its `version`. While a process of N-1
+     runs `knowledge_retired_purge`, and after a rollback, N-1's draft expiry dates a
+     revision that kept its text by that text's `ingested_at`, so a stored-open draft
+     that revision overtook, its outdating missed, can be deleted up to 30 days earlier;
+     a decided or outdated draft is not affected. A document N-1 stores
+     again unchanged reads as written at that write on both builds, and the replay after
+     a ClickHouse restore, which runs on one build with every server stopped, reads that
+     time as the time of its text
+     ([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)). There is no
+     operator step, and a rollback needs none.
+     `tests/unit/test_same_text_write_time.py` checks N's side.
+674. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): each of N's writers of `git_head` publishes the
      row before it moves the head to a commit, from that commit's tree in the mirror,
      with a digest of the entry's prefixes and denylist settings, and keeps the entry of
@@ -15379,8 +15399,7 @@ in ClickHouse as before.
      After a rollback, N-1 delivers each watch N held for a first run.
      `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
      delivery N-1 made stands; the mixed-version gate does not check this rule.
-
-674. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
+675. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
      `LOOM_CODE_REPOS_JSON`, and `loom.code_repos.scip_excluded_producers`, migration
      `351_code_repo_excluded_producers.sql` and, under the Postgres authority, the same
      column on the repository registry's head, Postgres migration
