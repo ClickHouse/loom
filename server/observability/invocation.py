@@ -12,7 +12,7 @@ import asyncio
 import contextlib
 import contextvars
 from collections.abc import Iterator, Mapping
-from typing import Any, Literal, NamedTuple, cast
+from typing import Any, Final, Literal, NamedTuple, cast
 
 from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
@@ -57,7 +57,11 @@ _IDS = tuple(key for key in _DECLARED if key != "toolset")
 _INHERITED = ("transport", "prompt_id", "tool_call_id")
 # A caller cannot claim to be a worker: the server binds that origin itself.
 _ORIGINS = {"tool", "hook", "unknown"}
-_CALLERS = {"plugin", "sdk", "cli", "agent"}
+# The caller type the SDKs' toolset helpers declare. Over MCP such a call is filed under the
+# run it claims (`mcp_call._held_claim`), keeps its result text (`lean_results.single_channel`)
+# and its connection's `initialize` makes no startup recall (`mcp._with_startup_recall`).
+SDK_CALLER: Final = "sdk"
+_CALLERS = {"plugin", SDK_CALLER, "cli", "agent"}
 # Requests Loom declined; a deployment that cannot serve (`configuration`) is an error.
 _REFUSALS = {"input", "auth", "capacity"}
 _TOOL_OBSERVATION = {"langfuse.observation.type": "tool"}

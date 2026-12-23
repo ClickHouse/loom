@@ -9,8 +9,9 @@ previous checkpoint. One worker computes it once the window can no longer
 receive writes, so the write path needs no coordination, and a later
 recount that comes up short is a deletion made visible.
 
-Pure helpers here (window math, digests, classification); SQL lives in
-insights/store/audit.py and the worker leg in insights/workers/audit_verifier.py.
+Pure helpers here (window math, digests, links); a recount is classified in
+insights/domain/audit_chain.py, SQL lives in insights/store/audit.py and the worker leg
+in insights/workers/audit_verifier.py.
 """
 
 from __future__ import annotations
@@ -34,6 +35,17 @@ class Checkpoint:
     rows_digest: str
     prev_checkpoint_hash: str
     checkpoint_hash: str
+    # The read-receipt stream of the window (`audit_chain`): its record count and digest,
+    # '' when the stream was not sealed. Outside `checkpoint_hash`, which keeps its formula
+    # for the previous build; the signed note covers both.
+    receipt_count: int = 0
+    receipts_digest: str = ""
+    # The signed note over the checkpoint and the key that signed it; '' when unsigned.
+    note: str = ""
+    key_id: str = ""
+    # The receipt seals chained up to this one (`audit_chain.receipts_chain`), which the
+    # note signs; '' when the previous build sealed the window.
+    receipts_chain: str = ""
 
 
 def floor_window(ts: datetime, window_seconds: int) -> datetime:
@@ -63,6 +75,13 @@ def checkpoint_hash(
         [window_start.isoformat(), window_end.isoformat(), str(int(row_count)), digest, prev]
     )
     return hashlib.sha256(payload.encode("ascii")).hexdigest()
+
+
+def recomputes(cp: Checkpoint) -> bool:
+    """The checkpoint's stored hash is the one its fields give."""
+    return cp.checkpoint_hash == checkpoint_hash(
+        cp.window_start, cp.window_end, cp.row_count, cp.rows_digest, cp.prev_checkpoint_hash
+    )
 
 
 def seal(
@@ -114,33 +133,14 @@ def windows_to_seal(
     return out
 
 
-def classify(sealed: Checkpoint, observed_count: int, observed_digest: str) -> str | None:
-    """What a recount says about a sealed window. None = intact.
-    'deletion'      fewer rows than sealed — rows are gone.
-    'modification'  same count, different digest — a row's hash changed.
-    'late_insert'   more rows than sealed — rows landed after the seal
-                    (a backfill or a very late async insert), not tampering
-                    by itself, but the seal no longer describes the window."""
-    if observed_count < sealed.row_count:
-        return "deletion"
-    if observed_count > sealed.row_count:
-        return "late_insert"
-    if (observed_digest or EMPTY_DIGEST) != sealed.rows_digest:
-        return "modification"
-    return None
-
-
 def chain_breaks(checkpoints: list[Checkpoint]) -> list[dict[str, Any]]:
     """Checkpoints in window order: each must recompute its own hash and
     point at its predecessor's. Returns one entry per break."""
     out: list[dict[str, Any]] = []
     prev_hash = None
     for cp in checkpoints:
-        recomputed = checkpoint_hash(
-            cp.window_start, cp.window_end, cp.row_count, cp.rows_digest, cp.prev_checkpoint_hash
-        )
         ws = cp.window_start.isoformat()
-        if recomputed != cp.checkpoint_hash:
+        if not recomputes(cp):
             out.append({"window_start": ws, "reason": "checkpoint_hash mismatch"})
         if prev_hash is not None and cp.prev_checkpoint_hash != prev_hash:
             out.append({"window_start": ws, "reason": "chain link mismatch"})

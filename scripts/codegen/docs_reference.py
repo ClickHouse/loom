@@ -932,6 +932,10 @@ def render_journalled_fields() -> str:
             notes.append(
                 "an added item restricts" if rule.added_restricts else "an added item widens"
             )
+            if rule.empty_widest:
+                notes.append(
+                    "empty is the widest: the first item restricts, the last removed widens"
+                )
 
         def held(value: Any) -> str:
             if value is None:
@@ -947,7 +951,11 @@ def render_journalled_fields() -> str:
         return f"`{rule.kind}`" + (f" ({'; '.join(notes)})" if notes else "")
 
     def row(table: str, name: str, rule: FieldRule) -> str:
-        if rule.redo:
+        if rule.redo_by_value:
+            redo = ", ".join(
+                f"{_code(op)} ({value})" for value, op in sorted(rule.redo_by_value.items())
+            )
+        elif rule.redo:
             redo = _code(rule.redo)
         else:
             redo = f"none: {rule.no_redo}" if rule.no_redo else "never widens"

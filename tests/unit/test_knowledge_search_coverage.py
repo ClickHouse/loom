@@ -99,13 +99,27 @@ async def test_every_producer_on_one_render_reaches_the_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the op's coverage drops the notes of one of two producers that added
-    to the same render's slot."""
+    to the same render's slot, or names a failed recheck of a hit it does not serve."""
+    from server.knowledge.api.models_knowledge import _SearchHit
+
     handbook = SourceNote(name="Handbook", namespace="team")
 
     async def render(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
         output = _sourced(_output("pruned"), [CURRENT])
+        output.results = [
+            _SearchHit(
+                source_uri="doc://served",
+                content="q",
+                chunk_idx=0,
+                tags=[],
+                distance=0.5,
+                similarity=0.5,
+                namespace="team",
+                ref="r1",
+            )
+        ]
         output._coverage_notes.add(CoverageNotes(sources=[("source_withheld", handbook)]))
-        output._coverage_notes.add(CoverageNotes(rechecked=2, recheck_unavailable=["r1"]))
+        output._coverage_notes.add(CoverageNotes(rechecked=2, recheck_unavailable=["r1", "r2"]))
         return output
 
     monkeypatch.setattr(knowledge_search, "_ordinary_search", render)
@@ -152,6 +166,7 @@ async def test_the_glossary_pass_hands_the_notes_of_its_passages_to_the_answer(
             distance=0.5,
             similarity=0.5,
             namespace="team",
+            ref="r1",
         )
 
     handbook = SourceNote(name="Handbook", namespace="team")

@@ -195,15 +195,12 @@ def _refusal(model: str, r: httpx.Response, payload: dict[str, Any]) -> str | No
         return _SCHEMA_REJECTED
     if traits.learn_output_limit(model, body):
         return _LEARNED
-    name = traits.refused_key(body, payload, "output_config") or traits.refused_field(
-        body, payload, _OPTIONAL
-    )
-    if name is None and _asked_one_hour(payload) and traits.names(body, "ttl"):
-        name = traits.CACHE_TTL_FIELD
-    if name is None:
-        return None
-    traits.traits(model).refused.add(name)
-    return _LEARNED
+    if traits.learn_refusal(model, body, payload, _OPTIONAL):
+        return _LEARNED
+    if _asked_one_hour(payload) and traits.names(body, "ttl"):
+        traits.traits(model).refused.add(traits.CACHE_TTL_FIELD)
+        return _LEARNED
+    return None
 
 
 def _thinking_tokens(data: dict[str, Any]) -> int:

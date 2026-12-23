@@ -1513,7 +1513,14 @@ _FINDS_IT_FOR = {
 # The other ops marked `row_scoped`: the handler authorizes the namespaces the call names
 # or lists, and notes the namespace of no row. `live.query` reading a stored page by its
 # handle checks the caller again on each page's namespace, and notes none either.
+# `credentials.list` and `delegation.list` list rows that each name several namespaces, and
+# `delegation.revoke` reads a consent, which names several and is held in none: a call of
+# theirs is filed under no row's namespace and judged by no namespace's history rules, like a
+# call of `delegation.grant`.
 _NOTES_NO_ROW = {
+    "credentials.list",
+    "delegation.list",
+    "delegation.revoke",
     "erasure.list",
     "knowledge.source.worker.claim",
     "live.query",

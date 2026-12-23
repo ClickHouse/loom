@@ -55,3 +55,14 @@ def test_every_redo_names_an_op_or_a_route() -> None:
         if rule.redo and rule.redo not in OPERATIONS_BY_NAME and rule.redo not in paths
     )
     assert not unknown, f"redo names neither an op nor a route: {unknown}"
+
+
+def test_every_redo_by_value_names_an_op() -> None:
+    """A value whose change another op makes again names a registered op."""
+    unknown = sorted(
+        f"{name} {value}: {op}"
+        for name, rule in RULES.items()
+        for value, op in rule.redo_by_value.items()
+        if op not in OPERATIONS_BY_NAME
+    )
+    assert not unknown, f"redo_by_value names no op: {unknown}"

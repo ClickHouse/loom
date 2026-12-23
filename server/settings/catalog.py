@@ -122,6 +122,15 @@ class AssistantSettings(BaseModel):
     # Share of assistant_max_context_bytes the caller's earlier messages may fill, counted
     # in UTF-8 bytes; a request's history_budget_chars may only lower it.
     assistant_history_share: Annotated[float, LIVE] = Field(default=0.3, ge=0.05, le=0.8)
+    # Tool calls of one model turn sent at once; they share the answer's cost allowance and
+    # are kept in call order. 1 sends them one at a time.
+    assistant_parallel_tool_calls: Annotated[int, LIVE] = Field(default=4, ge=1, le=16)
+    # Reasoning effort of an answer whose request names none ("" sends none), a default and
+    # not a limit; refused as effort_unsupported on any provider but anthropic or openai.
+    assistant_reasoning_effort: Literal["", "low", "medium", "high"] = ""
+    # Let the anthropic provider clear old tool results once a request's input tokens pass
+    # an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts.
+    assistant_provider_compaction: Annotated[bool, LIVE] = False
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
@@ -1547,6 +1556,11 @@ class CodeSettings(BaseModel):
     # Seconds between re-reads of loom.code_repos; under the Postgres authority each
     # re-read reads only the orgs whose repository entries changed.
     code_repos_refresh_seconds: int = 30
+    # The generation of this deployment's configuration (Helm: configGeneration, or the
+    # release revision with configGenerationFromRevision), ordered across replicas: a
+    # replica applies an operator entry's audience_grants only when its generation is newer
+    # than the one stored, and an equal one only as a narrowing. 0 = unversioned.
+    config_generation: int = Field(default=0, ge=0)
     # Seconds a bare clone may take before the worker gives up for the pass
     # and retries next pass.
     code_bootstrap_clone_timeout_s: float = 1800.0
@@ -3187,6 +3201,9 @@ RELATIONS_CEILING: Final = 4_096
 # The most documents one `knowledge.get` may ever name in `items`: the wire bound of the
 # field and knowledge_fetch_max_items's ceiling.
 FETCH_ITEMS_CEILING: Final = 200
+# The most top hits a search may ever ask to recheck live: the wire bound of
+# `recheck_permissions` and knowledge_search_recheck_max_items's ceiling.
+RECHECK_CEILING: Final = 50
 # The most typed attributes one relation may ever declare: the wire bound of `attributes`
 # and knowledge_relation_attributes_max's ceiling.
 RELATION_ATTRIBUTES_CEILING: Final = 64
@@ -3276,6 +3293,13 @@ class KnowledgeSettings(BaseModel):
     # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources;
     # a call naming more is refused with 422 `limit_exceeded`, which names this setting.
     knowledge_fetch_fresh_max_items: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
+    # How many top per-item hits, 0 to 50, a search may ask to recheck live with
+    # `recheck_permissions`; a larger request is served at this many and `applied` names
+    # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
+    # so a page asks its sources about at most twice this many items. 0 turns rechecks off.
+    knowledge_search_recheck_max_items: Annotated[int, LIVE] = Field(
+        default=10, ge=0, le=RECHECK_CEILING
+    )
     # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
     # source's or namespace's hit score by; a namespace's archived_down_rank_factor
     # overrides it for its hits.
@@ -3880,13 +3904,21 @@ class KnowledgeSettings(BaseModel):
     # Days a Slack source's token may stay revoked before its copies are deleted for good;
     # a rotation before then deletes nothing.
     knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
-    # The channels one Slack follow item reads or waits on; past it the rest are named
-    # (follow_capped) and not read, the copies of one read before kept.
+    # The channels one Slack source's follow and propose items read, wait on or offer
+    # together. The follow item's read channels take their places first, then the ones read
+    # from offers, then the follow item's waiting ones: past it the rest are named
+    # (follow_capped) and not read, the copies of one read before kept. Offers take what
+    # is left: the rest are counted and not offered, and a confirmed one waits for a place.
     knowledge_source_follow_max_channels: Annotated[int, LIVE] = Field(default=500, ge=1, le=5000)
     # Days a followed Slack channel may wait for its notice before ops.incidents names its
     # source and the Slack follow gauge's notice_overdue check rises above 0.
     knowledge_source_pending_notice_incident_days: Annotated[int, LIVE] = Field(
         default=3, ge=1, le=30
+    )
+    # Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past
+    # it that mirror's counts answer null and the dry run's hash still confirms.
+    knowledge_source_reads_as_count_max_rows_to_read: Annotated[int, LIVE] = Field(
+        default=5_000_000, ge=1
     )
 
     # Phrases a source or item description on a source card may not contain,
@@ -8489,6 +8521,14 @@ def retention_cache_cap_s() -> int:
     return _upper_bound(StorageSettings, "namespace_retention_cache_ttl_s")
 
 
+def receipt_retention_cap_days() -> int:
+    """The longest read receipts can be kept: the upper bound of
+    `retention_read_receipts_days`, whatever its value now. A removal marker of the audit
+    chain outlives it, so a retention raised after an erasure or a revocation purge still
+    finds the marker."""
+    return _upper_bound(StorageSettings, "retention_read_receipts_days")
+
+
 def alias_max_cap() -> int:
     """The most aliases one person can hold: the upper bound of
     `knowledge_identity_alias_max_per_person`, whatever its value now, since lowering the
@@ -9307,6 +9347,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # pages of 20 of 40 decisions mined from meetings measured p50 115 ms and p99 143 to
     # 145 ms, where one run against a build without it measured p50 112 ms and p99 126 ms.
     "decision.review_queue": 2000,
+    # The bot's row, the org's groups, the bot's namespaces and the caller's view, then
+    # under the consent's lease its live rows, the org's count, the row, its journal
+    # record and the audit row.
+    "delegation.admin_consent.set": 1000,
+    # Under the consent's lease its live rows, then per row the revocation, the
+    # restrictive record, the tombstone and the audit row.
+    "delegation.admin_consent.revoke": 1000,
+    # The caller's view, then one page of the org's group consents.
+    "delegation.admin_consent.list": 200,
     # The bot's row and the fleet's state, then a signed link: no write but the audit row.
     "delegation.consent_link": 100,
     # The bot's row, the person's directory rows and view, the link's nonce, then, under

@@ -456,8 +456,28 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "delegation.consent_link": ("sdk_method",),
-    "delegation.grant": ("sdk_method",),
+    "delegation.admin_consent.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "delegation.admin_consent.revoke": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
+    "delegation.admin_consent.set": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
+    "delegation.consent_link": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "delegation.grant": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "delegation.list": (
         "sdk_method",
         "sdk_example",

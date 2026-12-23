@@ -430,6 +430,18 @@ operation.
   them there; `loom worklist --kind channel_pending_notice` lists them too. Over MCP a
   confirmation is refused, and the refusal names the dashboard place and the
   `loom knowledge source update --confirm-channel` command.
+- A Slack source's propose item: `loom knowledge source add --item-json` or
+  `loom knowledge source update --item-json` with
+  `{"type": "propose", "include": [...], "exclude": [...]}`, which takes no attestation
+  and joins no channel; `loom knowledge source list` counts the channels it offered and
+  the confirmed ones awaiting the app or a place under the follow limit, and
+  `loom knowledge source inspect` names them with the same `--confirm-channel` command,
+  then the step left once each is confirmed: a person adds the app to the channel, and
+  the next sync reads it. In the dashboard, Add a source and Edit items have a Propose
+  channels by name switch, and the source's details list the offers to an admin beside
+  the channels waiting for their notice; `loom worklist --kind channel_proposed` lists
+  them too
+  ([propose channels by name](../guides/slack-channels.md#propose-channels-by-name)).
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a document's Exclude from its source… → Delete for good now on the
   Documents page, or a source's Privacy and retention… → Exclusion rules;
@@ -5143,6 +5155,148 @@ serves copies unfolded, as `dedupe: false` does
 loom call knowledge.search query="deploy window" dedupe:=true exclude:='["doc:3f9a0c2e7b1d4a55c0e1f2a3"]'
 ```
 
+### Rechecking access
+
+A hit served from a copy whose access is checked per item (a mirrored source's copy,
+admitted by its stored access list) is as current as the source's last sync.
+`recheck_permissions: n` on `knowledge.search` (and on `search.query`, for its knowledge
+section) asks the source, now, whether the caller may still read the item of each of the
+first `n` such hits on the page, all at once, through the live re-read of a
+[fresh read](../architecture/live-broker.md#fresh-reads). Namespace-wide copies are
+never rechecked.
+
+- **What answers.** A shared source's copy is checked against the item's current access
+  list, read under the source's credential; only the `gdrive` reader reads that list, so
+  a shared source's copy of any other kind is not asked about. A connected source's copy
+  is re-read through its owner's account: the owner may read it unless that account is
+  refused the item, and anyone else gets no answer.
+- **Revoked.** A hit whose item's current access list leaves the caller out is left out
+  with every other hit of its item on the page, counted nowhere (not in `coverage`,
+  `applied`, `dedupe_collapsed`, the ledger or a receipt), and so is any later hit of
+  that item the request serves. A copy of the item that `dedupe` folded into a kept hit
+  leaves that hit's `alternates`. The next such hit of the page takes its place and is
+  rechecked in a second round, and the page is not refilled past its own hits. A place
+  that round frees again goes to the next such hit unrechecked. Under `order: "recent"`,
+  whose copies fold within the page's own rows, the copies folded into the hit left out
+  that belong to no revoked item are served in its stead: the newest in its own place
+  listing the others, narrowed and dressed as the page is and rechecked by none. In
+  relevance order, whose copies fold over rows past the page, they leave with it.
+- **Named.** A hit that takes one of the first `n` places is named in
+  `coverage.recheck_unavailable` unless a recheck of the request admitted its item: a
+  place the second round freed, a copy served in a left-out hit's stead, a passage the
+  glossary pass adds and, under `search.query`, a hit a later step of the answer moves up
+  alike. A hit of an item the request admitted live is never named.
+- **No answer.** An upstream rate limit, a source credential the upstream refused (for
+  every item or for this one), the deadline, an item the source reports gone or moved, a
+  list the source withheld, access evidence that could not be read, a shared source's
+  copy of a kind other than `gdrive` and a connected source's copy for anyone but its
+  owner serve the hit as last synced, within its stored list, and name its `ref` in
+  `coverage.recheck_unavailable`; no coverage view cuts that list, and
+  `coverage.complete` does not change.
+- **Copies.** The other copies in a hit's `alternates` are served as last synced: they
+  are not rechecked and not named.
+- **Glossary.** The pass that `glossary` runs rechecks nothing; its passages are named
+  as above. It adds no passage of an item a recheck found revoked, and a passage it adds
+  lists no copy of one in its `alternates`.
+- **Coverage.** `coverage.rechecked` is the `n` served, whatever the rechecks found.
+- **Paging.** Under `order: "recent"`, once a recheck left a hit out, `next_cursor`
+  continues from the last row of the page it serves, a copy listed in a served hit's
+  `alternates` included, so the next page reads a hit left out after it again and no
+  served copy twice. A page left with no hit continues from a boundary between two
+  seconds, which names no hit: above the second of its last hit, or below it when every
+  hit of the page shares that second, so paging moves on and the rows of that second
+  past the page are skipped.
+- **Later pages.** A page read from `next_cursor` is a search of its own: it rechecks
+  its top when the call sends `recheck_permissions`. A page continued from a
+  reply-budget cut (`cut.next`, `page`) is served as last synced, with no recheck and no
+  `rechecked`; send `recheck_permissions` on a new search to recheck its top.
+- **Audience.** Under a bound audience every rechecked hit is served as last synced and
+  named: the audience's admission checked more readers than a live recheck of one caller.
+- **Bound.** `n` is at most `knowledge_search_recheck_max_items` (10 by default, 0 to 50;
+  0 turns rechecks off); a larger request is served at the setting and named in
+  `applied`. Beside `known_as_of` it is refused with `PAST_TIME_UNSUPPORTED`.
+- **Cost.** Each recheck is one upstream call on the budget its source's sync draws on,
+  in at most two rounds that each run in parallel, and a page asks its sources about at
+  most `2n` items in all, also when the search renders it again (a hit past them is
+  served as last synced and named), bounded by `knowledge_live_search_timeout_s` and,
+  under `search.query`, by its section's deadline; a later render of the same request
+  asks the source once per item. The rechecks' audit rows are filed under the copy's
+  mirror, where no token reads them, and an operator reads their failed share in
+  [`LoomPermissionRecheckFailing`](../operations/alerts.md#loompermissionrecheckfailing).
+
+On a central source that holds many teams' pages, `uri_prefix` keeps one team's part and
+the rechecks then cover the top of it:
+
+```bash
+loom call knowledge.search query="release checklist" recheck_permissions:=3 \
+  uri_prefix:='["https://wiki.example.com/spaces/team-a/"]'
+```
+
+### A source's recheck age
+
+A namespace admin can set a source's `recheck_after_s`, so that no read serves a copy on
+an access list older than that without asking the source first. It applies to a source
+whose copies are read per item and that a live re-read can ask: a mirrored source with a
+shared or connected credential that the sync writes into the namespace's mirror. It holds
+for every read path: search, fetch and listing. A copy's list is as old as the source's
+last listing. Once that is older than the age, the read asks the source whether the caller
+may still open the item, through the same live re-read as `recheck_permissions`. A read
+asks once it has closed its reads of the mirror. All the asks of one read wait at most
+`knowledge_live_search_timeout_s` together and, inside a `search.query` section, end
+before the section is cut. The wait is an upstream's, so the operation's own latency
+budget does not bound it. Search and listing never ask about a copy they would leave out
+for the caller anyway, such as an org-wide copy its source does not show in search. A
+search asks about the copies each of its legs keeps, up to the leg's pool, before the legs
+are fused into the page. A listing asks about its page and the one copy past it, which
+tells it whether a next page exists. When two sources hold one item, a search or listing
+asks about the copy it would serve. If that source revokes the copy or gives no answer,
+the read serves the other copy instead, under the same rule, as a fetch does, and a
+listing places the item by that copy. A copy that can get no answer, in the cases listed
+below, is withheld without a read of its row or an ask, and a listing gives it no place on
+the page. When the source revokes copies of a full page or gives no answer for them, the
+listing reads the mirror once more from the start of the page, leaving those copies out,
+for twice as many copies as the page lacks. A page that loses more than that ends short at
+the last copy it read, and still carries a `next_cursor`: the next page reads on from
+there.
+
+- **Admitted.** The copy is served.
+- **Revoked.** The copy is left out and counted nowhere.
+- **No answer.** The copy is withheld. A search counts it in
+  `coverage.withheld.recheck_unavailable`; a fetch answers as for a missing document, and
+  a listing leaves the copy out, as neither answer carries a coverage block. It is not
+  served as last synced, as `recheck_permissions` serves a hit it could not recheck.
+
+A recheck stores nothing: the copy's list moves only at the source's next listing, so a
+later read past the age asks again. Each copy is asked once per request and reader, and a
+`recheck_permissions` render of the same request reuses the answer. Two reads never get an
+answer, so past the age their copies are withheld until the next listing:
+
+1. Any read made for an audience, even one that is only the person an agent reads as, such
+   as a delegated or acting-for read: the live re-read answers for no audience. A group
+   audience reads no mirrored copy at all.
+2. A read of a connected account's copies by anyone but the account's owner: only the
+   owner's own session reads the account live.
+
+A copy Loom cannot read live, such as a Slack source's channel-day, or a shared source's
+copy whose live reader reads no access list, is the same: for such copies the age works as
+a tighter bound on their stored lists. A crawl source takes no
+age: its copies are never re-read live. `0` turns the age off, and the age is at most
+`knowledge_source_acl_stale_seconds`, the bound within which a copy's list must be read at
+all; a larger value is refused with `VALIDATION_FAILED` naming the bound. The age is set
+alone, by a namespace admin, from the source's Access section, or with:
+
+```bash
+loom knowledge source update --namespace team --name handbook --recheck-after-s 900
+```
+
+Each recheck is one upstream call on the budget the source's sync draws on, so a short age
+on a large source spends that budget on reads, and a copy the budget cannot cover is
+withheld. The copy past a listing's page is asked about again by the request for the next
+page. A source assigned to a worker takes no recheck age: its copies are bounded by its
+own `permission_lag_bound_s`. While an upgrade is in progress, an age is refused with 503
+`rollout_incomplete` until every replica runs the build that keeps it
+([rolling upgrades](../architecture/rolling-upgrades.md)).
+
 ### Leaving tagged documents out of a list
 
 `tags_none` on `knowledge.list` leaves out every document carrying any one of the tags
@@ -6388,10 +6542,10 @@ answers one of two fields beside its copy:
   written, and the 1,024 characters hold their fences.
 - **`fresh_unavailable`**: why the source was not read, the copy being served as stored:
   `no_binding` for a document no source sync wrote (an upload, an agent's write, a
-  catalogue card) or one whose source has no reader for it, `rate_limited` when the
-  source's budget or the upstream held the call, `deadline`, `unavailable`,
-  `not_permitted` (another person's connected source) or `excluded` (an exclusion rule of
-  the source removes the copy).
+  catalogue card), one whose source has no reader for it, or a shared source's mirrored
+  copy whose reader reads no access list, `rate_limited` when the source's budget or the
+  upstream held the call, `deadline`, `unavailable`, `not_permitted` (another person's
+  connected source) or `excluded` (an exclusion rule of the source removes the copy).
 
 ```bash
 loom call knowledge.get --namespace team-docs source_uri=https://docs.example.com/d/plan \
@@ -6405,9 +6559,12 @@ loom docs cat https://docs.example.com/d/plan --fresh
   `found: false` as a missing address does, with no read of its source and no `live.leg`
   row.
   A mirrored copy whose upstream permissions no longer admit you answers `found: false`
-  too, exactly as an address that holds no document, with no read receipt. A copy any
-  reader of the namespace reads, whose source's own credential lost access, is served
-  with `fresh.state: "no_access"`.
+  too, exactly as an address that holds no document, with no read receipt. One whose
+  current access the source shows neither way (a withheld list, access evidence that
+  cannot be read, or a shared source's own credential refused the item) is served as
+  stored with `fresh_unavailable: "unavailable"`. A copy any reader of the namespace
+  reads, whose source's own credential lost access, is served with
+  `fresh.state: "no_access"`.
 - **Never stored.** Nothing the source returns is written: not the copy, not a cache, not
   the request ledger, which counts each outcome alone (`out_fresh`). A document found
   changed, gone or moved asks its source's sync to run. Each source read leaves one

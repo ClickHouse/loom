@@ -271,15 +271,16 @@ states kept for its namespace, so the next search on that replica reads them aga
 
 ### Withheld and trimmed
 
-| `withheld` reason    | Items held back because they are                                     |
-| -------------------- | -------------------------------------------------------------------- |
-| `unverified_copy`    | copies whose freshness could not be verified                         |
-| `stale_copy`         | copies older than their source allows                                |
-| `acl_stale`          | copies with a stale access list                                      |
-| `audience`           | not readable by every member of the audience                         |
-| `label`              | labelled for other readers                                           |
-| `changed_since_page` | changed, or no longer readable, since a continuation's page was made |
-| `unplaceable`        | outside their source's scope                                         |
+| `withheld` reason     | Items held back because they are                                     |
+| --------------------- | -------------------------------------------------------------------- |
+| `unverified_copy`     | copies whose freshness could not be verified                         |
+| `stale_copy`          | copies older than their source allows                                |
+| `acl_stale`           | copies with a stale access list                                      |
+| `audience`            | not readable by every member of the audience                         |
+| `label`               | labelled for other readers                                           |
+| `changed_since_page`  | changed, or no longer readable, since a continuation's page was made |
+| `unplaceable`         | outside their source's scope                                         |
+| `recheck_unavailable` | past their source's recheck age, and the source gave no answer       |
 
 `unverified_copy` and `stale_copy` count the copies of an assigned source that a ranked
 read of the documents leg left out because no worker verified them within the bound,
@@ -294,7 +295,10 @@ access list admits but whose source's listing or group read is older than
 access list excludes the caller is counted nowhere. The copies of a source whose listing
 is past that bound are never searched for the answer: each ranked read of mirrored copies
 counts them from one more read of its own, closed at the read's page size, so a source
-that stopped syncing costs that read however many copies it holds.
+that stopped syncing costs that read however many copies it holds. `recheck_unavailable`
+counts the copies past their source's
+[recheck age](../features/knowledge.md#a-sources-recheck-age) that the source, asked live,
+gave no answer for; a copy the source no longer lets the caller open is counted nowhere.
 
 `audience` counts the candidates of the namespaces the caller reads and the audience does
 not, which a read under that audience serves none of: up to the read's namespace limit of

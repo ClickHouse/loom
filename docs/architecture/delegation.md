@@ -1,10 +1,11 @@
 # Bots that read as a person
 
 A bot that serves many people (a help desk, a chat assistant, a review bot) reads Loom as
-each person it answers, within its own roles, only after that person consented. The person
-approves once; the bot then exchanges its key for tokens that last minutes. Each token is
-the person's for what it may read and the bot's for who sent it, and every request checks
-again that the bot, the person and the consent still stand.
+each person it answers, within its own roles, only after that person consented, or after an
+org admin consented for a group the person is in. The person approves once, or not at all
+under a group consent; the bot then exchanges its key for tokens that last minutes. Each
+token is the person's for what it may read and the bot's for who sent it, and every request
+checks again that the bot, the person and the consent still stand.
 
 ## The consent
 
@@ -77,6 +78,55 @@ challenge and a registered return URL, the refusal carries a fresh `consent_link
 grant's person; the server never makes up either. A grant that does not verify names no
 person and answers plain `invalid_grant`.
 
+## Group consent
+
+An org admin lets a consented bot read as every member of one group, with no page visit by
+any of them (`delegation.admin_consent.set`, from Users → Bots → the bot → Group consent). A
+group consent is a row of `loom.delegation_consents` of kind `admin_group`, with no person,
+the group's id, the admin who set it, the bot's namespaces at its roles when it was set, and
+an expiry within `auth_delegation_max_days`. Setting it again for the same bot and group
+keeps its id and the admin who created it and takes the new expiry and roles; an org holds
+at most 1000 live group consents. A set and a revoke of one (bot, group), the revoke an
+erasure makes included, hold its claim (`grant_claims.group_consent_change`), so they never
+interleave and a set never brings a revoked consent back; a set holds the bot's claim from
+its read of the bot to its write, as an approval does, so no disable lands between them.
+The admin sets it in their own name: a token another minted for them, a bot
+reading as them, an impersonation or a service account is refused.
+
+The bot exchanges a person assertion instead of a refresh grant: a JWT signed by its own
+key, of header `typ` `loom-person+jwt`, that names the person's address as `sub`, made for
+the token endpoint, living at most five minutes and spent once. A client assertion is never
+taken as one, nor one as a client assertion. The exchange resolves the address in the bot's
+org to the person's canonical subject, reads the groups that hold the person as their
+group grants read them (`sharing.groups_of`, through the grant cache), and reads every live
+group consent of the bot for those groups and the person's opt-out under every spelling of
+their subject, in one decision statement. The token's consent is the covering one that ends
+last. An unknown address, a person no consent covers and a member who opted out all get
+the same `invalid_grant` with `reason: delegation_required`, with a consent link when the
+bot sent the fields one needs: the bot cannot probe addresses for membership, and only the
+`loom.auth.delegation` outcomes (`person_unknown`, `not_member`, `opted_out`) tell them
+apart. The person's own consent wins: the SDKs exchange a stored refresh grant first, and
+try a person assertion only with none and when no audience is asked, since a group consent
+binds none.
+
+A member opts out of one bot's group consents with `delegation.revoke` on a group consent
+that holds them, from their own list of bots that read as them. The opt-out is a row of
+kind `opt_out` under an id derived from (org, bot, person), so a second opt-out writes
+nothing; it outranks every group consent of the bot, present or later, and lasts until the
+person's own data is erased, past a disable of the bot too. Its id is a parent of every
+group-consent token issued for the person, so the revocation written before the row ends
+those tokens on every replica within the revocation list's refresh, and the row refuses
+every exchange after it. There is no op that undoes an opt-out: a member who wants the bot
+back approves it on the consent page, which gives a person's consent that the bot uses
+first. Only the org admin ends a group consent for everyone
+(`delegation.admin_consent.revoke`); an org admin who sends `delegation.revoke` with its id
+is told to use that op. A disable of the bot ends its group consents as it ends people's.
+
+A person's own list shows each group consent that holds them, with whether they opted out,
+cut to their view as their own consents are, and the org admin lists the org's live group
+consents cut to the admin's view (`delegation.admin_consent.list`). Erasing the admin who
+set a group consent ends it, its tokens first; erasing a member deletes their opt-out.
+
 ## The tokens
 
 The bot redeems the code at `/oauth/token` with a proof of its key (`private_key_jwt`),
@@ -87,17 +137,19 @@ next access token (RFC 8693 token exchange).
 
 The access token:
 
-| Claim                        | Value                                                                                             |
-| ---------------------------- | ------------------------------------------------------------------------------------------------- |
-| `sub`, `creator`             | the person                                                                                        |
-| `reads_as_creator`           | true: mirrored documents are read as the person                                                   |
-| `act`                        | `{"sub": "sa:<bot>"}`, the party that holds the token (RFC 8693)                                  |
-| `delegation_id`              | the consent                                                                                       |
-| `parents`, `parent_subjects` | the consent, and the bot's subject, so revoking either ends the token                             |
-| `ns_roles`, `ceiling_bound`  | the consent's namespaces, each at the lower of the role it records and the bot's live role        |
-| `bot_flags`                  | the bot's narrowing flags: `verify_token` serves a read-only bot's token at viewer                |
-| `exp`                        | `auth_delegation_token_ttl_s` after issue (300 s by default, at most 900), never past the consent |
-| `consent_exp`                | when the consent ends, which `/v1/whoami` answers as `consent_expires_at`                         |
+| Claim                        | Value                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `sub`, `creator`             | the person                                                                                                                |
+| `reads_as_creator`           | true: mirrored documents are read as the person                                                                           |
+| `act`                        | `{"sub": "sa:<bot>"}`, the party that holds the token (RFC 8693)                                                          |
+| `delegation_id`              | the consent                                                                                                               |
+| `delegation_group`           | under a group consent: the group, which every request checks still holds the person                                       |
+| `parents`, `parent_subjects` | the consent, and the bot's subject, so revoking either ends the token; under a group consent also the person's opt-out id |
+| `ns_roles`, `ceiling_bound`  | the consent's namespaces, each at the lower of the role it records and the bot's live role                                |
+| `bot_flags`                  | the bot's narrowing flags: `verify_token` serves a read-only bot's token at viewer                                        |
+| `exp`                        | `auth_delegation_token_ttl_s` after issue (300 s by default, at most 900), never past the consent                         |
+| `consent_exp`                | when the consent ends, which `/v1/whoami` answers as `consent_expires_at`                                                 |
+| `aud_principal`              | for a consent that names audiences, the one the token reads for (see [Audiences](#audiences))                             |
 
 The refresh grant and the code are artifacts signed by the keyring for audiences of their
 own (`jwt.sign_artifact`): `verify_token` refuses both as bearers, and neither has a row.
@@ -155,6 +207,56 @@ at admin, and `namespace.browse` and `code.repos` report the person's grant or r
 list a closed namespace to its member, only on the namespaces the map names. So the bot
 learns nothing of a membership or a request outside the consent.
 
+## Audiences
+
+A consent may name the audiences the bot's answers for the person reach besides them:
+groups of the org that have a member, `everyone` or `public`, never another person. A
+group with no member is refused at the link, since every read under it is refused. The
+bot asks for them in `delegation.consent_link` (`audiences`, at most 8); the link signs
+them, the page says in words who may see what the bot reads (a group by its display
+name, or as a group with no name when it has none, never by its id), and the approval
+stores them in the consent's `audiences` column and its audit row.
+A renewal keeps them, as it keeps the namespaces. The person's list in the dashboard names
+them in the page's words (`delegation.list` `audience_names`), read beside the last uses.
+When the group names cannot be read, the page answers 503, since the person approves what
+it says, while the list names each group as one whose name could not be read and still
+shows every consent and its Revoke.
+
+A consent that names no audience is the widest: its tokens may read for any audience a
+request names. So when a live consent is approved again with its first audience, the
+governance journal records a restriction, and the removal of its last one a widening;
+between, an added audience widens and a removed one restricts. A new consent records only
+what it widens, as every new row does: its audiences narrow no token issued before it.
+
+Every token of such a consent is bound to one of them: its `aud_principal` claim, which
+`reach.resolve` makes the audience of every content read and which refuses another one
+403 `audience_bound`. A consent of one audience binds it; for one of several, the bot
+names it in the `aud_principal` form field of the code redemption or exchange, and the
+answer echoes it, as the token's audit row does. A consent of several with no field
+answers `invalid_request` with `reason: audience_ambiguous`; a field naming an audience
+the consent does not, in any spelling, or any audience for a consent that names none,
+answers `invalid_target` with `reason: audience_not_permitted`. A code redeemed with a
+refused field stays unspent. A consent that names no audience binds nothing: its tokens
+read as the person, and each request may narrow them with an audience of its own. An org
+admin's group consent names none, so the person-assertion exchange refuses any
+`aud_principal` the same way, before it spends the assertion or reads the person, and
+answers every person alike. Nor does a group consent read for a person whose own live
+consent to the bot names audiences: its token would read wider than they consented to. The
+exchange reads that consent (`consent.binding_consent`) before the person's groups and
+answers the same `delegation_required` as for a person no group consent covers, with a
+consent link that asks for those audiences; the consent is the bot's own, so the answer
+says nothing of the person's membership. The bound audience is read from the token, not
+the consent row, so a consent the person approves again with other audiences binds the
+next token; one issued before lives out its few minutes.
+
+Before a person consents, a bot registered with `delegation: consented` can still read
+for them with its own token under the person's audience (`user:<person>`), within the
+bot's roles and what the person may read, as any bot does. The reply's coverage then says
+`delegation: "absent"`: it says how the read was served, not whether a consent exists, so
+a bot that holds no consent for the person can offer the consent link. The audience phase
+reads the bot's row for it (`bot_flags.for_subject`, kept per process), never the consent
+store; an unreadable row answers 503.
+
 ## Every request
 
 `authenticate_token` checks a token that carries `act` in this order, each refusal a 401
@@ -168,14 +270,17 @@ learns nothing of a membership or a request outside the consent.
 3. `consent.verify`, after the bot flags, refuses every delegation token while
    `auth_delegation_enabled` is off, a bot whose row says it is no longer active
    (`authz.bot_ended`, kept `grant_cache_ttl_seconds` as for acted-for checks) before the
-   revocation list has its cutoff, and a person whose account is no longer active
-   (`delegation.creator_account_active`): `delegation_inactive`.
+   revocation list has its cutoff, a person whose account is no longer active
+   (`delegation.creator_account_active`), and, for a token with `delegation_group`, a
+   person the group no longer holds (`sharing.groups_of`, the grant cache a group change
+   invalidates on every replica within the watermark poll): `delegation_inactive`.
 
 A read that cannot be made answers 503 `AUTH_UNAVAILABLE`, never the request: the checks
 fail closed. The consent row is not read per request, and there is no consents cache:
-everything that ends a consent reaches the revocation list first, so a cache would only add
-a copy that can be stale. The row is read, strongly, at each exchange, which happens every
-few minutes.
+everything that ends a consent, an opt-out included, reaches the revocation list first, so
+a cache would only add a copy that can be stale. The row is read, strongly, at each
+exchange, which happens every few minutes. Group membership is read per request because
+nothing that changes it writes the revocation list.
 
 ## What a write records
 
@@ -216,6 +321,27 @@ after a token was minted: every delegation token is then refused or expired, and
 consents and refresh grants wait for the newer build
 ([rolling upgrades](rolling-upgrades.md), rule 627).
 
+A build before the group-consent migration reads every consent row as a person's own and
+does not check `delegation_group`, so it would list a group consent, read an opt-out as a
+consent, and serve a group-consent token after the person left the group. Until every live
+process runs that migration, the newer build writes no group consent or opt-out (503
+`rollout_incomplete`) and answers the person-assertion exchange 503 `temporarily_unavailable`
+with `Retry-After: 30`, before either assertion is spent, so the bot sends both again. The
+older build never meets a group consent during the roll. A rollback past the migration
+first ends every group consent, or turns delegation off and waits 15 minutes
+([rolling upgrades](rolling-upgrades.md), rule 675).
+
+A build before `357_consent_audiences.sql`, which adds the consent's `audiences` column,
+mints every consent's tokens unbound, reading as the person for any audience, and approves
+a link that asks for audiences as one that names none. So a consent link that asks for
+audiences answers 503 `rollout_incomplete`, and a redemption or exchange that would bind
+a token 503 `temporarily_unavailable`, until every live process runs that migration. A
+rollback below it turns delegation off first and keeps it off until the older build
+serves alone and an hour has passed, the longest a consent link lives
+(`auth_delegation_link_ttl_s` is at most 3600 seconds): the newer build signs links that
+ask for audiences until the setting is off. Such consents are then revoked before the
+setting is turned on again ([rolling upgrades](rolling-upgrades.md), rule 683).
+
 ## Rejected alternatives
 
 - **The bot holds tokens the person minted.** A token the person hands over lasts as long
@@ -228,6 +354,16 @@ consents and refresh grants wait for the newer build
   token, but a bot raised to writer after a person approved it to read would then write as
   them: the page asks the person to let the bot read or act at the roles it shows, and the
   consent holds the bot to them.
+- **A refresh grant per member under a group consent.** A grant per member would need a
+  row or a signed artifact per person the bot ever served, and would outlive the person's
+  membership; the person assertion is spent once, and every exchange reads the membership
+  and the opt-out again.
+- **Checking membership only at exchange.** A token would then serve a person who left the
+  group for up to its lifetime, and nothing that changes a group writes the revocation list;
+  the per-request read is the grant cache's, which a group change invalidates.
+- **An op that undoes an opt-out.** It would let anyone who reaches the person's session
+  turn the bot back on with no page, and a person's own consent already does it with the
+  page that names what the bot reads.
 - **Opaque codes and refresh grants with rows.** A row per code and grant needs its own
   erasure, expiry and replica-wide reads. The signed artifacts carry what the exchange needs,
   a code is spent once through the claim store, and the consent row stays the one authority.

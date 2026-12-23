@@ -1119,8 +1119,11 @@ _CENSUS: tuple[Substrate, ...] = (
 #                                       replaces whole from the tables the step
 #                                       purges; `refresh_code_views` rebuilds it,
 #                                       and a count before the rebuild finishes
-#                                       would fail an erasure that is done. Every
-#                                       other code table is a census row.
+#                                       would fail an erasure that is done; and
+#                                       loom.code_repo_audience, a code table keyed
+#                                       by namespace that holds audience names, no
+#                                       memory content. Every other code table is a
+#                                       census row.
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
@@ -1170,7 +1173,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
     # The spelling counts are a census row; the other aggregates are not.
     "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
-    "code_index.purge": ("loom.code_term_df",),
+    "code_index.purge": ("loom.code_term_df", "loom.code_repo_audience"),
     # Who began each still-open run (KeeperMap: ids and user ids, no run text); dropped
     # beside the runs, not counted. Under the Postgres authority the first boot empties it,
     # and the claims are deleted by `pg_run_claims.delete`, the step right after this one.
@@ -1392,6 +1395,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------
     "loom.audit_checkpoints": "hash-chain checkpoints over the audit log; digests only.",
+    "loom.audit_removal_markers": (
+        "removal markers of the audit chain: stream, record time, record hash, reason, "
+        "removal id; no org, person or content."
+    ),
     "loom.blacklist_version": "singleton version counter for the blacklist cache.",
     "loom.acl_versions": (
         "change counts per org and kind for the grant cache; an org name, a kind and a number."

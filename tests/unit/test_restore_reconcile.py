@@ -3704,7 +3704,7 @@ def _two_held_addresses(
     its bound and the addresses it asks about."""
     from server.erasure.app import saga_steps
     from server.erasure.store import hold_waits as wait_store
-    from server.erasure.store import steps_held, steps_living_documents
+    from server.erasure.store import steps_held, steps_living_documents, steps_pg
 
     reads: list[dict[str, Any]] = []
 
@@ -3730,6 +3730,9 @@ def _two_held_addresses(
     async def no_upload_record(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
         return []
 
+    async def no_original(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []
+
     class _Waits:
         async def query_all(self, sql: str, params: Any = None, **_k: Any) -> list[Any]:
             assert "FROM loom.erasure_hold_waits FINAL" in sql and "state = 'waiting'" in sql
@@ -3747,8 +3750,11 @@ def _two_held_addresses(
     monkeypatch.setattr(steps_held, "scope_holders", scope_holders)
     monkeypatch.setattr(steps_held, "_read", read)
     monkeypatch.setattr(steps_held, "_unpublished", unpublished)
-    # A user's held scope also reads the user's upload records in Postgres: none here.
+    # A user's held scope also reads the user's upload records in Postgres, and either
+    # scope reads the originals the deliveries not yet settled at the owed head's
+    # address name: none here.
     monkeypatch.setattr(steps_held, "_own_postgres_originals", no_upload_record)
+    monkeypatch.setattr(steps_pg, "unsettled_originals_at", no_original)
     monkeypatch.setattr(wait_store, "_default_client", _Waits)
     monkeypatch.setattr(steps_living_documents, "held_documents_naming_before", still_named)
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
@@ -3862,6 +3868,8 @@ def _owed_held_heads(
     async def heads(sql: str, *args: Any) -> list[dict[str, Any]]:
         if "FROM loom.document_uploaders" in sql:  # a user's upload records: none
             return []
+        if "sha FROM loom.knowledge_deliveries" in sql:  # the heads name no original
+            return []
         assert "FROM loom.knowledge_heads h " in sql
         before = args[-1] if "h.committed_at < " in sql else None
         head = {"namespace": "legal", "tags": ["source:plans"], "blob_path": ""}
@@ -3873,6 +3881,7 @@ def _owed_held_heads(
                 "source_uri": uri,
                 "artifact_sha256": "",
                 "mine": before is None or at < before,
+                "theirs": False,
             }
             for uri, at in committed.items()
         ]

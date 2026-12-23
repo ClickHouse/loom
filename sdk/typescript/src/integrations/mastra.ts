@@ -9,13 +9,14 @@
  *     const assistant = new Agent({ id: "assistant", name: "assistant", model, instructions, tools: loomTools(bot, { userId: "alice" }) });
  *
  * The tools are `AgentTools` (the same names, schemas and results as
- * `agent.tools()`), bound to one scope. `@mastra/core` is an optional peer
+ * `agent.tools()`), bound to one scope, or `opts.tools` in their place, such as a loaded
+ * `agent.tools(scope, { toolset: "context" })`. `@mastra/core` is an optional peer
  * dependency.
  */
 
 import { createTool } from "@mastra/core/tools";
 import type { Agent, Scope } from "../agent.js";
-import { AgentTools, type AgentToolsOptions } from "../tools.js";
+import { frameworkTools, type LoomToolsOptions } from "../tools.js";
 
 export { LoomMemoryStorage, type LoomMemoryStorageOptions } from "./mastra-memory.js";
 
@@ -26,9 +27,9 @@ type InputSchema = NonNullable<Parameters<typeof createTool>[0]["inputSchema"]>;
 export function loomTools(
   agent: Agent,
   scope: Scope = {},
-  opts: AgentToolsOptions = {},
+  opts: LoomToolsOptions = {},
 ): Record<string, ReturnType<typeof createTool>> {
-  const tools = new AgentTools(agent, scope, opts);
+  const tools = frameworkTools(agent, scope, opts);
   return Object.fromEntries(
     tools.definitions().map((spec) => [
       spec.name,

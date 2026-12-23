@@ -37,17 +37,20 @@ groups:
           description: "Faster than real onboarding: scripted sign-ins with many verified addresses. oidc_jit_org_mode=fixed and a restart stop new personal orgs."
           runbook_url: __RUNBOOK_URL__#loomjitorgflood
       # Each web process counts the delegation tokens it issued and the redemptions,
-      # exchanges and per-request checks it refused or could not judge.
+      # exchanges and per-request checks it refused or could not judge. A person assertion
+      # for someone no group consent covers (person_unknown, not_member) is counted in
+      # neither: the SDKs send one at a bot's first contact with any person, before the
+      # consent link that person approves.
       - alert: LoomDelegationRefusals
         expr: |
-          sum(rate(loom_auth_delegation_total{job="__JOB__", outcome=~"refused|inactive|unavailable"}[10m]))
-            > 0.2 * sum(rate(loom_auth_delegation_total{job="__JOB__", outcome=~"issued|refused|inactive|unavailable"}[10m]))
-          and sum(rate(loom_auth_delegation_total{job="__JOB__", outcome=~"issued|refused|inactive|unavailable"}[10m])) > 0.05
+          sum(rate(loom_auth_delegation_total{job="__JOB__", outcome=~"refused|opted_out|inactive|unavailable"}[10m]))
+            > 0.2 * sum(rate(loom_auth_delegation_total{job="__JOB__", outcome=~"issued|member_issued|refused|opted_out|inactive|unavailable"}[10m]))
+          and sum(rate(loom_auth_delegation_total{job="__JOB__", outcome=~"issued|member_issued|refused|opted_out|inactive|unavailable"}[10m])) > 0.05
         for: 15m
         labels:
           severity: warning
           job: __JOB__
         annotations:
           summary: Delegation refusals are more than a fifth of delegation tokens issued and refused
-          description: "Bots that read as people are refused: consents revoked or expired (refused), delegation turned off, a bot disabled or a person deactivated (inactive), or the consent, bot or account reads failing (unavailable)."
+          description: "Bots that read as people are refused: consents revoked or expired (refused), members who opted out of a bot's group consents (opted_out), delegation turned off, a bot disabled, a person deactivated or a person who left the group (inactive), or the consent, bot, account or group reads failing (unavailable)."
           runbook_url: __RUNBOOK_URL__#loomdelegationrefusals

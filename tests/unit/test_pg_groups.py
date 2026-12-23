@@ -155,6 +155,7 @@ async def test_a_read_naming_text_postgres_cannot_store_sends_nothing(
     monkeypatch.setattr(pg, "connection", no_connection)
     assert await pg_groups.memberships("acme\x00", at_most=10) == ""
     assert await pg_groups.group(ORG, "g\x00") is None
+    assert await pg_groups.display_names(ORG, ["g\x00"]) == []
     assert await pg_groups.group_page(ORG, ("display_name", "\ud800"), 10, 0) == (0, [])
     assert await pg_groups.member_groups(ORG, "user:\x00") == []
     assert await pg_groups.listed("acme\x00", "g1", ["user:amy"]) == []
@@ -163,6 +164,28 @@ async def test_a_read_naming_text_postgres_cannot_store_sends_nothing(
     assert await pg_groups.remove_member(ORG, "g1", "\x00") == 0
     with pytest.raises(ValueError):
         await pg_groups.group_page(ORG, ("members", "x"), 10, 0)
+
+
+async def test_group_names_read_each_display_name_in_one_statement_without_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import sharing
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [
+            {"group_id": "g1", "display_name": "Engineering"},
+            {"group_id": "g2", "display_name": ""},
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    assert await sharing.group_names(ORG, ["g1", "g2", "g3"]) == {"g1": "Engineering", "g2": ""}
+    [(sql, args)] = sent
+    assert args == (ORG, ["g1", "g2", "g3"]) and "NOT deleted" in sql
+    assert pg_groups.MEMBERS_TABLE not in sql
 
 
 class _Conn:

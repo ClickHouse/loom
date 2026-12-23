@@ -46,9 +46,9 @@ from server.settings import settings
 logger = logging.getLogger(__name__)
 
 # The keys of a `code.repos` row a `fields` list never drops. `tier_health`, `groups`,
-# `default_branch`, `documents`, `pr_decisions`, the branch inheritance keys and
-# `trunk_namespace` always: a caller asking for one by name would get a 422 from a replica
-# of the build before it during a rolling upgrade.
+# `default_branch`, `documents`, `pr_decisions`, the branch inheritance keys,
+# `trunk_namespace` and the audience grant keys always: a caller asking for one by name
+# would get a 422 from a replica of the build before it during a rolling upgrade.
 CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
     {
         "namespace",
@@ -62,6 +62,8 @@ CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
         "inheritance_blocked_by",
         "may_turn_on_inheritance",
         "trunk_namespace",
+        "audience_grants",
+        "audience_grants_source",
     }
 )
 
@@ -193,6 +195,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # the snapshot refreshes (TTL-bounded; forced by the add itself).
     from server.code.app.index.repo_registry import refresh_db_repos
     from server.code.app.repo_admin import may_turn_on_inheritance
+    from server.code.app.repo_audience import served_grants
     from server.code.domain.index.repos import configured_repos, repo_members
     from server.identity.app.directory import access_trunk, branch_inheritance
 
@@ -258,6 +261,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 and (inherits.state, inherits.blocked_by) == ("off", "field")
                 and await may_turn_on_inheritance(auth, cfg.org, cfg.namespace)
             )
+            audience_grants, audience_source = await served_grants(cfg.org, cfg.namespace)
             row = CodeRepoSummary(
                 org=st.org,
                 namespace=st.namespace,
@@ -299,6 +303,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 inheritance=inherits.state,
                 inheritance_blocked_by=inherits.blocked_by,
                 may_turn_on_inheritance=may_turn_on,
+                audience_grants=list(audience_grants),
+                audience_grants_source=audience_source,
                 trunk_namespace=access_trunk(cfg.org, cfg.namespace),
                 docs_namespace=trunk_ns,
                 primary_namespace=trunk_ns,

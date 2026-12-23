@@ -2501,7 +2501,8 @@ async def _still_in_group(
 
 def _refused(e: machines.Refused) -> OAuthError:
     status = {"invalid_client": 401, "temporarily_unavailable": 503}.get(e.error, 400)
-    return OAuthError(e.error, status, description=e.description, extra=e.extra)
+    headers = {"Retry-After": str(e.retry_after_s)} if e.retry_after_s else None
+    return OAuthError(e.error, status, description=e.description, headers=headers, extra=e.extra)
 
 
 def _client_assertion(f: dict[str, str]) -> str:
@@ -2568,12 +2569,20 @@ async def _delegation_admitted() -> None:
         )
 
 
+def _aud_principal(f: dict[str, str]) -> str | None:
+    """The audience a delegation grant asks its token to be bound to (`aud_principal`),
+    None for none. RFC 8693's `audience` names a target service, never a principal, and
+    is not read."""
+    return f.get("aud_principal", "").strip() or None
+
+
 async def _delegation_code_grant(
     f: dict[str, str], audiences: list[str], *, jkt: str = ""
 ) -> dict[str, Any]:
     """A consented bot redeems the code a person's approval sent it, proving its key, for
-    an access token that reads as the person (bound to `jkt` when given) and a refresh
-    grant (`consent.redeem_code`)."""
+    an access token that reads as the person and a refresh grant (`consent.redeem_code`):
+    the token is bound to `jkt` when given, and to the consented audience its optional
+    `aud_principal` names."""
     from server.auth import consent
 
     assertion = _client_assertion(f)
@@ -2588,6 +2597,7 @@ async def _delegation_code_grant(
             code_verifier=f.get("code_verifier", ""),
             since=since,
             jkt=jkt,
+            audience=_aud_principal(f),
         )
     except machines.Refused as e:
         raise _refused(e) from None
@@ -2598,25 +2608,37 @@ async def _delegation_code_grant(
 async def _delegation_exchange_grant(
     f: dict[str, str], audiences: list[str], *, jkt: str = ""
 ) -> dict[str, Any]:
-    """A consented bot exchanges its refresh grant (`subject_token`), with a proof of its
-    key as `actor_token`, for an access token that reads as the person, bound to `jkt`
-    when given (`consent.exchange`). The optional `consent_code_challenge`,
-    `consent_return_url` and `consent_client_state` let a `delegation_required` refusal
-    carry a consent link."""
+    """A consented bot exchanges, with a proof of its key as `actor_token`, its refresh
+    grant (`subject_token` a refresh_token, `consent.exchange`) or a person assertion
+    naming a member of a group an org admin consented for (`subject_token` a jwt,
+    `consent.exchange_for_member`) for an access token that reads as the person, bound to
+    `jkt` when given and to the consented audience its optional `aud_principal` names (a
+    group consent binds none). The optional `consent_code_challenge`, `consent_return_url`
+    and `consent_client_state` let a `delegation_required` refusal carry a consent link."""
     from server.auth import consent
 
+    subject_type = f.get("subject_token_type")
     if (
         f.get("actor_token_type") != machines.JWT_TOKEN_TYPE
-        or f.get("subject_token_type") != machines.REFRESH_TOKEN_TYPE
+        or subject_type not in (machines.REFRESH_TOKEN_TYPE, machines.JWT_TOKEN_TYPE)
         or not f.get("subject_token")
     ):
         raise OAuthError(
             "invalid_request",
-            description="send the bot's client assertion as actor_token (a jwt) and its "
-            "refresh grant as subject_token (a refresh_token)",
+            description="send the bot's client assertion as actor_token (a jwt), and as "
+            "subject_token its refresh grant (a refresh_token) or a person assertion (a jwt)",
         )
+    member = subject_type == machines.JWT_TOKEN_TYPE
     since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
     await _delegation_admitted()
+    # Before either assertion is spent, so the bot resends both while they are fresh.
+    if member and not await machines.fleet_at_cached(consent.ADMIN_CONSENT_MIGRATION):
+        raise OAuthError(
+            "temporarily_unavailable",
+            503,
+            description="group-consent tokens wait until every replica can check them",
+            headers={"Retry-After": "30"},
+        )
     m = await _verified_assertion(f["actor_token"], f.get("client_id", ""), audiences)
     try:
         params = consent.link_params(f, m)
@@ -2625,7 +2647,20 @@ async def _delegation_exchange_grant(
     # Counted against the bot's exchange limit once its key is proved, as a workload's is.
     await _admit_exchange(m["name"], "")
     try:
-        return await consent.exchange(m, f["subject_token"], since=since, params=params, jkt=jkt)
+        audience = _aud_principal(f)
+        if member:
+            return await consent.exchange_for_member(
+                m,
+                f["subject_token"],
+                audiences=audiences,
+                since=since,
+                params=params,
+                jkt=jkt,
+                audience=audience,
+            )
+        return await consent.exchange(
+            m, f["subject_token"], since=since, params=params, jkt=jkt, audience=audience
+        )
     except machines.Refused as e:
         raise _refused(e) from None
     except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only

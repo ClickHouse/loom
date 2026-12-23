@@ -502,6 +502,13 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
     )
 
 
+def reaches_upstream(deadline: float) -> bool:
+    """Whether a leg run now until the monotonic `deadline` has the time to call its
+    upstream: the run's reserve and `live_leg_min_ms`. A leg with less ends `skipped:
+    budget` or `cut_off: deadline` and asks nothing."""
+    return deadline - time.monotonic() >= _RESERVE_S + settings.live_leg_min_ms / 1000
+
+
 async def run(legs: Sequence[Leg], deadline: float, reach: LiveReach) -> list[LegResult]:
     """Run `legs` for the caller `reach` names, until the monotonic instant `deadline`.
     The results follow the order of `legs`, and the request's record of live legs
@@ -863,10 +870,10 @@ async def _upstream(
             return _Call(
                 _ended(leg, started, "unavailable", "breaker_open", retry_after_s=cooldown)
             )
-        now = time.monotonic()
-        if cut - now < min_s:
+        if not reaches_upstream(deadline):
             breaker.release()
             return _Call(_ended(leg, started, "cut_off", "deadline"), cut)
+        now = time.monotonic()
         # A ClickHouse runner stops its statement this long before the cut, to cancel it.
         window = min(CANCEL_WAIT_S, (cut - now) / 2) if reg.engine == "clickhouse" else 0.0
         limit = now + reg.limits.max_execution_s
@@ -1243,8 +1250,11 @@ async def _audit(
     row of a leg on another org's registration goes to `caller_org` under no namespace and
     names none of the registration, so that org never learns of the call and the caller's
     log never holds its names. The rows of a `private` run hold no outcome or work
-    figure (`_subject`). A re-read leg's row names the item it read (`locators`), whether
-    or not its upstream answered."""
+    figure (`_subject`). A leg with an `audit_namespace` files its row there, naming no
+    item: a permission recheck's goes under the copy's mirror, which no token reads, and
+    keeps its outcome codes (`state`, `reason`) even in a `private` run, since only an
+    operator's own query reads it. A re-read leg's row names the item it read
+    (`locators`), whether or not its upstream answered."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for leg, r in zip(legs, results, strict=True):
         subject = _subject(r, private=private)
@@ -1252,6 +1262,9 @@ async def _audit(
         if caller_org and caller_org != scope[0]:
             scope = (caller_org, "")
             subject.update(dict.fromkeys(_REGISTRATION_FIELDS, ""))
+        elif leg.audit_namespace:
+            scope = (scope[0], leg.audit_namespace)
+            subject.update(state=r.state, reason=r.reason or "")
         elif leg.kind == "verify" and not private:
             # A re-read names the one item it read; a search's hits are named by receipts.
             subject["locators"] = [leg.locator] if leg.locator else []

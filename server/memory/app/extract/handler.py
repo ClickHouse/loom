@@ -430,15 +430,26 @@ def _pipeline_steps(input: MemorySetFromMessagesInput) -> list[Any]:
 async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> list[str]:
     """Ontology warnings: each entity type the model gave and relation verb outside the
     namespace's accepted ontology yields one soft warning (an unaccepted type is not
-    stored). Cold (no ontology) namespaces return empty."""
+    stored). A verb is compared and named in the form triples store it. Cold (no
+    ontology) namespaces return empty."""
     ontology_warnings: list[str] = []
     try:
         from server.identity.app.namespace_ontology import load_namespace_ontology
+        from server.memory.domain.graph_quality import canonical_relation, lemma_relation
 
         ont = await load_namespace_ontology(input.org, input.namespace)
         if ont.get("entity_type") or ont.get("relation_verb"):
             accepted_types = {n.lower() for n in ont.get("entity_type", [])}
-            accepted_verbs = {n.lower() for n in ont.get("relation_verb", [])}
+            # Each name in both stored-form readings: a tune draft is the stored form
+            # already (`found_by`), which stemming again would change (`find_by`), and a
+            # registered name may be the verb as said (`founded_by`, `owns`). A draft whose
+            # stored form stems again also accepts that second stem: an accepted `found_by`
+            # accepts `found by` (located), stored as `find_by`.
+            accepted_verbs = {
+                form
+                for n in ont.get("relation_verb", [])
+                for form in (canonical_relation(n).verb, lemma_relation(n))
+            }
             seen_type_warnings: set[str] = set()
             seen_verb_warnings: set[str] = set()
             for fact in state.extracted_facts or []:
@@ -453,15 +464,15 @@ async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> l
                 for triple in fact.get("relations") or []:
                     if not isinstance(triple, (list, tuple)) or len(triple) < 3:
                         continue
-                    v_lc = str(triple[1]).strip().lower()
+                    stored = lemma_relation(str(triple[1]))
                     if (
-                        v_lc
+                        stored
                         and accepted_verbs
-                        and v_lc not in accepted_verbs
-                        and v_lc not in seen_verb_warnings
+                        and stored not in accepted_verbs
+                        and stored not in seen_verb_warnings
                     ):
-                        seen_verb_warnings.add(v_lc)
-                        ontology_warnings.append(f"relation_verb:{v_lc} not in accepted ontology")
+                        seen_verb_warnings.add(stored)
+                        ontology_warnings.append(f"relation_verb:{stored} not in accepted ontology")
     except Exception as e:  # noqa: BLE001 — warnings are advisory
         _degradations.partial("memory.set_from_messages", "ontology_warnings_dropped", e)
         log.warning("ontology-warning check failed (non-fatal): %s", e)

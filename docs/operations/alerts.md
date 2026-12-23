@@ -780,10 +780,13 @@ personal orgs and leaves every existing org serving, then list the new orgs with
 
 Delegation refusals were more than a fifth of the delegation tokens issued plus those
 refusals for 15 minutes, at more than 3 a minute (`loom.auth.delegation`, outcomes
-`refused`, `inactive` and `unavailable` against those and `issued`). A per-request check
-that passes is not counted, so one bot that keeps calling with a token whose person left
-can fire it while its exchanges succeed. Bots that read as people get no token, or their
-calls answer 401 or 503.
+`refused`, `inactive`, `unavailable` and `opted_out` against those and `issued` and
+`member_issued`). A per-request check that passes is not counted, so one bot that keeps
+calling with a token whose person left can fire it while its exchanges succeed. Bots that
+read as people get no token, or their calls answer 401 or 503. A person assertion for
+someone no group consent covers (`person_unknown`, `not_member`) counts in neither: the
+SDKs send one at a bot's first contact with any person, before that person approves a
+consent link.
 
 First step: the outcome that rose.
 
@@ -805,6 +808,9 @@ First step: the outcome that rose.
   bot's owner which people left.
 - `refused`: consents were revoked or expired, or a bot presents codes or refresh grants
   that do not hold. The people need to approve the bot again through a new consent link.
+- `opted_out`: a bot under an org admin's group consent keeps asking for members who
+  opted out of it. Each such member must approve the bot themselves through the consent
+  link it shows them; tell the bot's owner to stop asking for the others.
 
 ## LoomRetentionRestampBehind
 
@@ -1471,6 +1477,55 @@ have its owner reconnect a connected account, or rotate a signing key or save th
 configuration again, which retires the old value. The mark clears at the next hourly count.
 Set `credential_max_age_days` to 0 to turn the mark and the alert off.
 
+## LoomPermissionRecheckFailing
+
+For 15 minutes, more than a fifth of one source kind's live permission rechecks over the
+last 15 minutes could not be checked, with at least 20 rechecks of that kind in the
+window. An agent that sends `recheck_permissions` on `search.query` or `knowledge.search`
+asks the source whether the caller may still read each of its top per-item hits; a
+recheck that gets no answer serves the hit as last synced and names its ref in
+`coverage.recheck_unavailable`. Likely causes: the upstream rate-limits the source, the
+source's credential expired or was revoked, the source's [upstream
+budget](../architecture/upstream-budgets.md) is spent, or the items' access lists or the
+evidence that checks them cannot be read. Rechecks run as private work and record no
+metric; the gauge is read on the supervisor lease holder, every five minutes, from the
+rechecks' `live.leg` audit rows, which are filed under each copy's mirror. A recheck
+counts as failed when its leg ends other than `searched`; one whose source answered
+that the item is gone or moved, and a kind or caller no recheck can ask about, are not
+counted, though their hits are named as unrechecked too.
+
+First step: name the source. No token reads a mirror's rows, so an operator with
+ClickHouse access runs:
+
+```sql
+SELECT JSONExtractString(subject, 'source_id') AS source_id,
+       JSONExtractString(subject, 'source_name') AS source_name,
+       JSONExtractString(subject, 'state') AS state,
+       JSONExtractString(subject, 'reason') AS reason,
+       count() AS legs
+FROM loom.audit_log
+WHERE ts > now() - INTERVAL 1 HOUR
+  AND event_type = 'live.leg'
+  AND match(namespace, '^acl-[0-9a-f]{24}$')
+  AND JSONExtractString(subject, 'engine') = 'native'
+GROUP BY source_id, source_name, state, reason
+ORDER BY legs DESC
+LIMIT 50;
+```
+
+`rate_limited` rows point at the upstream's limit or the source's budget: lower the
+source's sync pace or the agents' `recheck_permissions`, or lower
+`knowledge_search_recheck_max_items`, which bounds `n`: a page asks its sources about at
+most twice that many items. `unavailable` with `upstream_error` rows point at the
+credential or the upstream, the source's credential refused for the items included:
+check the source with `knowledge.source.inspect` and reconnect its credential.
+`unavailable` with `reach_unverified` rows mean the source returned no access list for
+the items, or the callers' verified identities or the source's group evidence could
+not be read: check that the source's credential may read the items' sharing, and the
+source's group reads ([`LoomAccessListStale`](#loomaccessliststale)). `cut_off` rows
+point at an upstream slower than the search's deadline. Setting
+`knowledge_search_recheck_max_items` to 0 turns rechecks off while the source is fixed.
+
 ## LoomUpstreamThrottled
 
 For 30 minutes, one upstream's method class kept stopping callers: a draw on its
@@ -1609,6 +1664,55 @@ Then, for the source it names:
 - Raise the source's `permission_lag_bound_s` only if the upstream lets a reader keep a
   document that long after their access was removed: re-send its assignment with the
   longer bound. The bound is how late a revoked reader may still be shown a copy.
+
+## LoomChatAppDeadLetters
+
+The chat app's store holds turns in `dead`: each failed `store.max_attempts` times (5 by
+default) and is not asked again until someone replays it. The rule is the
+[chat app chart's](../../chat_app/chart/README.md), with no wait: the app reads its store
+every few seconds into `loom.chat_app.dead_turns` and exports it each
+`telemetry.export_interval_s`.
+
+First step: list the dead turns, newest first, with each one's attempts and the reason of
+its last failure:
+
+```bash
+chat-app --config /etc/loom-chat-app/config.yaml replay --list
+```
+
+The same rows are in the store, for a store you can query (Postgres, or the embedded
+file with `sqlite3`):
+
+```sql
+SELECT turn_id, attempts, reason, updated_at FROM chat_turns
+WHERE state = 'dead' ORDER BY updated_at DESC LIMIT 50;
+```
+
+A reason such as `backend_unavailable` or `loom_5xx` says Loom failed for longer than the
+attempts last; fix that first ([chat app failures](../architecture/chat-app.md#failures)).
+Then `chat-app replay <turn_id>` sends one turn back to be answered with its attempts
+reset, and the alert clears once no dead turn is left. A turn left dead is deleted with
+the others after `store.retention_days`.
+
+## LoomChatAppNotReady
+
+For 5 minutes, a chat app replica failed a readiness check, named by the alert's `check`
+label, or no replica of the release exported its readiness for 10 minutes (`check`
+`no_telemetry`). A replica that is not ready still stores and acknowledges its events,
+but every question it picks gets the unavailable sentence and none reaches Loom.
+
+First step: the [readiness table](chat-app.md#readiness) gives each check's cause and its
+fix. The replica's `readiness_changed` log line names every failing check with what it
+points at, such as `namespace_unreachable:policies`, its status file
+(`/run/chat-app/ready.json` under the chart) holds the check names, and each question
+refused meanwhile logs a `not_ready_refusal` error line with its request id.
+
+- `no_telemetry`: no replica runs, or none reaches the collector. Check the Deployment's
+  Pods, `telemetry.otlpEndpoint` and the NetworkPolicy's egress to the collector.
+- `contract_too_old` during a Loom upgrade: replicas of the old build answer without a
+  field the app reads, and the check clears once every Loom replica serves the new one.
+- `embedded_store_taken`: a second Pod opened the embedded store's file, which serves one
+  replica; the chart's `Recreate` strategy keeps an upgrade from doing so.
 
 ## Related
 

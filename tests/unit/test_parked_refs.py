@@ -1549,7 +1549,9 @@ async def test_the_mirror_reads_of_a_page_leave_its_tag_to_the_reads_after(
     class _Plan:
         marked = False
 
-        async def check(self, candidates: list[Any], *, chunks: bool) -> list[Any]:
+        async def check(
+            self, candidates: list[Any], *, chunks: bool, live: bool = True
+        ) -> list[Any]:
             set_query_tag("knowledge.mirror.check")
             return []
 
@@ -2041,7 +2043,9 @@ async def test_a_page_leaves_out_a_mirrored_alternate_whose_access_was_revoked(
     class _Plan:
         marked = False
 
-        async def check(self, candidates: list[Any], *, chunks: bool) -> list[Any]:
+        async def check(
+            self, candidates: list[Any], *, chunks: bool, live: bool = True
+        ) -> list[Any]:
             checked.extend(c["namespace"] for c in candidates)
             return [
                 SimpleNamespace(namespace=NS, candidate=c)

@@ -245,6 +245,38 @@ async def test_the_app_s_channels_are_read_page_by_page(
     assert params["cursor"] == cursor and budget_waits == [pytest.approx(1.2)]
 
 
+async def test_the_workspace_s_public_channels_are_read_page_by_page_at_their_rate(
+    fake: FakeSlack, budget_waits: list[float]
+) -> None:
+    fake.page_size = 1
+    fake.channel("C0000000A", "one", member=False)
+    fake.channel("C0000000B", "two")
+    fake.channel("C0000000C", "old", archived=True)
+    fake.channel("G0000000D", "secret", private=True)
+    first, cursor = await slack.public_channels(TOKEN)
+    second, end = await slack.public_channels(TOKEN, cursor=cursor)
+    assert [(c.name, c.is_member) for c in first + second] == [("one", False), ("two", True)]
+    assert end == ""
+    params = fake.requests[1].url.params
+    assert (params["types"], params["exclude_archived"], params["limit"]) == (
+        "public_channel",
+        "true",
+        "1000",
+    )
+    # conversations.list is documented at 20 a minute: one draw each three seconds.
+    assert params["cursor"] == cursor and budget_waits == [pytest.approx(3.0)]
+
+
+def test_the_client_never_joins_a_channel_and_no_allowed_scope_writes() -> None:
+    """Fails when the client gains a call that joins a channel or a scope that could: a
+    propose item's channel is read only once a person adds the app."""
+    import inspect
+
+    assert "conversations.join" not in inspect.getsource(slack)
+    every = slack.ALLOWED_SCOPES | slack.PRIVATE_ALLOWED_SCOPES
+    assert not [s for s in every if s.endswith((":join", ":write"))]
+
+
 async def test_a_cursor_that_names_the_page_just_read_is_refused(fake: FakeSlack) -> None:
     meta = {"next_cursor": "abc"}
     fake.queue(

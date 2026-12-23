@@ -29,10 +29,12 @@ Readers other than the owner: `test_code_compiler_tiers.py` reads the
 `all_on` profile of `worker_registry.json` to check that each compiler-tier
 card names workers the registry builds, the dashboard's
 `frontend/src/views/assistant/cards/planes.test.ts` reads `mentor_planes.json`
-to check that each plane maps to a page or to none, and the chat app's
-`chat_app/tests/test_contract_fixtures.py` holds its stream fixtures to the
-streams of `assistant_contract.json`. After regenerating that snapshot, run
-`LOOM_UPDATE_CHAT_FIXTURES=1 chat_app/.venv/bin/python -m pytest -q chat_app/tests/test_contract_fixtures.py`
+to check that each plane maps to a page or to none, and
+`test_chat_app_stream_fixtures.py` holds the chat app's stream fixtures to the
+streams of `assistant_contract.json`, as the chat app's own
+`chat_app/tests/test_contract_fixtures.py` does in its job. After regenerating
+that snapshot, run
+`LOOM_UPDATE_CHAT_FIXTURES=1 .venv/bin/python -m pytest tests/unit/test_chat_app_stream_fixtures.py`
 to write the fixtures again.
 
 Run each update command on its own file. `LOOM_UPDATE_SNAPSHOT=1` is shared

@@ -12,7 +12,8 @@ import pytest
 
 from server.core.ch import sequential_reads_active
 from server.insights.domain import audit_verify as v
-from server.insights.store.audit import TAMPER_EVENT
+from server.insights.domain.audit_chain import epoch
+from server.insights.store.audit import TAMPER_EVENT, row_key
 from server.insights.workers import audit_verifier as mod
 from server.settings import settings
 from server.workers import pass_context
@@ -60,12 +61,12 @@ class _Log:
         assert sequential_reads_active()
         self.pages.append((span, after))
         a, b = span
-        rows = sorted((r for r in self.rows if a <= mod._epoch(r["ts"]) < b), key=mod._row_key)
+        rows = sorted((r for r in self.rows if a <= epoch(r["ts"]) < b), key=row_key)
         if after is not None:
-            rows = [r for r in rows if mod._row_key(r) > list(after)]
+            rows = [r for r in rows if row_key(r) > list(after)]
         page = rows[:limit]
         # WITH TIES
-        while len(page) < len(rows) and mod._row_key(rows[len(page)]) == mod._row_key(page[-1]):
+        while len(page) < len(rows) and row_key(rows[len(page)]) == row_key(page[-1]):
             page.append(rows[len(page)])
         return page
 

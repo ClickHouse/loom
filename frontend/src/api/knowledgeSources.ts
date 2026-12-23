@@ -122,6 +122,9 @@ export interface KnowledgeSourceUpdateChanges {
    *  for posts whose metadata event type is `loom_answer`; [] keeps everyone. Replaces the
    *  stored list. */
   exclude_authors?: string[];
+  /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
+   *  connected source whose copies are read per item; 0 turns it off. */
+  recheck_after_s?: number;
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the

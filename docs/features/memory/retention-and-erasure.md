@@ -471,6 +471,18 @@ grant and claim or a repository its reach does not cover, answers 404
 `NAMESPACE_NOT_FOUND` and starts nothing, as `namespace.adopt` answers an unknown name
 ([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)).
 
+Over MCP `erasure.request` serves the `session` scope only. A call there with `scope_type`
+`user_id`, `namespace`, `namespace_list` or `speaker` answers `OP_NOT_ON_MCP` after the op's
+role check, before the handler runs, and starts nothing: its answer names the field and
+where a person asks, the dashboard's **Erase data** on the Erasures tab of Holds and
+erasures, `loom erasure request` or `loom erasure speaker erase`. HTTP and the SDKs take
+every scope. `loom erasure request` sends a user id or one or more namespaces,
+`loom erasure speaker erase` a person's words, and `loom call erasure.request` any scope.
+**Erase data** offers a namespace, a user id and a person's words. `collection.delete` and
+`code.repo.remove`, which erase the namespace they remove, are not served over MCP either:
+a person deletes a collection on the Documents page and retires a repository index on the
+Repositories page, or sends the op over HTTP, an SDK or `loom call`.
+
 Category links (`loom.memory_categories`) carry no user, so a `user_id` erasure leaves them
 and the `memory.import` audit rows that list them. For an imported item the link's key is
 `import:` and a digest of its text, which confirms a guessed text; a `namespace` erasure
@@ -855,14 +867,17 @@ flowchart TD
   with `user_id` `-` on every one, and records of a person kind are refused until a
   person erasure reaches them.
 - **Consents to bots that read as a person** (`loom.delegation_consents`): a user erasure
-  takes every consent whose person is the user, or that the user revoked, under any
-  spelling the directory ties to them, and a namespace erasure every consent that names
-  the namespace. It revokes each live one first, so no token issued under it is served,
-  and then deletes every version of each, since deleting only the matched version would
-  bring an older live version back; a consent narrowed out of the namespace since keeps
-  its newest version, and only its older versions that name the namespace are deleted.
-  Erasing an admin therefore ends the consents that admin revoked; they read nothing
-  already, and the audit log and the governance journal keep their history as ids
+  takes every consent whose person is the user, or that the user set or revoked, under
+  any spelling the directory ties to them, and a namespace erasure every consent that
+  names the namespace. It revokes each live one first, so no token issued under it is
+  served, and then deletes every version of each, since deleting only the matched version
+  would bring an older live version back; a consent narrowed out of the namespace since
+  keeps its newest version, and only its older versions that name the namespace are
+  deleted. Erasing an admin therefore ends the consents that admin revoked; they read
+  nothing already, and the audit log and the governance journal keep their history as
+  ids. An org admin's group consent names the admin who set it, so erasing that admin
+  ends it for every member of the group, its tokens first; a member's opt-out names the
+  member, so erasing the member deletes it
   ([tokens and grants](../../guides/tokens-and-grants.md#bots-that-read-as-you)).
 
 ### The federated cascade
@@ -1554,7 +1569,7 @@ Removing the source, or erasing the namespace, removes its copies
 | Surface    | Erase a person's words                                                                                    |
 | ---------- | --------------------------------------------------------------------------------------------------------- |
 | API        | `POST /v1/erasure.request` with `scope_type` `speaker`                                                    |
-| MCP        | `loom_op`                                                                                                 |
+| MCP        | none: a person erases on the dashboard or the CLI                                                         |
 | Python     | `agent.erasure.request_speaker_from_preview({"request": ..., "answer": ...}, requester=...)`              |
 | TypeScript | `client.call("erasure.request", ...)`                                                                     |
 | CLI        | `loom erasure speaker erase --preview-file ana.json --confirm erase`                                      |
@@ -1563,10 +1578,9 @@ Removing the source, or erasing the namespace, removes its copies
 How the steps, suppression, holds and recovery work:
 [speaker erasure](../../architecture/speaker-erasure.md#the-erasure).
 
-**Announced changes.** In a later minor release, not the one that first carries this notice, MCP
-refuses `erasure.request` with `scope_type` `speaker`, and the request is built around the
-preview's `preview_id`, so that release refuses the request an earlier release's SDK or CLI
-sends, or one built by hand. The upgrade notes list every change:
+**Announced changes.** In a later minor release, not the one that first carries this notice,
+the request is built around the preview's `preview_id`, so that release refuses the request an
+earlier release's SDK or CLI sends, or one built by hand. The upgrade notes list every change:
 [the speaker erasure request](../../operations/upgrades.md#the-speaker-erasure-request).
 
 #### Words kept out after erasures

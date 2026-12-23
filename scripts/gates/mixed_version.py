@@ -126,6 +126,19 @@ Then it writes from each build and reads from the other, and checks:
   narrows it to the audience, which reads no ordinary namespace, and answers the
   namespace as one that does not exist; while N-1 serves, N reports
   `audience: pending` (rule 660; skipped where N-1 carries the audience gate migration);
+- while N-1 serves, N refuses an org admin's `delegation.admin_consent.set` with a 503
+  `OVERLOADED` `rollout_incomplete` and a 30-second retry, and answers a bot's
+  person-assertion exchange under a group consent with a 503 `temporarily_unavailable`
+  and a 30-second retry; once N-1 stops, N sets the group consent and issues a member of
+  the group a token that names the group (all of it skipped where N-1 carries the group
+  consents migration);
+- while N-1 serves, N refuses a consented bot's `delegation.consent_link` that asks for
+  audiences with a 503 `rollout_incomplete` and a 30-second retry and serves one that asks
+  for none, whose approval through N-1 stores no audience; once N-1 stops, N serves the
+  audiences and binds the approved consent's token to its one audience, and N-1, started
+  again, refuses another audience on that token 403 `audience_bound` (rule 683; skipped
+  where N-1 carries the consent audience migration or serves no delegation, and the
+  refusal where N-1 reads no audience);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -145,6 +158,11 @@ Then it writes from each build and reads from the other, and checks:
   refused with a 422 and changes nothing; sent with a classification and a join policy,
   N-1 names it in `ignored_args` and keeps the stored value, and N sets it alone
   (skipped where N-1 declares the field);
+- a repository's `audience_grants` sent to `code.repo.set_access` on N-1 is named in
+  `ignored_args` and stores no audience row, and N stores it; N-1 then refuses a code
+  search of the repository under that group, which it serves the caller alone, so no
+  audience reads more than the org-readable code there, which is narrower (skipped
+  where N-1 declares the field; the search, where N-1 carries no audience gate);
 - a search's `lifecycle` option sent to a base build that does not know it is named in
   `ignored_args`, as a source's `archived_on` and `preferred_sources` are on a card write
   that build stores, and a base build without the card table refuses that write, which
@@ -313,6 +331,10 @@ Then it writes from each build and reads from the other, and checks:
   build that does not know them searches its default scope without the filters, names
   them in `ignored_args`, so makes the Python SDK raise `NotAppliedError`, and answers
   no count (a base build that knows them answers as N);
+- `search.query` and `knowledge.search` with `recheck_permissions`, over HTTP and MCP's
+  `loom_op`, are applied by N; a base build that does not know the field serves the hits
+  as last synced and names it in `ignored_args`, so makes the Python SDK raise
+  `NotAppliedError` (a base build that knows it answers as N);
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
@@ -361,11 +383,12 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
@@ -405,6 +428,9 @@ LINK_WAIT_S = 30.0
 # default `instance_heartbeat_seconds` is 10); the live window (three beats) bounds it
 # when that last beat is lost.
 REOPEN_WAIT_S = 60.0
+# A bot's PKCE pair for a consent link and its code (RFC 7636, appendix B).
+PKCE_VERIFIER = "dBjftJeZ4CVP-mJ92K1a2wJ0q3pcgwKIAImQe3ORmTo"
+PKCE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 # How long past the refresh the revoke answers a build may take to read a revocation:
 # one refresh's own time.
 REVOCATION_WAIT_S = 10.0
@@ -785,11 +811,13 @@ def mint(
     bot_flags: dict[str, Any] | None = None,
     session_id: str | None = None,
     parents: list[str] | None = None,
+    first_party: bool = False,
 ) -> str:
     """A token every build verifies; `person`: a person's, which the admin routes that
     make lasting credentials require; `bot_flags`: the flags a bot's row gives its token;
     `session_id`: the sign-in session it comes from, which a person's own ops require;
-    `parents`: the ids whose revocation ends it."""
+    `parents`: the ids whose revocation ends it; `first_party`: a sign-in at Loom's own
+    page, which a person's approval of a bot requires."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -806,6 +834,7 @@ def mint(
         bot_flags=bot_flags,
         session_id=session_id,
         parents=parents,
+        first_party=first_party,
     )
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
@@ -915,10 +944,13 @@ class Scenario:
         self.reads_as_across()
         self.audience_across()
         self.audience_required_bots_wait_for_the_fleet()
+        self.group_consent_across()
+        self.consent_audiences_wait_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
         self.branch_access_across()
+        self.repo_audience_across()
         self.lifecycle_across()
         self.check_evidence_across()
         self.review_without_revision_across()
@@ -961,6 +993,7 @@ class Scenario:
         self.literal_filters_across()
         self.search_filters_across()
         self.named_namespaces_across()
+        self.recheck_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -1733,6 +1766,22 @@ class Scenario:
             detail = r.json().get("detail")
         return r.status_code, detail if isinstance(detail, dict) else {}
 
+    def post_as(
+        self, build: str, path: str, body: dict[str, Any], token: str
+    ) -> tuple[int, dict[str, Any]]:
+        """The status `build` answers `/v1/<path>` with for the caller of `token`, and its
+        body: empty for one that is not a JSON object."""
+        r = httpx.post(
+            f"{self.builds[build].url}/v1/{path}",
+            json=body,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        answer: Any = None
+        with contextlib.suppress(ValueError):
+            answer = r.json()
+        return r.status_code, answer if isinstance(answer, dict) else {}
+
     def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:
         """The status `build` answers `op` with, and the `retry_after_s` of its refusal."""
         status, detail = self.answer(build, op, body)
@@ -2291,13 +2340,21 @@ class Scenario:
     def bot_token(self, build: str, name: str, key_pem: str) -> str:
         """The token `build` issues bot `name` for a client assertion signed with its
         key, as the Python SDK's bot login asks for it."""
+        return self._machine_login(build, name, key_pem).token()
+
+    def client_assertion(self, build: str, name: str, key_pem: str) -> str:
+        """A proof of bot `name`'s key for `build`'s token endpoint, as the Python SDK
+        signs it."""
+        return self._machine_login(build, name, key_pem).client_assertion()
+
+    def _machine_login(self, build: str, name: str, key_pem: str) -> Any:
+        """The Python SDK's bot login of `name` at `build`."""
         sdk = str(ROOT / "sdk" / "python")
         if sdk not in sys.path:  # this checkout's SDK, not an installed one
             sys.path.insert(0, sdk)
         from loom.machine import MachineLogin
 
-        login = MachineLogin(self.builds[build].url, name, key_source=("LOOM_CLIENT_KEY", key_pem))
-        return login.token()
+        return MachineLogin(self.builds[build].url, name, key_source=("LOOM_CLIENT_KEY", key_pem))
 
     def bot_quota_across(self) -> None:
         """A bot quota is a `ratelimit.subject` override, which a build that does not know
@@ -3018,6 +3075,326 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call("N", "admin/bots.disable", {"name": name}, operator)
 
+    def group_consent_across(self) -> None:
+        """An org admin's group consent across the builds. N-1 reads every consent row as
+        a person's own and never checks a token's `delegation_group`, so while it serves N
+        refuses `delegation.admin_consent.set` 503 `rollout_incomplete` with a 30-second
+        retry, writing nothing, and answers a bot's person-assertion exchange 503
+        `temporarily_unavailable` with a 30-second retry, before it reads either assertion.
+        Once N-1 stops, N sets the group consent and issues a member of the group a token
+        that names the group; the consent is revoked before N-1 starts again. Delegation is
+        turned on for the check through an override, cleared after it; the org, its
+        accounts and the group are rows of their own. A base build that carries the group
+        consents migration is no such replica."""
+        import jwt
+
+        from server.auth import machines
+
+        base = self.builds["N-1"]
+        if any((base.tree / "schemas" / "migrations").glob("*_group_consents.sql")):
+            print("  skip  group consent: N-1 carries the group consents migration")
+            return
+        org, desk, group = f"mixed-gc-{uuid.uuid4().hex[:8]}", "desk", "gate-team"
+        ada, bea = "ada@example.com", "bea@example.com"
+        bot = f"gate-gc-{uuid.uuid4().hex[:6]}"
+
+        def rows(table: str, *written: dict[str, Any]) -> None:
+            lines = "\n".join(json.dumps(row) for row in written)
+            sql(self.ch_port, f"INSERT INTO {table} FORMAT JSONEachRow\n{lines}")
+
+        # The bot's namespace, an account of each member, which their address signs in to
+        # (an active namespace they own, with no password), and the group that holds them.
+        rows(
+            "loom.namespaces",
+            {"org": org, "namespace": desk, "owner_email": "owner@example.com"},
+            *(
+                {"org": org, "namespace": f"home-{p[:3]}", "owner_email": p, "contact_email": p}
+                for p in (ada, bea)
+            ),
+        )
+        rows(
+            "loom.principal_groups",
+            {"org": org, "group_id": group, "members": [ada, bea], "version": 1},
+        )
+        operator = mint(org, "*", role="platform_admin", subject="gate-operator", person=True)
+        status, made = self.post_as(
+            "N",
+            "admin/bots.create",
+            {
+                "name": bot,
+                "org": org,
+                "namespace_roles": [f"{desk}=viewer"],
+                "generate_key": True,
+                "delegation": "consented",
+                "redirect_uris": ["https://helper.example.com/back"],
+            },
+            operator,
+        )
+        key = str(made.get("private_key_pem") or "") if status == 200 else ""
+        if not key:
+            print(f"  note  N registers no consented bot beside this N-1 ({status})")
+        admin = mint(org, "*", "org_admin", "lead@example.com", person=True, session_id="gate-gc")
+        until = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+        wanted = {"org": org, "bot": bot, "group": group, "expires_at": until}
+
+        def set_consent() -> tuple[int, dict[str, Any]]:
+            """N's answer to the org admin's set, and the detail of a refusal."""
+            status, answer = self.post_as("N", "delegation.admin_consent.set", wanted, admin)
+            detail = answer.get("detail")
+            return status, detail if isinstance(detail, dict) else answer
+
+        def exchange(person: str) -> tuple[int, dict[str, Any], str | None]:
+            """N's answer to the bot's person-assertion exchange for `person`. Without the
+            bot's key it sends placeholders, which N's gate answers before it reads them."""
+            from loom.machine import MachineLogin
+
+            actor, subject = "gate", "gate"
+            if key:
+                login = MachineLogin(self.new.url, bot, key_source=("LOOM_CLIENT_KEY", key))
+                actor, subject = login.client_assertion(), login.person_assertion(person)
+            form = {
+                "grant_type": machines.TOKEN_EXCHANGE,
+                "client_id": bot,
+                "actor_token": actor,
+                "actor_token_type": machines.JWT_TOKEN_TYPE,
+                "subject_token": subject,
+                "subject_token_type": machines.JWT_TOKEN_TYPE,
+            }
+            r = httpx.post(f"{self.new.url}/oauth/token", data=form, timeout=CALL_TIMEOUT_S)
+            answer: dict[str, Any] = {}
+            with contextlib.suppress(ValueError, AttributeError):
+                answer = dict(r.json())
+            return r.status_code, answer, r.headers.get("Retry-After")
+
+        setting = "auth_delegation_enabled"
+        self.call("N", "admin/settings.set", {"name": setting, "value": True}, operator)
+        try:
+            deadline = time.monotonic() + OVERRIDE_WAIT_S
+            status, detail = set_consent()
+            while detail.get("reason") == "delegation_disabled" and time.monotonic() < deadline:
+                time.sleep(1)  # until N adopts the override
+                status, detail = set_consent()
+            got = (status, detail.get("reason"), detail.get("retry_after_s"))
+            self.check(
+                got == (503, "rollout_incomplete", 30),
+                f"N refuses a group consent while N-1 serves {got}",
+            )
+            status, answer, retry = exchange(bea)
+            got_exchange = (status, answer.get("error"), retry)
+            self.check(
+                got_exchange == (503, "temporarily_unavailable", "30"),
+                f"N refuses a group-consent exchange while N-1 serves {got_exchange}",
+            )
+            if not key:
+                return
+            base.stop()
+            try:
+                deadline = time.monotonic() + REOPEN_WAIT_S
+                status, detail = set_consent()
+                while status == 503 and time.monotonic() < deadline:
+                    time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                    status, detail = set_consent()
+                self.check(
+                    status == 200 and detail.get("created") is True,
+                    f"N sets a group consent once N-1 stops ({status} {str(detail)[:200]})",
+                )
+                deadline = time.monotonic() + REOPEN_WAIT_S
+                status, answer, _ = exchange(bea)
+                while status == 503 and time.monotonic() < deadline:
+                    time.sleep(2)  # until N's cached view of the fleet lapses
+                    status, answer, _ = exchange(bea)
+                claims: dict[str, Any] = {}
+                with contextlib.suppress(KeyError, jwt.InvalidTokenError):  # judged below
+                    token = str(answer["access_token"])
+                    claims = jwt.decode(token, options={"verify_signature": False})
+                refused = f"{answer.get('error', '')} {answer.get('error_description', '')}"
+                self.check(
+                    status == 200 and claims.get("delegation_group") == group,
+                    f"N issues a group member a token naming the group once N-1 stops "
+                    f"({status} {refused[:200]})",
+                )
+            finally:
+                # No group consent is left live for N-1, which would read it as a person's.
+                revoke = {"org": org, "bot": bot, "group": group}
+                self.post_as("N", "delegation.admin_consent.revoke", revoke, admin)
+                base.start()
+        finally:
+            self.call("N", "admin/settings.set", {"name": setting, "clear": True}, operator)
+
+    def consent_audiences_wait_for_the_fleet(self) -> None:
+        """While N-1 serves, N refuses a consented bot's consent link that asks for
+        audiences 503 `rollout_incomplete` with a 30-second retry, and serves one that
+        asks for none, which the person approves through N-1 with no audience stored: N-1
+        mints the tokens of a consent unbound, reading as the person for any audience.
+        Once N-1 stops, N serves the link with its audiences, and the person's approval
+        through N gives the bot a token bound to the audience, which N-1, started again
+        as in a rollback, refuses 403 `audience_bound` under another audience where it
+        carries the audience gate (rule 683 of `docs/architecture/rolling-upgrades.md`).
+        Delegation is turned on for the case and cleared after it. A base build that
+        carries the migration, or serves no delegation, is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_consent_audiences.sql")):
+            print("  skip  consent audiences: N-1 carries the migration")
+            return
+        if not any(migrations.glob("*_delegation_gate.sql")):
+            print("  skip  consent audiences: N-1 serves no delegation")
+            return
+        operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
+        ns = self.ident["namespace"]
+        name = f"gate-consent-{uuid.uuid4().hex[:6]}"
+        back = "https://bot.example.com/loom/return"
+        person = "ada@example.com"
+        bot = {
+            "name": name,
+            "org": self.org,
+            "namespace_roles": [f"{ns}=viewer"],
+            "generate_key": True,
+            "delegation": "consented",
+            "redirect_uris": [back],
+        }
+        key_pem = str(self.call("N", "admin/bots.create", bot, operator).get("private_key_pem"))
+        token = mint(self.org, ns, role="viewer", subject=f"sa:{name}")
+        session = mint(
+            self.org,
+            ns,
+            "viewer",
+            person,
+            person=True,
+            session_id="gate-audiences",
+            first_party=True,
+        )
+
+        def post(build: str, path: str, body: dict[str, Any], bearer: str) -> httpx.Response:
+            return httpx.post(
+                f"{self.builds[build].url}{path}",
+                json=body,
+                headers={"Authorization": f"Bearer {bearer}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+
+        def answer(r: httpx.Response, key: str) -> Any:
+            with contextlib.suppress(ValueError, AttributeError, KeyError):
+                return r.json()[key]
+            return None
+
+        def link(audiences: list[str]) -> tuple[int, str, str | None, str]:
+            """N's status, refusal reason, retry and, when served, the link's state."""
+            body = {
+                "platform_user_hint": person,
+                "return_url": back,
+                "code_challenge": PKCE_CHALLENGE,
+                **({"audiences": audiences} if audiences else {}),
+            }
+            r = post("N", "/v1/delegation.consent_link", body, token)
+            detail = answer(r, "detail")
+            reason = str(detail.get("reason", "")) if isinstance(detail, dict) else ""
+            url = str(answer(r, "url") or "")
+            state = parse_qs(urlsplit(url).query).get("state", [""])[0]
+            return r.status_code, reason, r.headers.get("Retry-After"), state
+
+        def approved(build: str, state: str) -> tuple[int, dict[str, Any]]:
+            """The person's approval of the link `state` through `build`."""
+            r = post(build, "/v1/delegation.grant", {"org": self.org, "state": state}, session)
+            body = answer(r, "consent_id")
+            return r.status_code, dict(r.json()) if body else {}
+
+        def stored(consent_id: str) -> Any:
+            """The audiences N lists for the person's consent `consent_id`."""
+            r = post("N", "/v1/delegation.list", {"org": self.org}, session)
+            rows = answer(r, "delegations") or []
+            return next(
+                (row.get("audiences") for row in rows if row.get("consent_id") == consent_id), None
+            )
+
+        setting = "auth_delegation_enabled"
+        self.call("N", "admin/settings.set", {"name": setting, "value": True}, operator)
+        base = self.builds["N-1"]
+        try:
+            time.sleep(OVERRIDE_WAIT_S)  # until every process reads the override
+            plain = link([])
+            self.check(
+                plain[0] == 200,
+                f"N serves a consent link that asks for no audience while N-1 serves {plain[:3]}",
+            )
+            status, grant = approved("N-1", plain[3])
+            got = stored(str(grant.get("consent_id", "")))
+            self.check(
+                status == 200 and got == [],
+                f"N-1 approves N's link that asks for no audience and stores none {status} {got}",
+            )
+            got = link(["everyone"])
+            self.check(
+                got[:3] == (503, "rollout_incomplete", "30"),
+                f"N refuses a consent link that asks for audiences while N-1 serves {got[:3]}",
+            )
+            base.stop()
+            try:
+                deadline = time.monotonic() + REOPEN_WAIT_S
+                got = link(["everyone"])
+                while got[0] == 503 and time.monotonic() < deadline:
+                    time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                    got = link(["everyone"])
+                self.check(
+                    got[0] == 200,
+                    f"N serves the consent link's audiences once N-1 stops {got[:3]}",
+                )
+                bound = (
+                    self._bound_token(name, key_pem, back, approved("N", got[3])[1])
+                    if got[0] == 200
+                    else ""
+                )
+            finally:
+                base.start()
+            if not bound:
+                return  # a check above failed: N bound no token
+            if not any(migrations.glob("*_audience_gate.sql")):
+                print("  skip  consent audiences: N-1 reads no audience to refuse")
+                return
+            body = {"org": self.org, "namespace": ns, "query": "mixed-version audience"}
+            r = httpx.post(
+                f"{base.url}/v1/knowledge.search",
+                json=body,
+                headers={"Authorization": f"Bearer {bound}", "X-Loom-Audience": "public"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            detail = answer(r, "detail")
+            reason = detail.get("reason") if isinstance(detail, dict) else None
+            self.check(
+                (r.status_code, reason) == (403, "audience_bound"),
+                f"N-1 refuses another audience on a token N bound {r.status_code} {reason}",
+            )
+        finally:
+            self.call("N", "admin/settings.set", {"name": setting, "clear": True}, operator)
+            with contextlib.suppress(AssertionError):
+                self.call("N", "admin/bots.disable", {"name": name}, operator)
+
+    def _bound_token(self, name: str, key_pem: str, back: str, grant: dict[str, Any]) -> str:
+        """The access token N issues bot `name` for the code of the approval `grant`
+        (`delegation.grant`'s answer), bound to the consent's one audience; '' when N
+        issues no bound token."""
+        from server.auth import machines
+
+        code = parse_qs(urlsplit(str(grant.get("redirect_url", ""))).query).get("code", [""])[0]
+        form = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": back,
+            "code_verifier": PKCE_VERIFIER,
+            "client_id": name,
+            "client_assertion_type": machines.ASSERTION_TYPE,
+            "client_assertion": self.client_assertion("N", name, key_pem),
+        }
+        r = httpx.post(f"{self.new.url}/oauth/token", data=form, timeout=CALL_TIMEOUT_S)
+        body: dict[str, Any] = {}
+        with contextlib.suppress(ValueError, AttributeError):
+            body = dict(r.json())
+        self.check(
+            r.status_code == 200 and body.get("aud_principal") == "everyone",
+            f"N binds the token of a consent of one audience to it {r.status_code} "
+            f"{body.get('aud_principal', body.get('error'))}",
+        )
+        return str(body.get("access_token", "")) if r.status_code == 200 else ""
+
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
         preview included, 503 `rollout_incomplete` with a 30-second retry, while N-1
@@ -3344,6 +3721,99 @@ class Scenario:
         self.check(
             (new.get("inherits_trunk_access"), stored()) == (True, "1"),
             "N sets a branch's trunk readers alone",
+        )
+
+    def repo_audience_across(self) -> None:
+        """A repository's `audience_grants` sent to `code.repo.set_access` on a standard
+        trunk whose directory and registry rows the gate writes. N-1 does not know the
+        field: it names it in `ignored_args`, applies the access sent beside it and stores
+        no audience row. N stores it, and N-1, which reads no audience grant, still
+        refuses a code search of the repository under that group while serving the
+        caller alone: no audience reads more than the org-readable code there, which is
+        narrower (skipped where N-1 carries no audience gate, as it then serves every
+        audience for the caller alone). Skipped where N-1's set_access declares the
+        field: it then stores it as N does."""
+        models = self.builds["N-1"].tree / "server" / "code" / "api" / "models_repos.py"
+        text = models.read_text() if models.is_file() else ""
+        accepted = text.partition("class CodeRepoSetAccessInput")[2].partition("\nclass ")[0]
+        if "audience_grants" in accepted:
+            print("  skip  a repository's audience grants on N-1: N-1 declares the field")
+            return
+        tag = uuid.uuid4().hex[:8]
+        org, repo, trunk = f"mixed-audience-{tag}", f"acme/aud-{tag}", f"code-aud-{tag}"
+        now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        access = {"classification": "standard", "join_policy": "approval"}
+        stamps = {"created_at": now, "updated_at": now}
+        directory = {
+            **access,
+            **stamps,
+            "org": org,
+            "namespace": trunk,
+            "owner_email": "",
+            "description": f"{repo} @ main",
+            "tags": ["code"],
+            "kind": "code",
+        }
+        entry = {
+            **access,
+            **stamps,
+            "org": org,
+            "namespace": trunk,
+            "repo": repo,
+            "git_remote": f"https://example.com/{repo}.git",
+            "git_branch": "main",
+            "row_kind": "page",
+            "inherits_trunk_access": 2,
+            "created_by": "mixed-version",
+            "active": True,
+            "version": time.time_ns(),
+        }
+        for table, row in (("loom.namespaces", directory), ("loom.code_repos", entry)):
+            sql(self.ch_port, f"INSERT INTO {table} FORMAT JSONEachRow\n{json.dumps(row)}")
+
+        def stored() -> str:
+            return sql(
+                self.ch_port,
+                "SELECT arrayStringConcat(audience_grants, ',') FROM loom.code_repo_audience FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String}",
+                {"org": org, "ns": trunk},
+            )
+
+        token, scope = mint(org, trunk), {"org": org, "namespace": trunk}
+        grants = {"audience_grants": ["group:h"]}
+        old = self.call("N-1", "code.repo.set_access", {**scope, **access, **grants}, token)
+        self.check(
+            "audience_grants" in (old.get("ignored_args") or []) and stored() == "",
+            "N-1 names a repository's audience grants in ignored_args and stores none",
+        )
+        new = self.call("N", "code.repo.set_access", {**scope, **grants}, token)
+        self.check(
+            (new.get("audience_grants"), stored()) == (["group:h"], "group:h"),
+            "N stores a repository's audience grants",
+        )
+        if not any(
+            (self.builds["N-1"].tree / "schemas" / "migrations").glob("*_audience_gate.sql")
+        ):
+            print("  skip  N-1 under a group audience: N-1 carries no audience gate")
+            return
+        # an audience names a group of the org with a member
+        group = {
+            "org": org,
+            "group_id": "h",
+            "members": ["user:mixed-member"],
+            "version": time.time_ns(),
+        }
+        sql(
+            self.ch_port,
+            f"INSERT INTO loom.principal_groups FORMAT JSONEachRow\n{json.dumps(group)}",
+        )
+        search = {**scope, "query": "mixed-version audience"}
+        alone, _ = self.answer("N-1", "code.search", search, token)
+        grouped, _ = self.answer("N-1", "code.search", {**search, "audience": "group:h"}, token)
+        self.check(
+            alone != 403 and grouped == 403,
+            "N-1 reads no audience grant: under group:h it refuses the repository whose "
+            f"grants N stored, which it serves the caller alone ({alone}, {grouped})",
         )
 
     def vocabulary_fields_across(self) -> None:
@@ -6024,7 +6494,7 @@ class Scenario:
         if not base_knows:
             body = {"query": "x-ab-12 rollout notes", "contains": "x-ab-12"}
             self.check(
-                asyncio.run(self.not_applied(body, "contains")),
+                asyncio.run(self.not_applied("contains", lambda a: a.client.search.query(body))),
                 "the Python SDK raises NotAppliedError for the literal filter N-1 did not apply",
             )
         for label in self.builds:
@@ -6040,16 +6510,16 @@ class Scenario:
             else:
                 self.check(named, "N-1 names phrase, which it has no field for, in ignored_args")
 
-    async def not_applied(self, body: dict[str, Any], field: str) -> bool:
-        """Whether the Python SDK raises `NotAppliedError` naming `field` for the
-        `search.query` `body` sent to N-1."""
+    async def not_applied(self, field: str, send: Callable[[Any], Awaitable[object]]) -> bool:
+        """Whether the Python SDK raises `NotAppliedError` naming `field` for the request
+        `send` makes through an agent of N-1."""
         sys.path.insert(0, str(ROOT / "sdk" / "python"))
         from loom import Agent, NotAppliedError
 
         base = self.builds["N-1"].url
         async with Agent(**self.ident, base_url=base, api_key=self.token) as agent:
             try:
-                await agent.client.search.query(body)
+                await send(agent)
             except NotAppliedError as e:
                 return field in e.fields
         return False
@@ -6091,6 +6561,7 @@ class Scenario:
         self.check(served == newest, "N lists a search.query with an empty query newest first")
         sourced = {**scope, "query": "ferrule", "sections": ["knowledge"], "sources": ["absent"]}
         hybrid = {**scope, "query": "ferrule", "order": "recent", "search_mode": "hybrid"}
+        absent = {"query": "ferrule", "sources": ["absent"]}  # sent through the Python SDK
         for label in self.builds:
             if label == "N" or base_knows:
                 detail = self.refused(label, "search.query", sourced) or {}
@@ -6108,9 +6579,7 @@ class Scenario:
             ignored = self.call(label, "search.query", sourced).get("ignored_args") or []
             self.check("sources" in ignored, "N-1 names sources in ignored_args")
             self.check(
-                asyncio.run(
-                    self.not_applied({"query": "ferrule", "sources": ["absent"]}, "sources")
-                ),
+                asyncio.run(self.not_applied("sources", lambda a: a.client.search.query(absent))),
                 "the Python SDK raises NotAppliedError for the sources N-1 did not apply",
             )
             self.check(
@@ -6214,8 +6683,50 @@ class Scenario:
         if not base_knows:
             named = {"query": "rollout notes", "namespaces": [self.ident["namespace"]]}
             self.check(
-                asyncio.run(self.not_applied(named, "namespaces")),
+                asyncio.run(self.not_applied("namespaces", lambda a: a.client.search.query(named))),
                 "the Python SDK raises NotAppliedError for the named set N-1 did not apply",
+            )
+
+    def recheck_across(self) -> None:
+        """`search.query` and `knowledge.search` with `recheck_permissions`, over HTTP and
+        MCP's `loom_op`. N applies the field. A base build that does not know it serves
+        every hit as last synced and names it in `ignored_args`, which the Python SDK
+        raises as `NotAppliedError`, so no answer reads as a recheck that did not run. A
+        base build that knows the field answers as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_loom_search.py"
+        base_knows = "recheck_permissions" in models.read_text()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        searches = {
+            "search.query": {**self.ident, "query": "rollout notes", "namespace_scope": "this"},
+            "knowledge.search": {**scope, "query": "rollout notes"},
+        }
+        for label, build in self.builds.items():
+            for op, search in searches.items():
+                body = {**search, "recheck_permissions": 3}
+                call = {"name": "loom_op", "arguments": {"op": op, "arguments": body}}
+                tool = build.mcp(self.token, "tools/call", call)
+                self.check(tool.get("isError") is not True, f"{label} serves {op} via loom_op")
+                answers = {
+                    "HTTP": self.call(label, op, body),
+                    "loom_op": dict(tool.get("structuredContent") or {}),
+                }
+                for via, out in answers.items():
+                    named = "recheck_permissions" in (out.get("ignored_args") or [])
+                    if label == "N" or base_knows:
+                        self.check(not named, f"{label} applies recheck_permissions ({op}, {via})")
+                    else:
+                        self.check(
+                            named, f"N-1 names recheck_permissions in ignored_args ({op}, {via})"
+                        )
+        if not base_knows:
+            body = {"query": "rollout notes", "recheck_permissions": 3}
+            sends = (
+                lambda a: a.client.search.query(body),
+                lambda a: a.knowledge.search("rollout notes", recheck_permissions=3),
+            )
+            self.check(
+                all(asyncio.run(self.not_applied("recheck_permissions", send)) for send in sends),
+                "the Python SDK raises NotAppliedError for the recheck N-1 did not apply",
             )
 
     def agent_turn_prompts_across(self) -> None:

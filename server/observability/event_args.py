@@ -142,6 +142,9 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # schema, so the row shows which projection the read was asked for. Only a list
         # is kept (`NAME_LIST_KEYS`).
         "fields",
+        # How many top per-item hits a search asked to recheck live, as sent; a bounded number.
+        # A request that rechecked a hit read mirrored copies, so its marked row drops it.
+        "recheck_permissions",
         "as_of",
         "as_of_basis",
         "from_org",
@@ -402,6 +405,7 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "consumer",
         "traffic_class",
         # How much was asked for.
+        "recheck_permissions",
         "limit",
         "offset",
         "page_offset",

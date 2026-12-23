@@ -93,12 +93,16 @@
       "extraction"
     ],
     "tools": [
+      "toolset",
       "user_id",
       "session_id",
       "run_id",
       "only",
       "max_result_chars",
-      "code_namespace"
+      "code_namespace",
+      "raise_errors",
+      "reply_chars",
+      "client"
     ],
     "with_audience": [
       "audience"
@@ -180,6 +184,7 @@
           "answer_chars",
           "turn_key",
           "history_budget_chars",
+          "effort",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -192,6 +197,7 @@
           "answer_chars",
           "turn_key",
           "history_budget_chars",
+          "effort",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -933,6 +939,18 @@
         "delegation": {
           "class": "DelegationOps",
           "methods": {
+            "admin_consent_list": [
+              "body",
+              "options"
+            ],
+            "admin_consent_revoke": [
+              "body",
+              "options"
+            ],
+            "admin_consent_set": [
+              "body",
+              "options"
+            ],
             "consent_link": [
               "body",
               "options"
@@ -3458,12 +3476,19 @@
     "delegation": {
       "class": "DelegationClient",
       "methods": {
+        "consent_link": [
+          "person",
+          "audiences",
+          "client_state"
+        ],
         "redeem": [
           "code",
-          "person"
+          "person",
+          "audience"
         ],
         "token_for": [
           "person",
+          "audience",
           "client_state",
           "refused"
         ]
@@ -4005,6 +4030,7 @@
           "include_turns",
           "coverage",
           "machine_authored",
+          "recheck_permissions",
           "extra"
         ],
         "search_page": [
@@ -4026,6 +4052,7 @@
           "include_turns",
           "coverage",
           "machine_authored",
+          "recheck_permissions",
           "extra"
         ],
         "synthesize": [
@@ -5469,11 +5496,14 @@
     "Session",
     "SyncAgent",
     "TokenClaims",
+    "ToolSource",
+    "ToolsetTools",
     "ValidationError",
     "WITHHELD_FOR_AUDIENCE",
     "WrongCell",
     "__version__",
     "asker_note",
+    "canonical_json",
     "choose_audience",
     "decode_token_claims",
     "login",

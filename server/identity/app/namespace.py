@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import identity_index, namespace_rows
+from server.auth import fail_closed, identity_index, namespace_rows
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -1291,8 +1291,13 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
         degradations.partial("identity", "restricted_unread")
         return NamespaceListOutput(rows=[])
     # A collection shows only to whom its grants reach, org admins included;
-    # a platform admin sees every one.
-    readable = await readable_collections(input.org)
+    # a platform admin sees every one. A failed read leaves only the caller's own
+    # collection: the rest is listed, noted `collections_unread` and counted as the
+    # server's failure, as `restricted_unread` is.
+    readable, cut = await fail_closed.noting_failures(readable_collections(input.org))
+    if cut:
+        fail_closed.note_answered_unverified()
+        degradations.partial("identity", "collections_unread")
     scope = ("namespace.list", input.org, str(input.active_only), *input.tags)
     after = decode_bound_key(input.cursor, scope) if input.cursor else None
     if pg.enabled():
@@ -1707,7 +1712,12 @@ async def handle_namespace_delete(
         # It goes with its user's erasure, which also takes the user's id off its row.
         raise ValidationError("a personal collection goes only with its user's erasure")
     if is_collection(input.namespace):
-        raise ValidationError("a collection is deleted with collection.delete, with what it holds")
+        # MCP serves this op and not collection.delete: the text names where a person asks.
+        raise ValidationError(
+            "a collection is deleted with what it holds: an admin of the collection picks "
+            "Delete collection in its menu on the dashboard's Documents page, or sends "
+            "collection.delete over HTTP, with an SDK or with `loom call`"
+        )
     return await delete_namespace(input.org, input.namespace, record=True)
 
 

@@ -646,6 +646,7 @@ _CHECKED = {
     "limits": ["groups_not_expanded", "link_shares_not_read"],
     "permission_lag_bound_s": None,
     "capped": False,
+    "recheck_after_s": 0,
 }
 
 

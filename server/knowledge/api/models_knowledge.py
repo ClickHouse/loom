@@ -89,6 +89,7 @@ from server.knowledge.api.models_docset import (
     LiteralPass,
     LiteralText,
     Preference,
+    RecheckPermissions,
     ReplyFormat,
     Rewrite,
     SeenRef,
@@ -635,6 +636,11 @@ class _SearchHit(Evidence):
     # The whole passage `hit_evidence.snip` cut `content` from; None when the hit is not
     # cut. Not served: `passage_text` reads it.
     _passage: str | None = PrivateAttr(default=None)
+    # True when a live recheck of the caller's access to the hit's item, asked for with
+    # `recheck_permissions`, admitted the caller; not served. A per-item hit among the
+    # first `n` is named in `coverage.recheck_unavailable` unless this is set or another
+    # recheck of the request admitted its item (`permission_recheck.item_notes`).
+    _recheck_admitted: bool = PrivateAttr(default=False)
 
     @property
     def passage_text(self) -> str:
@@ -841,6 +847,9 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # hit carries `snippet_truncated` and a `next` that reads the whole passage. Unset =
     # the whole passage.
     snippet_chars: SnippetChars = None
+    # How many top per-item hits to recheck live at the source (0 to 50, capped by
+    # knowledge_search_recheck_max_items); default 0.
+    recheck_permissions: RecheckPermissions = 0
     # Only these hit fields, by name, beside those every hit keeps: its `source_class`, a
     # document hit's `source_uri`, `namespace`, `ref` and `next`, a live result's `id`,
     # `url` and `source`. An unknown name is refused (reason `unknown_field`). Unset =

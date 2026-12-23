@@ -1,4 +1,5 @@
-"""The store holds ids, enums, counts and times, never text, and keeps them only so long."""
+"""The store holds ids, enums, counts and times, never message text, and keeps them only
+so long."""
 
 from __future__ import annotations
 
@@ -15,7 +16,9 @@ from loom_chat_app.store.base import Store, turn_id
 from loom_chat_app.store.embedded import iso
 
 # Every column the store has. A new one fails here until it is listed, and it may hold
-# an id, an enum, a count, a time or platform ids in `marks`, never text.
+# an id, an enum, a count, a time or platform ids in `marks`, never text. The delegation
+# `value` is a refresh grant or a PKCE verifier, and its `key` names the person by email:
+# forget deletes both by the member id beside them.
 COLUMNS = {
     "chat_turns": {
         "turn_id",
@@ -45,6 +48,8 @@ COLUMNS = {
         "updated_at",
     },
     "chat_feedback_fallback": {"run_id", "voter", "platform", "workspace", "value", "created_at"},
+    "chat_delegation": {"platform", "workspace", "requester", "key", "value", "updated_at"},
+    "chat_prompts": {"platform", "workspace", "requester", "kind", "target", "sent_at"},
     "chat_app_meta": {"key", "value", "updated_at"},
 }
 QUESTION = "probe-question-5d1e"
@@ -117,7 +122,7 @@ async def test_the_sweep_deletes_rows_past_the_retention(
     await feedback(backend, "run-1", "member-1", "workspace-1", days=8)
     await feedback(backend, "run-2", "member-1", "workspace-1", days=1)
     assert await store.claim_daily("retention_sweep", "a")
-    assert await store.sweep(retention_days=7, batch=1) == (1, 1)
+    assert await store.sweep(retention_days=7, batch=1) == (1, 1, 0, 0)
     assert await store.turn(old) is None
     assert await store.turn(recent) is not None
     assert not await store.claim_daily("retention_sweep", "b")
@@ -133,8 +138,8 @@ async def test_forget_deletes_one_persons_rows(
     theirs = await put(store, platform, "m3", requester="member-2")
     await feedback(backend, "run-1", "member-1", "workspace-1", days=0)
     await feedback(backend, "run-1", "member-2", "workspace-1", days=0)
-    assert await store.forget("testing", "member-1", "workspace-other") == (0, 0)
-    assert await store.forget("testing", "member-1", "workspace-1") == (2, 1)
+    assert await store.forget("testing", "member-1", "workspace-other") == (0, 0, 0, 0)
+    assert await store.forget("testing", "member-1", "workspace-1") == (2, 1, 0, 0)
     assert [await store.turn(t) for t in mine] == [None, None]
     assert await store.turn(theirs) is not None
-    assert await store.forget("testing", "member-2", None) == (1, 1)
+    assert await store.forget("testing", "member-2", None) == (1, 1, 0, 0)

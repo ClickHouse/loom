@@ -615,10 +615,13 @@ def _hold_tenant_slot(
         ) from e
 
 
-async def _audience(op: Operation, request: Request, call: _HttpCall, payload: Any) -> reach.Reach:
-    """The call's reach (`gates.audience`): the body's `audience`, the `X-Loom-Audience`
-    header or the token's claim. A refusal (400, 403 or 422) is recorded on the ledger
-    and answered as raised."""
+async def _audience(
+    op: Operation, request: Request, call: _HttpCall, payload: Any
+) -> tuple[reach.Reach, str | None]:
+    """The call's reach and its coverage's `delegation` (`gates.audience`): the body's
+    `audience`, the `X-Loom-Audience` header or the token's claim. A refusal (400, 403,
+    422, or 503 for a bot row that cannot be read) is recorded on the ledger and answered
+    as raised."""
     try:
         return await gates.audience(
             op,
@@ -650,6 +653,7 @@ async def _authorize(
             org=getattr(payload, "org", None),
             namespace=getattr(payload, "namespace", None),
             auth=auth,
+            payload=payload,
         )
         identity["org"] = target.org or SENTINEL
         identity["namespace"] = target.register_namespace or SENTINEL
@@ -1149,7 +1153,8 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             # The token is verified: its `consumer` claim, else the body's field, else its class.
             bind_current_consumer(raw_body, auth)
             # The audience the call reads for, bound from the gate to the response.
-            slots.enter_context(reach.bound(await _audience(op, request, call, payload)))
+            bound, delegation = await _audience(op, request, call, payload)
+            slots.enter_context(reach.bound(bound, delegation=delegation))
 
             # The shared admission sequence (server/transport/gates.py): authorization,
             # the namespace tier, what an admitted call leaves, read scope, policy.
