@@ -916,13 +916,15 @@ async def _step_delete_pg_person_aliases_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_person_aliases_by_user(org: str, user_id: str) -> int:
     """The user's email aliases in ClickHouse, and the user's name off the aliases they
-    entered for others, under ClickHouse-only under the org's alias lease. Under Postgres
-    the head's step ran first, and this one changes the rows the head's copy left in
-    ClickHouse, which no writer touches."""
+    entered for others, under ClickHouse-only under the org's alias lease, moving the org's
+    grants watermark once the mutation returns or raises, as `alias_rows.write` does: the
+    cached grant maps hold a person's verified aliases. Under Postgres the head's step ran
+    first, and this one changes the rows the head's copy left in ClickHouse, which no
+    writer touches."""
     spellings, addresses = await _alias_names(org, user_id)
     if pg.enabled():
         return await principal_steps.delete_person_aliases_by_user(org, spellings, addresses)
-    async with alias_rows.claim_lease(org):
+    async with alias_rows.claim_lease(org), grant_cache.announced(org):
         return await principal_steps.delete_person_aliases_by_user(org, spellings, addresses)
 
 
