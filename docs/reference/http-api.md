@@ -208,7 +208,7 @@ SDK has one method per route, `agent.deployment.routes.<name>(body)`
 | `POST /v1/admin/models/reset` | `platform_admin` | Go back to the model settings the environment gives. |
 | `POST /v1/admin/models/retry` | `platform_admin` | Run a failed model transition again. |
 | `POST /v1/admin/models/validate` | `platform_admin` | Check a model setup against the providers before saving it. |
-| `POST /v1/admin/namespace.adopt` | `org_admin` | Install a new admin on a standard namespace that has no remaining active admin grant: the recovery path for an orphaned one. |
+| `POST /v1/admin/namespace.adopt` | `org_admin` | Install a new admin on a namespace that has no remaining active admin grant: the recovery path for an orphaned one, a restricted one included, which an org admin's own token administers (`may_administer`). |
 | `POST /v1/admin/prompts.evaluate` | `platform_admin` | Compute a should-promote verdict for one prompt version. |
 | `POST /v1/admin/ratelimit.set` | `platform_admin` | Install a per-(namespace\|org) rate-limit override, or a bot's own quota. |
 | `POST /v1/admin/requests.alerts` | `org_admin` | Current request alerts for a signed-in administrator's own organization. |

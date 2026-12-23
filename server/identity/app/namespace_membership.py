@@ -329,10 +329,11 @@ async def _join(
     if gated:
         pending_admins = await list_namespace_admins(ch, input.org, input.namespace)
         if restricted and not pending_admins:
-            # A request no namespace admin can decide waits on the org's admins, but no org
-            # authority reaches a restricted namespace: refused, not filed to wait unseen.
-            # The caller knows the name (a grant or request of theirs, or a listed
-            # repository), and that repository's listing already says it has no maintainer.
+            # A request no namespace admin can decide waits on the org's admins, whose
+            # listing (`grants.pending_for_me`) leaves a restricted namespace out: refused,
+            # not filed to wait unseen. An org admin adopts the namespace first. The caller
+            # knows the name (a grant or request of theirs, or a listed repository), and
+            # that repository's listing already says it has no maintainer.
             from server.core.errors import PreconditionFailedError
 
             raise PreconditionFailedError(

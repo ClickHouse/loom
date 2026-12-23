@@ -1,9 +1,10 @@
 """`claim_release` retires a claim: grants revoked, the credential cleared, the row kept (and the name reserved) with every other column carried forward.
 
 Only an org/platform admin of the namespace's org may release it; a
-restricted namespace needs the caller's own direct admin grant and is
-otherwise answered like a missing name; the directory row keeps every column
-but the claim. Hermetic: ClickHouse and the classification are faked.
+restricted namespace needs an org admin's own token of its org or the caller's
+own direct admin grant, and is otherwise answered like a missing name; the
+directory row keeps every column but the claim. Hermetic: ClickHouse and the
+classification are faked.
 """
 
 from __future__ import annotations
@@ -157,18 +158,22 @@ def test_an_org_admin_of_another_org_is_refused(env: Any) -> None:
 
 
 def test_a_restricted_namespace_is_answered_like_a_missing_one(env: Any) -> None:
+    """An org admin's own token of the org administers access on every namespace of it;
+    anyone else releases a restricted one only where the restricted gate admits them."""
     run, state = env
     state["restricted"] = True
-    assert _status(run, _tok(["platform_admin"])) == 404
-    assert _status(run, _tok(["platform_admin"]), row=None) == 404
-    state["allows"] = True  # a direct admin grant + a claim naming it
     assert run(_tok(["org_admin"]))[0].released
+    other = _tok(["platform_admin"], org="ops")
+    assert _status(run, other) == 404
+    assert _status(run, other, row=None) == 404
+    state["allows"] = True  # a direct admin grant + a claim naming it
+    assert run(other)[0].released
 
 
 def test_a_release_of_a_restricted_namespace_writes_the_access_audit_row(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run, state = env
+    run, _ = env
     rows: list[tuple[str, dict[str, Any]]] = []
 
     async def emit(event_type: str, **kw: Any) -> str:
@@ -187,9 +192,8 @@ def test_a_release_of_a_restricted_namespace_writes_the_access_audit_row(
     monkeypatch.setattr(nc, "is_restricted", _REAL_IS_RESTRICTED)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Directory())
     monkeypatch.setattr(nc, "_cache", {})  # cold, and restored after the test
-    assert _status(run, _tok(["org_admin"])) == 404
+    assert _status(run, _tok(["platform_admin"], org="ops")) == 404
     assert rows == []  # refused: nothing was reached
-    state["allows"] = True
     assert run(_tok(["org_admin"]))[0].released
     ((event, kw),) = rows
     assert event == "namespace.restricted_access"
@@ -221,7 +225,8 @@ def test_a_collection_is_answered_like_a_missing_namespace(env: Any) -> None:
 def test_a_row_restricted_after_the_snapshot_is_answered_like_a_missing_one(env: Any) -> None:
     run, _ = env
     fresh = dict(_ROW, classification="restricted")
-    assert _status(run, _tok(["org_admin"]), row=fresh) == 404
+    assert _status(run, _tok(["platform_admin"], org="ops"), row=fresh) == 404
+    assert run(_tok(["org_admin"]), row=fresh)[0].released
 
 
 def test_auth_off_releases_as_local(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:

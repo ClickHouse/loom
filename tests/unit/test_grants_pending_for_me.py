@@ -106,7 +106,11 @@ def _wire(
         def __init__(self, auth: AuthInfo, org: str) -> None:
             self.org = org
 
-        async def admits(self, namespace: str, role: Role) -> bool:
+        async def admits(
+            self, namespace: str, role: Role, *, administers_access: bool = False
+        ) -> bool:
+            # The check grants.approve makes, which administers access.
+            assert administers_access
             checked.append((self.org, namespace, role))
             return namespace in admitted
 
@@ -238,18 +242,27 @@ async def test_an_org_admin_is_shown_the_requests_on_a_namespace_with_no_admin(
 
 
 @pytest.mark.asyncio
-async def test_the_gate_keeps_a_restricted_namespace_with_no_admin_off_an_org_admins_list(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("roles", "listed"),
+    [
+        ((Role.ORG_ADMIN,), ["secret", "orphan", "team"]),
+        ((Role.ADMIN,), ["orphan", "team"]),
+    ],
+)
+async def test_the_gate_lists_a_restricted_namespace_with_no_admin_to_an_org_admin_alone(
+    monkeypatch: pytest.MonkeyPatch, roles: tuple[Role, ...], listed: list[str]
 ) -> None:
-    """No org authority reaches a restricted namespace, so the real gate leaves its request
-    off the list (the statement leaves out what the directory restricts; the repository
-    config restricts too): to an org admin who may not know the name, it would confirm
-    it."""
+    """The real gate admits an org admin's own token as the admin of a restricted
+    namespace, as grants.approve admits it there (`authz._administers_access`), and keeps
+    the request off a flat admin's list: no claim reaches a restricted namespace, and to
+    that caller the row would confirm the name. (The statement leaves out a restricted
+    namespace with no admin, where `namespace.join` files no request; the repository
+    config restricts too.)"""
     import server.identity.app.namespace_classification as nc
 
     _wire(
         monkeypatch,
-        _token(),
+        _token(roles=roles),
         [
             _TEAM,
             _request("secret", "dan", datetime(2026, 9, 18, 13)),
@@ -264,7 +277,7 @@ async def test_the_gate_keeps_a_restricted_namespace_with_no_admin_off_an_org_ad
         out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
     finally:
         nc.reset()
-    assert [(r.namespace, r.has_admin) for r in out.rows] == [("orphan", False), ("team", True)]
+    assert [r.namespace for r in out.rows] == listed
 
 
 @pytest.mark.asyncio

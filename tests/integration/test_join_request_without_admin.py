@@ -7,8 +7,8 @@ namespace admin can decide a request there. The request waits on the org's admin
 `has_admin: false`, and their `grants.approve` takes it. A namespace with an admin keeps
 its requests with that admin, and an org admin of another org sees nothing.
 A revoked admin grant is no admin, and a namespace restricted or deactivated since a
-request leaves the list. A restricted namespace, which no org authority reaches, refuses
-a request while it has no admin.
+request leaves the list. A restricted namespace with no admin, which the org admin's list
+leaves out, refuses a request: an org admin adopts it first.
 """
 
 from __future__ import annotations
@@ -154,8 +154,8 @@ def test_a_request_on_a_namespace_with_no_admin_waits_on_the_org_admin(
 
 
 def test_a_restricted_namespace_with_no_admin_refuses_a_request(base: str, ch_client: Any) -> None:
-    """No org authority reaches a restricted namespace, so a request there with no admin
-    could never be decided: it is refused with 409 `no_admin`, over HTTP and over MCP, and
+    """The org admin's list leaves out a restricted namespace, so a request there with no
+    admin would wait unseen: it is refused with 409 `no_admin`, over HTTP and over MCP, and
     nothing is filed."""
     ns = f"rn-{uuid.uuid4().hex[:8]}"
     assert _writes(base, _token("sa:harness", ["*"]), ns) == 200
@@ -218,8 +218,8 @@ def test_a_namespace_restricted_or_deactivated_since_the_request_leaves_the_list
     base: str, ch_client: Any, change: str
 ) -> None:
     """The org admin's list reads the directory row as it is now: a request waiting on a
-    namespace with no admin leaves the list once the namespace is restricted, which no org
-    authority reaches, or deactivated."""
+    namespace with no admin leaves the list once the namespace is restricted or
+    deactivated."""
     ns = f"rd-{uuid.uuid4().hex[:8]}"
     assert _writes(base, _token("sa:harness", ["*"]), ns) == 200
     _request(base, "bob", ns)

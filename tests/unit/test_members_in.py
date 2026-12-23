@@ -133,7 +133,11 @@ async def test_the_gate_admits_the_bots_own_token_in_its_own_org() -> None:
     in another org."""
     op = OPERATIONS_BY_NAME["identity.members_in"]
     # What both transports pass the gate for the op.
-    assert scope_flags(op) == {"deployment_scoped": True, "row_scoped": False}
+    assert scope_flags(op) == {
+        "deployment_scoped": True,
+        "row_scoped": False,
+        "administers_access": False,
+    }
     await check_authorized(_bot_auth(), op.required_role, ORG, None, deployment_scoped=True)
     with pytest.raises(PermissionError, match="another org"):
         await check_authorized(_bot_auth(), op.required_role, "other", None, deployment_scoped=True)

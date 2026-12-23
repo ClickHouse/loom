@@ -17073,6 +17073,23 @@ in ClickHouse as before.
      `tests/unit/test_grant_expiry_census.py` check N's side; the mixed-version gate does
      not check this rule.
 
+735. **An org admin administers access on every namespace of its org but a personal
+     collection** (no migration and no wire field; an authorization answer changes). On N
+     the grant ops (`Operation.administers_access`: `grants.create`, `grants.list`,
+     `grants.resolve`, `grants.revoke`, `grants.approve`, `grants.invite`,
+     `grants.list_invites`, `grants.cancel_invite`), `/v1/admin/namespace.adopt` and
+     `/v1/admin/claim_release` admit an org admin's own token of the org on a restricted
+     namespace, a repository and a shared collection, and `grants.pending_for_me` lists it
+     the requests on a repository with no admin. N-1 refuses all of these, so beside N an
+     org admin's grant on such a namespace would pass or fail by the replica that served
+     it. N is the first release after 1.4, whose upgrade is a full stop, so no N-1 process
+     serves beside it. Rows N writes are ordinary grant rows that N-1 reads as any grant. A
+     rollback is the full stop's restore, and the grants an org admin wrote on N stay in
+     force on N-1. No gate holds the rollout.
+     `tests/unit/test_org_admin_administers_access.py` and
+     `tests/integration/test_org_admin_administers_access.py` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -77,15 +77,17 @@ async def adopt_namespace(
     """Install `new_admin` as admin on a namespace with no active admin grant
     (the recovery path for an orphaned namespace). Returns the grant time, or
     None, writing nothing, when the namespace still has an active admin. A
-    collection is never adopted: only grants open one, and a platform admin
-    already reaches it. `public` adopts nothing: it is a reserved subject."""
+    collection is never adopted: only grants open one, and an org admin gives them
+    with `grants.create`. `public` adopts nothing: it is a reserved subject."""
     from server.auth.sharing import is_collection
     from server.core.ch import get_client
 
     if is_public(new_admin):
         raise public_reserved(f"{PUBLIC_RESERVED}: name the person who adopts the namespace")
     if is_collection(namespace):
-        raise ValidationError("a collection is not adopted; a platform admin can grant on it")
+        raise ValidationError(
+            "a collection is not adopted; an org admin of the org grants on it with grants.create"
+        )
     ch = get_client()
     if await grants_repo.count_active_admins(org, namespace, ch=ch) > 0:
         return None
@@ -591,13 +593,14 @@ async def _decidable(
     no admin that `claim` reaches (`_claim_names`). One on a namespace with no admin waits
     on whoever the gate admits as its admin (the org's admins, whom `namespace.adopt` also
     admits, and a flat admin token whose claim covers it): it is kept only where the gate
-    admits the caller as the namespace's admin, the check `grants.approve` makes, so a
-    restricted namespace, which no org authority or claim of `*` reaches, is never named
-    to them. The gate runs after the read, so windows are read until `limit` rows pass,
-    the rows run out or `_MAX_WINDOWS` were read; then one more read takes the requests in
-    the caller's own namespaces, which need no gate. One `CachedGate` hands every check
-    the caller's grants from the cached grant map, and one registry read answers a
-    window's platform admin checks of whether a namespace is a repository."""
+    admits the caller as the namespace's admin, the check `grants.approve` makes
+    (`Operation.administers_access`). The statement leaves out a restricted namespace with
+    no admin, on which `namespace.join` files no request. The gate runs after the read, so
+    windows are read until `limit` rows pass, the rows run out or `_MAX_WINDOWS` were read;
+    then one more read takes the requests in the caller's own namespaces, which need no
+    gate. One `CachedGate` hands every check the caller's grants from the cached grant map,
+    and one registry read answers a window's platform admin checks of whether a namespace is
+    a repository."""
     from server.auth import authz, fail_closed
     from server.auth.directory import repositories_read_once
 
@@ -615,7 +618,9 @@ async def _decidable(
                 if not r.has_admin and r.namespace not in admitted:
                     # A refusal for want of a read marks the request the server's.
                     fail_closed.reset()
-                    admitted[r.namespace] = await gate.admits(r.namespace, Role.ADMIN)
+                    admitted[r.namespace] = await gate.admits(
+                        r.namespace, Role.ADMIN, administers_access=True
+                    )
                     if not admitted[r.namespace]:
                         fail_closed.refused_unverified()
                 if r.has_admin or admitted[r.namespace]:

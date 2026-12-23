@@ -215,7 +215,7 @@ Roles are ordered; a higher role satisfies every check for a lower one. Each op 
 | `viewer`         | Read.                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `writer`         | Read and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                                                                                                                        |
 | `admin`          | Administer the namespace: grants, configuration, policy, restore into it. Not org-wide visibility.                                                                                                                                                                                                                                                                                                                 |
-| `org_admin`      | Every standard namespace of its own org, never a restricted one, a repository or another org's, with the org's accounts and its org-wide views (for example `cost.summary` without a namespace). Carried from sign-in by the org's org admins ([org admins](#org-admins)).                                                                                                                                         |
+| `org_admin`      | Every standard namespace of its own org, never a restricted one, a repository or another org's, with the org's accounts and its org-wide views (for example `cost.summary` without a namespace). Administers access (grants, invitations, adoption) on every namespace of its org but a personal collection. Carried from sign-in by the org's org admins ([org admins](#org-admins)).                             |
 | `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, to its emails only when an IdP verified them, and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
 
 Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except an
@@ -917,11 +917,12 @@ namespace (`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, 
 `has_admin: false`, to a caller holding `admin` or above in the org (a flat `admin` token
 whose claim covers the namespace, `org_admin`, or `platform_admin`), on a token with no
 per-namespace roles, whom the gate admits as an admin of that namespace, and their
-`grants.approve` decides it. An org admin's own authority covers every namespace of
-its org but a repository, and a platform admin's every org's. Nobody is emailed: `org_admin` is a token's role, not an
-account with an address. No org authority reaches a restricted namespace, so a request
-there with no admin of its own is refused with 409 `PRECONDITION_FAILED` and
-`reason: "no_admin"`, rather than filed where no one can see it.
+`grants.approve` decides it. An org admin's own token decides it on every namespace of
+its org, a repository included, and a platform admin's on every org's but a repository.
+Nobody is emailed: `org_admin` is a token's role, not an account with an address. The
+listing leaves out a restricted namespace, so a request there with no admin of its own is
+refused with 409 `PRECONDITION_FAILED` and `reason: "no_admin"`, rather than filed where
+no one can see it; an org admin adopts the namespace first.
 
 `namespace.leave`, `namespace.cancel_request`, `namespace.browse` and `namespace.list_mine`
 complete the self-service surface.
@@ -946,7 +947,7 @@ reading needs a grant or a token that names it.
   namespace with the token it holds.
 - Refreshing (`writer`) and administering (`admin`) always come from grants.
 - An unowned code namespace is adopted with `POST /v1/admin/namespace.adopt` (or
-  `loom namespaces-adopt`); a restricted one never is (below).
+  `loom namespaces-adopt`); a restricted one only by an org admin of the org (below).
 
 See [code index repositories](../features/code-index/repositories.md).
 
@@ -971,10 +972,11 @@ subject to deployment tenancy, token validity, classification availability and
 `LOOM_RESTRICTED_SERVE`. It does not extend to writes or restricted namespaces that are
 not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)).
-No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A token
+No org-readable rule, `visibility=public` or `org_admin` opens it to a read. A token
 whose claim does not cover the namespace is refused in the words a name that does not
 exist gets, so the refusal does not reveal whether the namespace exists; one whose claim
-covers it gets the generic "cannot access" message
+covers it gets the generic "cannot access" message, and an org admin's own token of the
+org that message and how to grant itself a role there
 ([restricted namespaces](../architecture/security.md#restricted-namespaces)). If the
 classification cannot be read, access is denied.
 
@@ -1041,14 +1043,20 @@ classification cannot be read, access is denied.
 - `POST /v1/admin/token.mint`, like every [delegated](#delegated-tokens) mint, names a
   restricted namespace only for a caller holding a grant there at or above the requested
   role (pass `ns_roles` for per-namespace roles).
-- `POST /v1/admin/namespace.adopt` and `POST /v1/admin/claim_release` answer
-  `NAMESPACE_NOT_FOUND` on a restricted namespace the restricted gate refuses the caller at
-  admin (a token naming it and a direct admin grant), so an org admin cannot adopt a
-  restricted namespace that has no admin. Adopting a name with no directory row, or one
-  whose classification cannot be read, gets the same answer.
-- `grants.pending_for_me` never lists a request on a restricted namespace with no admin to
-  an org admin, and `namespace.join` refuses a request on a restricted namespace with no admin
-  ([let people join](#let-people-join-a-namespace)).
+- An org admin's own token administers access on a restricted namespace of its org as on
+  every other: `grants.create`, `grants.revoke`, `grants.invite` and the other grant ops
+  pass, each writing its `namespace.restricted_access` row, and so do
+  `POST /v1/admin/namespace.adopt` and `POST /v1/admin/claim_release`. Reading still takes
+  a grant: an org admin gives itself one with `grants.create`, and its next sign-in names
+  the namespace. Its refusal of a read names that way in
+  ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
+- `POST /v1/admin/namespace.adopt` and `POST /v1/admin/claim_release` answer anyone else
+  `NAMESPACE_NOT_FOUND` on a restricted namespace the restricted gate refuses them at admin
+  (a token naming it and a direct admin grant). Adopting a name with no directory row, or
+  one whose classification cannot be read, gets the same answer.
+- `grants.pending_for_me` never lists a request on a restricted namespace with no admin,
+  and `namespace.join` refuses a request on a restricted namespace with no admin: an org
+  admin adopts it first ([let people join](#let-people-join-a-namespace)).
 - A [bot](../operations/sso.md#bots-and-ci) can be registered with a role on a restricted
   namespace. Its token then names the namespace, and reads or writes there only while the
   token's own subject (`sa:<name>`, or `sa:<name>:<agent>` for an agent of a trust) holds a
