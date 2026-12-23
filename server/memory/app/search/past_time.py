@@ -9,7 +9,7 @@ consolidation). Two legs rank it: the stored vectors whose text is unchanged sin
 bound, and the words of each head's text. Their orders are fused by reciprocal rank,
 and the candidates then pass the guards of a read of each key
 (`server.memory.app.past_time.read_ranked`): the head check, the retention window, the
-erasure fence, the rule and the refusal probe. Every field of a hit comes from the
+erasure fence, the rule and the refusal probe. A hit's text and fields come from the
 version row. A served hit only the words leg returned whose text has its stored vector
 is given that vector's similarity (`_stored_vectors`).
 

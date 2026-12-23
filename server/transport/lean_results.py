@@ -550,8 +550,8 @@ def lean_dupcheck(payload: Any) -> Any:
 # (the answer).
 SEARCH_HIT_DROP: frozenset[str] = frozenset({"similarity", "status", "source_class", "version"})
 # What a memory hit of a search at another time keeps beside the rest: the version
-# served, when it was recorded, what happened to the key since, which leg matched it
-# and why a hit has no text. An absent value is kept: it is part of the answer.
+# served, when it was recorded, what happened to the key since, how its similarity was
+# measured and why a hit has no text. An absent value is kept: it is part of the answer.
 PAST_TIME_HIT_KEEP: tuple[str, ...] = (
     "version",
     "recorded_at",

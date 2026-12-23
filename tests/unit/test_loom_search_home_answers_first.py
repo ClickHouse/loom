@@ -435,6 +435,18 @@ def test_the_lead_margin_does_not_promote_a_fact_far_below_a_leading_chunk() -> 
     assert leading_home_fact(p["memory"]["results"], "jdoe") is None
 
 
+def test_a_top_hit_with_no_measured_similarity_lifts_no_fact_to_lead() -> None:
+    """A search at another time serves a hit its words alone found with similarity 0,
+    which judges nothing: no home fact further down is measured against it and moved to
+    the top. Fails when the margin is taken from that 0, which lifts any home fact."""
+    p = _where_do_i_live_pool()
+    p["memory"]["results"][0] |= {"similarity": 0.0, "matched_on": "words"}
+    assert leading_home_fact(p["memory"]["results"], "jdoe") is None
+    # A top hit whose stored vector measured 0 is judged as before.
+    p["memory"]["results"][0]["matched_on"] = "vector"
+    assert leading_home_fact(p["memory"]["results"], "jdoe")["memory_key"] == "where_i_live"
+
+
 def test_a_fact_the_search_moved_for_stale_code_is_never_lifted_to_lead() -> None:
     p = _where_do_i_live_pool()
     assert leading_home_fact(p["memory"]["results"], "jdoe")["memory_key"] == "where_i_live"

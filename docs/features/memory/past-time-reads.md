@@ -448,7 +448,9 @@ Each hit carries, beside the fields of a hit of today's search:
 | `valid_from`, `valid_to`, `valid_basis`, `status_dated` | When the content holds and whether its writer stated it, as on a read by key.                                                                                                                                                                             |
 | `withheld`                                              | `refused` on a hit whose text a later deletion withholds; its `content_excerpt` is empty.                                                                                                                                                                 |
 
-Every field of a hit comes from the version row, never from today's row.
+A hit's text and the fields above come from the version row, never from today's row;
+its similarity is that of today's stored vector of a text unchanged since (`todays`
+names `vectors`).
 
 The answer's `coverage` has the shape described above, and three things are particular
 to a search:

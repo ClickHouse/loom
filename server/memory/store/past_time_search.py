@@ -19,7 +19,7 @@ kept: the stored vector of a copy unchanged since, and the words of each copy's 
 in `loom.shared_versions`.
 
 A served hit only the words leg returned is given the distance of its text's stored
-vector, when the text has one, by one more read of the served hits alone
+vector, when the text has one, by one more read of each kind, of the served hits alone
 (`stored_vectors`, `shared_stored_vectors`).
 """
 

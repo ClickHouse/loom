@@ -12,7 +12,8 @@ When the top memory hit is a `fact` from the caller's home namespace the
 question is answered by a row the caller wrote; the other namespaces' rows
 add cost, not information. `answer_first` withholds: memory hits from other
 namespaces whose similarity is not within `margin` of the lead (and home rows
-not within `HOME_MARGIN`), knowledge hits from other namespaces, and the
+not within `HOME_MARGIN`), but for a hit with no measured similarity
+(`similarity_unmeasured`), knowledge hits from other namespaces, and the
 past-session turns after the first `TURNS_BESIDE_A_LEAD`, which quote why
 the fact holds. It never withholds the caller's own private note about the home
 namespace: a note is shown beside that namespace's rows. The counts, per section
@@ -79,16 +80,18 @@ def leading_home_fact(
     boosts a transcript chunk earns (recency, reinforcement), similarity is
     what the question asked for. For example, a lookup chunk at sim 0.452 /
     rank 0.532 must not outrank `where_i_live` at sim 0.470 / rank 0.486.
-    None when no home fact leads or is within the margin. A fact the search ranked
-    down for its stale code (`moved`: the ids of those dicts) is never the lead, at the
-    top or below it: it is served where the search put it, and another home fact within
-    the margin of the top row may lead instead."""
+    None when no home fact leads or is within the margin, and under a top row with no
+    measured similarity (`similarity_unmeasured`), which the margin cannot be measured
+    from: the search's order stands. A fact the search ranked down for its stale code
+    (`moved`: the ids of those dicts) is never the lead, at the top or below it: it is
+    served where the search put it, and another home fact within the margin of the top
+    row may lead instead."""
     if not home_ns or not mem_hits:
         return None
     first = mem_hits[0]
     if id(first) not in moved and _is_home_fact(first, home_ns):
         return first
-    if not isinstance(first, dict):
+    if not isinstance(first, dict) or similarity_unmeasured(first):
         return None
     floor = float(first.get("similarity") or 0.0) - lead_margin
     for h in mem_hits[1:]:
