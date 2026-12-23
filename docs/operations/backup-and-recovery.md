@@ -223,8 +223,11 @@ content backup takes hours.
 `loom backup run` printed, all of one migration head: take each group's path at the head
 `loom doctor` names. It is a dry run without `--apply`, which prints each statement it
 would send, with the tables this build's migrations create through the backup's head. Run
-it with every server and worker of the deployment stopped and `LOOM_CH_DATABASE` set to the
-source's database: a backup holds each table under the name it was taken under. The target
+it with every server and worker of the deployment stopped, `LOOM_CH_DATABASE` set to the
+source's database (a backup holds each table under the name it was taken under), and
+`LOOM_EMBEDDING_DIM` set to the width of the embedding model the source served: the
+migration sizes the vector tables from it, and the restore refuses a table whose
+definition differs from the one in the backup. The target
 is a fresh database, either on another ClickHouse whose Keeper or `keeper_map_path_prefix`
 is its own, or on the same server after `RENAME DATABASE <db> TO <db>_damaged` (where the
 database engine allows it) and a `DROP TABLE` of each KeeperMap table of the renamed copy,
@@ -245,9 +248,12 @@ With `--apply` it:
 5. empties each group's tables of what the migration wrote into them and restores them
    (`RESTORE … ASYNC`, with the vector codec settings the migration created the coded
    tables under), then records every `running` backup row the governance group brought
-   back as failed. Each table keeps the definition the migration gave it, so a TTL the
-   retention settings put on the source's tables comes back at the restored deployment's
-   first retention pass. The retention ledgers (`loom.retention_restamps`,
+   back as failed. No migration gives a TTL to the tables the retention settings manage,
+   so each of them first takes the TTL it carried in the backup: their definitions alone
+   are restored into `loom._restore_<id>_<table>` copies, each table is altered to its
+   copy's TTL, and the copies are dropped. `RESTORE` then refuses any other difference
+   between a table's definition in the backup and the one the migration gave it, such as
+   a vector index of another width. The retention ledgers (`loom.retention_restamps`,
    `loom.retention_backfills`, `loom.retention_tables`) come back with the content group
    but describe the rows of every group, whose points may be older: each ledger entry
    written after the point of its table's group is reset, so the restamp, backfill and

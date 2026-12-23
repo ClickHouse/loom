@@ -191,17 +191,28 @@ def truncate_statement(table: str) -> str:
     return f"TRUNCATE TABLE {table}"
 
 
+def structure_copies(tables: Iterable[str], run: str) -> dict[str, str]:
+    """`loom._restore_<run>_<name>` for each `loom.<name>`: the table a restore restores the
+    definition alone of `loom.<name>` into. The `_` prefix keeps a copy that a restore cut
+    short left out of every backup (`tables_of`)."""
+    return {t: f"loom._restore_{run}_{t.removeprefix('loom.')}" for t in tables}
+
+
+def structure_statement(copies: Mapping[str, str], dest: str, *, restore_id: str) -> str:
+    """A `RESTORE` of the definitions alone of the backup's tables, each into the new table
+    `copies` names for it, sent async and polled by id: the TTL each table carried at the
+    backup is read from its copy."""
+    tables = ", ".join(f"TABLE {t} AS {copy}" for t, copy in copies.items())
+    return f"RESTORE {tables} FROM {dest} SETTINGS id = '{restore_id}', structure_only = 1 ASYNC"
+
+
 def restore_statement(tables: list[str], dest: str, *, restore_id: str) -> str:
     """One group's `RESTORE` into the emptied tables of a fresh database, sent async and
-    polled by id. Each table keeps the definition the restore's migrate to the backup's head
-    gave it, whose columns are the backup's. The TTL clauses the retention settings put on a
-    running deployment's tables are not, so the restore takes a definition that differs
-    (`allow_different_table_def`), and the restored deployment's retention pass puts its
-    TTLs back."""
-    return (
-        f"RESTORE {_table_list(tables)} FROM {dest}"
-        f" SETTINGS id = '{restore_id}', allow_different_table_def = 1 ASYNC"
-    )
+    polled by id. `allow_different_table_def` stays 0: ClickHouse refuses a table whose
+    definition differs from the backup's, such as a vector index of another width or a
+    part layout the backup's parts lack. The TTLs the retention settings put on a running
+    deployment's tables are copied from the backup before it (`structure_statement`)."""
+    return f"RESTORE {_table_list(tables)} FROM {dest} SETTINGS id = '{restore_id}' ASYNC"
 
 
 # A backup's path names what a restore needs and the backup cannot hold: its group, its

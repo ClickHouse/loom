@@ -49,7 +49,7 @@ from server.core.schema.journal import live_tables, migration_number, through_ta
 from server.knowledge.app import connected_restore
 from server.observability import otel_probes
 from server.settings import settings
-from server.storage import retention_state
+from server.storage import retention_overrides, retention_state
 from tests.fixtures.governance import (
     Clock,
     MemoryJournalStore,
@@ -75,15 +75,21 @@ _REAL_FLUSH = patch_parts.flush_part_log
 class _CH:
     """Answers the system tables a run and a restore read, by a marker in the SQL, and
     records each statement sent. A BACKUP or RESTORE ends at its first poll with
-    `ends[kind]`. As ClickHouse answers a client whose session database does not exist,
-    every statement fails while `tables` is None."""
+    `ends[kind]`, a RESTORE of definitions alone with `ends["STRUCTURE"]`. As ClickHouse
+    answers a client whose session database does not exist, every statement fails while
+    `tables` is None."""
 
     def __init__(self) -> None:
         self.sent: list[str] = []
         self.reads: list[str] = []
         self.concurrent: str | None = None  # allow_concurrent_backups; None: no such setting
         self.busy = 0  # backups and restores system.backups shows running
-        self.ends = {"BACKUP": ("BACKUP_CREATED", ""), "RESTORE": ("RESTORED", "")}
+        self.ends = {
+            "BACKUP": ("BACKUP_CREATED", ""),
+            "RESTORE": ("RESTORED", ""),
+            "STRUCTURE": ("RESTORED", ""),
+        }
+        self.ttls: dict[str, str] = {}  # the TTL of each table in the backup, by name
         self.ops: dict[str, tuple[str, str]] = {}
         self.tables: int | None = 0  # tables of the target database; None: no database
         self.views: list[str] = []
@@ -118,7 +124,7 @@ class _CH:
                     "hosts. (TIMEOUT_EXCEEDED)"
                 )
         if m := re.search(r"SETTINGS id = '([^']+)'", sql):
-            self.ops[m[1]] = self.ends[sql.split()[0]]
+            self.ops[m[1]] = self.ends["STRUCTURE" if "structure_only" in sql else sql.split()[0]]
 
     async def query_all(self, sql: str, params: Any = None, settings: Any = None) -> list[Any]:
         self._in_session()
@@ -141,6 +147,11 @@ class _CH:
             return {"status": status, "error": error, "total_size": 4096}
         if "FROM system.named_collections" in sql or "FROM system.disks" in sql:
             return {"n": int(self.destination)}
+        if sql.startswith("SELECT engine_full FROM system.tables"):
+            # A copy of a table's definition in the backup carries the table's TTL there.
+            copy = re.fullmatch(r"_restore_[0-9a-f]{12}_(\w+)", params["name"])
+            ttl = f" TTL {self.ttls[copy[1]]}" if copy and copy[1] in self.ttls else ""
+            return {"engine_full": f"MergeTree ORDER BY id{ttl} SETTINGS index_granularity = 8192"}
         if "FROM system.databases" in sql:
             engine = "Replicated" if self.replicated else "Atomic"
             return {"engine": engine, "replicated": int(self.replicated), "n": 1}
@@ -838,6 +849,13 @@ def _never(*args: Any, **kwargs: Any) -> Any:
     raise AssertionError("not reached")
 
 
+def _shown(sent: list[str]) -> list[str]:
+    """Each statement up to its SETTINGS, with the run id of a restore's copies as `<id>`."""
+    return [
+        re.sub(r"_restore_[0-9a-f]{12}_", "_restore_<id>_", s.split(" SETTINGS")[0]) for s in sent
+    ]
+
+
 @pytest.fixture
 def offline(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:
     """A restore whose ClickHouse steps run on the fake client; each migrate is recorded
@@ -907,10 +925,13 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
     ]
     # The governance group brings back the row of the backup that was running.
     offline.running = [Attempt("memory", NOW - timedelta(minutes=5), "running", EPOCH, "", {})]
+    # The retention settings had put a TTL on loom.memory, which no migration gives it.
+    ch.ttls = {"memory": "coalesce(expires_at, created_at) + toIntervalDay(30)"}
     governance, memory = _path("governance", 10), _path("memory", 5, since=20)
     code = backup.restore_groups([("governance", governance), ("memory", memory)], apply=True)
     assert code == 0
-    assert [s.split(" SETTINGS")[0] for s in ch.sent] == [
+    copies = {t: f"loom._restore_<id>_{t}" for t in ("memory", "memory_versions")}
+    assert _shown(ch.sent) == [
         f"migrate {HEAD}",
         "SYSTEM PAUSE VIEW loom.usage_rollup",
         "TRUNCATE TABLE loom.backup_points",
@@ -918,15 +939,26 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
         "record failed memory",
         "TRUNCATE TABLE loom.memory",
         "TRUNCATE TABLE loom.memory_versions",
+        # The tables the retention settings manage take the TTL they carried in the backup,
+        # read from a copy of their definition there, before ClickHouse compares the rest.
+        f"RESTORE TABLE loom.memory AS {copies['memory']}, TABLE loom.memory_versions AS "
+        f"{copies['memory_versions']} FROM Disk('backups', '{memory}/')",
+        f"ALTER TABLE loom.memory MODIFY TTL {ch.ttls['memory']}",
+        *(f"DROP TABLE IF EXISTS {copy} SYNC" for copy in copies.values()),
         f"RESTORE TABLE loom.memory, TABLE loom.memory_versions FROM Disk('backups', '{memory}/')",
         *(sql.split(" SETTINGS")[0] for sql in retention_state.RESTORE_RESETS),
         "SYSTEM START VIEW loom.usage_rollup",
         "migrate None",
     ]
+    (alter,) = [s for s in ch.sent if " MODIFY TTL " in s]
+    assert alter.endswith(" SETTINGS materialize_ttl_after_modify = 0")
+    assert ch.settings[alter] == {"alter_sync": 2}
     restores = [s for s in ch.sent if s.startswith("RESTORE")]
-    assert all(s.endswith(", allow_different_table_def = 1 ASYNC") for s in restores)
+    # No RESTORE takes a definition that differs from the backup's.
+    assert not any("allow_different_table_def" in s for s in restores)
+    assert [s.endswith(", structure_only = 1 ASYNC") for s in restores] == [False, True, False]
     coded = {"enable_quantized_codec": 1, "allow_suspicious_codecs": 1}
-    assert [ch.settings[s] for s in restores] == [coded, coded]
+    assert [ch.settings[s] for s in restores] == [coded] * 3
     assert ch.reads[:2] == [
         "SELECT count() AS n FROM system.disks WHERE name = {name:String}",
         "SELECT count() FROM system.tables WHERE database = {db:String}",
@@ -1071,8 +1103,8 @@ def test_a_restore_sends_no_codec_setting_the_server_holds_or_lacks(offline: _Wo
     # A server before the codec lists neither; one that holds it on needs none sent.
     offline.ch.codec = [_codec_setting("enable_quantized_codec", value=1, readonly=1)]
     assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 0
-    (restore,) = [s for s in offline.ch.sent if s.startswith("RESTORE")]
-    assert offline.ch.settings[restore] == {}
+    restores = [s for s in offline.ch.sent if s.startswith("RESTORE")]
+    assert [offline.ch.settings[s] for s in restores] == [{}, {}]
 
 
 def test_a_restore_refuses_a_database_that_holds_a_table(
@@ -1129,10 +1161,14 @@ def test_a_named_collection_the_user_may_not_show_names_the_grant(
     assert offline.ch.sent == []
 
 
+@pytest.mark.parametrize("failing", ["STRUCTURE", "RESTORE"])
 def test_a_backup_from_another_database_names_the_setting_to_change(
-    offline: _World, capsys: pytest.CaptureFixture[str]
+    offline: _World, capsys: pytest.CaptureFixture[str], failing: str
 ) -> None:
-    offline.ch.ends["RESTORE"] = (
+    """The RESTORE of the definitions the TTLs are read from meets the missing table first;
+    a group with no table the retention settings manage meets it at the RESTORE of its
+    rows."""
+    offline.ch.ends[failing] = (
         "RESTORE_FAILED",
         "Code: 605. DB::Exception: Table acme.memory not found in backup. "
         "(BACKUP_ENTRY_NOT_FOUND), Stack trace (when copying this message, always include it):",
@@ -1140,6 +1176,36 @@ def test_a_backup_from_another_database_names_the_setting_to_change(
     assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 1
     err = capsys.readouterr().err
     assert "memory: the backup holds no table acme.memory: set LOOM_CH_DATABASE" in err
+    sent = _shown(offline.ch.sent)
+    assert "migrate None" not in sent
+    # The copies are dropped whichever RESTORE failed, and a failed copy sends no other.
+    assert sum(s.startswith("RESTORE") for s in sent) == (1 if failing == "STRUCTURE" else 2)
+    assert [s for s in sent if s.startswith("DROP TABLE")] == [
+        f"DROP TABLE IF EXISTS loom._restore_<id>_{t} SYNC" for t in ("memory", "memory_versions")
+    ]
+
+
+def test_a_table_that_differs_from_its_definition_in_the_backup_names_the_vector_width(
+    offline: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A model chosen in the dashboard re-declares the vector index at its own width, while
+    the restore's migrate sizes it from LOOM_EMBEDDING_DIM. ClickHouse refuses the table,
+    and the message names the setting."""
+    offline.ch.ends["RESTORE"] = (
+        "RESTORE_FAILED",
+        "Code: 608. DB::Exception: The table has a different definition: CREATE TABLE "
+        "loom.memory_vectors (...) comparing to its definition in the backup: CREATE TABLE "
+        "loom.memory_vectors (...): While checking table loom.memory_vectors. "
+        "(CANNOT_RESTORE_TABLE)",
+    )
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 1
+    err = capsys.readouterr().err
+    assert (
+        f"(CANNOT_RESTORE_TABLE): a table's definition in the backup differs from the one this "
+        f"build's migrations create at head {HEAD}. They size the vector tables from "
+        "LOOM_EMBEDDING_DIM: set it to the width of the embedding model the source served, "
+        f"DROP DATABASE {database()} SYNC, and run the restore again"
+    ) in err
     assert "migrate None" not in offline.ch.sent
 
 
@@ -1157,12 +1223,22 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
     governance_tables = sorted(at_head & bg.GOVERNANCE_TABLES)
     memory_tables = sorted(at_head & bg.MEMORY_TABLES)
     assert "loom.backup_points" in governance_tables and "loom.memory" in memory_tables
+    coded = (
+        "with enable_quantized_codec = 1 and allow_suspicious_codecs = 1 where this user may "
+        "turn them on"
+    )
+    managed = {t.table for t in retention_overrides.TARGETS}
     restores = [
-        f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "
-        f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>', "
-        "allow_different_table_def = 1 ASYNC, with "
-        "enable_quantized_codec = 1 and allow_suspicious_codecs = 1 where this user may turn "
-        "them on"
+        [
+            "would send: RESTORE "
+            + ", ".join(f"TABLE {t} AS loom._restore_<id>_{t[5:]}" for t in tables if t in managed)
+            + f" FROM Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>-ttl', "
+            f"structure_only = 1 ASYNC, {coded}",
+            "would give each table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL "
+            "<ttl>), then send DROP TABLE IF EXISTS <copy> SYNC for each copy",
+            f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "
+            f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>' ASYNC, {coded}",
+        ]
         for group, path, tables in (
             ("governance", governance, governance_tables),
             ("memory", memory, memory_tables),
@@ -1173,10 +1249,10 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
         "would send, for each refreshable view: SYSTEM PAUSE VIEW loom.<view> (SYSTEM STOP "
         "REPLICATED VIEW on a Replicated or Shared database), then wait until none refreshes",
         *(f"would send: TRUNCATE TABLE {t}" for t in governance_tables),
-        restores[0],
+        *restores[0],
         "would record each restored running row of loom.backup_points as failed",
         *(f"would send: TRUNCATE TABLE {t}" for t in memory_tables),
-        restores[1],
+        *restores[1],
         "would reset each retention ledger entry written after the cut of its table's group "
         "(governance 2026-06-01T11:54:00.000Z, memory 2026-06-01T11:54:00.000Z, content "
         "2026-06-01T11:54:00.000Z), so the workers apply it again",

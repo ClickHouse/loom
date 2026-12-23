@@ -15,8 +15,10 @@ in a partition the mutation has still to do fails the run at once and names it, 
 patch's fold would run only after the mutation.
 
 The retention pass of a running deployment puts a TTL on tables no migration gives one,
-`loom.read_receipts` among them. The restore takes the backup's rows into the table its
-migrate created, and the restored deployment's retention pass puts the TTL back."""
+`loom.read_receipts` among them: each such table takes the TTL it carried in the backup
+before its rows are restored. Any other difference between a table's definition in the
+backup and the one the restore's migrate created refuses the restore: a vector index
+re-declared at another width than LOOM_EMBEDDING_DIM's names that setting."""
 
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ from server.core.backup_groups import GROUPS, parse_path, tables_of
 from server.core.ch_names import database
 from server.core.datetimes import iso_utc_ms
 from server.core.retention_stamps import read_time
+from server.core.schema import vector_index_ddl
 from server.settings import settings
 from server.storage import retention_overrides, retention_state
 from tests.integration._backup_database import OwnDatabase, own_database  # noqa: F401 — a fixture
@@ -221,7 +224,7 @@ async def test_a_mutation_in_flight_starts_the_replay_and_a_fold_behind_it_fails
 
 
 @pytest.mark.asyncio
-async def test_a_table_the_retention_pass_put_a_ttl_on_restores_into_the_migrated_one(
+async def test_a_table_the_retention_pass_put_a_ttl_on_restores_with_that_ttl(
     own_database: OwnDatabase,  # noqa: F811 — the fixture
 ) -> None:
     own, ch = own_database, own_database.ch
@@ -232,6 +235,33 @@ async def test_a_table_the_retention_pass_put_a_ttl_on_restores_into_the_migrate
 
     await asyncio.to_thread(own.fold_probe_backup_restore, "memory")
     assert await _memory_keys(ch) == ["k1"]
-    assert await retention_overrides.current_ttl(ch, "loom.read_receipts") == ""
-    await retention_overrides.apply(settings, ch=ch, leader=True)
     assert await retention_overrides.current_ttl(ch, "loom.read_receipts") == ttl
+    # The copies the TTLs were read from are dropped.
+    copies = await ch.query_all(
+        "SELECT name FROM system.tables WHERE database = {db:String}"
+        " AND startsWith(name, '_restore_')",
+        params={"db": database()},
+    )
+    assert copies == []
+
+
+@pytest.mark.asyncio
+async def test_a_vector_index_of_another_width_refuses_the_restore_and_names_the_setting(
+    own_database: OwnDatabase,  # noqa: F811 — the fixture
+) -> None:
+    """A model chosen in the dashboard re-declares the vector index at its own width, while
+    the restore's migrate sizes it from LOOM_EMBEDDING_DIM: the restore refuses the table
+    rather than restore parts its index cannot hold."""
+    own, ch = own_database, own_database.ch
+    width = 2 * int(settings.embedding_dim)
+    for statement in vector_index_ddl.redeclare_statements("memory_vectors", width):
+        await ch.execute(statement)
+    paths = await asyncio.to_thread(own.backup_run, "content")
+    await asyncio.to_thread(own.lose)
+
+    refused = await asyncio.to_thread(
+        own.loom, "backup", "restore", "--from", f"content={paths['content']}", "--apply"
+    )
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert "different definition" in refused.stderr
+    assert "LOOM_EMBEDDING_DIM: set it to the width of the embedding model" in refused.stderr

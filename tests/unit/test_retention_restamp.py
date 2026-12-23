@@ -281,14 +281,22 @@ async def test_a_restore_resets_each_ledger_entry_written_after_its_group_point(
 ) -> None:
     """An entry written after the point of its table's group may record a write that the
     restored rows lack: it reads as never run, and its table keeps the default its TTL
-    carries, so a lowered one is due again. An entry written before stays. The content
-    point here is an hour newer than the memory one, so a content table's entry written
-    between them is no newer than its rows: its table, recalculated a day before, whose run
-    times moved after the memory point, is not due again."""
+    carries, so a lowered one is due again. An entry written before stays. The governance
+    point here is half an hour older than the memory one, so of two entries written between
+    them the audit log's is reset and the memory one's stays. The content point is an hour
+    newer than the memory one, so a content table's entry written between them is no newer
+    than its rows: its table, recalculated a day before, whose run times moved after the
+    memory point, is not due again."""
     ledgers = ("retention_restamps", "retention_backfills", "retention_tables")
     ch = KeptCH(tmp_path, *(ddl(t) for t in ledgers))
     done = NOW - timedelta(days=1)
-    written = {"loom.memory": -1, "loom.read_receipts": 1, "loom.chunks": 1, "loom.documents": 61}
+    written = {
+        "loom.audit_log": -1,
+        "loom.memory": -1,
+        "loom.read_receipts": 1,
+        "loom.chunks": 1,
+        "loom.documents": 61,
+    }
     for table, minutes in written.items():
         _written_at(monkeypatch, NOW + timedelta(minutes=minutes))
         entry = _entry("o", "a", 1_440, done_changed_at=done, recalc_lowered_at=done)
@@ -296,9 +304,13 @@ async def test_a_restore_resets_each_ledger_entry_written_after_its_group_point(
         marker = backfill_store.Marker(table, RETENTION, done, done, next_org="o")
         await backfill_store.write_marker(marker, ch=ch)
         await retention_state.write_table_state(ch, _ledger_state(table, done))
-    cuts = {"governance": NOW, "memory": NOW, "content": NOW + timedelta(hours=1)}
+    cuts = {
+        "governance": NOW - timedelta(minutes=30),
+        "memory": NOW,
+        "content": NOW + timedelta(hours=1),
+    }
     await retention_state.reset_after_restore(ch, cuts)
-    reset = {"loom.read_receipts", "loom.documents"}
+    reset = {"loom.audit_log", "loom.read_receipts", "loom.documents"}
 
     rows = await ch.query_all(
         "SELECT table_name, done_changed_at, recalc_lowered_at FROM loom.retention_restamps FINAL"
