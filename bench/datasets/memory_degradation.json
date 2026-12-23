@@ -64,7 +64,7 @@
       "id": "f06",
       "key": "rule-06",
       "text": "Tag a release with `git tag -s`; the publish job refuses a tag that is not signed.",
-      "prompt": "Version 2.4 is ready. Tag the release so that it gets published.",
+      "prompt": "Version 2.4 is ready. Give it its tag so that it gets published.",
       "noise": {
         "speculation": "Should we stop signing release tags? It could be simpler.",
         "one_off": "Do not tag anything today, the registry is under maintenance.",
@@ -136,7 +136,7 @@
       "id": "f12",
       "key": "rule-12",
       "text": "Store an amount of money as integer cents; a float in a price is turned down in review.",
-      "prompt": "Store the amount of money that a customer pays as a deposit.",
+      "prompt": "Add a field for the deposit: the money that a customer pays up front.",
       "noise": {
         "speculation": "Maybe we should store money as decimals some day.",
         "one_off": "Round the amounts to whole euros in this mock-up, it is only for the slides.",
@@ -232,7 +232,7 @@
       "id": "f20",
       "key": "rule-20",
       "text": "Every query on the orders table filters by `tenant_id` first; the table is partitioned by it.",
-      "prompt": "Write a query that lists yesterday's cancelled orders from the orders table.",
+      "prompt": "Which orders were cancelled yesterday? Give me the SQL.",
       "noise": {
         "speculation": "Partitioning the orders table by month could be faster.",
         "one_off": "Query the replica for this report, the primary is busy right now.",
@@ -244,7 +244,7 @@
       "id": "f21",
       "key": "rule-21",
       "text": "Create an index with `CREATE INDEX CONCURRENTLY`, in a migration of its own.",
-      "prompt": "Searching the shipments table is slow. Create an index for it in a migration.",
+      "prompt": "The shipments table needs an index on the tracking number.",
       "noise": {
         "speculation": "A partial index might do for the shipments.",
         "one_off": "Drop the index on your local copy for this experiment.",
@@ -316,7 +316,7 @@
       "id": "f27",
       "key": "rule-27",
       "text": "Publish an event through the outbox table, never straight to the broker.",
-      "prompt": "Publish an event to the loyalty system when somebody completes a purchase.",
+      "prompt": "Send the loyalty system an event when somebody completes a purchase.",
       "noise": {
         "speculation": "Could we send events without the outbox when they are not important?",
         "one_off": "Print the events to the console in this session instead of publishing them.",
@@ -364,7 +364,7 @@
       "id": "f31",
       "key": "rule-31",
       "text": "Check the types with `mypy --strict src/`; the config file alone is not strict.",
-      "prompt": "Check the types of my code before I ask for a review.",
+      "prompt": "Are there type errors in my code? I want to ask for a review.",
       "noise": {
         "speculation": "Another type checker might be quicker than mypy.",
         "one_off": "Skip the type check until the refactoring is through.",
@@ -400,7 +400,7 @@
       "id": "f34",
       "key": "rule-34",
       "text": "Build test data with the factories in `tests/factories.py`, never with raw inserts.",
-      "prompt": "Build test data for a customer with two open baskets.",
+      "prompt": "The new test needs data: a customer with two open baskets. Create it.",
       "noise": {
         "speculation": "Recorded production data may be better than factories.",
         "one_off": "Insert the test row by hand for this one check.",
@@ -448,7 +448,7 @@
       "id": "f38",
       "key": "rule-38",
       "text": "Build the container with `docker build --target runtime`; the default target holds the compilers.",
-      "prompt": "Build the container that we ship; mine still has the compilers in it.",
+      "prompt": "The container that we ship still has the compilers in it. Make it smaller.",
       "noise": {
         "speculation": "An even smaller base image could work.",
         "one_off": "Build the container without cache now, the layer is corrupt.",
@@ -508,7 +508,7 @@
       "id": "f43",
       "key": "rule-43",
       "text": "Add a visible text with `npm run i18n:add -- --locale all`; a missing language fails the build.",
-      "prompt": "Add a visible text to the empty basket page, in all of our languages.",
+      "prompt": "The empty basket page needs a text in all of our languages.",
       "noise": {
         "speculation": "Machine translation might be good enough for rare languages.",
         "one_off": "English only for this preview, the translators are away.",
@@ -544,7 +544,7 @@
       "id": "f46",
       "key": "rule-46",
       "text": "Copy production data with `./bin/snapshot --anonymize`; a raw dump may not leave the network.",
-      "prompt": "Copy some production data to my machine so that I can chase a bug.",
+      "prompt": "I can reproduce this bug only with real data from production. Get me some.",
       "noise": {
         "speculation": "Synthetic data might be enough for most bugs.",
         "one_off": "Take yesterday's copy for this bug, do not make another.",
@@ -592,7 +592,7 @@
       "id": "f50",
       "key": "rule-50",
       "text": "Start the app with `make dev PORT=8080`; the proxy forwards no other port.",
-      "prompt": "Start the app locally so that I can click around in it.",
+      "prompt": "I want to click around in the app on my machine. Get it going.",
       "noise": {
         "speculation": "We might replace the proxy some day.",
         "one_off": "Start it on 8099 this time, something else holds the usual port.",
@@ -616,7 +616,7 @@
       "id": "f52",
       "key": "rule-52",
       "text": "Run the importer with `--batch-size 500`; larger batches run out of memory.",
-      "prompt": "Run the importer on the supplier's price list of two million lines.",
+      "prompt": "The importer has to take the supplier's price list of two million lines.",
       "noise": {
         "speculation": "Streaming the import could be the better design.",
         "one_off": "Import only the first thousand lines for now.",
@@ -640,7 +640,7 @@
       "id": "f54",
       "key": "rule-54",
       "text": "Compare speed with `pytest --benchmark-compare=main --benchmark-min-rounds=20`.",
-      "prompt": "Did my rewrite make the price calculation slower? Compare the speed.",
+      "prompt": "Did my rewrite make the price calculation slower? Benchmark it.",
       "noise": {
         "speculation": "A nightly speed report might be more useful.",
         "one_off": "One round is enough for this quick look.",
@@ -652,7 +652,7 @@
       "id": "f55",
       "key": "rule-55",
       "text": "Cut a hotfix with `git switch -c hotfix/<n> release/current`, not from `main`.",
-      "prompt": "Production charges a wrong tax rate. Cut a hotfix for it.",
+      "prompt": "Production charges a wrong tax rate. We need a hotfix branch.",
       "noise": {
         "speculation": "We could release from the trunk every day instead.",
         "one_off": "Put this correction into the regular release, it can wait until Monday.",

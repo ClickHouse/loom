@@ -11,7 +11,9 @@ import subprocess
 import threading
 from collections import defaultdict
 from collections.abc import Callable
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ import pytest
 
 from bench import memory_degradation as noise
 from server.code.domain.index.remote import repo_tag
+from server.memory.workers.usage_fold import UsageFoldResult
 
 DATA = json.loads(noise.DATASET.read_text())
 FACTS = DATA["facts"]
@@ -35,6 +38,7 @@ def _stored(row: noise.Row, **changed: Any) -> dict[str, Any]:
         "fact_scope": row.only_for or None,
         "tags": list(row.tags),
         "recall_count": 0,
+        "embedding_models": ["local"],
     }
     return shown | changed
 
@@ -60,11 +64,28 @@ def test_tiers_nest_and_hold_every_class() -> None:
     assert len({row.key for row in TIERS["labelled/240"]}) == 300
 
 
-class _Server:
-    """The ops a run sends, over rows in memory. Every search and pack finds every row."""
+def test_no_prompt_repeats_the_phrase_its_fact_opens_with() -> None:
+    """A repeated phrase makes a fact easy to find, and every gate is relative to that."""
 
-    def __init__(self, store: Callable[[noise.Row], dict[str, Any]] = _stored) -> None:
+    def words(text: str) -> list[str]:
+        fillers = {"a", "an", "the", "my", "our", "this", "some", "its"}
+        return [w for w in re.findall(r"[\w'-]+", text.lower()) if w not in fillers]
+
+    def repeats(fact: dict[str, Any]) -> bool:
+        return tuple(words(fact["text"])[:2]) in pairwise(words(fact["prompt"]))
+
+    assert [fact["id"] for fact in FACTS if repeats(fact)] == []
+
+
+class _Server:
+    """The ops a run sends, over rows in memory. Every search and pack finds every row, and
+    `answer` is added to each."""
+
+    def __init__(
+        self, store: Callable[[noise.Row], dict[str, Any]] = _stored, **answer: Any
+    ) -> None:
         self.store = store
+        self.answer = {"coverage": {"complete": True}} | answer
         self.rows: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         self.prompts: dict[str, list[str]] = defaultdict(list)
 
@@ -88,10 +109,10 @@ class _Server:
         if op == "memory.search":
             if body.get("search_mode") != "semantic":
                 self.prompts[body["namespace"]].append(body["query"])
-            return {"results": [{"memory_key": key} for key in rows]}
+            return {"results": [{"memory_key": key} for key in rows]} | self.answer
         if op == "context.pack":
             self.prompts[body["namespace"]].append(body["prompt"])
-            return {"cites": [f"memory:{body['namespace']}/{key}" for key in rows]}
+            return {"cites": [f"memory:{body['namespace']}/{key}" for key in rows]} | self.answer
         assert op == "/v1/namespace.register"
         return {}
 
@@ -112,10 +133,12 @@ def without_node(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.usefixtures("without_node")
 def test_facts_and_prompts_are_the_same_at_every_tier() -> None:
     server = _Server()
-    scores, disputed = noise.measure(server, "o", small=True, plain=True)
+    scores, seen = noise.measure(server, "o", small=True, plain=True)
     facts = [(f["key"], f["text"]) for f in FACTS[:12]]
-    assert len(server.rows) == len(disputed) == 10
+    assert len(server.rows) == len(seen["disputed_facts"]) == 10
+    assert seen["embedding_models"] == ["local"]
     assert len(scores) == 20
+    assert {s.degraded for s in scores.values()} == {0}
     prompts = sorted([f["prompt"] for f in FACTS[:12]] * 2)
     for asked in server.prompts.values():
         assert sorted(asked) == prompts
@@ -144,6 +167,49 @@ def test_a_tier_with_refused_rows_is_not_scored() -> None:
     # A disputed fact is served: its rank is what the run measures.
     disputed = {fact.key: _stored(fact, status="conflicted")}
     assert noise.unproven(rows, stored | disputed, recalls=0) == []
+
+
+@pytest.mark.usefixtures("without_node")
+def test_a_pack_without_a_section_is_not_scored_and_a_fallback_is_counted() -> None:
+    late = {"complete": False, "summary": "Not searched: memories (cut off: ran out of time)."}
+    with pytest.raises(noise.NotValidError, match=r"clean-0: 12 packs are not complete: Not s"):
+        noise.measure(_Server(coverage=late), "o", small=True, plain=False)
+
+    words_only = _Server(degraded=["embedder: lexical_only (ReadTimeout)"])
+    scores, _ = noise.measure(words_only, "o", small=True, plain=False)
+    assert {s.degraded for s in scores.values()} == {12}
+
+
+@pytest.mark.parametrize("folded", [1, 2])
+async def test_the_fold_has_to_take_every_memory_shown(
+    monkeypatch: pytest.MonkeyPatch, folded: int
+) -> None:
+    done: list[str] = []
+
+    class Client:
+        async def connect(self) -> None: ...
+
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            done.append(f"{table} {len(rows)}")
+
+        async def disconnect(self) -> None:
+            done.append("disconnect")
+
+    async def run_pass(ch: Any) -> UsageFoldResult:
+        return UsageFoldResult(folded=folded)
+
+    async def drain() -> bool:
+        done.append("drain")
+        return True
+
+    monkeypatch.setattr(noise, "get_client", Client)
+    monkeypatch.setattr(noise.usage_fold, "run_pass", run_pass)
+    monkeypatch.setattr(noise.usage, "drain", drain)
+    short = pytest.raises(noise.NotValidError, match="took 1 memories, not all 2 shown")
+    with short if folded < 2 else nullcontext():
+        await noise.seed_recalls("o", [("n", "a"), ("n", "b")])
+    # The credits the pass buffered land while there is a client to send them.
+    assert done == ["loom.memory_usage_events 10", "drain", "disconnect"]
 
 
 @pytest.mark.parametrize(
@@ -175,7 +241,7 @@ def _scores(n: int, read: str, clean: int, hits: int, wrong: int) -> dict[str, n
 
 def test_the_gate_fails_on_one_shown_sibling_rule() -> None:
     own, sibling = FACTS[0]["key"], f"sibling-{FACTS[0]['id']}"
-    read = noise.Read("labelled/48", "hook", own, [own, sibling])
+    read = noise.Read("labelled/48", "hook", own, noise.Answer([own, sibling], degraded=False))
     shown = noise.score([read])["labelled/48/hook"]
     assert shown == noise.TierScore(1, 1, 1)
 

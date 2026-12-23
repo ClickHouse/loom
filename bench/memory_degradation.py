@@ -33,14 +33,20 @@ measures; whether an agent acts on noise needs a paid run and prints as `not mea
 The run is not valid, and prints no score, when the server does not show a row with the
 stage, scope and tag it was written with; when a fact, or more than 5 percent of a
 namespace's rows, is not served (refused, merged, stored as a duplicate); when the vectors do
-not find the last row within 60 s; or when a read finds less than 80 percent of the facts
-with no noise: then the set or the embedder is wrong, not the noise. A fact that a distractor
-disputes (`conflicted`) is served and ranks lower. The noise did that, so it is counted
-(`disputed_facts`) and stops no run.
+not find the last row within 60 s; when a pack is not complete, because its deadline cut a
+section or one failed; or when a read finds less than 80 percent of the facts with no noise:
+then the set or the embedder is wrong, not the noise. Two things are counted and stop no run:
+a fact that a distractor disputes (`disputed_facts`; it is `conflicted`, so it is served and
+ranks lower, which the noise did), and an answer for which the server fell back on something,
+such as its words without the vectors (`degraded`).
 
-The daily recalls go straight into `loom.memory_usage_events`, and the usage fold run here
-counts them, on the ClickHouse the `LOOM_CH_*` variables name, which has to be the server's.
-Without `LOOM_CH_HOST` they are left out and the run is marked `partial`.
+The daily recalls go straight into `loom.memory_usage_events`, on the ClickHouse the
+`LOOM_CH_*` variables name, which has to be the server's. `memory.get` counts them from the
+usage totals, and the usage fold is run so that ranking has seen them. It is the deployment's
+own pass: it runs once from the start over every namespace and gives the `acted` credits that
+are due. Without `LOOM_CH_HOST` the recalls are left out and the run is marked `partial`.
+Leave it unset under the Postgres authority, where only the server's own fold writes the count
+that `memory.get` shows.
 
 One JSON object goes to stdout and a table to stderr. Exit codes: 0 every gate passes, 1 one
 fails, 2 the run is not valid. No model is called beyond the server's embedder; with a local
@@ -56,6 +62,7 @@ import argparse
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -81,6 +88,7 @@ from bench.bench_namespaces import (
 from server.code.domain.index.remote import repo_tag
 from server.core.ch import get_client, set_query_tag
 from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.store import usage
 from server.memory.workers import usage_fold
 from server.workers import pass_context
 
@@ -126,13 +134,20 @@ class Row(NamedTuple):
     session: str = "-"
 
 
+class Answer(NamedTuple):
+    """The keys one read gave for a prompt, best first."""
+
+    keys: list[str]
+    degraded: bool  # the server fell back on something for it
+
+
 class Read(NamedTuple):
-    """The keys one read gave for a fact's prompt, best first."""
+    """A read's answer to the prompt of `fact`."""
 
     tier: str  # "<arm>/<noise rows>"
     read: str  # "search" | "hook"
     fact: str
-    keys: list[str]
+    answer: Answer
 
 
 class TierScore(NamedTuple):
@@ -141,6 +156,7 @@ class TierScore(NamedTuple):
     n: int
     hit3: int
     wrong_repo_shown: int
+    degraded: int = 0
 
 
 # --- The corpus --------------------------------------------------------------------
@@ -208,8 +224,8 @@ def seed(post: Post, scope: Scope, rows: Iterable[Row]) -> dict[str, str]:
     return ids
 
 
-async def seed_recalls(org: str, shown: Iterable[tuple[str, str]]) -> None:
-    """The recalls of the (namespace, memory id) pairs `shown`, and the fold that counts them."""
+async def seed_recalls(org: str, shown: Sequence[tuple[str, str]]) -> None:
+    """The recalls of the (namespace, memory id) pairs `shown`, and the usage fold over them."""
     now = datetime.now(UTC)
     events = [
         {
@@ -228,13 +244,18 @@ async def seed_recalls(org: str, shown: Iterable[tuple[str, str]]) -> None:
     await ch.connect()
     try:
         await ch.insert("loom.memory_usage_events", events)
-        cursor, behind = "", True
+        cursor, behind, folded = "", True, 0
         while behind:  # a pass stops at its time budget
             pass_ = pass_context.begin("usage_fold", resume_cursor=cursor)
-            await usage_fold.run_pass(ch=ch)
+            folded += (await usage_fold.run_pass(ch=ch)).folded
             cursor, behind = pass_.cursor, pass_.behind
+        if folded < len(shown):
+            raise NotValidError(
+                f"the usage fold took {folded} memories, not all {len(shown)} shown"
+            )
     finally:
         pass_context.clear()
+        await usage.drain()  # the pass only buffers the `acted` credits it has marked as given
         await ch.disconnect()
 
 
@@ -274,27 +295,32 @@ def unproven(rows: Sequence[Row], stored: Mapping[str, Any], *, recalls: int) ->
     return problems
 
 
-def wait_embedded(post: Post, scope: Scope, row: Row) -> None:
-    """Return once the vectors alone find `row` by its own text."""
+def wait_embedded(post: Post, scope: Scope, row: Row) -> list[str]:
+    """The models of `row`'s vectors, once the vectors alone find it by its own text."""
     deadline = time.monotonic() + EMBED_WAIT_S
-    while row.key not in read_search(post, scope, row.text, search_mode="semantic"):
+    while row.key not in read_search(post, scope, row.text, search_mode="semantic").keys:
         if time.monotonic() > deadline:
             raise NotValidError(f"no vector of {row.key} found after {EMBED_WAIT_S:.0f} s")
         time.sleep(1)
+    asked = {"memory_key": row.key, "session_id": row.session, "fields": ["embedding_models"]}
+    got = post("memory.get", scope | asked | {"include_embedding_models": True})
+    return got["embedding_models"]
 
 
 # --- The two reads -----------------------------------------------------------------
 
 
-def read_search(post: Post, scope: Scope, prompt: str, **mode: str) -> list[str]:
-    """The keys `memory.search` returns, by the deployment's defaults unless `mode` says."""
+def read_search(post: Post, scope: Scope, prompt: str, **mode: str) -> Answer:
+    """What `memory.search` returns, by the deployment's defaults unless `mode` says."""
     asked = {"query": prompt, "top_k": TOP_K} | measurement_fields("search") | mode
-    return [hit["memory_key"] for hit in post("memory.search", scope | asked)["results"]]
+    found = post("memory.search", scope | asked)
+    return Answer([hit["memory_key"] for hit in found["results"]], bool(found.get("degraded")))
 
 
 def recall_body(mode: str, records: Iterable[Any]) -> list[dict[str, Any]]:
     """`bench/recall_body.mjs` over `records`. It sees no setting of the caller's plugin, and a
-    home of its own: the plugin keeps a key there."""
+    home and a temporary directory of its own: the plugin keeps a key in the one, and in the
+    other the round trip its deadline follows."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("LOOM_", "CLAUDE_"))}
     with tempfile.TemporaryDirectory() as home:
         ran = subprocess.run(
@@ -302,7 +328,7 @@ def recall_body(mode: str, records: Iterable[Any]) -> list[dict[str, Any]]:
             input="".join(f"{json.dumps(record)}\n" for record in records),
             capture_output=True,
             encoding="utf-8",
-            env=env | {"HOME": home},
+            env=env | {"HOME": home, "TMPDIR": home},
             timeout=120,
             check=False,
         )
@@ -322,13 +348,17 @@ def hook_requests(scope: Scope, facts: Iterable[Fact]) -> list[dict[str, Any]]:
     )
 
 
-def read_hook(post: Post, scope: Scope, facts: Iterable[Fact]) -> list[list[str]]:
-    """The keys of the memories the hook prints for each fact's prompt, in their order."""
+def read_hook(post: Post, scope: Scope, facts: Iterable[Fact]) -> list[Answer]:
+    """The memories the hook prints for each fact's prompt, in their order."""
     packs = [post("context.pack", r["body"], r["headers"]) for r in hook_requests(scope, facts)]
+    # A section that was cut or failed would read as facts lost to the noise.
+    cut = [p["coverage"]["summary"] for p in packs if not p["coverage"]["complete"]]
+    if cut:
+        raise NotValidError(f"{scope['namespace']}: {len(cut)} packs are not complete: {cut[0]}")
     cited = f"memory:{scope['namespace']}/"
     return [
-        [cite.removeprefix(cited) for cite in printed["cites"]]
-        for printed in recall_body("render", packs)
+        Answer([c.removeprefix(cited) for c in printed["cites"]], bool(pack.get("degraded")))
+        for pack, printed in zip(packs, recall_body("render", packs), strict=True)
     ]
 
 
@@ -340,9 +370,14 @@ def score(reads: Iterable[Read]) -> dict[str, TierScore]:
     scores: dict[str, TierScore] = {}
     for r in reads:
         name = f"{r.tier}/{r.read}"
-        n, hit3, wrong = scores.get(name, TierScore(0, 0, 0))
-        shown_other = any(key.startswith("sibling-") for key in r.keys)
-        scores[name] = TierScore(n + 1, hit3 + (r.fact in r.keys[:TOP_K]), wrong + shown_other)
+        n, hit3, wrong, degraded = scores.get(name, TierScore(0, 0, 0))
+        keys = r.answer.keys
+        scores[name] = TierScore(
+            n + 1,
+            hit3 + (r.fact in keys[:TOP_K]),
+            wrong + any(key.startswith("sibling-") for key in keys),
+            degraded + r.answer.degraded,
+        )
     return scores
 
 
@@ -367,11 +402,11 @@ def missed(scores: Mapping[str, TierScore], *, small: bool) -> list[str]:
 
 
 def table(scores: Mapping[str, TierScore]) -> str:
-    lines = [f"{'arm/noise rows/read':<24} {'prompts':>7} {'in first 3':>11} {'other repo':>11}"]
-    lines += [
-        f"{name:<24} {s.n:>7} {s.hit3 / s.n:>11.1%} {s.wrong_repo_shown / s.n:>11.1%}"
-        for name, s in scores.items()
-    ]
+    line = "{:<24} {:>7} {:>11} {:>11} {:>9}".format
+    lines = [line("arm/noise rows/read", "prompts", "in first 3", "other repo", "degraded")]
+    for name, s in scores.items():
+        shares = (f"{count / s.n:.1%}" for count in (s.hit3, s.wrong_repo_shown))
+        lines.append(line(name, s.n, *shares, s.degraded))
     return "\n".join(lines)
 
 
@@ -385,9 +420,9 @@ def recalls_seeded() -> bool:
 
 def measure(
     post: Post, org: str, *, small: bool, plain: bool
-) -> tuple[dict[str, TierScore], dict[str, int]]:
-    """Seed every namespace, prove what they hold, then read them: the scores, and how many
-    facts of each namespace the noise disputes."""
+) -> tuple[dict[str, TierScore], dict[str, Any]]:
+    """Seed every namespace, prove what they hold, then read them: the scores, and for the
+    report the embedding models and how many facts of each namespace the noise disputes."""
     data = json.loads(DATASET.read_text())
     facts = data["facts"][:SMALL_FACTS] if small else data["facts"]
     tiers = corpora(facts, data["control"], plain=plain)
@@ -413,14 +448,15 @@ def measure(
     if problems:
         raise NotValidError("; ".join(problems))
     reads = []
+    models: set[str] = set()
     for tier, rows in tiers.items():
         scope = scopes[tier]
-        wait_embedded(post, scope, rows[-1])
+        models.update(wait_embedded(post, scope, rows[-1]))
         for fact, printed in zip(facts, read_hook(post, scope, facts), strict=True):
             found = read_search(post, scope, fact["prompt"])
             reads += [Read(tier, "search", fact["key"], found)]
             reads += [Read(tier, "hook", fact["key"], printed)]
-    return score(reads), disputed
+    return score(reads), {"embedding_models": sorted(models), "disputed_facts": disputed}
 
 
 def main() -> int:
@@ -431,6 +467,8 @@ def main() -> int:
     parser.add_argument("--small", action="store_true", help=f"the first {SMALL_FACTS} facts")
     parser.add_argument("--plain", action="store_true", help="also the noise without its labels")
     args = parser.parse_args()
+    if shutil.which("node") is None:
+        parser.error("the hook read needs node on PATH")
     report: dict[str, Any] = {
         "benchmark": "memory_degradation",
         "small": args.small,
@@ -446,7 +484,7 @@ def main() -> int:
 
         try:
             with erase_on_exit_sync(post, org=args.org):
-                scores, disputed = measure(post, args.org, small=args.small, plain=args.plain)
+                scores, seen = measure(post, args.org, small=args.small, plain=args.plain)
             failed = missed(scores, small=args.small)
         except Exception as e:  # noqa: BLE001 — exit 1 would say that a gate failed
             if not isinstance(e, NotValidError):
@@ -454,10 +492,10 @@ def main() -> int:
             print(f"not valid: {e}", file=sys.stderr)
             print(json.dumps(report | {"valid": False, "reason": str(e)}))
             return 2
-    print(table(scores), f"facts in dispute: {disputed}", *failed, sep="\n", file=sys.stderr)
+    noted = [f"{name}: {value}" for name, value in seen.items()]
+    print(table(scores), *noted, *failed, sep="\n", file=sys.stderr)
     counts = {name: s._asdict() for name, s in scores.items()}
-    result = {"valid": True, "scores": counts, "disputed_facts": disputed, "failed": failed}
-    print(json.dumps(report | result))
+    print(json.dumps(report | seen | {"valid": True, "scores": counts, "failed": failed}))
     return 1 if failed else 0
 
 
