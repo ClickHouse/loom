@@ -1369,14 +1369,15 @@ async def test_alias_reads_bind_a_hop_in_chunks_that_each_fit_a_form_field() -> 
     ch = RecordingCH(strict=False)
     keys = list(range(1 << 63, (1 << 63) + 8_000))
     uris = [f"kb://docs/{'notes-' * 10}{i:05d}.md" for i in range(3_000)]
-    items = [("pub", uri, [uri]) for uri in uris]
+    owners = {("pub", uri): [uri] for uri in uris}
 
     await store.alias_rows(ORG, keys, ["pub"], ch=ch)
-    await store.owned_alias_addresses(ORG, items, ch=ch)
+    await store.owned_alias_addresses(ORG, owners, ch=ch)
 
     for needle, param, sent in (
         ("FROM loom.address_aliases ", "keys", keys),
-        ("FROM loom.address_alias_owners ", "named", [("pub", uri, uri) for uri in uris]),
+        ("FROM loom.address_alias_owners ", "owners", [("pub", uri) for uri in uris]),
+        ("FROM loom.address_alias_owners ", "names", [("pub", uri, uri) for uri in uris]),
     ):
         parts = [s.params[param] for s in ch.statements(needle)]
         assert len(parts) > 1 and all(ch_params.fits(part) for part in parts), needle

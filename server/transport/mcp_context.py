@@ -113,6 +113,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "include_per_item",
             "recheck_permissions",
             "audience",
+            "expand",
         }
     ),
     "loom_fetch": frozenset(

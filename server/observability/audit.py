@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -375,6 +376,22 @@ def digest(value: Any) -> dict[str, Any]:
         else len(json.dumps(value, separators=(",", ":"), ensure_ascii=False))
     )
     return {"sha256": sha256_value(value), "chars": size}
+
+
+def keyed(label: bytes, value: str) -> str:
+    """The hex HMAC-SHA-256 of `value` (UTF-8) under a key that is the HMAC-SHA-256 of
+    `label` under the root secret (`jwt_secret`): a reader of the row without the secret can
+    neither reverse it nor confirm a guess of it, as a list of addresses would an unkeyed
+    hash, provided they cannot make the server hash a value they choose under the same
+    label and scope and read the result back; a caller who can confirms their guesses.
+    So each use has its own label, and a use that hashes a value its caller chooses binds
+    into `value` the scope its rows are read in (`grants.resolve`: the org and the
+    namespace), so a guess hashed in one scope matches no row of another. SCIM hashes the
+    subjects the server resolves, which no reader of its rows chooses, so it binds none. A
+    rotated secret gives every value another digest, so rows written before and after the
+    rotation no longer match."""
+    key = hmac.new(settings.jwt_secret.encode(), label, hashlib.sha256).digest()
+    return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
 
 
 # The most characters a subject keeps of one identifier it names in clear, so a row stays

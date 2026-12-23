@@ -615,6 +615,11 @@ fn memory_list() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.list:next_cursor"
     );
+    assert_eq!(
+        encoded["degraded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.list:degraded"
+    );
 }
 #[test]
 fn memory_related() {
@@ -2441,6 +2446,16 @@ fn memory_get_by_id() {
         "memory.get_by_id:check_flags"
     );
     assert_eq!(
+        encoded["code_state"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.get_by_id:code_state"
+    );
+    assert_eq!(
+        encoded["changed_since"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.get_by_id:changed_since"
+    );
+    assert_eq!(
         encoded["verdict"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:verdict"
@@ -3294,6 +3309,16 @@ fn memory_import_evidence() {
         encoded["unchecked"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.import_evidence:unchecked"
+    );
+    assert_eq!(
+        encoded["forgotten_chunks"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.import_evidence:forgotten_chunks"
+    );
+    assert_eq!(
+        encoded["forgotten_digests"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.import_evidence:forgotten_digests"
     );
 }
 #[test]
@@ -21625,7 +21650,7 @@ fn tracker_source_remove() {
     assert!(encoded.is_object());
     assert_eq!(
         encoded["deactivated"],
-        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "tracker.source.remove:deactivated"
     );
     assert_eq!(
@@ -23503,6 +23528,11 @@ fn knowledge_vector_search_status() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.vector_search_status:class_defaults"
     );
+    assert_eq!(
+        encoded["ivf"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_status:ivf"
+    );
 }
 #[test]
 fn knowledge_vector_search_set() {
@@ -23589,6 +23619,11 @@ fn knowledge_vector_search_set() {
         encoded["class_defaults"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.vector_search_set:class_defaults"
+    );
+    assert_eq!(
+        encoded["ivf"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_set:ivf"
     );
     assert_eq!(
         encoded["changed"],

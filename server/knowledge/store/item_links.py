@@ -853,34 +853,43 @@ async def alias_rows(
 
 
 async def owned_alias_addresses(
-    org: str, items: Sequence[tuple[str, str, Sequence[str]]], *, ch: _CHClient | None = None
+    org: str,
+    owners: Mapping[tuple[str, str], Sequence[str]],
+    *,
+    ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], list[str]]:
-    """The addresses each item `(namespace, owner_uri, names)` of `items` is named by, by
-    `(namespace, owner_uri)`: the live aliases it asserts whose canonical address is one
-    of `names`, its own addresses (one it asserts for another item names that item), the
-    first ALIASES_READ_MAX an item in key order, so every read takes the same ones. One
+    """The addresses the live aliases of each item `(namespace, owner_uri)` of `owners`
+    name it by: the aliases it asserts whose canonical address is one of its names, its
+    own addresses (one it asserts for another item names that item), the first
+    ALIASES_READ_MAX of each item in key order, so every read takes the same ones: a
     key-prefix read of the owner-keyed copy per form field's worth of items, each item's
     names in one (`_each_part`)."""
-    if not items:
-        return {}
     client = ch or _default_client()
-    # a tuple binds as a Tuple
-    named = [[(ns, uri, name) for name in names] for ns, uri, names in items]
 
-    async def read(part: list[list[tuple[str, str, str]]]) -> list[dict[str, Any]]:
+    async def read(part: list[tuple[str, str]]) -> list[dict[str, Any]]:
         return await client.query_all(
-            f"SELECT namespace, owner_uri, alias_address FROM {ALIAS_OWNERS_TABLE} FINAL "
+            "SELECT namespace, owner_uri, alias_address "
+            f"FROM {ALIAS_OWNERS_TABLE} FINAL "
             "WHERE org = {org:String} "
+            "AND (namespace, owner_uri) IN {owners:Array(Tuple(String, String))} "
             "AND (namespace, owner_uri, canonical_address) IN "
-            "{named:Array(Tuple(String, String, String))} AND removed = 0 "
-            "ORDER BY namespace, owner_uri, alias_key, canonical_address "
+            "{names:Array(Tuple(String, String, String))} "
+            "AND removed = 0 ORDER BY namespace, owner_uri, alias_key, canonical_address "
             "LIMIT {n:UInt32} BY namespace, owner_uri",
-            params={"org": org, "named": [t for item in part for t in item], "n": ALIASES_READ_MAX},
+            params={
+                "org": org,
+                "owners": part,
+                "names": [(*owner, name) for owner in part for name in owners[owner]],
+                "n": ALIASES_READ_MAX,
+            },
         )
 
-    parts = ch_params.chunks_multi(
-        named, widths=lambda item: (sum(map(ch_params.rendered_width, item)),)
-    )
+    def widths(owner: tuple[str, str]) -> tuple[int, int]:
+        """The bytes `owner` adds to the `owners` and the `names` parameter."""
+        named = sum(ch_params.rendered_width((*owner, name)) for name in owners[owner])
+        return ch_params.rendered_width(owner), named
+
+    parts = ch_params.chunks_multi(sorted(owners), widths=widths)
     out: dict[tuple[str, str], list[str]] = {}
     for r in await _each_part(read, parts):
         out.setdefault((str(r["namespace"]), str(r["owner_uri"])), []).append(

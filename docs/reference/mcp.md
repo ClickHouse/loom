@@ -525,7 +525,8 @@ What a client gets with and without a plugin is in
   `run_id`. See [Runs](../features/runs.md).
 - **Call metadata.** A `tools/call` may carry optional caller metadata (origin,
   caller type, hook, conversation, prompt, tool call, benchmark ids) in
-  `params._meta.loom`; it labels the call's trace and changes no identity or
+  `params._meta.loom`; it labels the call's trace and its ledger row, whose
+  session is the declared conversation when the call names none, and grants no
   access. See [Loom call observations](../operations/monitoring.md#loom-call-observations).
 
 ## Tool list
@@ -630,6 +631,11 @@ part does not list them; a call that sends them is served.
 ([sections](../features/unified-search.md#sections-the-deadline-and-coverage)). No
 listing names it; a call that sends it is served.
 
+`expand: {"links": {}}` adds each document hit's readable links under `linked`, ranked
+as without it ([linked items](../features/unified-search.md#linked-items)). A toolset
+with a `coding` or `tasks` part does not list it, and `context` alone hides it
+([`loom_search` on `context`](#loom_search-on-context)); a call that sends it is served.
+
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
 names what was not searched,
@@ -692,7 +698,11 @@ refuses `scope_type` `user_id`, `namespace`, `namespace_list` or `speaker` with
 or with `loom erasure`. No other call over MCP starts one: `collection.delete`,
 `code.repo.remove` and `code.repo.remove_all`, which erase the namespace they remove, are
 hidden, and `conversation.delete` erases the raw turns of the one session it deletes
-(`tests/unit/test_mcp_starts_no_wide_erasure.py`). A namespace-wide view can be hidden
+(`tests/unit/test_mcp_starts_no_wide_erasure.py`).
+`namespace.register` stays callable, and gives `kind` `bench`, the kind the `namespace_gc`
+worker erases once idle, to a new name only, as over HTTP
+([throwaway namespaces](../features/namespaces-and-sharing.md#throwaway-namespaces)).
+A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
 `namespace.list_mine` callable (listed on `all` and `readonly`, through `loom_op` on
 every other toolset except `assistant`); `memory.extraction_status` (every batch queued
@@ -857,6 +867,7 @@ does.
 | `include_per_item`    | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.   |
 | `recheck_permissions` | hidden | Recheck live the caller's access to this many top per-item document hits.                         |
 | `audience`            | hidden | Who will read the answer; serves only what both you and they may read.                            |
+| `expand`              | hidden | `links` adds each document hit's readable links under `linked`; the ranking holds.                |
 
 #### `loom_fetch` on `context`
 
@@ -1208,10 +1219,14 @@ that serves it, and give it a `viewer` token in any case. On it:
   with `explain: false`, so its hits carry no per-hit score breakdown. A
   `namespace.worklist` runs with `limit: 5`, whatever the call sends, and lists one kind
   a call: its listing offers no `limit` and shows `kinds` as an array of at most one name.
-  A call that names no kind answers every kind's `total` and no rows, a call that names
-  one kind adds up to five of its rows, as many as fit
-  `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to fit mark the kind `truncated`),
-  and a call that names two is refused with
+  A call that names no kind answers every kind whole (its `total`, `reason` and settling
+  role) and no rows. A call that names one kind lists up to five of its rows, as many as
+  fit `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to fit mark the kind
+  `truncated`). An answer that lists rows keeps the listed kind whole and every other kind
+  as its counts: `kind`, `total`, `truncated`, `capped`, and `groups_total`,
+  `open_conflicts` or `paused_reason` where set, without `reason`, `settle_op`,
+  `settle_role` and `listing_role`, which leaves the bound to the rows. A call that names
+  two kinds is refused with
   `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind.
   `memory.search`, which the other listings leave to `loom_search`, and
   `knowledge.search`, which `all` and `readonly` list and the other listings call by

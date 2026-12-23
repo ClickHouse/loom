@@ -11,6 +11,8 @@ can re-read. `verify` reads it:
   under the owner's own account; any other source, a kind with no reader, an address its
   reader does not bind, a copy of an earlier source of the same name and a shared
   source's mirrored copy of a kind whose reader reads no access list read `no_binding`;
+- a source its admin paused reads `unavailable` to a caller who may read it otherwise,
+  and its upstream is not read;
 - a copy one of the source's active exclusion rules removes, judged on the copy as
   stored, reads `excluded`, and its upstream is not read: like the sync gate, a fresh
   read applies a rule from its save, a rule whose change is still pending included.
@@ -203,7 +205,8 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
     """Why `src` cannot re-read `item`, or None when it can: `no_binding` for another
     kind, a copy written under another registration or access, or a credential that is
     neither shared nor connected; `not_permitted` for a connected source the caller does
-    not own."""
+    not own; `unavailable` for a source its admin paused, which starts no live read. A
+    non-owner is answered `not_permitted` whether or not the source is paused."""
     from server.knowledge.app import connected_accounts
 
     if (
@@ -215,14 +218,15 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
         or (item.mirrored and (item.source_id != src.source_id or not mirror_synced(src)))
     ):
         return FreshUnavailable(reason="no_binding")
-    if src.credential_mode != "connected":
-        return None
-    try:
-        _, subject = await connected_accounts.own_subject(current_auth())
-    except (AuthInsufficientError, ValidationError):
-        return FreshUnavailable(reason="not_permitted")
-    if subject != src.owner_subject:
-        return FreshUnavailable(reason="not_permitted")
+    if src.credential_mode == "connected":
+        try:
+            _, subject = await connected_accounts.own_subject(current_auth())
+        except (AuthInsufficientError, ValidationError):
+            return FreshUnavailable(reason="not_permitted")
+        if subject != src.owner_subject:
+            return FreshUnavailable(reason="not_permitted")
+    if src.paused:
+        return FreshUnavailable(reason="unavailable")
     return None
 
 

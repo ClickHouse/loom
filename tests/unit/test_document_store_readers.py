@@ -307,6 +307,7 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
+        "knowledge.app.item_links_read._placed",
         "knowledge.app.item_links_read._seeds",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
@@ -440,9 +441,11 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # and lose every link, explicit ones too
     "knowledge.app.item_links_write._caught_up": "writer",
     # the heads a links read finds the items it starts from at, or resolves an end or an
-    # owner to, each then checked by `visible`
+    # owner to, and those a search's expansion places each hit's item by, each then
+    # checked by `visible`
     "knowledge.app.item_links_read._heads": (
         "inner",
+        "knowledge.app.item_links_read._placed",
         "knowledge.app.item_links_read._seeds",
         "knowledge.app.item_links_read.resolve",
     ),

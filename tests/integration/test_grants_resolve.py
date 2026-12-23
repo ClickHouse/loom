@@ -3,15 +3,19 @@ Each spelling sent is answered with the live grant on the namespace it folds ont
 `grants.list` lists it: an email or a handle folds by the account whose handle or verified
 email it is, an unverified email ties nothing, a revoked grant covers no one, a grant made
 to a verified alias's address is found by that address under the person's handle, and a
-row stored under an address before its person proved it lists as theirs but, as the gate
-reads no alias, admits them nowhere and sets no role. A bot
+row stored under an address before its person proved it lists as theirs and answers for
+them as the gate reads it: it admits them, unless the address holds a letter beyond ASCII,
+which the gate's grant map does not hold. A bot
 registered grants-only that holds admin on the namespace calls it after granting an email,
-and finds the grant under the subject it was stored as, given by its own `sa:` subject. A
-caller below admin gets the refusal `grants.create` gets, and an admin of another org is
-answered as for an org nobody uses. The file runs under each memory authority."""
+and finds the grant under the subject it was stored as, given by its own `sa:` subject. An
+answer writes one audit row of a count and keyed hashes that names no spelling. A caller below
+admin gets the refusal `grants.create` gets, and an admin of another org is answered as for
+an org nobody uses. The file runs under each memory authority."""
 
 from __future__ import annotations
 
+import json
+import re
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -26,6 +30,7 @@ from server.auth.jwt import mint_token
 from server.core import grant_cache
 from server.core.ch import get_client, set_query_tag
 from tests.integration import _in_process
+from tests.integration._eventually import eventually
 from tests.integration._resources import grant_rows, register_rows, unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -140,6 +145,21 @@ def _rows(r: httpx.Response) -> list[dict[str, Any]]:
 _FIELDS = ("subject", "role", "status", "granted_at", "granted_by")
 
 
+async def _audited(org: str, namespace: str) -> list[dict[str, Any]]:
+    """The grants.resolve audit rows filed under `namespace`, once one has landed."""
+
+    async def landed() -> list[dict[str, Any]]:
+        return list(
+            await get_client().query_all(
+                "SELECT actor, subject FROM loom.audit_log WHERE org = {org:String}"
+                " AND namespace = {ns:String} AND event_type = {op:String}",
+                params={"org": org, "ns": namespace, "op": OP},
+            )
+        )
+
+    return await eventually(landed, description="the grants.resolve audit row")
+
+
 async def test_each_spelling_answers_the_live_grant_it_folds_onto(
     served: httpx.AsyncClient,
 ) -> None:
@@ -198,6 +218,15 @@ async def test_each_spelling_answers_the_live_grant_it_folds_onto(
         "pending",
         "writer",
     )
+    # The count and one keyed hash per distinct spelling in lower case: no address, no
+    # handle, nothing of the answer.
+    (row,) = await _audited(org, ns)
+    subject = json.loads(row["subject"])
+    assert set(subject) == {"org", "namespace", "asked", "spelling_hmac"}
+    assert (row["actor"], subject["asked"]) == ("ops", len(asked))
+    assert len(subject["spelling_hmac"]) == len({a.lower() for a in asked})
+    assert all(re.fullmatch("[0-9a-f]{64}", h) for h in subject["spelling_hmac"])
+    assert "@" not in row["subject"]
 
 
 async def test_a_grant_made_to_an_alias_address_is_found_by_that_address(
@@ -264,45 +293,62 @@ async def test_a_row_under_an_address_proved_later_lists_and_resolves_as_its_per
     ]
 
 
-async def test_a_row_the_gate_does_not_read_answers_for_no_one(
+async def test_a_row_under_an_alias_address_answers_as_the_gate_reads_it(
     served: httpx.AsyncClient,
 ) -> None:
-    """A row stored under an address before its person proved it as an alias admits nobody,
-    as the gate's grant map reads no alias: alone it covers no spelling of the person, and
-    beside a row the gate reads it sets no role, in grants.resolve as at the gate."""
-    org, ns = unique_org("grants-resolve-unread"), f"team-{uuid.uuid4().hex[:6]}"
+    """A row stored under an address before its person proved it as an alias admits them,
+    as the gate's grant map holds the alias: alone it covers every spelling of the person,
+    and beside a row under the handle it sets the person's highest role. At an address
+    beyond ASCII, which the map does not hold, it admits nobody: alone it covers no
+    spelling, and beside a row the gate reads it sets no role, in grants.resolve as at the
+    gate."""
+    org, ns = unique_org("grants-resolve-alias-row"), f"team-{uuid.uuid4().hex[:6]}"
     d = f"{uuid.uuid4().hex[:8]}.example.com"
-    await _account(org, "kim", f"kim@{d}")
-    await _account(org, "pia", f"pia@{d}")
-    kim_old, pia_old, t0 = f"kim@old-{d}", f"pia@old-{d}", _now() - timedelta(minutes=5)
+    for person in ("kim", "pia", "noa", "uma"):
+        await _account(org, person, f"{person}@{d}")
+    kim_old, pia_old = f"kim@old-{d}", f"pia@old-{d}"
+    noa_old, uma_old = f"noä@old-{d}", f"umä@old-{d}"
+    t0 = _now() - timedelta(minutes=5)
     await grant_rows(
         get_client(),
         [
             _grant(org, ns, kim_old, "viewer", t0),
             _grant(org, ns, "pia", "viewer", t0 + timedelta(seconds=1)),
             _grant(org, ns, pia_old, "admin", t0 + timedelta(seconds=2)),
+            _grant(org, ns, "noa", "viewer", t0 + timedelta(seconds=3)),
+            _grant(org, ns, noa_old, "admin", t0 + timedelta(seconds=4)),
+            _grant(org, ns, uma_old, "viewer", t0 + timedelta(seconds=5)),
         ],
     )
-    await _proved(org, "kim", kim_old)
-    await _proved(org, "pia", pia_old)
+    for person, address in (("kim", kim_old), ("pia", pia_old), ("noa", noa_old), ("uma", uma_old)):
+        await _proved(org, person, address)
     admin, at = _admin(org, ns), {"org": org, "namespace": ns}
-    asked = [kim_old, "kim", f"kim@{d}", pia_old, "pia", f"pia@{d}"]
+    asked = {
+        "kim": [kim_old, "kim", f"kim@{d}"],
+        "pia": [pia_old, "pia", f"pia@{d}"],
+        "noa": [noa_old, "noa", f"noa@{d}"],
+        "uma": [uma_old, "uma", f"uma@{d}"],
+    }
+    answers = {
+        "kim": (kim_old, "viewer"),
+        "pia": (pia_old, "admin"),
+        "noa": ("noa", "viewer"),
+        "uma": (None, None),
+    }
 
-    rows = _rows(await _post(served, admin, OP, {**at, "subjects": asked}))
+    sent = [a for spellings in asked.values() for a in spellings]
+    rows = _rows(await _post(served, admin, OP, {**at, "subjects": sent}))
     listed = {g["subject"]: g for g in _rows(await _post(served, admin, "grants.list", at))}
 
     assert [(r["asked"], r["subject"], r["role"]) for r in rows] == [
-        (kim_old, None, None),
-        ("kim", None, None),
-        (f"kim@{d}", None, None),
-        (pia_old, "pia", "viewer"),
-        ("pia", "pia", "viewer"),
-        (f"pia@{d}", "pia", "viewer"),
+        (a, *answers[person]) for person, spellings in asked.items() for a in spellings
     ]
     assert (listed[kim_old]["role"], listed[kim_old]["also"]) == ("viewer", [])
-    assert (listed["pia"]["role"], listed["pia"]["also"]) == ("viewer", [pia_old])
-    assert not (await grant_cache._read(org, "kim")).rank(ns)
-    assert (await grant_cache._read(org, "pia")).rank(ns) == 1
+    assert (listed[pia_old]["role"], listed[pia_old]["also"]) == ("admin", ["pia"])
+    assert (listed["noa"]["role"], listed["noa"]["also"]) == ("viewer", [noa_old])
+    assert (listed[uma_old]["role"], listed[uma_old]["also"]) == ("viewer", [])
+    ranks = {p: (await grant_cache._read(org, p)).rank(ns) or 0 for p in asked}
+    assert ranks == {"kim": 1, "pia": 3, "noa": 1, "uma": 0}
 
 
 async def test_a_grants_only_bot_finds_the_grant_it_gave_an_email(

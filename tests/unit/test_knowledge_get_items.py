@@ -315,7 +315,9 @@ async def test_an_item_namespace_s_rules_refuse_the_call_before_any_read(
     labels = {"agent": "bot", "user_id": "u1", "session_id": "-"}
     with request_work.bind(request_work.begin()):
         op = OPERATIONS_BY_NAME["knowledge.get"]
-        policy_gate.keep_call(op, labels, {}, request_id="r", asked=(ORG, NS))
+        policy_gate.keep_call(
+            op, labels, {}, request_id="r", asked=(ORG, NS), exposed_as=("bot", "u1", "-")
+        )
         with pytest.raises(policy_gate.PolicyForbiddenError) as raised:
             await _get(_items("docs/1.md", ("vault", "docs/2.md"), (OTHER, "docs/3.md")))
         await policy_gate.drain()

@@ -1209,7 +1209,9 @@ async def test_a_list_filter_parses_a_scope_only_through_its_admin_term(
     wes = _auth("wes", ("*",), (Role.WRITER,))
     monkeypatch.setitem(_SPEAKER_CALLERS, "wildcard_writer", (wes, set(), []))
     _speaker_world(monkeypatch, who)
-    where, params = await h._list_scope("dev") or ("", {})
+    scope = await h._list_scope("dev")
+    assert scope is not None, who
+    where, params = scope
     person = h._person_where("dev", "ana@acme.com", False, dict(params), where)
     if scopes.SPEAKER_SCOPE_NAMESPACES in where:
         assert scopes.SPEAKER_SCOPE_HELD_BY_PATH not in where

@@ -786,6 +786,8 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
         ("loom.namespaces", "visibility"): get_args(VisibilityStr),
         ("loom.namespaces", "join_policy"): (join_policy.INHERIT, *join_policy.EXPLICIT_POLICIES),
         ("loom.namespaces", "classification"): namespace_classification.CLASSIFICATIONS,
+        # The stored words of the rule (schemas/migrations/364_context_plane_columns.sql).
+        ("loom.namespaces", "memory_protection"): ("", "people"),
         ("loom.legal_holds", "state"): HOLD_STATES,
         ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
         ("loom.code_repos", "classification"): repo_admin._CLASSIFICATIONS,

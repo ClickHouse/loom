@@ -238,11 +238,15 @@ async def _search(namespace: str, query: str, **kw: Any) -> dict[str, str]:
 
 
 async def _links(memory_id: str) -> list[dict[str, str]]:
-    from server.memory.app.code_link_reads import links_of
+    """The links a read serves for `memory_id` from its head, a deleted one's too."""
+    from server.memory.app.code_link_reads import served_link
+    from server.memory.app.code_state import page_states
     from server.memory.store.code_links import memory_heads
 
     heads = await memory_heads(ORG, [memory_id])
-    return [link.model_dump() for link in await links_of(ORG, heads[0])] if heads else []
+    rows = [h | {"memory_id": h["mid"], "content_sha256": h["sha"]} for h in heads[:1]]
+    states = await page_states(ORG, rows, within_s=None)
+    return [served_link(a).model_dump() for s in states.values() for a in s.links]
 
 
 async def _row(memory_id: str) -> Any:
@@ -801,8 +805,31 @@ async def test_a_function_moved_with_an_edit_is_followed_past_a_new_export_list(
         "fetch_rows",
         "changed",
     )
-    # deleted beside the same export list, its name nowhere else: not called gone
-    assert [(x["path"], x["state"]) for x in await _links(gone)] == [("src/mv/c.py", "unresolved")]
+    # deleted beside the same export list, its name nowhere else: a constant is not it
+    assert [(x["path"], x["state"]) for x in await _links(gone)] == [("src/mv/c.py", "missing")]
+
+
+async def test_a_pass_over_several_commits_names_the_one_that_changed_each_code(env) -> None:
+    repo = env
+    path, fetch = "src/bt.py", "def fetch_rows(n):\n    return list(range(n))\n"
+    count = "\n\ndef count_rows(rows):\n    return sum(1 for _ in rows)\n"
+    c1 = repo.commit({path: fetch + count})
+    await _index(TRUNK, repo, c1, [path])
+    edited = await _remember(MEM, "fetch-rows", "`fetch_rows` returns the first n integers")
+    gone = await _remember(MEM, "count-rows", "`count_rows` counts the rows it is given")
+    await _pass()
+    fetch = fetch.replace("range(n)", "range(1, n)")
+    c2 = repo.commit({path: fetch + count})
+    c3 = repo.commit({path: fetch})
+    later = "\n\ndef ping(host, port):\n    connect(host, port).send(b'ping')\n"
+    c4 = repo.commit({path: fetch + later})
+    await _index(TRUNK, repo, c4, [path])
+    result = await _pass()
+    assert [(x["state"], x["changed_since"]) for x in await _links(edited)] == [("changed", c2)]
+    assert [(x["state"], x["changed_since"]) for x in await _links(gone)] == [("missing", c3)]
+    assert (result.since_walks, result.since_capped) == (1, 0)
+    # deleted code leaves search, the edited stays with its mark
+    assert await _search(MEM, "rows") == {"fetch-rows": "changed"}
 
 
 _LONG_ROWS = (

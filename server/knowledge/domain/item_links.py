@@ -809,7 +809,7 @@ CURSOR_CHARS_MAX: Final = 2_048  # not a setting: the cursor's wire bound
 RelationName = Annotated[str, Field(min_length=1, max_length=64)]
 # The links of one seed sorted by authority, then recency, before any later ones follow in
 # key order: the node cap's ceiling, so every seed a read can serve whole is served sorted.
-SEED_ORDER_MAX: Final = 20_000  # not a setting
+SEED_ORDER_MAX: Final = 20_000  # not a setting: as the node cap's ceiling
 DIRECTION_CODE: Final[Mapping[str, int]] = MappingProxyType({"out": 1, "in": 2})
 _AUTHORITY_RANK: Final = MappingProxyType({"strong": 0, "lead": 1})
 _BASIS_RANK: Final = MappingProxyType({"declared": 0, "decided": 1, "stated": 2, "inferred": 3})
@@ -1145,7 +1145,7 @@ def take_steps(
 
 CursorMode = Literal["limit", "nodes", "reply"]
 _MODES: Final = frozenset({"limit", "nodes", "reply"})
-_KEY_MAX: Final = (1 << 64) - 1
+_KEY_MAX: Final = (1 << 64) - 1  # not a setting: an address key is a UInt64
 
 
 @dataclass(frozen=True, slots=True)

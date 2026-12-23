@@ -793,6 +793,22 @@ async def test_a_source_that_cannot_reread_reads_no_binding(
     assert upstream.calls == 0
 
 
+async def test_a_paused_source_reads_unavailable_and_its_upstream_is_asked_nothing(
+    upstream: _Upstream,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+    rows: list[dict[str, Any]],
+) -> None:
+    """Fails when a fresh read of a copy whose source its admin paused calls the
+    upstream, writes a leg's row or asks a sync."""
+    registry["issues"] = replace(_source(), paused=True)
+    upstream.script(ItemRead("present", revision="r2"))
+    assert await _verify(_item()) == FreshUnavailable(reason="unavailable")
+    assert (upstream.calls, asked, rows) == (0, [], [])
+    registry["issues"] = _source()
+    assert isinstance(await _verify(_item()), Fresh) and upstream.calls == 1
+
+
 async def test_a_missing_source_or_reader_reads_no_binding(
     upstream: _Upstream, registry: dict[str, KnowledgeSource]
 ) -> None:
@@ -906,6 +922,17 @@ async def test_a_connected_source_reads_for_its_owner_only(
     assert isinstance(got, Fresh) and got.state == "present"
     assert isinstance(upstream.opts[0].credential, CheckedAccess)
     assert "locators" not in rows[-1]["subject"]
+
+
+async def test_a_paused_connected_source_reads_not_permitted_to_anyone_but_its_owner(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource], connected: KnowledgeSource
+) -> None:
+    """Fails when the pause is judged before the owner check: another person would read
+    `unavailable`, which says how a source they may never read stands."""
+    registry["drive"] = replace(connected, paused=True)
+    assert await _read_connected("bob@example.com") == FreshUnavailable(reason="not_permitted")
+    assert await _read_connected("alice@example.com") == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == 0
 
 
 async def test_a_connected_source_under_an_audience_reads_not_permitted(

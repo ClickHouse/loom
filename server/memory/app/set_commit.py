@@ -46,7 +46,7 @@ from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage
-from server.memory.domain.conflicts import conflict_date
+from server.memory.domain.conflicts import conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.webhook_events import EventType
@@ -180,6 +180,31 @@ def set_peers(conflict_result: Any) -> list[Any]:
             degradations.partial("memory.set", "peers_dropped", exc)
             continue
     return out
+
+
+def pinned_blocker(conflict_result: Any) -> tuple[str, str]:
+    """The id and the key of the pinned memory that rejected a write, which need not be its
+    closest peer: no id for one outside the read scope, no key for one that is no peer."""
+    blocker = str(getattr(conflict_result, "pinned_blocker_id", "") or "")
+    blocker = peer_id_in_read_scope(conflict_result, blocker)
+    named = (str(p.memory_key) for p in conflict_result.peers if str(p.memory_id) == blocker)
+    return blocker, next(named, "")
+
+
+def pinned_peer_refusal(conflict_result: Any, **fields: str) -> HTTPException:
+    """The 409 of a write whose text is close to a pinned memory of another key. A pinned
+    row outside the read scope still refuses it but is not named."""
+    blocker, blocker_key = pinned_blocker(conflict_result)
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "PINNED_CONFLICT",
+            "message": pinned_peer_text(blocker_key),
+            "pinned_blocker_id": blocker,
+            "peer_ids": [p.memory_id for p in set_peers(conflict_result)],
+            **fields,
+        },
+    )
 
 
 async def _project_set_entities_fail_open(
@@ -865,27 +890,16 @@ async def _set_conflict_verdict(
                 degraded=_degradations.current(),
                 conflict_verdict="rejected",
                 peers=peers_out,
-                next=set_next_hint("rejected", peers_out),
+                next=set_next_hint(
+                    "rejected", peers_out, blocker_key=pinned_blocker(conflict_result)[1]
+                ),
                 noop=True,
                 dry_run=True,
             ),
         )
     if conflict_result.verdict == "rejected":
         # Counted at the handler boundary via _WRITE_OUTCOME_BY_ERROR_CODE.
-        # A blocker outside the read scope still blocks but is not named.
-        blocker = peer_id_in_read_scope(conflict_result, conflict_result.pinned_blocker_id or "")
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "PINNED_CONFLICT",
-                "message": (
-                    f"write conflicts with a pinned memory{f' ({blocker!r})' if blocker else ''}; "
-                    "update the pinned row explicitly via memory.update_by_id or unpin it first"
-                ),
-                "pinned_blocker_id": blocker,
-                "peer_ids": [p.memory_id for p in peers_out],
-            },
-        )
+        raise pinned_peer_refusal(conflict_result)
     return _cfg, conflict_result, peers_out, None
 
 

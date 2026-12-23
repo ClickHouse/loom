@@ -268,6 +268,7 @@ def env(monkeypatch):
             source_resource_id=last.source_resource_id,
             tags=list(last.tags),
             valid_at=last.valid_at,
+            entities=list(last.entities),
         )
 
     async def fake_rows_by_identity(idents):
@@ -1286,6 +1287,7 @@ def test_outcome_keeps_an_empty_files_list_from_the_live_row(env, monkeypatch) -
             source_resource_id="",
             tags=[],
             valid_at=None,
+            entities=[],
         )
 
     monkeypatch.setattr(h, "get_by_key", row_without_files)
@@ -1396,7 +1398,7 @@ def test_a_pinned_decision_peer_is_marked_conflicted_and_stays_pinned(monkeypatc
         return None
 
     monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     monkeypatch.setattr(lifecycle, "_default_client", lambda: object())
@@ -1427,6 +1429,46 @@ def test_a_secret_in_a_long_reasoning_makes_the_row_high(env) -> None:
     reasoning = "the runner needs a token " * 20 + token
     asyncio.run(h.handle_decision_record(record_input(reasoning=reasoning)))
     assert calls["set"][-1].sensitivity == "high"
+
+
+def test_the_miners_entities_go_on_the_row_unless_it_is_high(env) -> None:
+    """Fails when the entities an in-process miner passes are not on the row memory.set
+    writes, when a 'high' row takes them (the entity extractor mines no 'high' text), or
+    when a record without them sends any (memory.set then keeps the head's)."""
+    _, calls, h = env
+    asyncio.run(h.handle_decision_record(record_input(), entities=["ben", "friday"]))
+    assert calls["set"][-1].entities == ["ben", "friday"]
+    asyncio.run(h.handle_decision_record(record_input()))
+    assert calls["set"][-1].entities == []
+    secret = "the runner needs a token " * 20 + "ghp_" + "Ab1" * 12
+    asyncio.run(h.handle_decision_record(record_input(reasoning=secret), entities=["ben"]))
+    assert (calls["set"][-1].sensitivity, calls["set"][-1].entities) == ("high", [])
+
+
+def test_an_outcome_keeps_the_names_only_a_quote_writes(env) -> None:
+    """Fails when decision.outcome drops a name the decision's text never wrote, such as a
+    speaker's, which only a quote writes: its new text would store none, and the entity
+    extractor would tag the row from the statement alone."""
+    from server.memory.api.models_decision import DecisionOutcomeInput
+
+    _, calls, h = env
+    d = asyncio.run(h.handle_decision_record(record_input(), entities=["ana ruiz", "rollback"]))
+    outcome = DecisionOutcomeInput(
+        org="o", namespace="n", memory_key=d.memory_key, realized_outcome="rolled back in 90s"
+    )
+    asyncio.run(h.handle_decision_outcome(outcome))
+    assert calls["set"][-1].value.endswith("Realized: rolled back in 90s.")
+    assert calls["set"][-1].entities == ["ana ruiz", "rollback"]
+
+
+def test_a_rewrite_keeps_the_names_but_those_it_takes_out_of_the_text() -> None:
+    """Fails when a name the rewritten text no longer writes stays, when a sentinel is kept
+    as a name, or when a name only an unchanged quote writes, one the new text still
+    writes (as a plural) or one neither text writes is dropped."""
+    stored = ["ana ruiz", "acme", "export", "postgresql", "_none_"]
+    before = ["ship the export on Friday", "Acme signed off"]
+    after = ["ship the exports on Friday", "shipped a day late"]
+    assert svc.kept_names(stored, before, after) == ["ana ruiz", "export", "postgresql"]
 
 
 def test_a_blacklisted_phrase_in_a_long_reasoning_refuses_the_whole_decision(env) -> None:

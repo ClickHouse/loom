@@ -31,7 +31,6 @@ from server.core.errors import (
 from server.core.hashing import hash_text, sha256_value
 from server.core.naming import named
 from server.embedding.documents import document_vector
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_admin import (
     ConsolidateMember,
     ConsolidationRunRow,
@@ -243,6 +242,7 @@ def _consolidation_canonical_row(
         # Pinned rows are excluded from the candidate query, so the merge
         # never swallows one; the canonical row starts unpinned.
         "pinned": 0,
+        "pinned_by": "",
         "run_id": "-",
         "entities": _union_preserving_order(cluster, "entities"),
         "memory_id": memory_id,
@@ -281,6 +281,8 @@ def _consolidation_canonical_row(
         "verified_by": "",
         "verified_at": None,
         "verified_sha256": "",
+        "verified_via": "",
+        "confirmed_at": None,
         # A consolidated row is synthesised from several sources: its grounding
         # is not any one fact's grade, so it starts ungraded.
         "grounding": "",
@@ -759,13 +761,15 @@ async def _summary_target(
     the cluster's own (`_cluster_key`) when another cluster of the pass claimed it or it
     holds a live row the merge never read. A merged row at the key must still be as the
     merge read it (`_held_since`). A `high` summary never takes a merged row's key: that
-    row's vectors are retired with it rather than left for a fence to hide."""
+    row's vectors are retired with it rather than left for a fence to hide. The head is
+    read whatever the caller may read, as the merged rows are: a live row the caller
+    cannot read is still one the summary must not replace."""
     for key in (canonical_key, _cluster_key(canonical_key, cluster)):
         over = _canonical_member(cluster, key)
         if key in claimed or (high and over is not None):
             continue
         claimed.add(key)  # before the read: the pass's clusters run concurrently
-        head = await memory_repo.get_by_key(
+        head = await memory_repo.get_by_key_for_write(
             memory_repo.Identity(
                 org=input.org,
                 namespace=input.namespace,
@@ -776,7 +780,6 @@ async def _summary_target(
             memory_key=key,
             fresh=True,
             strong=True,
-            scope=WHOLE_NAMESPACE,
             include_tombstoned=True,  # a deleted head is written over, above it
         )
         live = head if head is not None and head.tombstoned_at is None else None

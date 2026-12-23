@@ -20,8 +20,8 @@ and conversations in one call. `memory.search` is not an MCP tool of its own. Se
 | `memory.search_trace`     | The vector leg of `memory.search`, with a per-hit scoring breakdown (no fusion, assembly or reranker).                                                                |
 | `memory.search_trace_log` | Past searches of the namespace: keys and scores returned, abstain, risk, latency.                                                                                     |
 | `memory.get`              | One row by exact key: `agent`'s row first, then the user's under any agent, a live row before a retired one. A miss that names no user gets the key's user in `next`. |
-| `memory.bulk_get`         | Up to 1,000 keys in one round trip, each as `memory.get` answers it (without `conflict_verdict` and `code`); `missing` lists misses.                                  |
-| `memory.list`             | Keys and types under the identity, by recency or score; at most 1,000 per call.                                                                                       |
+| `memory.bulk_get`         | Up to 1,000 keys in one round trip, each as `memory.get` answers it (without `conflict_verdict`); `missing` lists misses.                                             |
+| `memory.list`             | Keys, types and the [state of linked code](#code-state) under the identity, by recency or score; at most 1,000 per call.                                              |
 | `memory.timeline`         | Rows about an entity, tag set or key prefix, in time order.                                                                                                           |
 | `memory.related`          | Rows that share entities with a known key, ranked by overlap.                                                                                                         |
 | `memory.recall`           | The raw conversation turns behind the facts. See [below](#memoryrecall).                                                                                              |
@@ -31,6 +31,21 @@ All are viewer ops. Reads default to `agent="*"` (every author in the namespace)
 membership is the read boundary, and `agent` records authorship. Pass `agent` only to
 narrow to one author. When a `memory.search` narrowed that way abstains, its
 `abstain_reason` names the agent, with or without a time field.
+
+### Code state
+
+A row of `memory.list`, `memory.get`, `memory.bulk_get` or `memory.get_by_id` that is
+[linked to code](../../concepts/memory.md#memories-linked-to-code) carries `code_state`, the
+state of that code as last indexed: `fresh`, `moved`, `changed`, `unresolved` or `missing`,
+the worst of its links. When the code changed, was not found again or is gone,
+`changed_since` names the commit. A row with no link, or with links only in repositories the
+caller may not read, carries neither field. `changed`, `unresolved` and `missing` ask the
+reader to check the code before acting on the memory.
+
+`known_version` on `memory.list` compares the memories, not their code: an `unchanged`
+answer reads no link. When the links cannot be read in time, the rows come without a state
+and `degraded` holds `<op>: code_links_dropped`, for example
+`memory.list: code_links_dropped`.
 
 ## `memory.search`
 
@@ -722,10 +737,16 @@ unless `order="asc"`. It needs one of `entity`, `tags` or `memory_key_prefix`;
 there is more.
 
 `memory.related` finds rows that share entities with a known `memory_key`, ranked by the
-number shared (`min_overlap`, default 1). It depends on entity extraction
+number shared (`min_overlap`, default 1). It leaves out the rows a search leaves out by
+default for their status or their time: a superseded, rejected, proposed or duplicate
+row, and one past its `expires_at` or `valid_to`. It depends on entity extraction
 (`LOOM_ENTITY_EXTRACT_ENABLED`, on by default). A source row with no entities answers
-`results=[]` with `reason="source_has_no_entities"`. For multi-hop walks use the
-[entity graph](../entity-graph.md).
+`results=[]` with `reason="source_has_no_entities"`. Decisions are among the rows it
+finds: a mined decision holds the names its quotes write, and the `entity_extractor`
+worker tags a recorded one ([entity graph](../entity-graph.md#how-the-graph-is-built)). A
+decision hit carries `origin`, `confirmation` and `check_flags`, as the point reads serve
+them ([where a decision came from](../tasks-and-decisions.md#where-a-decision-came-from)).
+For multi-hop walks use the [entity graph](../entity-graph.md).
 
 ## `memory.recall`
 

@@ -13,6 +13,7 @@ from server.insights.app import provider_rebuild_backend as storage
 from server.insights.app import provider_rebuild_runner as runner
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS
 
 
@@ -63,6 +64,8 @@ def setup(monkeypatch):
         "request_reset_every_index",
         effects["request_reset_every_index"],
     )
+    effects["clear_slots"] = AsyncMock()
+    monkeypatch.setattr(storage.index_state, "clear_slots", effects["clear_slots"])
     writes = []
     monkeypatch.setattr(
         runner, "write_configuration", AsyncMock(side_effect=lambda row: writes.append(row))
@@ -85,6 +88,8 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     backend, manifest, effects, barrier, writes, current = setup
 
     async def publish(names, original, prepared, **kwargs):
+        # no copy reads as complete to a search that reads the state again from the swap on
+        assert [c.args[1] for c in effects["clear_slots"].await_args_list] == [("copy/documents",)]
         checkpoint = json.loads(writes[-1]["progress"])
         assert checkpoint["phase"] == "publish"
         saved = RebuildManifest.from_dict(checkpoint["manifest"])
@@ -99,8 +104,9 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
             break
     assert current["state"] == "active"
     assert effects["rebuild_snapshot_page"].await_count == len(REBUILD_TABLES)
-    # The cache and the vector copy are published empty; the prefixes are derived.
-    assert effects["verify_reembedded_target"].await_count == len(REBUILD_TABLES) - 3
+    # The cache, the vector copy and the centroids are published empty; the prefixes
+    # are derived.
+    assert effects["verify_reembedded_target"].await_count == len(REBUILD_TABLES) - 4
     # A raw-passage table is verified with its text column, so a row it staged empty whose
     # text reads as high is accepted; every other table without one.
     text_column = {
@@ -113,6 +119,7 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     assert {c.args[0].table for c in effects["verify_empty_twin"].await_args_list} == {
         "embedding_cache",
         "chunk_ivf",
+        "vector_centroids",
     }
     effects["verify_staged_prefixes"].assert_awaited_once()
     assert effects["prepare_live_table"].await_count == len(REBUILD_TABLES)
@@ -122,6 +129,11 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     # and every namespace's index is asked to be built again from the new vectors
     assert [c.args for c in effects["request_reset_every_index"].await_args_list] == [
         (spec, "reembed") for spec in INDEX_SPECS
+    ]
+    # no read routes by a generation, or reads a coded copy as complete, of the old model
+    assert [(c.args, c.kwargs) for c in effects["clear_slots"].await_args_list] == [
+        ((DOCUMENT_INDEX, slots), {"actor": "process:embedding-rebuild", "ch": None})
+        for slots in (("copy/documents",), ("generation", "copy/documents"))
     ]
     effects["cleanup_rebuild_copies"].assert_awaited_once()
     assert barrier.await_count > len(REBUILD_TABLES)
@@ -353,7 +365,7 @@ async def test_a_raw_identity_hold_survives_a_worker_change_and_recovers(setup, 
         return count
 
     effects["verify_reembedded_target"].side_effect = verify
-    backend.target = RebuildEmbedder("target", 2, fetch, FakeNGramEmbedder(dim=2))
+    backend.target = RebuildEmbedder("target", 2, fetch, fetch, FakeNGramEmbedder(dim=2))
     held = await runner.run_rebuild_step(current, backend)
     progress = json.loads(held["progress"])
     assert held["state"] == "rebuilding" and held["error_code"] == ""
@@ -370,7 +382,7 @@ async def test_a_raw_identity_hold_survives_a_worker_change_and_recovers(setup, 
     fresh = storage.ClickHouseRebuildBackend(
         manifest.job_id,
         manifest.embedding_fingerprint,
-        RebuildEmbedder("target", 2, fetch, FakeNGramEmbedder(dim=2)),
+        RebuildEmbedder("target", 2, fetch, fetch, FakeNGramEmbedder(dim=2)),
         prefix_dimensions=(),
         barrier=barrier,
     )

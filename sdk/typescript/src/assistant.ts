@@ -21,9 +21,8 @@ import {
   TimeoutError,
 } from "./errors.js";
 import { type SessionCapture, SessionProtectionUnavailable } from "./session-protection.js";
-import type { Transport } from "./transport.js";
+import { ASSISTANT_ROUTE, type Transport } from "./transport.js";
 
-export const ASSISTANT_ROUTE = "/v1/assistant/chat/completions";
 /** How long one read of an answer waits by default: the answer is silent while one tool
  * call runs, and Node's fetch cuts a body read that waits longer than this anyway. */
 export const DEFAULT_READ_TIMEOUT_MS = 300_000;

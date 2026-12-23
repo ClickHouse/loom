@@ -407,9 +407,10 @@ async def test_a_one_spelling_subject_reads_its_grant_map_from_postgres_alone(
         found = await grant_cache._read("acme", subject)
         assert found.ranks == {"ns": 2} and found.held == (subject,)
         assert found.spellings == frozenset([subject])
-        # One statement, whose registry part does not run (`human` false); `$4` is the
-        # public principal, which ranks a tied `public` row only for itself.
-        assert fetch.sent[-1][1] == ("acme", subject, False, PUBLIC)
+        # One statement, whose registry part does not run (`human` false), nor its aliases'
+        # part; `$4` is the public principal, whose tied row ranks 0 for any other subject,
+        # and `$5` the aliases one read takes.
+        assert fetch.sent[-1][1] == ("acme", subject, False, PUBLIC, 8 * 50)
     assert len(fetch.sent) == 4
 
 

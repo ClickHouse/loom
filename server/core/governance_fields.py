@@ -27,6 +27,7 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.ifc import HOLD_COLUMNS_MIGRATION
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -148,6 +149,8 @@ _CONSENT_AUDIENCES_SINCE: Final = 357
 _INHERITANCE_SINCE: Final = 339
 # schemas/migrations/354_repo_audience.sql, which creates the repository audience table.
 _REPO_AUDIENCE_SINCE: Final = 354
+# schemas/migrations/365_source_pause_gate.sql, from which a native source's pause is stored.
+_SOURCE_PAUSE_SINCE: Final = 365
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -223,6 +226,15 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "flag_off_restrictive", "namespace", _NS_REDO, default=False
     ),
     ("loom.namespaces", "released_aliases"): FieldRule("set_diff", "namespace", _NS_REDO),
+    # `people` keeps agents from changing what a person pinned or verified.
+    ("loom.namespaces", "memory_protection"): FieldRule(
+        "per_value",
+        "namespace",
+        _NS_REDO,
+        values={"people": "restrictive", "": "widening"},
+        default="",
+        since=HOLD_COLUMNS_MIGRATION,
+    ),
     # -- legal holds: a hold keeps rows from deletion
     ("loom.legal_holds", ""): FieldRule(
         "presence", "namespace", "knowledge.legal_hold.release", live_when={"state": "active"}
@@ -286,6 +298,16 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "knowledge.source.update",
         json_path=("config_json", "worker_assignment", "paused"),
         default=False,
+    ),
+    # A native source's pause, in its options (`sources.PAUSED`): on, Loom starts no turn
+    # or live read of the source, and resuming lets its upstream's content in again.
+    ("loom.knowledge_sources", "sync_paused"): FieldRule(
+        "flag_on_restrictive",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "paused"),
+        default=False,
+        since=_SOURCE_PAUSE_SINCE,
     ),
     # On, search and listing show the source's org-wide and link-shared copies to every
     # reader their list admits (`sources.discovers_org_wide`).
@@ -650,6 +672,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "captured_conflict_policy",
         "captured_conflict_confidence",
         "review_policy",
+        "clean_up_auto",
         "user_corrections",
         "link_suggestions",
         "archived_on",
@@ -723,8 +746,8 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.knowledge_sources", _SECRET, "credential_enc", "secret_enc", "approval_enc"),
     **_ordinary(
         "loom.knowledge_sources",
-        "source options; the discovery switch and the reads_as mapping inside it are "
-        "governed on their own",
+        "source options; the discovery switch, the reads_as mapping and a native source's "
+        "pause inside it are governed on their own",
         "options_json",
     ),
     **_ordinary(

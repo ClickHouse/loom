@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.hashing import hash_text
 from server.core.naming import named
@@ -59,6 +59,7 @@ class HistoryVersion:
     verified_at: Any
     verified_by: str
     verified_sha256: str
+    confirmed_at: Any
     lock_mode: str
     lock_reason: str
     lock_until: Any
@@ -101,6 +102,7 @@ class HistoryVersion:
             verified_at=r.get("verified_at"),
             verified_by=str(r.get("verified_by") or ""),
             verified_sha256=str(r.get("verified_sha256") or ""),
+            confirmed_at=r.get("confirmed_at"),
             lock_mode=str(r.get("lock_mode") or ""),
             lock_reason=str(r.get("lock_reason") or ""),
             lock_until=r.get("lock_until"),
@@ -171,7 +173,7 @@ _STATE_HASH = f"cityHash64(tuple({', '.join(_SAME_STATE_COLS)}))"
 _HISTORY_COLS = """memory_id, version, confidence, source_trace, pinned,
                created_at, updated_at, expires_at, tombstoned_at, redacted_at, redaction_reason,
                actor, source_class, agent, user_id, session_id, status, conflict_with, tags,
-               sensitivity, verified_at, verified_by, verified_sha256,
+               sensitivity, verified_at, verified_by, verified_sha256, confirmed_at,
                lock_mode, lock_reason, lock_until,
                valid_at, valid_to, temporal_anchor, invalid_at, rejection_reason"""
 
@@ -189,7 +191,8 @@ async def list_history(
     ch: _CHClient | None = None,
 ) -> list[HistoryVersion]:
     """Version history of one memory_key, newest-first, including
-    tombstoned + redacted rows; entity-only re-emits are left out.
+    tombstoned + redacted rows; entity-only re-emits are left out, and so is each
+    version the namespace's label scope leaves out.
 
     `without` names (memory_id, version) pairs read as if they were never stored: no
     version is compared with one, and none is another's `next_version`.
@@ -210,9 +213,13 @@ async def list_history(
     # Agent "*" reads the key's history under every writer, of a named user and
     # session, as get_by_key's wildcard does ('-' and '*' name none): a key another
     # client wrote has a history too; each row names its writer.
+    # Each version is judged by its own label columns: both tables hold one row a version
+    # (`LIMIT 1 BY` drops the repeat), so a version the request may not read is absent.
+    params: dict[str, Any] = {}
+    in_label = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
     if identity.agent == "*":
-        ident_where = """org = {org:String} AND namespace = {ns:String}
-          AND memory_key = {k:String}"""
+        ident_where = f"""org = {{org:String}} AND {in_label}
+          AND memory_key = {{k:String}}"""
         for column, param, value in (
             ("user_id", "u", identity.user_id),
             ("session_id", "s", identity.session_id),
@@ -220,17 +227,16 @@ async def list_history(
             if named(value, wildcard=True):
                 ident_where += f" AND {column} = {{{param}:String}}"
     else:
-        ident_where = """org = {org:String} AND namespace = {ns:String}
-          AND agent = {a:String} AND user_id = {u:String}
-          AND session_id = {s:String}
-          AND memory_key = {k:String}"""
+        ident_where = f"""org = {{org:String}} AND {in_label}
+          AND agent = {{a:String}} AND user_id = {{u:String}}
+          AND session_id = {{s:String}}
+          AND memory_key = {{k:String}}"""
     # The version list is read without the value column (the union scans the
     # identity's whole history), then the values
     # of the listed versions alone — 13.6 MB → under 1 MB for eight versions.
     cols = _HISTORY_COLS
-    params = {
+    params |= {
         "org": identity.org,
-        "ns": identity.namespace,
         "a": identity.agent,
         "u": identity.user_id,
         "s": identity.session_id,
@@ -325,31 +331,50 @@ async def versions_by_hashes(
 ) -> dict[str, HistoryVersion]:
     """content hash -> the newest version of the key holding it, with its value: the texts
     a decision's review records name by hash. A hash no version holds any longer
-    (deleted by a purge, an erasure or a mutation) is absent."""
+    (deleted by a purge, an erasure or a mutation), or only versions the namespace's label
+    scope leaves out, is absent."""
     wanted = sorted({h for h in hashes if h})
     if not wanted:
         return {}
+    params: dict[str, Any] = {
+        "org": identity.org,
+        "a": identity.agent,
+        "u": identity.user_id,
+        "s": identity.session_id,
+        "k": memory_key,
+        "hashes": wanted,
+    }
+    in_label = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT {_HISTORY_COLS}, value, toString(value_json) AS value_json, content_sha256
         FROM loom.memory_versions FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{a:String}}
+        WHERE org = {{org:String}} AND {in_label} AND agent = {{a:String}}
           AND user_id = {{u:String}} AND session_id = {{s:String}} AND memory_key = {{k:String}}
           AND content_sha256 IN {{hashes:Array(String)}}
         ORDER BY version DESC
         LIMIT 1 BY content_sha256
         """,
-        params={
-            "org": identity.org,
-            "ns": identity.namespace,
-            "a": identity.agent,
-            "u": identity.user_id,
-            "s": identity.session_id,
-            "k": memory_key,
-            "hashes": wanted,
-        },
+        params=params,
     )
     return {hash_text(r["content_sha256"]): HistoryVersion.from_row(r) for r in rows}
+
+
+async def key_versions(
+    org: str, namespace: str, memory_key: str, *, limit: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The newest `limit` versions of `memory_key` under every identity, newest first: each
+    one's version, status and creation time (`memory.backlinks`). Each version is judged by
+    its own label columns, as `list_history` judges them, so one the namespace's label scope
+    leaves out is absent."""
+    params: dict[str, Any] = {"org": org, "k": memory_key, "lim": limit}
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    return await (ch or _default_client()).query_all(
+        "SELECT version, status, toString(created_at) AS created_at FROM loom.memory_versions "
+        f"WHERE org = {{org:String}} AND {in_label} AND memory_key = {{k:String}} "
+        "ORDER BY version DESC LIMIT {lim:UInt32}",
+        params,
+    )
 
 
 async def find_history_target(

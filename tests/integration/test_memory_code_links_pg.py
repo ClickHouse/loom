@@ -53,6 +53,8 @@ class World:
     ch: Any
     orgs: list[str]
     queue_start: Any
+    repo: Repo
+    code: dict[str, str]  # each org's code namespace
 
 
 @pytest.fixture
@@ -107,7 +109,8 @@ async def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
             set_registry_repos(entries, frozenset())
             for cfg in entries:
                 await index_commit(cfg.org, cfg.namespace, repo, sha, [PATH])
-            yield World(pool, ch, orgs, await link_store.queue_tail())
+            code = {cfg.org: cfg.namespace for cfg in entries}
+            yield World(pool, ch, orgs, await link_store.queue_tail(), repo, code)
         finally:
             set_registry_repos([], frozenset())
             await ch.disconnect()
@@ -123,10 +126,11 @@ async def _commit(
     version: int,
     published: bool = True,
     deleted: bool = False,
+    **over: Any,
 ) -> None:
     """A `repo:`-tagged write of the key as a commit stores its head, sealed under the
     memory's content key, and as its publication writes its `loom.memory` row when
-    `published`."""
+    `published`; `over` sets other columns of the row."""
     from server.code.domain.index.remote import repo_tag
 
     when = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
@@ -135,7 +139,8 @@ async def _commit(
         "memory_key": "notes/reader", "memory_id": memory_id, "memory_type": "semantic",
         "value": value, "version": version, "tags": [repo_tag(REMOTE)], "files": [PATH],
         "status": "active", "tombstoned_at": when if deleted else None,
-        "content_sha256": sha256_value(value), "updated_at": when,
+        "content_sha256": sha256_value(value), "created_at": when, "updated_at": when,
+        "confidence": 1.0, **over,
     }  # fmt: skip
     ref = (org, MEM, uuid.UUID(memory_id))
     async with world.pool.acquire() as conn, conn.transaction():

@@ -25,7 +25,7 @@ flowchart LR
     A["embedder / LLM client"] -->|tokens, USD| B["cost accumulator<br/>(per request)"]
   end
   B -->|one row per op| E["loom.agent_events"]
-  W["worker pass<br/>emit_worker_cost_event_for"] -->|kind = worker| E
+  W["worker pass<br/>worker cost event"] -->|kind = worker| E
   E -->|REFRESH EVERY 1 MINUTE| R["loom.agent_cost_rollup_daily"]
   R --> S["cost.summary"]
   E -->|live tail past the roll-up mark| S
@@ -43,13 +43,29 @@ flowchart LR
    row: `input_tokens`, `output_tokens`, `embedding_tokens`, `upstream_cost_usd`, `model`,
    `llm_calls`, `unpriced_calls` and `cost_by_model`, plus identity, latency and outcome
    ([the ledger](./telemetry.md#the-ledger)).
-3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`
+3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`, or
+   `emit_split_cost_events` when one call can serve several sessions
    (`server/workers/cost_event.py`): an `agent_events` row with `kind='worker'` under the
    `(org, namespace)` the work was for, plus the `loom.cost.usd` and `loom.tokens`
-   counters. A deferred `memory.set_from_messages` gets one `worker.extraction_queue` row
-   for each replay that spent, with the request's agent, user and session as well.
-   `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row for each pass
-   that spent or failed, with what the pass itself drained on the same counters.
+   counters. Work done for saved memories also names the agent, user, session and run
+   that caused it, where the memory or the request names them: `worker.extraction_queue`
+   (one row for each replay of a deferred `memory.set_from_messages` that spent),
+   `worker.observe_extract` (one for each session distilled), `worker.link_suggestions`,
+   `worker.embedding` and `worker.entity_extractor`. One embedding or entity call can hold
+   the memories of several sessions or runs. Its bill is split among those whose texts the
+   provider answered, by the input tokens of each, or by the length of their texts when
+   these pass 200,000 characters, into rows that add up to it, with `args['split']` set to
+   `estimated`, or to `estimated_unpriced` when the bill holds a call with no price:
+   `unpriced_calls` counts such a call on one of the rows alone. A bill makes at most 1,000
+   rows: past that, the smallest shares are one row that names no session, and names the
+   namespace only when the call held one. A row whose token count is Loom's, because the
+   provider reported no usage, has `args['out_cost_estimated'] = 'true'`. Work that belongs
+   to no session names none: consolidation, profiles, conflict checks, the retrieval judge,
+   code summaries, pull request decisions, the curators, the knowledge workers and
+   repository indexing.
+   `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row, under org `-`,
+   for each pass that spent or failed, with what no other row of the pass took, on the
+   same counters.
 4. **Roll-up.** A refreshable materialized view appends to `loom.agent_cost_rollup_daily`
    (`AggregatingMergeTree` on `(org, namespace, agent, day, operation)`) every minute. It
    folds the current and the previous month (UTC) by when ClickHouse took each row
@@ -279,15 +295,20 @@ read that returned items, and where its time and money went.
   `operation: assistant.ask` keeps the answer's own, whose `cache_read_tokens` and
   `cache_write_tokens` are those of its completion
   ([how an answer ran](../../architecture/assistant.md#how-an-answer-ran)).
-- **Session**: the `session_id` of the call's identity.
+- **Session**: the `session_id` of the call's identity. A call that names none is filed
+  under the conversation its client declared, the `X-Loom-Conversation-Id` header or
+  `conversation_id` in an MCP call's `_meta.loom`, so the MCP calls of a coding session
+  count in it. The Claude Code plugin declares it unless `LOOM_SHUNT_REPORT=off`; the MCP
+  calls of Codex declare none and are found by run.
 
 A turn dimension is the only dimension of the call, the call reads no `measures`, and the
 window covers at most 31 days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of
-`agent_events`, and the answer holds at most 5,000 groups: the undeclared group first,
-then the most recently started. Without `namespace`, each group sums only the rows in the
-namespaces you read: a turn that also called a namespace you cannot read counts none of
-those calls. Marked requests count only for a platform admin, as on every grouping finer
-than a namespace's days.
+`agent_events`, and the answer holds at most 5,000 groups: the undeclared group first, then
+those that made a call, the most recently started first, then those that hold worker rows
+alone. Without `namespace`, each group sums only the rows in the namespaces you read: a
+turn that also called a namespace you cannot read counts none of those calls. Marked
+requests count only for a platform admin, as on every grouping finer than a namespace's
+days.
 
 Each row carries the summary's columns (`ops`, `errors`, `cost_usd`, `unpriced_ops`, the
 latencies, `response_tokens`, `cache_read_tokens`, `cache_write_tokens`) and these:
@@ -295,7 +316,7 @@ latencies, `response_tokens`, `cache_read_tokens`, `cache_write_tokens`) and the
 | Field                               | Meaning                                                                                                             |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `prompt_id`, `run_id`, `session_id` | the group's id, the one grouped by; `''` is the undeclared group                                                    |
-| `started_at`                        | when the group's first call started: its row's time, which is when it ended, less its latency                       |
+| `started_at`                        | when its first call started: its row's time, when it ended, less its latency; its first worker row's if it has none |
 | `calls`                             | the group's request rows; `ops` also counts the worker rows that carry its id (see below)                           |
 | `calls_empty`                       | its search and fetch reads that answered nothing (see below)                                                        |
 | `response_tokens`                   | estimated tokens its ops handed back, by `response_tokens_basis`; a trend figure, never a provider's count          |
@@ -321,8 +342,9 @@ columns wrote during a rolling upgrade. It sums like any group and has no
 `first_evidence_ms`, since it is many turns. A worker pass a call started carries the
 call's prompt id, so a turn's `ops` and cost count it, but not its time: its row records no
 provider wait, and a pass the call ran inline is already in the call's latency. It carries
-the call's session only where the worker knows it, and no run: by run, and by session
-where the worker does not know it, the pass counts in `''`. A server that predates these
+a session and a run only where the worker knows whose work it did
+([worker spend](#where-the-numbers-come-from)); elsewhere it counts in `''`, by session
+and by run. A server that predates these
 groupings answers 422 to them and leaves `group_by_values` out of its answers.
 
 ```bash
@@ -348,8 +370,9 @@ Each namespace has a daily spend cap over the current hour and the 24 before it
 the expansion and pick calls of `code.search` check both ceilings; `memory.ask` uses their
 largest spend fraction for budget-pressure routing, including whole-document synthesis.
 Workers and operations that record cost without a named user remain namespace-only.
-Deferred extraction records each request's user, so its spend counts toward that user's
-allowance and the namespace's.
+Deferred extraction, observation distillation, link suggestions, the embedding worker and
+entity extraction record the user of the request or memory they worked for, so their
+spend counts toward that user's allowance and the namespace's.
 These are soft spend controls:
 concurrent calls can overshoot, and the logical user is the request's cost attribution,
 not the authenticated account or a billing identity.
@@ -371,7 +394,8 @@ callers skip their paid step, or refuse where noted:
 | request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg and pick call of `code.search`, `knowledge.gaps.draft` (refuses) |
 
 Callers not in the table do not check the cap, for example embeddings in direct
-`memory.set` and search requests, and deferred extraction. The guard defaults to
+`memory.set` and search requests, deferred extraction, the embedding worker and
+observation distillation. Their spend still counts toward it. The guard defaults to
 **fail-open**: a failed spend read counts as under the cap. The conflict resolver,
 knowledge gaps, query history, document source sync and the definition drafting step
 that query history and `knowledge.gaps.draft` share pass `fail_open=False` and instead
@@ -447,6 +471,12 @@ stored with `cost_usd=0`, `priced=false`: read that as unknown, not free.
 A turn may also carry `prompt_id`, the prompt it answered, and `reasoning_tokens`, the
 share of `output_tokens` the provider reported as reasoning
 ([join a turn with Loom's calls](#join-a-turn-with-looms-calls)).
+
+A call may also say what its client ran under, for every turn it carries: `plugin_version`,
+`recall_mode` (`first`, `topic`, `on` or `off`: when the client recalls memories) and
+`recall_arm` (`on` or `holdout`: whether the session recalls or is held back for
+comparison). A value outside these, or a version that is not 1 to 32 letters, digits or
+`.+-`, is stored as `''`, and the turns are still recorded.
 
 `cost.agent_summary` reads the series over a date window, grouped by `namespace`,
 `agent`, `day`, `model` (default), `consumer`, `session_id` or `prompt_id`. Rows carry
@@ -534,6 +564,38 @@ FROM loom.agent_events
 WHERE org = 'acme' AND kind = 'request' AND ts >= now() - INTERVAL 7 DAY
 GROUP BY toolset, agent
 ORDER BY cost_usd DESC
+```
+
+### Automatic recalls by trigger
+
+A coding-agent hook's request can name what started it. Each value is a label the client
+declares, over HTTP in a header or over MCP in `_meta.loom` under the key's name, and the
+ledger row keeps it in `args`. The Claude Code and Codex plugins send `hook_event` and
+neither of the other two, so the statement below returns rows only for a client that sends
+`recall_trigger`:
+
+| `args` key       | Header                  | Value                                                                                                                                                     |
+| ---------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hook_event`     | `X-Loom-Hook-Event`     | the host event the hook ran on, such as `UserPromptSubmit`                                                                                                |
+| `recall_trigger` | `X-Loom-Recall-Trigger` | `session_start`, `first_prompt`, `prompt`, `topic`, `error`, `file`, `subagent` or `compaction`; any other word is dropped                                |
+| `recall_cause`   | `X-Loom-Recall-Cause`   | one line of at most 80 characters: the program and subcommand, or the end of the file path; a longer one is cut, and one over 1,024 characters is dropped |
+
+A row without a key declared none. The cause can name a file, so it goes to no span and no
+metric, and the row of a call in a restricted namespace, under no org or namespace, or to
+an op that retains no payload keeps the trigger without it. The erasure of a user or a
+speaker writes `<erased>` over the cause on the ledger rows it scrubs. A
+[marked](../../architecture/document-sources.md) request's row keeps none of the three.
+`empty_packs` counts the packs that rendered no section; a `memory.for_file` row records no
+such count.
+
+```sql
+SELECT args['recall_trigger'] AS trigger, count() AS calls,
+       countIf(operation = 'context.pack' AND success AND args['out_pack_sections'] = '') AS empty_packs
+FROM loom.agent_events
+WHERE org = 'acme' AND kind = 'request' AND ts >= now() - INTERVAL 7 DAY
+  AND args['recall_trigger'] != ''
+GROUP BY trigger
+ORDER BY calls DESC
 ```
 
 ## Which agents are talking to Loom

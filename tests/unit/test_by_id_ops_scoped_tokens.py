@@ -261,14 +261,16 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # decision.review where it finds the decision its id names, erasure.list and
     # erasure.status in the function their handler runs inside `repositories_read_once`,
     # a worker claim in the function its handler runs before it lists the server's
-    # protocol words, credentials.list in the view each row is shown through, and
-    # delegation.revoke in the function that tells who the caller revokes as.
+    # protocol words, credentials.list in the view each row is shown through,
+    # delegation.revoke in the function that tells who the caller revokes as, and
+    # memory.get_by_id in the handler its op calls for the code state.
     from server.erasure.app import handlers as erasure_handlers
     from server.identity.app import credentials, delegation
     from server.insights.app import reads
     from server.knowledge.app import source_worker_turns
     from server.live.app import query as live_query
     from server.memory.app import apply_everywhere, decision_review
+    from server.memory.app import handlers as memory_handlers
 
     gated_in = {
         "audit.reads": reads.reads_scope,
@@ -280,6 +282,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "live.query": live_query.resolve,
         "credentials.list": credentials._Views.of,
         "delegation.revoke": delegation._revoker,
+        "memory.get_by_id": memory_handlers.handle_memory_get_by_id,
     }
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
@@ -988,7 +991,7 @@ def redact_targets(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return _row(_OWN, identity.namespace)  # version 7 == the target → refused_head
 
     monkeypatch.setattr(memory_repo, "find_history_target", _find)
-    monkeypatch.setattr(memory_repo, "get_by_key", _head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", _head)
     assert _memory_curation is not None
     return reached
 

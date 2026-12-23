@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import shlex
 from datetime import datetime, timedelta
@@ -29,7 +30,7 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app import code_refs, ontology_refs
 from server.identity.app import namespace_ontology as onto
-from server.identity.domain import relations
+from server.identity.domain import relation_map, relations
 from server.identity.domain.vocabulary import (
     CODE_REFS_MIGRATION,
     DESCRIPTION_CHARS,
@@ -66,8 +67,10 @@ class Ontology:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.ch = RecordingCH()
+        self.verb_reads: list[bool] = []
         self.ch.on("AND name = {name:String}", self._entry)
         self.ch.on("leftUTF8(description", self._snapshot)
+        self.ch.on("kind = 'relation_verb' ORDER BY namespace", self._verbs)
         self.ch.on("FROM loom.namespace_ontology FINAL", self._entries)
         self.ch.install(monkeypatch, "server.identity.app.namespace_ontology")
 
@@ -101,6 +104,20 @@ class Ontology:
             }
             for r in self._scoped(params)
             if r["status"] == "accepted" or r["kind"] == "relation_verb"
+        ]
+
+    def _verbs(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """The relation verbs of the namespaces a list parameter (`namespaces`,
+        `namespaces_1`, ...) names, each with its namespace; `verb_reads` notes whether
+        each read was sequential."""
+        self.verb_reads.append(sequential_reads_active())
+        names = {ns for k, v in params.items() if k.startswith("namespaces") for ns in v}
+        return [
+            r
+            for r in self.final()
+            if r["org"] == params["org"]
+            and r["namespace"] in names
+            and r["kind"] == "relation_verb"
         ]
 
     def _entries(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -425,6 +442,26 @@ async def test_a_register_reaches_load_relations_at_once(
     await _register(name="closes", aliases=["shuts"])
     after = await onto.load_relations("acme", "eng")
     assert after.spellings["shuts"] == ("closes", False)
+
+
+async def test_the_registries_of_many_namespaces_read_in_one_statement_as_each_alone(
+    table: Ontology, fleet: list[int]
+) -> None:
+    """`load_relations_of` reads the relation verbs of every namespace in one sequential
+    statement, and builds each registry as `load_relations` does, a retired relation
+    kept: one that registers none holds the seed."""
+    await _register(name="closes", aliases=["shuts"])
+    await _register(name="tracks", status="tombstoned")
+
+    many = await onto.load_relations_of("acme", ["eng", "ops", "eng"])
+    none = await onto.load_relations_of("acme", [])
+
+    assert table.verb_reads == [True]
+    assert set(many) == {"eng", "ops"} and none == {}
+    assert many["eng"] == await onto.load_relations("acme", "eng")
+    assert many["eng"].spellings["shuts"] == ("closes", False)
+    assert (rel := many["eng"].get("tracks")) is not None and rel.status == "tombstoned"
+    assert many["ops"] == relations.index(())
 
 
 async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(
@@ -2274,13 +2311,21 @@ async def test_the_audit_digests_the_refs_without_naming_them(
     assert "a.py" not in text and "secret" not in text and "Notes." not in text
 
 
-async def test_load_transitive_names_the_accepted_transitive_relations(
+async def test_the_relation_map_holds_the_accepted_verbs_in_their_stored_form(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     await _register(name="depends_on", transitive=True, inverse="needed_by")
     await _register(name="part_of", transitive=True, status="pending")
     await _register(name="blocks")
-    assert await onto.load_transitive("acme", "eng") == frozenset({"depend_on"})
+    rmap = (await onto.load_snapshot("acme", "eng")).relation_map
+    assert dict(rmap.by_stored) == {
+        "depend_on": ("depends_on", False),
+        "need_by": ("depends_on", True),
+        # a namespace entry of a seed name takes the seed's spellings
+        "block": ("blocks", False),
+        "block_by": ("blocks", True),
+    }
+    assert rmap.defs["depends_on"].transitive and not rmap.defs["blocks"].transitive
     # The other readers of the snapshot answer as before.
     assert await onto.load_ontology("acme", "eng") == (
         onto.OntologyEntry("relation_verb", "blocks", "", ""),
@@ -2292,6 +2337,73 @@ async def test_load_transitive_names_the_accepted_transitive_relations(
     clock[0] += timedelta(minutes=1)
     await _register(name="depends_on", inverse="required_by")
     assert table.final()[1]["transitive"] == 1
+
+
+async def test_a_seed_relation_reaches_the_relation_map_only_under_a_namespace_entry(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    snapshot = await onto.load_snapshot("acme", "eng")
+    assert "caused_by" in snapshot.relations.relations  # links read the seed
+    assert not snapshot.relation_map.by_stored
+    await _register(name="caused_by", cardinality="one")
+    rmap = (await onto.load_snapshot("acme", "eng")).relation_map
+    assert rmap.resolve("caus") == relation_map.Resolved(  # `causes` as stored
+        "caused_by", "causes", is_inverse=True, via="inverse"
+    )
+
+
+async def test_a_declared_cardinality_covers_the_verbs_aliases_in_their_stored_form(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # `founded_by` is stored `found_by`, which a stem of it again would turn to `find_by`.
+    await _register(name="founded_by", cardinality="one", aliases=["started_by"])
+    await _register(name="manages", cardinality="many", inverse="managed_by")
+    assert await onto.load_relation_cardinality("acme", "eng") == {
+        "found_by": "one",
+        "start_by": "one",
+        "manag": "many",
+    }
+
+
+async def test_an_entry_of_a_seed_name_declares_its_cardinality_for_the_seeds_aliases(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # An entry with no relation field takes the seed's aliases, so `references` covers
+    # the `related_to` facts tracker rows store; its inverse `referenced_by` declares none.
+    await _register(name="references", cardinality="one")
+    assert await onto.load_relation_cardinality("acme", "eng") == {
+        "refer": "one",
+        "relat_to": "one",
+    }
+
+
+async def test_a_stored_form_two_verbs_claim_is_logged_once_per_snapshot_build(
+    table: Ontology, fleet: list[int], clock: list[datetime], caplog: pytest.LogCaptureFixture
+) -> None:
+    # Fails when the declarations a collision voids go unreported: the writer falls back
+    # to its seed list for the form, and nothing else says so. Two verb drafts, each a
+    # stored form, where `found_by` stems again to `find_by`.
+    await _register(name="find_by", cardinality="one")
+    await _register(name="found_by", cardinality="one")
+    with caplog.at_level(logging.WARNING, logger=onto.log.name):
+        assert await onto.load_relation_cardinality("acme", "eng") == {}
+        await onto.load_snapshot("acme", "eng")  # from the cache: no second line
+    (line,) = [r.getMessage() for r in caplog.records if "relation_lemma_collision" in r.msg]
+    assert line == (
+        "relation_lemma_collision in acme/eng: the stored form find_by is claimed more than "
+        "once, by find_by and found_by; it declares no cardinality and a closure over it is "
+        "refused (forms left out: 1)"
+    )
+
+
+async def test_a_relation_this_build_cannot_read_declares_no_cardinality(
+    table: Ontology,
+) -> None:
+    # What a later build's entry says is unknown here, as links read it, so the writer
+    # takes its seed list for the verb, as when the ontology read fails.
+    row = _stored("founded_by", authority_class="absolute", cardinality="one")
+    await table.ch.insert("loom.namespace_ontology", [row])
+    assert await onto.load_relation_cardinality("acme", "eng") == {}
 
 
 async def test_transitive_alone_leaves_a_seed_name_on_the_seeds_relation_fields(

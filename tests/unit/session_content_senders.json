@@ -333,7 +333,7 @@
       "category": "delivery",
       "reason": "Delegates transcript ingestion to the separately scanned CLI entry point."
     },
-    "integrations/generic/ingest.sh:<shell-entry>:10ada43d701e1f3121a4:0": {
+    "integrations/generic/ingest.sh:<shell-entry>:49576923171c7367f14d:0": {
       "category": "delivery",
       "reason": "Delegates transcript ingestion to the separately scanned CLI entry point."
     },
@@ -596,9 +596,9 @@
     "integrations/claude-code-plugin/lib/flush-job.mjs": "a84d8c5ad1507cf991ebfdb882b473f0758d72e348cdf1cd95a7404ad52d7b49",
     "integrations/claude-code-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/claude-code-plugin/lib/link-suggestions.mjs": "6829fa96bf928ffca6fd0ec8c6b05846030615678742f4faad9e636e552bd9cb",
-    "integrations/claude-code-plugin/lib/loom-client.mjs": "c5a0f14a80b173f37ccb6e5610bb9d0afbf128f714b7e3484fbf2da767be1d30",
+    "integrations/claude-code-plugin/lib/loom-client.mjs": "cbedbc4e62337ad9919b6ee1f2926f71cbbef504baee6566c1dd085fa9c79172",
     "integrations/claude-code-plugin/lib/namespace-health.mjs": "c0f47c3ad2f6e438177bc8f62b3ccf3a06671a69c1c4478c117415d8f7e2f8dd",
-    "integrations/claude-code-plugin/lib/pr-offer.mjs": "27ad905e71c036d5b3ddf084a3c4e60062669e5cc479ca56975fc2a418c92cef",
+    "integrations/claude-code-plugin/lib/pr-offer.mjs": "e607775cc69681756de5a470320b96c7db1736f4685d6252720f64338e43b278",
     "integrations/claude-code-plugin/lib/prompt-pack.mjs": "834d3e5269b151177fb9c9f53697e9d0d9835b04ae99d3b960dc9cfdaeba9b69",
     "integrations/claude-code-plugin/lib/repo-row.mjs": "18a7332f82d8589e5ba3d3ca2601815aaf7c297cadecadb6e5238a7a7abb5605",
     "integrations/claude-code-plugin/lib/repo-scope.mjs": "a205eb6d55f4bbfebf4850af5b2473c75b4969b0271d4facab86860420e3ba39",
@@ -623,9 +623,9 @@
     "integrations/codex-plugin/lib/flush-job.mjs": "a84d8c5ad1507cf991ebfdb882b473f0758d72e348cdf1cd95a7404ad52d7b49",
     "integrations/codex-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/codex-plugin/lib/link-suggestions.mjs": "6829fa96bf928ffca6fd0ec8c6b05846030615678742f4faad9e636e552bd9cb",
-    "integrations/codex-plugin/lib/loom-client.mjs": "c5a0f14a80b173f37ccb6e5610bb9d0afbf128f714b7e3484fbf2da767be1d30",
+    "integrations/codex-plugin/lib/loom-client.mjs": "cbedbc4e62337ad9919b6ee1f2926f71cbbef504baee6566c1dd085fa9c79172",
     "integrations/codex-plugin/lib/namespace-health.mjs": "c0f47c3ad2f6e438177bc8f62b3ccf3a06671a69c1c4478c117415d8f7e2f8dd",
-    "integrations/codex-plugin/lib/pr-offer.mjs": "27ad905e71c036d5b3ddf084a3c4e60062669e5cc479ca56975fc2a418c92cef",
+    "integrations/codex-plugin/lib/pr-offer.mjs": "e607775cc69681756de5a470320b96c7db1736f4685d6252720f64338e43b278",
     "integrations/codex-plugin/lib/prompt-pack.mjs": "834d3e5269b151177fb9c9f53697e9d0d9835b04ae99d3b960dc9cfdaeba9b69",
     "integrations/codex-plugin/lib/repo-row.mjs": "18a7332f82d8589e5ba3d3ca2601815aaf7c297cadecadb6e5238a7a7abb5605",
     "integrations/codex-plugin/lib/repo-scope.mjs": "a205eb6d55f4bbfebf4850af5b2473c75b4969b0271d4facab86860420e3ba39",
@@ -638,7 +638,7 @@
     "integrations/codex-plugin/lib/user-corrections.mjs": "925bcd8fd0e146450dab8a1f688ea270627b7d4ca127493880d326d4ad352f05",
     "integrations/codex-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
     "integrations/cursor/cursor-session-hook.sh": "701862345ba7adbfa1ebd9248305ea6475ae5fb12e5d536ac097803bf4725e70",
-    "integrations/generic/ingest.sh": "83f3d4d93ee040abf97a2be79812457d83c24a9cab0b4f1b1222f754a8e2b5ec",
+    "integrations/generic/ingest.sh": "6c54fa77b873cdb0e7d7f6ab60093d50cbda4a2fcd1291d9182a8e4945e22b41",
     "sdk/python/loom/integrations/agno.py": "74aa83737e754b5fa65cbd568bb4d18abbf401aa21f56ababaa20b1f099fc4cc",
     "sdk/python/loom/integrations/claude_memory.py": "034a068ab5d044478b0497678883d657f9563feb1a8d0a8c42ef7b3ae564aa43",
     "sdk/python/loom/integrations/google_adk.py": "e00b27804aee421c999399d826c65583ca48323c77ba72484c1adc9b5cc8c3b2",

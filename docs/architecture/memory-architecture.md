@@ -69,11 +69,16 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 
 1. **Resolve the type** (`_set_resolve_type`). The namespace's type configuration may
    retype the row; the response names `retyped_from`.
-2. **Fetch the live row** (`_set_fetch_existing`) and the namespace's write
-   configuration.
+2. **Fetch the live row** (`_set_fetch_existing`), beside it the pinned row that holds the
+   key and scope under any agent or session (`conflict_candidates.pinned_key_holders`), and
+   the namespace's write configuration.
 3. **Guard the existing row** (`_guard_existing_row`). A byte-identical value is a
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
-   the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too).
+   the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
+   row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes.
+   A revision, a copy and a restore ask the same before they write
+   (`server/memory/app/pin_guard.py`), and a failed read refuses the write. A pin set
+   between the read and the insert is missed, as by the close-peer check.
 4. **Expiry** (`_set_expiry`). `ttl_seconds`, `valid_to` and type or namespace retention
    become `expires_at`.
 5. **Prepare the value** (`_set_prepare_value`): canonical JSON, `content_sha256`, the
@@ -1934,8 +1939,9 @@ the hash binds it, so a rotated secret makes every earlier preview read as `chan
 cluster whose summary is stored, at the previewed key or the cluster's own, with the
 previewed text and `source_trace` `memory.consolidate`, is `already_applied` once its
 other members are gone; members still as previewed are retired and no second summary is
-written. The members that are gone are read in one read (`memory_repo.heads_by_ids`), and
-one that is live and not as previewed makes the cluster `changed`. A member that is itself
+written. The members that are gone are read in one read over every row
+(`memory_repo.heads_by_ids_for_write`): a write must see each member whatever its labels,
+and one that is live and not as previewed makes the cluster `changed`. A member that is itself
 such a summary and is still as previewed, beside every other member as previewed, is taken
 as a first apply: the cluster is written, as a new version of that row. A call cut off
 before its tombstones leaves the same state, and its resend writes one more version of

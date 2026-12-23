@@ -6,7 +6,10 @@ fakes compute coverage in Python; here the statements run."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -916,7 +919,10 @@ def _owed_world(
     """The rows above in a local ClickHouse, under a Postgres authority whose heads and
     upload records are stand-ins: the client, and what the stand-in of the owed heads
     answers by, `published` (no head is owed) and `later` (the head at
-    docs://owed-later is owed too, under a bound)."""
+    docs://owed-later is owed too, under a bound). A session outside the pool
+    (`pg.dedicated`) is a stand-in whose reads answer no row, and `sessions` keeps, for
+    each read, the keywords its session was opened with and what the read binds: the
+    read of the heads an erasure covered runs as written on one."""
     from server.core import pg
     from server.erasure.store import hold_waits, steps_held, steps_pg
 
@@ -925,11 +931,12 @@ def _owed_world(
     ch = clickhouse_local.KeptCH(
         tmp_path,
         "SET enable_quantized_codec = 1",
-        *map(clickhouse_local.ddl, (*tables, *kept_tables)),
+        # A census reads the memories that name its user from their versions: none here.
+        *map(clickhouse_local.ddl, (*tables, *kept_tables, "memory_versions")),
     )
     for rows in (_OWED_DOCUMENTS, _OWED_UPLOADS, _SOURCE_HOLD):
         asyncio.run(ch.execute(rows))
-    state: dict[str, Any] = {"published": False, "later": False}
+    state: dict[str, Any] = {"published": False, "later": False, "sessions": []}
 
     async def no_mirror(_sql: str, *_args: Any) -> list[dict[str, Any]]:
         return []
@@ -957,8 +964,17 @@ def _owed_world(
     async def uploaded_by(org: str, user_id: str, **_k: Any) -> list[tuple[str, str]]:
         return list(_OWED_UPLOADED) if (org, user_id) == (ORG, "ana") else []
 
+    @contextlib.asynccontextmanager
+    async def session(**opened: Any) -> AsyncIterator[Any]:
+        async def fetch(_sql: str, *bound: Any) -> list[dict[str, Any]]:
+            state["sessions"].append((opened, bound))
+            return []
+
+        yield SimpleNamespace(fetch=fetch)
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", no_mirror)
+    monkeypatch.setattr(pg, "dedicated", session)
     monkeypatch.setattr(steps_pg, "held_unpublished_heads", owed_heads)
     monkeypatch.setattr(steps_pg, "uploaded_by", uploaded_by)
     for module in (steps_held, hold_waits, store):
@@ -1092,8 +1108,11 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
     one the user wrote and the one another writer wrote that names nobody. With a
     replay's bound it writes the same rows. A third such head, which the bounded read
     answers as none of the scope's and no other writer's, gets no row, and the original
-    the version stored at its address names is not erasable."""
-    from datetime import datetime
+    the version stored at its address names is not erasable. The record with no bound
+    reads no covered head. Under the bound it reads them once, on a long session opened
+    with no statement budget, binding the bound and the time the holds count from as
+    UTC."""
+    from datetime import UTC, datetime, timedelta
 
     from server.erasure.app import saga_steps
     from server.erasure.store import steps_held
@@ -1118,14 +1137,26 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
     waiting = {(uri, "plans", "waiting") for _, uri in _OWED_ADDRESSES}
     written = asyncio.run(saga_steps.record_held_waits(ORG, "user_id", "ana", erasure_id=ERASURE))
     assert written == 3 and recorded(ERASURE) == waiting
+    assert state["sessions"] == []
 
     asyncio.run(ch.execute(_OWED_LATER))
     state["later"] = True
     replayed, bound = ERASURE[:-1] + "2", datetime(2026, 12, 3)
     written = asyncio.run(
-        saga_steps.record_held_waits(ORG, "user_id", "ana", erasure_id=replayed, before=bound)
+        saga_steps.record_held_waits(
+            ORG,
+            "user_id",
+            "ana",
+            erasure_id=replayed,
+            before=bound,
+            in_force_from=bound - timedelta(minutes=1),
+        )
     )
     assert written == 3 and recorded(replayed) == waiting
+    aware = bound.replace(tzinfo=UTC)  # an aware time equals no naive one
+    assert state["sessions"] == [
+        ({"session_class": "long"}, (ORG, "ana", aware, aware - timedelta(minutes=1)))
+    ]
     held = asyncio.run(
         steps_held.held_scope(
             ORG,
@@ -1234,3 +1265,173 @@ def test_a_namespace_erasure_keeps_a_stored_heads_original_that_an_erasable_head
         )
     )
     assert [r["sha"] for r in records] == [_o("f")]
+
+
+# The chunk rows of the two versions of docs://listed and of the one of docs://free.
+_COVERED_CHUNKS = """
+INSERT INTO loom.chunk_terms (org, namespace, term, version_id, chunk_idx, source_uri) VALUES
+  ('acme', 'team', '', 101, 0, 'docs://listed'),
+  ('acme', 'team', '', 102, 0, 'docs://listed'),
+  ('acme', 'team', '', 103, 0, 'docs://free')
+"""
+# The head Postgres holds at docs://listed, as the read of the covered heads answers it.
+_COVERED = ("team", "docs://listed", "plans", _o("k"), "")
+
+
+# A second namespace under a hold of its own, which stays active: ana's document of
+# the source it covers, with its original and its chunk row.
+_COVERED_ELSEWHERE = (
+    f"""
+INSERT INTO loom.documents {_OWED_COLUMNS} SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'legal', 'docs://held', 'Held', ['source:cases'], 1, NULL, '2026-12-01 10:00:00',
+   'ana', '{_o("h")}')
+""",
+    """
+INSERT INTO loom.chunk_terms (org, namespace, term, version_id, chunk_idx, source_uri) VALUES
+  ('acme', 'legal', '', 104, 0, 'docs://held')
+""",
+    """
+INSERT INTO loom.legal_holds
+  (org, namespace, hold_no, state, reason, targets, placed_by, placed_at, version)
+VALUES ('acme', 'legal', 1, 'active', 'M', [('source', 'cases', 'id-cases')],
+        'human:ana@acme.com', '2026-12-03 09:30:00', 1)
+""",
+)
+_ELSEWHERE_RELEASED = """
+INSERT INTO loom.legal_holds
+  (org, namespace, hold_no, state, reason, targets, placed_by, placed_at, version)
+VALUES ('acme', 'legal', 1, 'released', 'M', [('source', 'cases', 'id-cases')],
+        'human:ana@acme.com', '2026-12-03 09:30:00', 2)
+"""
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+@pytest.mark.parametrize("scope_type", ["user_id", "namespace"])
+def test_a_head_handed_in_as_covered_is_a_held_document_of_the_scope_with_no_active_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """A held scope, a user's or one of two namespaces, is handed one head as `covered`,
+    at an address ClickHouse lists in two versions, beside a second namespace whose own
+    hold stays active. Under an active hold that lists the same address the scope holds
+    the document once. With no active hold on its namespace the address is a held
+    document of the scope all the same, beside the one the second namespace's hold
+    keeps: both namespaces are held ones, the document has its key and the chunk
+    versions stored there, the original the head names and the one the older version
+    stored there names are kept, as the second namespace's is, and the erasable
+    originals are the other ones of the head's namespace. With no head handed in the
+    scope holds the second namespace alone, and once that hold is released too, the
+    head's namespace alone with the head handed in and nothing without it."""
+    from server.erasure.domain.held_scope import HeldScope
+    from server.erasure.store import steps_held, steps_pg
+
+    async def none_owed(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []  # the scope's only heads are handed in
+
+    async def uploaded_by(org: str, user_id: str, *, namespaces: Any) -> list[tuple[str, str]]:
+        # ana's upload records of the namespaces asked, as the statement cuts them.
+        assert (org, user_id) == (ORG, "ana")
+        return [(ns, sha) for ns, sha in _OWED_UPLOADED if ns in namespaces]
+
+    ch, _ = _owed_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(steps_pg, "held_unpublished_heads", none_owed)
+    monkeypatch.setattr(steps_pg, "uploaded_by", uploaded_by)
+    for rows in (_COVERED_CHUNKS, *_COVERED_ELSEWHERE):
+        asyncio.run(ch.execute(rows))
+    keys = asyncio.run(
+        ch.query_all(
+            "SELECT cityHash64('team', 'docs://listed') AS listed, "
+            "cityHash64('legal', 'docs://held') AS held"
+        )
+    )[0]
+    user = scope_type == "user_id"
+
+    def scope(*covered: tuple[str, str, str, str, str]) -> HeldScope:
+        return asyncio.run(
+            steps_held.held_scope(
+                ORG,
+                scope_type,
+                "ana" if user else ["legal", "team"],
+                user_id="ana" if user else "",
+                spellings=["ana"] if user else (),
+                covered=covered,
+                ch=ch,  # type: ignore[arg-type]
+            )
+        )
+
+    def read(*covered: tuple[str, str, str, str, str]) -> dict[str, Any]:
+        held = scope(*covered)
+        return {
+            "namespaces": held.namespaces,
+            "docs": sorted(held.docs),
+            "doc_keys": held.doc_keys,
+            "version_ids": held.version_ids,
+            "held_uploads": held.held_uploads,
+            "erasable_blobs": held.erasable_blobs,
+            "kept_objects": [held.keeps_object("legal", _o("h"))]
+            + [held.keeps_object("team", _o(letter)) for letter in "klf"],
+        }
+
+    uploads = _team("l") if user else ()  # a namespace's scope binds no upload record
+    both = {
+        "namespaces": ("legal", "team"),
+        "docs": [("legal", "docs://held", "cases"), ("team", "docs://listed", "plans")],
+        "doc_keys": tuple(sorted((int(keys["listed"]), int(keys["held"])))),
+        "version_ids": (101, 102, 104),
+        "held_uploads": uploads,
+        "erasable_blobs": _team("f", "m", "t"),
+        "kept_objects": [True, True, True, False],
+    }
+    assert read(_COVERED) == both  # the hold on the source lists the address too
+    asyncio.run(ch.execute(_HOLD_CHANGES["released"]))
+    assert read(_COVERED) == both
+    assert scope() == HeldScope(
+        namespaces=("legal",),
+        docs=(("legal", "docs://held", "cases"),),
+        doc_keys=(int(keys["held"]),),
+        version_ids=(104,),
+    )
+
+    asyncio.run(ch.execute(_ELSEWHERE_RELEASED))
+    kept = HeldScope(
+        namespaces=("team",),
+        docs=(("team", "docs://listed", "plans"),),
+        doc_keys=(int(keys["listed"]),),
+        version_ids=(101, 102),
+        held_uploads=uploads,
+        erasable_blobs=_team("f", "m", "t"),
+    )
+    assert scope(_COVERED) == kept
+    assert not kept.keeps_object("team", _o("f"))
+    assert all(kept.keeps_object("team", _o(letter)) for letter in "kl")
+    assert scope() == HeldScope(namespaces=())
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_head_owed_under_an_active_hold_and_handed_in_as_covered_is_one_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A head the user wrote is owed to ClickHouse under an active hold and is also
+    handed to the user's held scope as `covered`: the scope holds its address once, and
+    reads as it does with no head handed in."""
+    from server.erasure.domain.held_scope import HeldScope
+    from server.erasure.store import steps_held
+
+    ch, _ = _owed_world(tmp_path, monkeypatch)
+
+    def scope(*covered: tuple[str, str, str, str, str]) -> HeldScope:
+        return asyncio.run(
+            steps_held.held_scope(
+                ORG,
+                "user_id",
+                "ana",
+                user_id="ana",
+                spellings=["ana"],
+                covered=covered,
+                ch=ch,  # type: ignore[arg-type]
+            )
+        )
+
+    owed = ("team", "docs://owed-own", "plans", _o("n"), "")
+    held = scope(owed)
+    assert sorted(held.docs) == [(ns, uri, "plans") for ns, uri in _OWED_ADDRESSES]
+    assert held == scope()

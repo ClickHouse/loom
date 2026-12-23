@@ -23,14 +23,16 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+import numpy as np
 import pytest
 
 from server.core import instances
 from server.core.errors import BackendUnavailableError
 from server.core.schema import vector_index_ddl
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import ivf
 from server.core.vectors.index import state as index_state
-from server.knowledge.app import chunk_writes
+from server.knowledge.app import chunk_writes, ivf_routers
 from server.knowledge.domain import vector_copy
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import vector_copy as vector_copy_repo
@@ -234,6 +236,51 @@ async def test_the_copy_rows_go_in_before_the_index_rows_and_the_chunks(
     ch = install(_CH())
     await chunk_writes.insert_chunks([_chunk(embedding_dim=0, embedding=[])])  # type: ignore[list-item]
     assert ch.writes() == ["loom.chunks"]
+
+
+async def test_a_clustered_namespaces_rows_take_their_cluster_off_the_event_loop(
+    install: Any, gate: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row of a namespace with a serving generation takes the cluster its centroids
+    assign and the namespace's band, assigned in a thread; any other row, and every
+    row of a namespace with none, the fresh tier."""
+    gate(True)
+    ch = install(_CH([_method("docs")]))
+    cents = ivf.Centroids(
+        generation=2,
+        matrix=np.asarray([[1, 0, 0, 0], [0, 1, 0, 0]], dtype=np.float32),
+        ids=np.asarray([5, 9], dtype=np.uint32),
+        sizes={5: 1, 9: 1},
+        band=80,
+    )
+    asked: list[tuple[str, str, str]] = []
+
+    async def centroids(org: str, namespace: str, model: str, **_: Any) -> ivf.Centroids | None:
+        asked.append((org, namespace, model))
+        return cents if namespace == "docs" else None
+
+    threaded: list[Any] = []
+    real = asyncio.to_thread
+
+    async def to_thread(fn: Any, *args: Any) -> Any:
+        threaded.append(fn)
+        return await real(fn, *args)
+
+    monkeypatch.setattr(ivf_routers, "centroids", centroids)
+    monkeypatch.setattr(chunk_writes.asyncio, "to_thread", to_thread)
+    rows = [
+        _chunk(idx=0, embedding=[0.1, 0.9, 0.0, 0.0]),
+        _chunk(idx=1, embedding=[0.8, 0.1, 0.1, 0.0]),
+        _chunk("other", idx=0),
+        _chunk(idx=2, embedding_dim=0, embedding=[]),
+    ]
+
+    await chunk_writes.insert_chunks(rows)  # type: ignore[arg-type]
+
+    placed = [(r["namespace"], r["chunk_idx"], r["cid"], r["band"]) for r in ch.rows[COPY]]
+    assert placed == [("docs", 0, 9, 80), ("docs", 1, 5, 80), ("other", 0, 0, 0)]
+    assert threaded == [ivf.assign_rows]
+    assert asked == [("o", "docs", MODEL), ("o", "other", MODEL)]
 
 
 async def test_a_failed_copy_insert_fails_the_write_before_anything_else(

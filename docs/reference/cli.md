@@ -20,8 +20,10 @@ Inside a container the settings are the container's environment. From a
 checkout, `loom` first loads the `.env` in the working directory (or the file
 `LOOM_ENV_FILE` names; empty for none) into the environment the way compose's
 `env_file` does, without overriding variables your shell already exports. That
-matters for provider keys: an embedding command run from a checkout without
-them would fall back to the fake embedder and write unusable vectors.
+matters for provider keys: an embedding command run from a checkout without the
+key its embedder needs stops with an error that names the key, and writes nothing.
+A file it cannot read or decode, or with a value the environment refuses (a NUL
+byte), stops the command with exit code 2 and `✗ cannot load <file>: <error>`.
 
 Commands fall into three kinds:
 
@@ -545,9 +547,16 @@ call in an org other than the one the route answers, a server that answers the r
 or a token the route refuses 403 (an end user's) sends no namespace, and the command says
 on standard error to pass `--namespace`; any other refusal of the route fails the command.
 A name the installed SDK's op table lacks is refused (exit 2) with a line that names
-`loom call --list` and `loom call /v1/<name>`. A target that starts with `/` is sent as
+`loom call --list` and `loom call /v1/<name>`, or, under an audience, says that route is
+refused until the SDK knows the op. A target that starts with `/` is sent as
 given, as a GET without a body and a POST with one: its `name=text` is sent as text and
-its `name:=json` as a JSON value, and nothing is typed, read from a file or checked.
+its `name:=json` as a JSON value, and nothing is typed or read from a file. A POST to
+`/v1/<op>` of an op the installed SDK knows is sent as `loom call <op>` sends it, but
+with the body as given and outside the ambient run `LOOM_AUTO_RUN=1` binds: it carries
+the audience, and its answer is checked as below. Under an
+audience, `--audience` or `LOOM_AUDIENCE`, a POST to `/v1/<name>` of an op the installed
+SDK lacks is refused before any request (exit 2), since no answer of it can be checked
+against the audience; `--audience ''` calls it without one.
 
 `--run-id ID` labels an op call with a [run](../features/runs.md#what-is-listed) through
 the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` prints
@@ -600,7 +609,8 @@ serve that section, the command prints the fields the installed SDK knows (how e
 written, its type, `required`, its values) with the role the op needs and its maturity, or
 `contract <n> (<maturity>)` once the op's schema is pinned, and the reason on standard
 error. `loom call --list [PREFIX]` prints the server's operations with the role each needs
-and marks one the installed SDK lacks with the route to call it by; when the server's list
+and marks one the installed SDK lacks with the route to call it by, or, under an audience,
+as not callable by its route; when the server's list
 cannot be read it prints the installed table, with one line on standard error. Neither
 exits 1: a server that cannot be asked gives the installed table, exit 0.
 `loom call <name> --help` for a name the installed SDK lacks, where the server serves no
@@ -1035,7 +1045,7 @@ python scripts/codegen/docs_reference.py
 | `loom audit-namespace` | How a namespace is being used (namespace.audit): exact-key reads vs searches, hash keys, double-encoded and oversized values, hand-rolled index rows, leases stored as memories, version churn. | `--org`, `--namespace`, `--window-days`, `--samples`, `--json` |
 | `loom mentor` | The store's advice to one agent (mentor.brief): what it called, the planes its namespace offers, the hints with their evidence, and how often past hints were followed. | `--org`, `--namespace`, `--agent`, `--window-days`, `--json` |
 | `loom serve` | Boot the control plane (uvicorn). | `--host`, `--port`, `--log-level`, `--reload` |
-| `loom lite` | Run Loom Lite: the server on embedded chDB, for one user on this machine. | `--port`, `--path`, `--open`, `--ephemeral`, `--ready-file`, `--stop-on-stdin-close`, `--restore-cleanup`, `--apply` |
+| `loom lite` | Run Loom Lite: the server on embedded chDB, for one user on this machine. | `--port`, `--path`, `--open`, `--ephemeral`, `--ready-file`, `--stop-on-stdin-close`, `--restore-cleanup`, `--apply`, `--local-llm` |
 | `loom lite service` | Run Lite at login for this user on Windows, macOS or Linux. |  |
 | `loom lite service install` | Install and start the user service. | `--port`, `--path` |
 | `loom lite service status` | Show the service, its data directory and server health. |  |

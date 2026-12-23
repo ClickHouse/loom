@@ -174,7 +174,9 @@ async def second_org(tracker_contract_db: TrackerContractDb, ch_client: Any) -> 
         ch = get_client()
         if not ch.connected:  # an app's shutdown in the test disconnected it
             await ch.connect()
-        await registry_sources.deactivate_source(org, db.source)
+        registered = registry_sources.find(org, db.source)
+        if registered is not None:
+            await registry_sources.deactivate_source(registered)
         ch_client.command(f"DROP USER IF EXISTS {user}")
         ch_client.command(f"DROP DATABASE IF EXISTS {database}")
 

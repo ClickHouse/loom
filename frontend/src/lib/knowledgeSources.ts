@@ -632,8 +632,8 @@ export interface KnowledgeSource {
   /** The caller is the verified owner of a connected source or of a source worker's
    *  registration; false for a source assigned to a worker subject. */
   owned_by_caller?: boolean;
-  /** Whether a worker source is paused, as every reader of the place is answered; false
-   *  for any other source. Absent from a server that pauses none. */
+  /** Whether the source's sync is paused, as every reader of the place is answered.
+   *  Absent from a server that pauses none. */
   paused?: boolean;
   /** "namespace" or "mirrored"; a later build may write another. */
   access: string;

@@ -659,6 +659,9 @@ class Server:
         env = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
         env.update(
             PYTHONPATH=str(self.tree),
+            # No dotenv file: the head build runs in the checkout, whose `.env` would set
+            # its embedder's width apart from the other build's.
+            LOOM_ENV_FILE="",
             LOOM_CH_HOST="127.0.0.1",
             LOOM_CH_PORT=str(self.ch_port),
             LOOM_CH_USER="loom",

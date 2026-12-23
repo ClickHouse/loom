@@ -4,10 +4,12 @@ them with no approval page; an unknown address, a person outside the group and a
 who opted out are refused alike; a member who leaves the group is refused at their next
 request; a member's opt-out and the admin's revoke end the tokens issued, and a personal
 consent still serves a member who opted out; a member's own approval bound to an audience
-ends the group's tokens and exchanges for them alone; the audit rows hold ids alone; each
-admin answer is cut to the admin's view; erasing the admin who revoked a consent, or the
-member who opted out, deletes their rows; and the admin ops answer as for a missing bot or
-consent to anyone without the reach, and setting and revoking one are not served on MCP."""
+ends the group's tokens and exchanges for them alone, and once they revoke that consent
+the exchange still issues them no group token while the revocation holds; the audit rows
+hold ids alone; each admin answer is cut to the admin's view; erasing the admin who
+revoked a consent, or the member who opted out, deletes their rows; and the admin ops
+answer as for a missing bot or consent to anyone without the reach, and setting and
+revoking one are not served on MCP."""
 
 from __future__ import annotations
 

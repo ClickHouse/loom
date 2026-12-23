@@ -404,7 +404,9 @@ class Unpublished(NamedTuple):
     # replay's bound, of those only the heads its erasure covered. For a user also
     # another writer's head that does not name them, whatever its times, where a row of
     # the user's is stored at its address: a row in ClickHouse, or in Postgres a
-    # delivery not yet settled that the user wrote or that names the user.
+    # delivery not yet settled that the user wrote or that names the user. In
+    # `held_scope`, also the heads its caller read as covered (`covered_heads`),
+    # whatever holds are active and whatever deliveries they owe.
     mine: list[_Head]
     # The rest: for a user the other writers' that do not name the user, at an address
     # with no row of the user's, and under a replay's bound the heads its erasure did
@@ -413,6 +415,18 @@ class Unpublished(NamedTuple):
     # those a delivery not yet settled there names, and for a user those every version
     # stored there names.
     others: list[_Head]
+
+
+def _head_of(row: Mapping[str, Any]) -> _Head:
+    """The head a row of `steps_pg.held_unpublished_heads` or `steps_pg.covered_heads`
+    answers."""
+    return (
+        str(row["namespace"]),
+        str(row["source_uri"]),
+        source_name_of(list(row["tags"] or [])) or "",
+        str(row["blob_path"] or ""),
+        str(row["artifact_sha256"] or ""),
+    )
 
 
 async def _users_rows_at(
@@ -489,15 +503,7 @@ async def _unpublished(
         ns, uri, head_tags = str(r["namespace"]), str(r["source_uri"]), list(r["tags"] or [])
         held = sets.get(ns)
         if held is not None and held.covers(source_names_of(head_tags), uri):
-            (out.mine if r["mine"] else out.others).append(
-                (
-                    ns,
-                    uri,
-                    source_name_of(head_tags) or "",
-                    str(r["blob_path"] or ""),
-                    str(r["artifact_sha256"] or ""),
-                )
-            )
+            (out.mine if r["mine"] else out.others).append(_head_of(r))
             if r["theirs"]:
                 (with_delivery if r["users_delivery"] else theirs).add((ns, uri))
     if not (spellings and (theirs or with_delivery)):
@@ -543,14 +549,25 @@ def held_rows_sql(kind: Kind, *, user: bool = False, unpublished: str = "") -> s
     return "0"
 
 
+# Tables with no document address whose rows the build of a held namespace trains again
+# from the documents its holds keep, once the erasure's step has deleted every row of
+# the namespace: a held namespace's rows of them are no residue.
+RETRAINED_TABLES = frozenset({"loom.vector_centroids"})
+
+
 def held_exclusion(
     table: str, scope_type: str, held_ns: Sequence[str] | None, *, unpublished: str = ""
 ) -> str:
     """` AND NOT (<the rows a legal hold keeps>)` for a document table of a scope with
-    held namespaces (binds `{org}`, `{held_ns}`), else ''. `unpublished`: the term
-    `bind_held` answered for a census that counts a user's upload records."""
+    held namespaces (binds `{org}`, `{held_ns}`), the held namespaces left out for a table
+    of RETRAINED_TABLES, else ''. `unpublished`: the term `bind_held` answered for a census
+    that counts a user's upload records."""
+    if not held_ns or scope_type == "session":
+        return ""
+    if table in RETRAINED_TABLES:
+        return f" AND namespace NOT IN {_HELD_NS}"
     kind = DOC_FILTER_KINDS.get(table)
-    if not held_ns or kind is None or kind == "pending" or scope_type == "session":
+    if kind is None or kind == "pending":
         return ""
     kept = held_rows_sql(kind, user=_user(scope_type), unpublished=unpublished)
     return f" AND NOT ({kept})"
@@ -687,6 +704,59 @@ async def held_addresses(
     return held_ns, sorted(pairs), originals
 
 
+async def covered_heads(
+    org: str,
+    scope_type: str,
+    scope: str | Sequence[str],
+    *,
+    before: datetime | None,
+    in_force_from: datetime | None,
+) -> list[_Head]:
+    """The heads of the scope that Postgres holds and `before` covers, the bound of a
+    replay after a ClickHouse restore (`steps_pg.covered_heads`): for a user's scope the
+    heads the user wrote, for a namespace's those of its namespaces, by each head's own
+    times and whatever holds are active, in an org whose record of the holds has a hold
+    placed before the bound and not released before `in_force_from`, the second before
+    the erasure was requested. The replay reads them at each document step and at its
+    record, after the active holds and before any stored version, and hands them to
+    `held_scope` as `covered`: no step of that replay commits or deletes a head, so each
+    reads the same ones. No read and no head with no bound, as in an erasure's own run,
+    and for a session's scope. The bound comes with `in_force_from`: TypeError without
+    it. HoldsUnreadable when the read fails."""
+    if before is None or scope_type == "session":
+        return []
+    if in_force_from is None:
+        # With none every hold released by now would be left out, and its heads erased.
+        raise TypeError("a bound of covered heads comes with the time its holds count from")
+    from server.erasure.store import steps_pg
+
+    user = _user(scope_type)
+    try:
+        rows = await steps_pg.covered_heads(
+            org,
+            user_id=str(scope) if user else None,
+            namespaces=None if user else _scope_namespaces(scope),
+            before=before,
+            in_force_from=in_force_from,
+        )
+    except Exception as e:  # an unread head may be a document the erasure waits on
+        raise HoldsUnreadable(type(e).__name__) from e
+    return [_head_of(r) for r in rows]
+
+
+def _with_covered(unpublished: Unpublished, covered: Sequence[_Head]) -> Unpublished:
+    """`unpublished` with the `covered` heads among the scope's, each address once: an
+    address the scope's heads hold stays as read. None is among the rest: the read of
+    the owed heads counts as the scope's every head the read of the covered ones
+    answers, by the same writer and the same times."""
+    if not covered:
+        return unpublished
+    mine = {head[:2]: head for head in unpublished.mine}
+    for head in covered:
+        mine.setdefault(head[:2], head)
+    return Unpublished(list(mine.values()), unpublished.others)
+
+
 async def held_scope(
     org: str,
     scope_type: str,
@@ -695,6 +765,7 @@ async def held_scope(
     user_id: str = "",
     spellings: Sequence[str] = (),
     holders: tuple[Sequence[str], Mapping[str, str]] | None = None,
+    covered: Sequence[_Head] = (),
     before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> HeldScope:
@@ -719,6 +790,13 @@ async def held_scope(
     (`_unpublished`). A
     user's scope names the user: TypeError with no `user_id`, as with no spellings.
     `holders`: the scope's `scope_holders`, when the caller already read them.
+    `covered`: the heads a replay after a ClickHouse restore read as covered by its
+    erasure (`covered_heads`), whatever holds are active. Each is a held document of
+    the scope, read as a head not yet published is: with its key and the chunk versions
+    stored at its address, and with the originals it names and those the versions
+    stored there name kept. Its namespace is a held namespace of the scope, so of that
+    namespace's originals only the erasable ones go. An address the active holds also
+    keep is one document.
     `before`: a replay's bound, for its record after a ClickHouse restore, where every
     head committed since the restore point is owed again: of the held heads a delivery
     still owes, only those the erasure covered are held documents of the scope
@@ -733,20 +811,24 @@ async def held_scope(
         raise TypeError("a user scope's held originals need the user id")
     if holders is None:
         holders = await scope_holders(org, scope_type, scope, ch=ch)
-    held_ns, owners = holders
+    owners = holders[1]
+    held_ns = [*holders[0], *sorted({head[0] for head in covered}.difference(holders[0]))]
     if not held_ns:
         return HeldScope(namespaces=())
     params = _params(org, scope_type, held_ns, spellings, owners)
     # Before the reads of the stored versions: a held head committed before the step is
     # either not published at this read or stored at those below. Read after them, a head
     # published in between would be in neither list, and its original would be erasable.
-    unpublished = await _unpublished(
-        org,
-        held_ns,
-        spellings if user else (),
-        owners=owners,
-        before=before,
-        ch=ch,
+    unpublished = _with_covered(
+        await _unpublished(
+            org,
+            held_ns,
+            spellings if user else (),
+            owners=owners,
+            before=before,
+            ch=ch,
+        ),
+        covered,
     )
     mine = _in_user_scope(user)
     docs = await _read(

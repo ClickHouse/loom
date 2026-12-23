@@ -189,11 +189,11 @@ class NamespaceSummaryOutput(AudienceEcho):
     top_entities: list[_NamespaceTopEntity]
     recent_writes: int  # memory write calls in the activity window
     recent_recalls: int  # memory.search calls in the window
-    # Distinct agents with a ledger row in the activity window; the dashboard's and the
+    # Distinct agents with a call in the activity window; the dashboard's and the
     # assistant toolset's calls are left out, as they are of the recalls above, except a
     # change to a memory (a set, a delete, a pin).
     distinct_agents: int
-    # Time of the newest ledger row in the activity window, the same calls left out.
+    # Time of the newest call in the activity window, the same calls left out.
     last_activity_at: datetime | None
     # Memories this namespace served to agents in the last seven days: one for each
     # memory an agent's read returned, context packs included. The dashboard's and the
@@ -241,8 +241,11 @@ class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
 
     A relation verb also describes links: its inverse, direction, authority class,
     endpoint types, typed attributes and upstream spellings. Those relation fields apply
-    to a relation_verb only, each left out (null) keeps the stored value, and memory verbs
-    ignore them."""
+    to a relation_verb only and each left out (null) keeps the stored value. A memory
+    verb's aliases count for declared cardinality, for a closure and for the ontology
+    warnings. A closure also accepts the verb's inverse, which walks the verb's facts the
+    other way; facts stated under the inverse are not walked. The other relation fields
+    apply to links only."""
 
     org: str
     namespace: str

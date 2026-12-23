@@ -28,22 +28,25 @@ carries; its other alias, `jina-v1-turbo`, is served once `LOOM_LOCAL_RERANKERS`
 and needs network when first named
 ([reranker](../concepts/retrieval-and-ranking.md#the-rank-expression)). The fake LLM
 does not produce meaningful extracted facts, summaries or generated answers. A
-checkout's `.env` selects `fake-ngram-3072` embeddings, which match on character
-overlap. An upgraded installation keeps the embedder its `~/.loom/.env` names; switching
-it to `local` requires [rebuilding stored embeddings](#apply-changes-and-check-the-result).
+checkout's stock `.env` selects the same `local` embedder; a server run from source needs
+the `local-embedder` extra for it, and refuses to start without one. An existing `.env`
+keeps the embedder it names (`fake-ngram-*` matches on character overlap); switching it to
+`local` requires [rebuilding stored embeddings](#apply-changes-and-check-the-result).
 
 To choose another embedding model, configure a supported local or hosted provider and
 [evaluate retrieval on your content](evaluate.md). For automatic fact extraction,
 summaries and generated answers, configure an LLM too. An LLM alone does not replace an
 embedding model; an embedding model alone does not generate answers. With no embedding
-configured, a checkout's server uses its fake embedder; it does not skip embedding.
+model set at all, a server uses the catalog's fake embedder (`fake-ngram-3072`); it does
+not skip embedding.
 
-Some hosted providers also fall back to fakes when their key is missing. Check
-`fake_embedding`, `fake_llm`, `providers_degraded` and `problems` in `/v1/health`, then
-save and retrieve a test fact and try an answer. An invalid key or inaccessible model can
-still cause provider calls to fail; a running server is not proof of working model access.
-Use `LOOM_REQUIRE_REAL_PROVIDERS=true` in environment-based deployments to make fake or
-keyless providers a degraded-health condition.
+A hosted embedder whose key is missing refuses to start, and its log line names the key;
+a hosted LLM whose key is missing falls back to the fake LLM. Check `fake_embedding`,
+`fake_llm`, `providers_degraded` and `problems` in `/v1/health`, then save and retrieve a
+test fact and try an answer. An invalid key or inaccessible model can still cause
+provider calls to fail; a running server is not proof of working model access.
+Use `LOOM_REQUIRE_REAL_PROVIDERS=true` in environment-based deployments to make a fake
+provider or a keyless LLM a degraded-health condition.
 
 ## Choose a setup
 
@@ -110,7 +113,8 @@ models per job**. Choosing a model here leaves the conflict resolver's switch al
 except over [`LOOM_LLM_PROVIDER=none`](#no-server-side-llm).
 
 The dashboard's embedding choices are the hosted providers and the local models
-(`local`, `local:bge-base`, `local:minilm`), which run on the server with no key. The
+(`local`, `local:bge-base`, `local:minilm`, `local:arctic-m-v2`, `local:qwen3-0.6b`,
+compared [below](#local-models)), which run on the server with no key. The
 image carries `local`; the first check of another local model downloads its files into
 `LOOM_LOCAL_EMBEDDING_MODEL_DIR`, which must be writable. Under the Helm chart's
 read-only root filesystem that is a directory under `/app/var`, which then holds every
@@ -147,7 +151,8 @@ Replace existing entries instead of appending duplicate keys. These settings are
 startup baseline. Saved dashboard overrides take precedence. After editing the file,
 [apply the changes](#apply-changes-and-check-the-result). For an existing stack, keep
 its vector width when the model supports it. For example, `text-embedding-3-large`
-accepts `LOOM_EMBEDDING_DIM=384` on the released stack as well as the 3072 below.
+accepts the `LOOM_EMBEDDING_DIM=384` of a stock `.env` (the released stack's or a
+checkout's) as well as the 3072 below.
 
 ### OpenAI for both roles
 
@@ -204,6 +209,28 @@ extra and downloads missing model files on first use, or reads them from a direc
 copied in ([run with no network](../operations/run-with-no-network.md)). On the released
 stack it is already the embedder ([keep it](#recommended-use-the-dashboard)).
 
+#### Local models
+
+| `LOOM_EMBEDDING_MODEL`     | Model                                   | Width | Input limit (tokens) | Languages    | Download | Licence    | Matryoshka widths |
+| -------------------------- | --------------------------------------- | ----- | -------------------- | ------------ | -------- | ---------- | ----------------- |
+| `local`, `local:bge-small` | BAAI/bge-small-en-v1.5                  | 384   | 512                  | English      | 67 MB    | MIT        | none              |
+| `local:bge-base`           | BAAI/bge-base-en-v1.5                   | 768   | 512                  | English      | 210 MB   | MIT        | none              |
+| `local:minilm`             | sentence-transformers/all-MiniLM-L6-v2  | 384   | 256                  | English      | 90 MB    | Apache-2.0 | none              |
+| `local:arctic-m-v2`        | Snowflake/snowflake-arctic-embed-m-v2.0 | 768   | 512                  | multilingual | 1.23 GB  | Apache-2.0 | 256               |
+| `local:qwen3-0.6b`         | Qwen/Qwen3-Embedding-0.6B, 8-bit        | 1024  | 2048                 | multilingual | 1.12 GB  | Apache-2.0 | 32 to 1024        |
+
+The two multilingual models are larger and slower. `local:arctic-m-v2` takes about
+2.2 GB in each server process once loaded, and its files state 512 tokens, not the 8192
+its card names. `local:qwen3-0.6b` takes about 2 GB in each server process and pins 2048
+of the 32,768 tokens its files state, since a longer input needs gigabytes of memory on
+a CPU. Size the memory for them by the [deployment
+guide](../operations/deployment.md#local-embedding-models), which gives each server
+process about 4 GiB for `local:qwen3-0.6b` and 4.5 GiB for `local:arctic-m-v2`. Both
+embed a search query with the instruction their card gives and a stored text as it is.
+The Matryoshka column names the widths a `prefix:<dim>:` vector leg keeps the model's
+quality at ([second vector
+legs](../architecture/llm-architecture.md#protocol-and-paths)).
+
 For another service that implements the OpenAI embeddings API, configure its API
 root, model ID and native output width:
 
@@ -212,6 +239,7 @@ LOOM_EMBEDDING_PROVIDER=compatible
 LOOM_EMBEDDING_BASE_URL=https://embedding-provider.example/v1
 LOOM_EMBEDDING_MODEL=your-embedding-model
 LOOM_EMBEDDING_DIM=768
+# Only when the endpoint asks for a key; without one Loom sends no Authorization header:
 LOOM_EMBEDDING_API_KEY=<your embedding provider API key>
 # Enable only if the endpoint accepts the optional dimensions parameter:
 LOOM_EMBEDDING_SEND_DIMENSIONS=false
@@ -226,13 +254,52 @@ sent whole.
 
 The base URL is the API root; Loom appends `/embeddings`. Use HTTPS for remote services.
 HTTP is supported for private self-hosted endpoints, but transmits the key and content
-unencrypted. Compatibility requires indexed float-array responses with the configured
-width; a provider using a different API needs its own adapter. [Rebuild existing
+unencrypted. An endpoint without a key, or over HTTP, at a host that is not loopback gets
+no call for a restricted namespace until `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the
+host with a reason: until then such a call answers 503 `MODEL_ENDPOINT_INSECURE`, which
+the Models & keys validation does not show, since it runs as the deployment ([model
+endpoint posture](../architecture/security.md#model-endpoint-posture)). Compatibility
+requires indexed float-array responses with the configured width; a provider using a
+different API needs its own adapter. [Rebuild existing
 embeddings](../architecture/llm-architecture.md#changing-the-embedder) when changing the
 embedding space. If a replacement endpoint serves different weights under the same model
 ID, configure it to expose a distinct model ID and use that ID for the rebuild. The
 re-embed command skips rows already labeled with the configured model ID; changing only
 the endpoint does not rewrite those rows, even if the vectors differ at the same width.
+
+#### Embeddings from Ollama
+
+Ollama serves the OpenAI embeddings API, so the compatible provider uses it. Pull the
+model first (`ollama pull qwen3-embedding:0.6b`), then:
+
+```dotenv
+LOOM_EMBEDDING_PROVIDER=compatible
+# From the Docker stack; a source checkout or Loom Lite uses http://localhost:11434/v1
+LOOM_EMBEDDING_BASE_URL=http://host.docker.internal:11434/v1
+LOOM_EMBEDDING_MODEL=qwen3-embedding:0.6b
+LOOM_EMBEDDING_DIM=1024
+# Ollama asks for no key, so LOOM_EMBEDDING_API_KEY stays unset.
+# The context Ollama runs the model with; 4096 tokens below 24 GiB of GPU memory:
+LOOM_EMBEDDING_MAX_INPUT_TOKENS=4096
+```
+
+Set `LOOM_EMBEDDING_MAX_INPUT_TOKENS` to the context Ollama runs the model with. Ollama's
+[context length guide](https://docs.ollama.com/context-length) sets its default by GPU
+memory, 4096 tokens below 24 GiB and more on a larger GPU, and `OLLAMA_CONTEXT_LENGTH` on
+`ollama serve` sets another. Ollama's `/v1/embeddings` cuts a longer input to fit with no
+error: its [embed API](https://docs.ollama.com/api/embed) truncates unless a request sets
+`truncate` to false, which that endpoint never does. Loom keeps its inputs within 0.8 of
+the limit. The call is plain HTTP with no key, so a namespace holding restricted
+content reaches a host other than `localhost` only when
+`LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists it, as in the
+[local LLM preset](#a-model-server-on-your-machine-no-api-key), which also covers reaching
+the host from a container. In the dashboard, choose **Other (OpenAI-compatible API)**.
+
+Loom sends a query and a stored text to this endpoint as they are, with no instruction.
+The [model card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) asks for one before a
+query and reports retrieval about 1% to 5% lower without it. These vectors are not
+`local:qwen3-0.6b`'s, which embeds a query after the instruction, so moving between the
+two is a change of embedding space and a rebuild.
 
 ### Amazon Bedrock
 
@@ -400,7 +467,8 @@ embedder, nothing leaves the machine.
 
 A new install run from a terminal offers this when Ollama answers on `localhost:11434`;
 `LOOM_LOCAL_MODELS=ollama` in front of `sh loom-install.sh` sets it without asking, on a
-new install or an existing one, and `LOOM_LOCAL_MODELS=off` never offers it. It writes:
+new install or an existing one, and `LOOM_LOCAL_MODELS=off` never offers it. Loom Lite
+offers and writes the same preset ([on Loom Lite](#on-loom-lite)). The installer writes:
 
 ```dotenv
 LOOM_LLM_PROVIDER=local
@@ -428,14 +496,19 @@ which retires an older row it judges replaced. A small model's misjudgment there
 lose facts. Writes still flag conflicts for the Review queue; set
 `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=true` with the key for
 `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`, OpenAI) to judge them. On an existing
-install, a configuration saved in Models & keys wins over `.env`: after the restart,
-choose **Use environment configuration** there for the preset to apply.
+install, a configuration saved in Models & keys wins over `.env`, and so does an Admin →
+Settings override of `LOOM_LOCAL_LLM_BASE_URL`,
+`LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS` or `LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS`:
+after the restart, choose **Use environment configuration** in Models & keys and reset
+each such override in Admin → Settings for the preset to apply.
 
 The container reaches the server over plain HTTP with no key, so the preset also allows
 `host.docker.internal` to receive restricted content
 ([model endpoint posture](../architecture/security.md#model-endpoint-posture)); an
 upgrade adds the same line to a `.env` whose local model is there and that holds no
-allowance, and keeps one it holds.
+allowance, and keeps one it holds. An Admin → Settings override of
+`LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` wins over that line, so restricted content reaches
+the local model only while the override names that host too.
 
 Pull the model first (`ollama pull qwen3:4b-instruct-2507-q4_K_M`, about 2.5 GB). It is
 Qwen3 4B Instruct, under Apache-2.0, pinned to its full tag: Ollama's bare `qwen3:4b` is a
@@ -540,6 +613,94 @@ setting names the same model.
   it, helps. For a team server, a hosted model answers better. Use the
   [evaluation procedure](evaluate.md) to compare named local and hosted candidates on
   your workload.
+
+#### On Loom Lite
+
+Loom Lite writes the same preset into its data directory's `loom.env`. Three things
+write it:
+
+| Trigger                                                                                     | In the Python SDK                           | Writes the preset                                                                                                                   |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| The `--local-llm ollama` option                                                             | `loom.lite.ephemeral(local_llm="ollama")`   | At every start given it, over any LLM `loom.env` chooses                                                                            |
+| `LOOM_LOCAL_MODELS=ollama` in Lite's environment                                            | `loom.lite.start(local_llm="ollama")`       | On the first start of a new data directory with no LLM chosen                                                                       |
+| A yes to the question a start from a terminal asks when Ollama answers on `localhost:11434` | Not offered: the SDK's Lite has no terminal | On the first start of a new data directory with no LLM chosen, when Lite reads its `loom.env` and its settings load with the preset |
+
+No LLM is chosen while Lite's environment sets no `LOOM_LLM_PROVIDER`, not even an empty
+one, which the server reads over the preset's line; neither that environment nor the
+settings file Lite reads (`loom.env`, or the file `LOOM_ENV_FILE` names) gives the server
+a non-empty `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`; and Lite's settings resolve no
+provider and no model. They resolve as the server reads them: the first of Lite's
+environment, the settings file and the YAML file `LOOM_SETTINGS_FILE` names that sets one
+wins, even with an empty value, and an empty provider or model counts as unset.
+`LOOM_LLM_PROVIDER=none` is a provider chosen: the variable and the question leave it,
+and the option writes the preset over `loom.env`'s line. A key counts as choosing its
+provider: the server Lite starts copies the settings file's keys into its environment
+before it chooses one, all but those the environment sets, even empty, and none while
+`PYTHON_DOTENV_DISABLED` is true (`1`, `true`, `t`, `yes` or `y`, in any letter case).
+The variable and the question wait for a new directory because one Lite has served can
+hold an LLM saved in Models & keys, which a start does not read. Once written, the preset
+is the choice: later starts with the variable (or `local_llm="ollama"`) keep your
+edits to its lines and the model you pulled; the option writes the preset again. `off`, as
+the option or the variable, writes nothing and never asks. A start with no terminal (the
+user service, the SDK's), in the background of a shell (`&`), ephemeral or with
+`--stop-on-stdin-close` is never asked.
+
+When the variable writes nothing, Lite says why and what to run instead (in `lite.log`
+for a Lite the SDK starts); the
+[Lite architecture page](../architecture/loom-lite.md#process-model) gives when that
+note is left out. Where the preset cannot apply:
+
+- With `LOOM_ENV_FILE` naming another file or empty, Lite edits no file: the option, and
+  the variable where it would write, print the preset's lines to set in that file or in
+  Lite's environment and stop the start with exit 2 (`loom.lite.start()` and
+  `loom.lite.ephemeral()` raise `RuntimeError`). Once they are set, start Lite without
+  the option. Where the variable would not write, its note names `LOOM_ENV_FILE` and
+  the start goes on.
+- A `LOOM_LLM_PROVIDER` that Lite's environment sets to a provider other than `local`
+  (`none` included), or to an empty value, wins over `loom.env`: the option stops the
+  start with exit 2 (`loom.lite.ephemeral()` raises `RuntimeError`), naming the variable
+  to unset, and a `LOOM_LLM_MODEL` set beside it. The variable writes nothing, and the
+  start goes on with a note naming them. A `LOOM_LLM_MODEL` there without such a provider
+  runs on the preset's `local` provider: the option writes the preset and says that the
+  variable wins over `loom.env`.
+- Where Lite's settings refuse to load with the preset's lines, as under a required
+  inference gateway whose `LOOM_INFERENCE_GATEWAY_HOSTS` does not list the preset's
+  model server, the option, and the variable where it would write, stop the start with
+  exit 2 (`loom.lite.start()` and `loom.lite.ephemeral()` raise `RuntimeError`),
+  printing why the settings refuse, and leave `loom.env` as it was. A start from a
+  terminal does not ask, and goes on.
+
+On an ephemeral start (`--ephemeral`), the option, or the variable with no LLM chosen,
+writes the preset into its new temporary directory: it applies to that run alone and is
+removed with the directory.
+
+Lite's server runs on the machine, so its preset sets
+`LOOM_LOCAL_LLM_BASE_URL=http://localhost:11434/v1` and adds no
+`LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` line: a model server on loopback may receive
+restricted content without one
+([model endpoint posture](../architecture/security.md#model-endpoint-posture)), and
+Ollama needs no `OLLAMA_HOST`. Each preset key replaces that key's line in `loom.env`;
+every other line, keys and comments included, stays as it is. A preset key that Lite's
+environment sets to another value wins over `loom.env`, and Lite names it when it writes
+the preset. On a directory Lite has served, a configuration saved in Models & keys
+wins over `loom.env`, and so does an Admin → Settings override of
+`LOOM_LOCAL_LLM_BASE_URL`, `LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS` or
+`LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS`, which the directory's store keeps across restarts.
+Lite says so when it writes the preset: once Lite runs with the new `loom.env`, choose
+**Use environment configuration** in Models & keys and reset each such override in
+Admin → Settings.
+
+The user service reads `loom.env` when it starts. With the service running, run Lite
+once more with `--local-llm ollama` and `--path` set to the `Data:` directory that
+`service status` prints, then the `service restart` subcommand of the command that runs
+Lite (`loom lite`, `clickhouse-loom-lite` or `npx @clickhouse/loom-lite`). With the
+service stopped, that command writes the preset and starts Lite in the foreground: stop
+it with Ctrl-C before `service start`.
+
+Ask AI keeps its own model, `qwen3:8b`, while the model jobs run the default local
+model, so Ollama loads two models: about 18 GB of memory together at a 32,768-token
+window. `LOOM_LLM_MODEL=qwen3:8b` in `loom.env` runs one model for both (see **A larger
+model** above).
 
 ### No server-side LLM
 
@@ -983,10 +1144,9 @@ multiple servers, follow [the replica procedure](../operations/replicas.md#confi
    ```
 
    If you only changed the LLM or rotated a working API key, skip publication and
-   re-embedding. Adding a missing embedding key can switch the server from the fake
-   embedder to the configured model without drift. If `fake_embedding` changed from
-   true to false and there is no drift, skip publication and rebuild the stored
-   vectors in step 4.
+   re-embedding. Adding the key of an embedder that refused to start without it
+   changes no published setting: skip publication, and rebuild any vectors stored
+   under `fake-ngram-*` in step 4.
    If an unexpected setting differs, especially `LOOM_JWT_SECRET`, restore it and
    recreate the container.
 
@@ -1048,7 +1208,9 @@ curl -sS "$LOOM_BASE_URL/v1/health" | jq '{status, fake_llm, fake_embedding, llm
 ```
 
 The HTTP status checks ClickHouse availability; it does not prove model access.
-`fake_llm` and `fake_embedding` expose configured fakes or missing-key fallbacks.
+`fake_llm` exposes a configured fake LLM or an LLM's missing-key fallback;
+`fake_embedding` a fake embedder, an embedder whose key is missing, or a local one without
+`fastembed`, so nothing embeds.
 They can both be false while a real provider fails: inspect `providers_degraded`, each
 provider's `failing` and `last_error`, and the fixes in `problems`.
 `llm_jobs_enabled` is false only under `LOOM_LLM_PROVIDER=none`, where the server runs

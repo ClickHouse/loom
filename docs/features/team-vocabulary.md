@@ -133,7 +133,7 @@ The Claude Code and Codex plugins tell each agent context a term once, with a se
 
 - The session start's primer holds the index, and its pack's manifest is kept on the machine for the session.
 - A prompt is matched to terms on the machine, with no request. Where the prompt's memory recall runs, its pack decides instead, so a term whose governed definition the session was given is not told again; a term whose definition the recall left out, cut or left to a file read is told. A prompt whose recall did not match its terms goes to `namespace.try_ontology` (its first 2,000 characters, secrets removed) only when the manifest was cut at its bounds or the start could not read the vocabulary.
-- A subagent's task is matched by the server: in its recall's pack, or by `namespace.try_ontology` when `prompt_recall` is off.
+- A subagent's task is matched by the server: in its recall's pack, or by `namespace.try_ontology` when `prompt_recall` is off. A subagent whose type `no_recall_agents` names is told no term.
 - A read or an edit of a file a term's code ref points at tells the agent that term, at most three a file, with no request.
 
 A compaction forgets what was told. A session whose token Loom refuses for the namespace at its start, at a memory recall or at a `namespace.try_ontology` match gets no term until its next start, even if access is granted during the session. Revoking a token does not stop the terms the session holds on the machine: they are told until one of those requests is refused or the session next starts. The `vocabulary` install option and `prompt_context` turn delivery off (`LOOM_VOCABULARY=off` for one session; under Codex, `"vocabulary": false` in `~/.loom/config.json`). An admin's session start also lists, under "needs attention", the terms that may no longer match the code, with a link to Structure's possibly stale filter.
@@ -232,7 +232,7 @@ What checkout reaches by depends_on (facts recorded in memories):
     pricing  via: checkout -depends_on-> cart -depends_on-> pricing
 ```
 
-A closure walks 4 hops unless `--max-hops` says fewer, and lists at most 400 entities unless `--max-nodes` says otherwise (up to 5000); "Stopped at N nodes" says when that bound ended it. `--as-of` follows the facts valid at that time, and `--json` prints the answer. A relation not marked transitive is refused with the command that marks it, and a server that cannot follow one relation makes the command print "this server cannot follow one relation yet" and exit 1.
+A closure walks 4 hops unless `--max-hops` says fewer, and lists at most 400 entities unless `--max-nodes` says otherwise (up to 5000); "Stopped at N nodes" says when that bound ended it. `--as-of` follows the facts valid at that time, and `--json` prints the answer. An alias of the relation walks as its name does, and its inverse walks the other way; every hop reads the facts stored under the name and each alias, not those stated under the inverse. A relation not marked transitive is refused with the command that marks it ([every cause](entity-graph.md#following-one-transitive-relation)), and a server that cannot follow one relation makes the command print "this server cannot follow one relation yet" and exit 1.
 
 On the dashboard, the Graph's **Follow one relation** lists the namespace's transitive relations and draws the closure from the walked seed.
 
@@ -264,10 +264,10 @@ Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `
 
 `facts.traverse` with `closure` refuses with 422 `VALIDATION_FAILED` too:
 
-| Reason                       | When                                                                                                                                                       |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `closure_needs_one_relation` | `relations` names no relation or several, or `labeled` is true                                                                                             |
-| `relation_not_transitive`    | the relation is not an accepted relation marked transitive; `detail.relation` names it, and the message gives the cause and its command with `--namespace` |
+| Reason                       | When                                                                                                                                                                                                                                                                                                      |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `closure_needs_one_relation` | `relations` names no relation or several, or `labeled` is true                                                                                                                                                                                                                                            |
+| `relation_not_transitive`    | the relation names no accepted relation marked transitive, by its name, an alias or its inverse, that a closure can follow; `detail.relation` names it, and the message gives the cause and any command that changes it, with `--namespace` ([causes](entity-graph.md#following-one-transitive-relation)) |
 
 The refusals of `namespace.confirm_ontology`:
 

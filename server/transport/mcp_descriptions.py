@@ -861,8 +861,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.pin": (
         "WHAT: Save a standing fact and protect it. A pinned memory is never "
-        "evicted by a later conflicting write: the newer fact is stored beside "
-        "it and answers 409 PINNED_CONFLICT, and pinned rows rank ahead of "
+        "evicted by a later conflicting write: that write, whatever agent sends "
+        "it, answers 409 PINNED_CONFLICT, and pinned rows rank ahead of "
         "unpinned ones in file context. Same arguments as memory.set; pinned "
         "is forced on.\n"
         "WHEN: The user marks a fact as permanent or asks for it to be kept "
@@ -3208,7 +3208,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "writer's own; all to an admin). A call lists one kind at most: "
         "with no `kinds` it returns each "
         "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
-        "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "
+        "rows; `kinds` set to one kind's name returns at most five of its rows and, beside "
+        "rows, every other kind's counts without why it waits or who settles it. A kind is "
         "listed whole only when its `truncated` is false. `items` are memory rows, the most "
         "served key first: the row, who verified it and its key's served reads over "
         "`window_days`, never its value; for changed evidence an item's `state` says "

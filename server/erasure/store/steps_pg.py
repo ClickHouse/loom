@@ -1015,6 +1015,24 @@ def _pg_doc_filter(f: DocFilter | None, first: int = 3) -> tuple[str, list[Any]]
     return f" AND NOT {pairs}", args
 
 
+# What a read of the heads answers of each: its address, its tags, and the original
+# and the artifact it names.
+_HEAD_FIELDS = (
+    "h.namespace, h.source_uri, "
+    "ARRAY(SELECT jsonb_array_elements_text(COALESCE(h.row->'tags', '[]'::jsonb))) AS tags, "
+    "COALESCE(h.row->>'blob_path', '') AS blob_path, "
+    "COALESCE(h.row->>'artifact_sha256', '') AS artifact_sha256"
+)
+
+
+def _text_times(bound: str) -> tuple[str, str]:
+    """For a replay's bound, the timestamptz parameter `bound` (`$n`): the same instant
+    as a row's own times read it, which are ClickHouse's ISO text in UTC, and the test
+    that the text of the head `h` was written before it."""
+    at = f"({bound}::timestamptz AT TIME ZONE 'UTC')"
+    return at, f"(h.row->>'ingested_at')::timestamp < {at}"
+
+
 async def held_unpublished_heads(
     org: str,
     namespaces: Sequence[str],
@@ -1079,9 +1097,7 @@ async def held_unpublished_heads(
         # answered as none of the scope's, and the originals it names stay kept.
         args.append(as_aware_utc(before))
         bound = f"${len(args)}"
-        # The same instant for the row's times, which are ClickHouse's ISO text in UTC.
-        at = f"({bound}::timestamptz AT TIME ZONE 'UTC')"
-        written_before = f"(h.row->>'ingested_at')::timestamp < {at}"
+        at, written_before = _text_times(bound)
         if spellings:
             # The name tests only for another writer's head: a text write keeps the
             # names of the row it replaces, and the release deletes what the user wrote.
@@ -1094,10 +1110,7 @@ async def held_unpublished_heads(
             covered = f"(h.first_committed_at < {bound} AND {written_before})"
         mine += f" AND (h.committed_at < {bound} OR {covered})"
     rows = await pg.fetch(
-        "SELECT h.namespace, h.source_uri, "
-        "ARRAY(SELECT jsonb_array_elements_text(COALESCE(h.row->'tags', '[]'::jsonb))) AS tags, "
-        "COALESCE(h.row->>'blob_path', '') AS blob_path, "
-        "COALESCE(h.row->>'artifact_sha256', '') AS artifact_sha256, "
+        f"SELECT {_HEAD_FIELDS}, "
         f"{theirs} AS theirs, {users_delivery} AS users_delivery, {mine} AS mine "
         "FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = ANY($2::text[]) "
         "AND ((h.row->'tags') ?| $3::text[] OR h.source_uri = ANY($4::text[]) "
@@ -1106,6 +1119,65 @@ async def held_unpublished_heads(
         "AND d.namespace = h.namespace AND d.source_uri = h.source_uri AND NOT d.settled)",
         *args,
     )
+    return [dict(r) for r in rows]
+
+
+async def covered_heads(
+    org: str,
+    *,
+    user_id: str | None,
+    namespaces: Sequence[str] | None,
+    before: datetime,
+    in_force_from: datetime,
+) -> list[dict[str, Any]]:
+    """The heads of an erasure's scope that `before` (UTC) covers, the bound of its
+    replay after a ClickHouse restore: (namespace, source_uri, tags, blob_path,
+    artifact_sha256). The rows the erasure's own head delete selects
+    (`_erase_knowledge_once`), by the head's own times: for `user_id`, the heads that
+    user wrote, last committed before the bound or with a text written before it; else,
+    for `namespaces`, their heads last committed before the bound, or first committed
+    before it with a text written before it. A head deleted, a head no delivery owes and
+    a head no active hold covers are among them. A head whose text was written from the
+    bound on is not, nor for a user is another writer's head.
+
+    A row is answered only where the org's record of the legal holds
+    (`loom.legal_holds` in Postgres) holds a hold in force while the erasure ran: placed
+    before the bound and not released before `in_force_from` (UTC), the second before
+    the erasure was requested, of any namespace. An erasure keeps a head only beside a
+    hold active when its step runs, every hold write records its row with the times of
+    its placement and of its release, and a released hold never changes again, so in an
+    org with no such hold the erasure kept no head and the read answers none.
+
+    On a session of its own with no statement timeout, as the head delete of the same
+    scope: the scope may hold many heads committed since the erasure, and a replay must
+    not end on the request budget."""
+    if not pg.enabled() or pg.unstorable(org):
+        return []
+    _, written_before = _text_times("$3")
+    scope: str | list[str]
+    if user_id is not None:
+        # The predicates of the head delete, and its index (`knowledge_heads_by_user`).
+        scope, of_scope, covered = user_id, "h.user_id = $2", written_before
+        storable = not pg.unstorable(user_id)
+    else:
+        scope = [n for n in namespaces or () if not pg.unstorable(n)]
+        of_scope = "h.namespace = ANY($2::text[])"
+        covered = f"(h.first_committed_at < $3 AND {written_before})"
+        storable = bool(scope)
+    if not storable:
+        return []
+    # The hold record is not correlated with the head: one lookup by the org a read.
+    async with pg.dedicated(session_class="long") as conn:
+        rows = await conn.fetch(
+            f"SELECT {_HEAD_FIELDS} FROM loom.knowledge_heads h "
+            f"WHERE h.org = $1 AND {of_scope} AND (h.committed_at < $3 OR {covered}) "
+            "AND EXISTS (SELECT 1 FROM loom.legal_holds WHERE org = $1 AND placed_at < $3 "
+            "AND (released_at IS NULL OR released_at >= $4))",
+            org,
+            scope,
+            as_aware_utc(before),
+            as_aware_utc(in_force_from),
+        )
     return [dict(r) for r in rows]
 
 
@@ -3503,15 +3575,18 @@ async def delete_pg_person_aliases_by_user(
     the claim check counts as theirs (`alias_rows.addresses_of`), so another person's alias
     at an email the user typed and no provider vouched for stays. The user's name comes off
     the other rows they entered as an org admin, one version above each, so the row keeps
-    the date of its last writer. Both lower-cased (`folded_spellings`). The caller holds the
-    org's alias lease. Returns the rows deleted and rewritten."""
+    the date of its last writer. Both lower-cased (`folded_spellings`). A deletion moves the
+    org's grants watermark in its transaction, as `alias_rows.write` does: the cached grant
+    maps hold a person's verified aliases. The caller holds the org's alias lease. Returns
+    the rows deleted and rewritten."""
     if pg.unstorable(org):
         return 0
     names = [s for s in spellings if not pg.unstorable(s)]
     wanted, held = set(names), set(addresses)
     gone: list[tuple[str, str]] = []
     entered: list[tuple[str, str]] = []
-    async with pg.transaction() as conn:
+    async with grant_cache.writing() as w:
+        conn = w.conn
         rows = await conn.fetch(
             "SELECT person, address, entered_by FROM loom.person_aliases"
             f" WHERE {_ALIASES_OF} FOR UPDATE",
@@ -3535,6 +3610,8 @@ async def delete_pg_person_aliases_by_user(
             if keys:
                 persons, addrs = zip(*keys, strict=True)
                 await conn.execute(statement, org, list(persons), list(addrs))
+        if gone:
+            w.changing(org)
         await _mark_step(conn, org)
     return len(gone) + len(entered)
 

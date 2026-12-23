@@ -50,13 +50,20 @@ log = logging.getLogger(__name__)
 
 WORKER: Final = "governance_journal_drainer"
 LEASE: Final = "governance_journal_drain"
+# not a setting: how long a drainer that stopped renewing the drain lease keeps another
+# process out
 LEASE_TTL_S: Final = 30.0
-PASS_ROWS: Final = 5_000  # rows per page on Postgres; a full page reads the next one
+# not a setting: rows per page on Postgres; a full page reads the next one
+PASS_ROWS: Final = 5_000
 # Rows per page on a bucket: as many objects as one marker batch of requests writes, so a
 # page's checks, objects and markers take seconds, not the pass's whole budget.
 BUCKET_PASS_ROWS: Final = journal_store.NOTES_PER_OBJECT * journal_store.MARKER_BATCH
-APPEND_BATCH: Final = 500  # records per append call (one Postgres transaction)
-DROP_CHECKS_PER_PASS: Final = 2_000  # record ids of the oldest droppable day checked a pass
+# not a setting: records per append call (one Postgres transaction)
+APPEND_BATCH: Final = 500
+# not a setting: record ids of the oldest droppable day checked a pass; a day with more
+# is checked over several passes
+DROP_CHECKS_PER_PASS: Final = 2_000
+# not a setting: past it a pass reads no new page
 PASS_BUDGET_S: Final = 20.0  # a pass with work left past this is marked behind
 # not a setting: how long an outbox day stays after it ended, so a restore of a recent
 # backup still finds every row it may have to journal again

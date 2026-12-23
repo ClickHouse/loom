@@ -162,8 +162,9 @@ BASELINE = {
     "server/knowledge/app/source_sync.py": 5,
     # PermissionRefused.names, the installation's permissions beyond read, which the turn's
     # failure names: each a name of the client's checked shape (any other reads
-    # `unrecognised_permission`) and at most 16 characters of its level, the whole cut to
-    # 200 characters, and none of the answer's other text.
+    # `unrecognised_permission`) and a level of its checked shape (any other reads
+    # `unrecognised_level`), the whole cut to 200 characters, and none of the answer's
+    # other text.
     "server/knowledge/app/source_sync_github.py": 1,
     "server/knowledge/app/source_sync_notion.py": 1,
     "server/knowledge/app/source_sync_recording.py": 3,
@@ -234,6 +235,8 @@ BASELINE = {
     # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
     # names the bot's flags this server does not enforce.
     "server/transport/tenancy_gate.py": 2,
+    # run_pass: AuditKeyGone's text is the audit key's id, which Loom wrote.
+    "server/workers/governance_journal_drainer.py": 1,
 }
 
 

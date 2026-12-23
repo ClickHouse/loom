@@ -1956,6 +1956,18 @@ def test_n_asks_a_consent_for_audiences_once_n_1_stops(
     assert clock.t <= mixed_version.OVERRIDE_WAIT_S + mixed_version.REOPEN_WAIT_S + 2
 
 
+def test_a_build_reads_no_dotenv_file(tmp_path, monkeypatch) -> None:
+    """The head build runs in the checkout, whose `.env` sets another embedder width than
+    the gate's: fails when a build's environment leaves the server to read that file."""
+    from server.core.env_file import env_file_path
+
+    env = mixed_version.Server("head", tmp_path, 0, tmp_path).env()
+    monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    if "LOOM_ENV_FILE" in env:
+        monkeypatch.setenv("LOOM_ENV_FILE", env["LOOM_ENV_FILE"])
+    assert env_file_path() is None
+
+
 def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:
     """A promote refuses a text that the builds' conflict threshold judges close to a
     shared copy under another key, as it judges the two facts of `memories_read_across`:

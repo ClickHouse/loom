@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import governance_journal, pg, request_work, tenant_slots
+from server.core import governance_journal, label_scope, pg, request_work, tenant_slots
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -34,7 +34,6 @@ from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, narrower
 from server.memory.api.models_crud import (
-    CodeLink,
     MemoryClearInput,
     MemoryClearOutput,
     MemoryDeleteInput,
@@ -56,6 +55,7 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
 from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
+from server.memory.app.code_state import CodeStateOut, read_states, set_states, wants_states
 from server.memory.app.decision_trust import apply_row_trust, row_trust
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
@@ -297,11 +297,13 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     ).user_id
     params: dict[str, Any] = {
         "org": input.org,
-        "ns": input.namespace,
         "sid": session_id,
         "lo": max(0, idx - 1),
         "hi": idx + 1,
     }
+    # A chunk carries its memory row's label columns: one the request may not read is
+    # absent, as its row is.
+    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
     user_pred = ""
     if bound is not None:
         user_pred = "AND user_id = {uid:String}"
@@ -312,7 +314,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         SELECT chunk_index, content, parent_memory_key, embedding_dim
         FROM loom.memory_chunks FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {in_label}
           AND session_id = {{sid:String}}
           AND chunk_index BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}
           {user_pred}
@@ -845,12 +847,11 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
 
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, [row])
     duplicate_of = duplicate_of_shown(row, canonical.get(input.memory_key))
-    from server.memory.app.code_link_reads import head_of, links_of
+    from server.memory.app.code_link_reads import head_of
     from server.memory.app.event_ref_reads import events_of
     from server.memory.app.instructions import instruction_refs_of
     from server.memory.app.served_superseded import shown_successors
 
-    wants_code = not input.fields or "code" in input.fields
     wants_events = not input.fields or "events" in input.fields
     wants_refs = not input.fields or "instruction_refs" in input.fields
     # A decision's use guidance reads the row's upstream state.
@@ -859,13 +860,14 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         or "upstream_changes" in input.fields
         or (row.memory_type == "decision" and "use_guidance" in input.fields)
     )
-    head = head_of(row)
 
-    async def code() -> list[CodeLink]:
-        return await links_of(input.org, head) if wants_code else []
+    async def code_states() -> dict[str, CodeStateOut]:
+        if not wants_states(input.fields):
+            return {}
+        return await read_states("memory.get", input.org, [row], within_s=None)
 
     async def events() -> list[EventRef]:
-        return await events_of(input.org, head) if wants_events else []
+        return await events_of(input.org, head_of(row)) if wants_events else []
 
     async def instruction_refs() -> list[InstructionRef]:
         if not wants_refs:
@@ -879,9 +881,9 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             return RowUpstream([], 0)
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
 
-    successors, links, served_events, refs, upstream_read, trust = await asyncio.gather(
+    successors, states, served_events, refs, upstream_read, trust = await asyncio.gather(
         shown_successors(input.org, input.namespace, [row]),
-        code(),
+        code_states(),
         events(),
         instruction_refs(),
         upstream(),
@@ -901,7 +903,6 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         ),
         duplicate_of=duplicate_of,
         superseded_by=successors.get(str(row.memory_id), ""),
-        code=links,
         events=served_events,
         resolved_from=resolved_from,
         conflict_verdict=verdict_from_status(row.status, duplicate_of),
@@ -911,6 +912,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         upstream_changes_more=upstream_read.more,
         **served,
     )
+    set_states([out], states)
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     await _read_flagged_fields(input, row, sha, out)
     return out
@@ -2300,9 +2302,12 @@ def _not_served() -> MemoryGetByIdOutput:
     return MemoryGetByIdOutput(found=False)
 
 
-async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
+async def handle_memory_get_by_id(
+    input: MemoryGetByIdInput, *, code_states: bool = False
+) -> MemoryGetByIdOutput:
     """Resolve an opaque memory_id to the full memory row (latest version,
-    non-tombstoned). Returns found=False if no row matches."""
+    non-tombstoned), with the state of the code it is linked to under `code_states`.
+    Returns found=False if no row matches."""
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import namespace_for_id
 
@@ -2378,4 +2383,12 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         upstream_changes_more=upstream_read.more,
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
+    if code_states:
+        set_states([out], await read_states("memory.get_by_id", input.org, [row]))
     return out
+
+
+async def handle_memory_get_by_id_op(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
+    """The memory.get_by_id op: `handle_memory_get_by_id` with the memory's code state.
+    Only the op serves it: a correction and a removal request read the row alone."""
+    return await handle_memory_get_by_id(input, code_states=True)

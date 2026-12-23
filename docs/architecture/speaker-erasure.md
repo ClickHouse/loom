@@ -246,6 +246,14 @@ read the mirror; a line it leaves keeps its copies, which removing the source or
 the namespace removes. The line names a switched source in `retiring`: the switch is
 retiring its copies, which need no action.
 
+The erasure's purges in an included mirror leave their `knowledge.document.purged` rows
+under the mirror, as its purges in a namespace leave theirs under the namespace, and the
+receipt counts the mirror's documents only on its line. A mirror's documents live only
+there, so no row under the namespace names them. A platform admin reads those rows with
+`audit.list` naming the namespace with `mirror_purges`, each answered under the
+namespace with `mirror: true`, and keeps the erasure's by their `pass_id`, the erasure
+id ([the mirror](document-sources.md#the-mirror)).
+
 ## Statements
 
 Every statement is in `server/knowledge/store/speaker_matches.py` and binds speaker keys,
@@ -572,6 +580,15 @@ out:
 
 A census that finds residue reopens the step that owns its key and drops that step's
 `pg_steps` mark, as for the Postgres-only steps.
+
+The decision purge removes the names only a purged decision's rows held from the entity
+alias map, its blocking keys and `entity_degree`, before those rows go and again after,
+and fails while one is left ([decision lineage](decision-lineage.md#the-decision-purge)).
+`speaker.decisions` then fails, and the `decisions:<table>` keys count the recorded keys'
+rows it left. Two people erased at once whose decisions name each other lose those names
+with the later purge: its prune after the deletes finds neither set of rows holding them.
+Once the rows are gone, no count can tell their names from those of another row, so the
+census counts the names of none.
 
 Reads served for the person after the erasure was recorded keep adding receipts, ledger
 rows and spend rollup rows: a trusted caller that still answers them, or a bot that names
