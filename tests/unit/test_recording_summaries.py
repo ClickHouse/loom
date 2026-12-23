@@ -574,6 +574,28 @@ def test_a_full_listing_cut_at_the_pass_bound_goes_on_past_the_summaries_it_judg
     assert summary_address("https://api.zoom.us/v2/meetings/rec2/recordings") in world.docs
 
 
+def test_a_full_listing_asks_again_for_a_summary_judged_gone_outside_a_full_listing(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+) -> None:
+    """A meeting judged on an incremental turn is judged once more by the next full
+    listing: the summary the store did not have when an incremental turn wrote the
+    transcript is read by the next full turn once the store has it."""
+    world.sources = [_summarised(stores)]
+    _two_meetings(stores)
+    stores.summaries = {}
+    later = stores.instances.pop(0)  # rec1, listed from the second turn on
+    asyncio.run(source_sync.run_sync())
+    stores.instances.insert(0, later)
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync())  # an incremental turn writes rec1's transcript
+    assert TRANSCRIPT in world.docs
+    assert _asked(stores, "meeting_summary") == ["/v2/meetings/rec1/meeting_summary"]
+    stores.summaries = {"rec1": _summary()}
+    asyncio.run(source_sync.run_sync(full=True))
+    assert SUMMARY in world.docs and _detail(world, "calls")["summaries_written"] == 1
+
+
 def test_a_summary_held_past_the_source_s_bound_spends_none_of_the_pass_bound(
     world: _World,  # noqa: F811
     stores: _Stores,  # noqa: F811

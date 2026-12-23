@@ -54,12 +54,13 @@ PEOPLE = [
 
 
 class _Lists:
-    """The namespace's list with Ana on it, or a read that fails; each read counted."""
+    """The namespace's list with Ana on it (`listed`), or a read that fails; each read
+    counted."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, unreadable: bool = False) -> None:
         self.reads = 0
         self.unreadable = unreadable
-        listed = OptOut(
+        self.listed = OptOut(
             ORG, (entry_of(ORG, f"{COVERED_NAME} <{COVERED_EMAIL}>", actor="", at=WHEN),)
         )
 
@@ -67,7 +68,7 @@ class _Lists:
             self.reads += 1
             if self.unreadable:
                 raise attribution_optout.OptOutUnreadable("RuntimeError")
-            return listed
+            return self.listed
 
         monkeypatch.setattr(attribution_optout, "read", read)
 
@@ -283,6 +284,29 @@ def test_a_listed_person_who_never_spoke_keeps_a_listed_summary_withheld_on_late
         assert _detail(world, "team-calls")["summary_withheld"] == 1
     assert list(world.docs) == [uri]
     assert store.asked("meeting_summary") == []
+
+
+def test_a_full_listing_judges_again_a_summary_withheld_outside_a_full_listing(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A meeting judged on an incremental turn is judged once more by the next full
+    listing: once the listed person who never spoke leaves the list, the next full walk
+    copies the summary an incremental turn withheld."""
+    lists = _Lists(monkeypatch)
+    world.sources = [_team_calls()]
+    started = _ago(30)
+    store.add_meeting(ADA, store.meeting("m-1", started))
+    store.add_summary(ADA, "m-1", started, "## Decisions\n\nKeep the hash join.")
+    store.texts = {"m-1": VTT_TWO}  # Ben alone speaks; Ana was there
+    for _ in range(2):  # the full walk, then an incremental listing
+        asyncio.run(source_sync.run_sync())
+        assert _detail(world, "team-calls")["summary_withheld"] == 1
+    lists.listed = OptOut(ORG, ())
+    asyncio.run(source_sync.run_sync(full=True))
+    assert "https://api.zoom.us/v2/meetings/m-1/meeting_summary" in world.docs
+    assert _detail(world, "team-calls")["summaries_written"] == 1
 
 
 def test_a_listed_person_who_never_spoke_keeps_the_summary_withheld_on_a_full_turn(

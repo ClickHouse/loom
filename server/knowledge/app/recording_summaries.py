@@ -71,10 +71,11 @@ MOVED_PER_TURN = 100  # not a setting: the summaries behind their transcript one
 # Not a setting: how often a turn that did not read every copy looks for summaries to
 # retire, each look two statements over every copy of the source.
 SWEEP_EVERY_S = 3600
-# The sync-state keys: the meetings whose summary was judged with nothing to write in the
-# source's current full listing, each at what it was judged on (`judged_key`); when the
-# last sweep ran; and the page of moved summaries the last sweep by statement reached.
-JUDGED_KEY = "summaries_judged"
+# The sync-state keys: the meetings whose summary was judged with nothing to write, each
+# at what it was judged on (`judged_key`), and the listing they were judged in
+# (`judged_of`); when the last sweep ran; and the page of moved summaries the last sweep
+# by statement reached.
+JUDGED_KEY, JUDGED_IN_KEY = "summaries_judged", "summaries_judged_in"
 SWEPT_AT_KEY, MOVED_AFTER_KEY = "summaries_swept_at", "summaries_moved_after"
 # The sync-state counts of a turn's summaries: written, read as gone (a 404, the stored
 # copy kept) and withheld for a person a speaker erasure or the opt-out list holds.
@@ -317,20 +318,24 @@ def judged_key(f: Mapping[str, Any]) -> str:
     return str(f["modifiedTime"]) if listed is None else f"{f['modifiedTime']} {listed}"
 
 
-def judged_of(detail: Mapping[str, Any]) -> dict[str, str]:
-    """The meetings whose summary was judged with nothing to write in the source's current
-    full listing, from its sync state `detail`: meeting id -> `judged_key`."""
+def judged_of(detail: Mapping[str, Any], listing: str | None) -> dict[str, str]:
+    """The meetings whose summary was judged with nothing to write in `listing`, the full
+    listing a turn belongs to (None for a turn outside one), from the source's sync state
+    `detail`: meeting id -> `judged_key`. A map judged outside the listing is dropped, so a
+    full listing judges once more a meeting an incremental turn judged before it began."""
     stored = detail.get(JUDGED_KEY)
-    if not isinstance(stored, dict):
+    if not isinstance(stored, dict) or detail.get(JUDGED_IN_KEY) != listing:
         return {}
     return {k: v for k, v in stored.items() if isinstance(v, str)}
 
 
-def keep_judged(turn: sync.TurnResult, judged: dict[str, str], *, listing_ended: bool) -> None:
-    """Record `judged` in the turn's sync state; empty once the turn ended a full listing,
-    so the next full listing asks once again for a summary the store did not have, or
-    that a list held."""
-    turn.kind_state[JUDGED_KEY] = {} if listing_ended else judged
+def keep_judged(
+    turn: sync.TurnResult, judged: dict[str, str], listing: str | None, *, listing_ended: bool
+) -> None:
+    """Record `judged` in the turn's sync state with the listing it was judged in; empty
+    once the turn ended a full listing, so the next full listing asks once again for a
+    summary the store did not have, or that a list held."""
+    turn.kind_state |= {JUDGED_KEY: {} if listing_ended else judged, JUDGED_IN_KEY: listing}
 
 
 def _sweep_due(detail: Mapping[str, Any], now: datetime) -> bool:
@@ -468,6 +473,7 @@ async def _retire_erased(
 
 __all__ = [
     "COUNTS",
+    "JUDGED_IN_KEY",
     "JUDGED_KEY",
     "MOVED_AFTER_KEY",
     "MOVED_PER_TURN",

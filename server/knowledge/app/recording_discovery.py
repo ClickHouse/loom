@@ -299,6 +299,8 @@ async def _turn(
     source: ZoomDiscussionSource,
 ) -> None:
     walk = _Walk(src, rs, detail, result, _now(), source)
+    # A full walk is one listing over all its turns, named by its start.
+    source.judge_in(detail, walk.cursor.started_at.isoformat() if walk.full else None)
     sync.start_waits(result, detail)
     stored = await sync.stored_copies_with_room(src, result) if walk.full else {}
     # A full listing writes each user's window once it is listed, against the copies it

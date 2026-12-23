@@ -455,7 +455,6 @@ async def meeting_transcript(token: str, uuid: str) -> MeetingTranscript:
 class Summary:
     """A meeting's summary, as the store wrote it."""
 
-    meeting_uuid: str
     modified_at: datetime | None  # when it last changed
     markdown: str = field(repr=False)  # never logged
 
@@ -475,7 +474,7 @@ async def summary(token: str, uuid: str) -> Summary | None:
     markdown = str(data.get("summary_content") or "")
     if not markdown.strip():
         return None
-    return Summary(uuid, parse_iso_aware(data.get("summary_last_modified_time")), markdown)
+    return Summary(parse_iso_aware(data.get("summary_last_modified_time")), markdown)
 
 
 def zoom_share_link(url: str) -> str:

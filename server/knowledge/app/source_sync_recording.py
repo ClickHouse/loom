@@ -385,9 +385,17 @@ class ZoomDiscussionSource:
         # The map each instance written this turn was rendered from, before the speaker
         # suppression and the opt-out relabel, until its summary step (`summary_step`).
         self.written_maps: dict[str, TurnMap] = {}
-        # The instances whose summary was judged with nothing to write in the current
-        # full listing, each at what it was judged on (`recording_summaries.judged_of`).
+        # The full listing the turn belongs to, None outside one, and the instances whose
+        # summary was judged with nothing to write in it, each at what it was judged on
+        # (`judge_in`).
+        self.judged_in: str | None = None
         self.judged: dict[str, str] = {}
+
+    def judge_in(self, detail: Mapping[str, Any], listing: str | None) -> None:
+        """Start the turn in `listing`, the full listing it belongs to (None for a turn
+        outside one), with the instances judged in it (`recording_summaries.judged_of`)."""
+        self.judged_in = listing
+        self.judged = recording_summaries.judged_of(detail, listing)
 
     async def list_items(self, since: datetime | None) -> list[ItemMeta]:
         """Every listed instance (all of ZOOM_LISTING_DAYS when `since` is None, else
@@ -611,7 +619,6 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result.kind_state["participants"] = participants_state(session)._asdict()
     result.kind_state["missing_scopes"] = source.missing_scopes
     result.kind_state |= dict.fromkeys(recording_summaries.COUNTS, 0)
-    source.judged = recording_summaries.judged_of(detail)
     if rs.scope == "ids":
         await _listed_turn(src, state, detail, run, result, source)
     else:
@@ -632,7 +639,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         ended = result.full and result.complete
     else:
         ended = "full_listed_at" in result.kind_state
-    recording_summaries.keep_judged(result, source.judged, listing_ended=ended)
+    recording_summaries.keep_judged(result, source.judged, source.judged_in, listing_ended=ended)
     return result
 
 
@@ -648,6 +655,9 @@ async def _listed_turn(
     SETTLE_S or, in full, over ZOOM_LISTING_DAYS."""
     stamp = state.get("state_value", "")
     result.full = bool(detail.get("full")) or parse_time(stamp) is None or sync.full_due(detail)
+    # A full listing goes on over full turns until one completes it, which moves
+    # `full_listed_at`.
+    source.judge_in(detail, str(detail.get("full_listed_at") or "") if result.full else None)
     sync.start_waits(result, detail)
     listed_at = datetime.now(UTC)
     try:
@@ -834,8 +844,8 @@ async def summary_step(
     listing names at another change time or that is built from another revision of the
     transcript (one a speaker erasure rewrote, for instance); it is judged on the turn's
     copies, and only while the pass bound holds (`run.cut_by`: the turn is marked cut
-    and stops). A meeting judged with nothing to write since the last full listing, at
-    the same transcript and listed summary (`recording_summaries.judged_key`), is not
+    and stops). A meeting judged with nothing to write in the turn's listing (`judge_in`),
+    at the same transcript and listed summary (`recording_summaries.judged_key`), is not
     judged again, and a new summary past the source's bound waits for room before any of
     the pass bound is spent, so neither keeps a full listing from completing. Either step
     costs one of the pass bound, and a store that stopped the turn (its rate limit, a
@@ -921,14 +931,20 @@ async def _write_summary(
     except QuotaExceededError:  # the org reached its limit since its room was read
         result.quota_held += 1
         result.org_room = 0
-    except Exception as e:  # noqa: BLE001 — a summary's read or write must not undo its transcript's
-        if isinstance(e, recording.VendorError) and e.status == 401:
+    except recording.VendorError as e:
+        if e.status == 401:
             result.fail("credential_invalid", sync.client_error(e))
         else:
-            log.warning(
-                "knowledge_source_sync: the summary of %s failed: %s", f["id"], type(e).__name__
-            )
+            _summary_failed(f, e)
+    except Exception as e:  # noqa: BLE001 — a summary's read or write must not undo its transcript's
+        _summary_failed(f, e)
     return ""
+
+
+def _summary_failed(f: Mapping[str, Any], e: Exception) -> None:
+    """Log that the summary of the listed instance `f` failed, naming the failure's class
+    alone, so no text the store or the write gave reaches the log."""
+    log.warning("knowledge_source_sync: the summary of %s failed: %s", f["id"], type(e).__name__)
 
 
 # ======================================================================================
