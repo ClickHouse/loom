@@ -74,7 +74,7 @@ def _build_parser(monkeypatch: pytest.MonkeyPatch, home: Path) -> argparse.Argum
     monkeypatch.setenv("COLUMNS", "100")
     monkeypatch.setenv("LINES", "50")
     monkeypatch.setenv("NO_COLOR", "1")  # 3.14 argparse colours help on a tty
-    monkeypatch.setattr(_entrypoint, "_load_dotenv_like_the_container", lambda: None)
+    monkeypatch.setattr(_entrypoint, "_load_dotenv_like_the_container", lambda _path: None)
 
     def _capture(self: argparse.ArgumentParser, *_a: Any, **_k: Any) -> Any:
         raise _Captured(self)
