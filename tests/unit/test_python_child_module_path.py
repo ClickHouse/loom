@@ -21,10 +21,10 @@ from server.cli import lite
 from server.core.paths import REPO_ROOT
 
 # The directories a release ships from.
-_PACKAGES = ("server", "lite", "extractor", "source_worker")
+_SHIPPED_DIRS = ("server", "lite", "extractor", "source_worker")
 # Where each package they hold lives, by the name a child imports it under. Loom Lite's
 # own wheel holds no module: it installs the server's.
-_MODULES = {
+_SHIPPED_PACKAGES = {
     "server": "server",
     "loom_extractor": "extractor/loom_extractor",
     "loom_source_worker": "source_worker/loom_source_worker",
@@ -60,11 +60,14 @@ def _launches(source: str) -> list[tuple[int, list[str | None]]]:
 
     What neither rule sees: a `-m` joined to its module ("-mpackage.module"), a combined
     flag such as `-Bm`, a "-m" that is no string constant, and a command line held in one
-    string. Where `sys.executable` is not written in the sequence that holds "-m" (an
-    interpreter bound to another name, one in another literal), the module rule alone
-    reads, so three more forms are missed there: a module name that is no string
-    constant, a module in another literal than "-m", and a module outside the shipped
-    packages. A launch of one of those forms needs a test of its own."""
+    string. Where no element before "-m" in its sequence is `sys.executable` itself (an
+    interpreter bound to another name, wrapped in a call, or written in another
+    literal), the module rule alone reads, so three more forms are missed there: a
+    module name that is no string constant, a module in another literal than "-m", and
+    a module outside the shipped packages. A launch of one of those forms needs a test
+    of its own. Where the module rule alone reads, it takes every element before "-m",
+    so a `-P` or `-I` that belongs to a program before the interpreter passes for the
+    interpreter's."""
     found = []
     for line, elements in _sequences(source):
         words = [
@@ -77,19 +80,23 @@ def _launches(source: str) -> list[tuple[int, list[str | None]]]:
             flag = words.index("-m", at)
             launches[flag] = words[at:flag]
         for flag, (word, module) in enumerate(itertools.pairwise(words)):
-            if word == "-m" and module is not None and module.partition(".")[0] in _MODULES:
+            if (
+                word == "-m"
+                and module is not None
+                and module.partition(".")[0] in _SHIPPED_PACKAGES
+            ):
                 launches.setdefault(flag, words[:flag])
         found += [(line, flags) for _, flags in sorted(launches.items())]
     return found
 
 
 def _module_launches() -> list[tuple[str, list[str | None]]]:
-    """`file:line` and the elements before "-m" of each launch `_launches` reads in the
-    shipped packages. Only a file that holds the string "-m" can hold one, so the others
-    are not parsed."""
+    """`file:line` and the elements before "-m" of each launch `_launches` reads under
+    the shipped directories. Only a file that holds the string "-m" can hold one, so the
+    others are not parsed."""
     found = []
-    for package in _PACKAGES:
-        for path in sorted((REPO_ROOT / package).rglob("*.py")):
+    for directory in _SHIPPED_DIRS:
+        for path in sorted((REPO_ROOT / directory).rglob("*.py")):
             rel = path.relative_to(REPO_ROOT)
             text = path.read_text(encoding="utf-8")
             if "tests" in rel.parts or not ('"-m"' in text or "'-m'" in text):
@@ -99,8 +106,8 @@ def _module_launches() -> list[tuple[str, list[str | None]]]:
 
 
 def test_every_child_started_by_module_leaves_its_launch_directory_off_the_module_path() -> None:
-    moved = [d for d in _MODULES.values() if not (REPO_ROOT / d / "__init__.py").is_file()]
-    assert not moved, f"no package at {moved}: name the shipped packages in _MODULES"
+    moved = [d for d in _SHIPPED_PACKAGES.values() if not (REPO_ROOT / d / "__init__.py").is_file()]
+    assert not moved, f"no package at {moved}: name the shipped packages in _SHIPPED_PACKAGES"
     launches = _module_launches()
     assert launches, "the census read no child started by module"
     unsafe = [where for where, flags in launches if not {"-P", "-I"} & set(flags)]
@@ -136,6 +143,14 @@ def test_every_child_started_by_module_leaves_its_launch_directory_off_the_modul
         ('run(python, "-m", "server")', [(1, [None])]),
         ('argv = [sys.executable, "-P", "-m", "server.cli", "lite"]', [(1, [None, "-P"])]),
         ('argv = [python, "-m", "serverless.cli"]', []),
+        ('command = [sys.executable, "-P", "-m"]', [(1, [None, "-P"])]),
+        ('argv = [sys.executable, "-B", "-m", module, limits]', [(1, [None, "-B"])]),
+        ('admitted = prefix == ["-m", "server.cli", "lite"]', [(1, [])]),
+        ('argv = [str(sys.executable), "-m", "pip", "install", name]', []),
+        (
+            'argv = ["xargs", "-I", "{}", python, "-m", "server.cli"]',
+            [(1, ["xargs", "-I", "{}", None])],
+        ),
     ],
     ids=[
         "a list",
@@ -152,6 +167,11 @@ def test_every_child_started_by_module_leaves_its_launch_directory_off_the_modul
         "an interpreter of another name in the arguments of a call",
         "a launch both rules read, once",
         "a module no shipped package holds",
+        "an interpreter whose module another literal adds",
+        "an interpreter and a module that is a name",
+        "a prefix a stored command is checked against, with no flag",
+        "an interpreter wrapped in a call, with a module no shipped package holds",
+        "the flags of a program before an interpreter of another name",
     ],
 )
 def test_the_census_reads_a_launch_by_its_interpreter_or_by_its_module(

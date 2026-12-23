@@ -101,7 +101,7 @@ make server     # uvicorn server.main:app on :7777 with --reload
 
 `loom serve [--host] [--port] [--reload]` does the same through the CLI.
 
-**Running from a worktree or a second checkout.** uvicorn imports `server.main` from its `--app-dir`, which defaults to the current directory and wins over `PYTHONPATH`. A server started in one checkout with another's path on `PYTHONPATH` serves the first checkout's code. The workers child and Loom Lite's children do not search the directory they start in. They import `server` from `PYTHONPATH` when it names a checkout, else from the environment's install; Lite's extractor child is given no `PYTHONPATH` and imports from the install alone. Give each checkout [its own environment](#python-environment) and keep other checkouts off `PYTHONPATH`. Start the server from the checkout you mean, or pass `--app-dir`, with its own port and label:
+**Running from a worktree or a second checkout.** uvicorn imports `server.main` from its `--app-dir`, which defaults to the current directory and wins over `PYTHONPATH`. A server started in one checkout with another's path on `PYTHONPATH` serves the first checkout's code. The workers child and Loom Lite's children do not put the directory they start in on their module path. They import `server` from `PYTHONPATH` when it names a checkout, else from the environment's install; Lite's extractor child is given no `PYTHONPATH` and imports from the install alone. Give each checkout [its own environment](#python-environment) and keep other checkouts off `PYTHONPATH`. Start the server from the checkout you mean, or pass `--app-dir`, with its own port and label:
 
 ```bash
 LOOM_INSTANCE_LABEL=dev:$USER:7790 .venv/bin/uvicorn server.main:app \
