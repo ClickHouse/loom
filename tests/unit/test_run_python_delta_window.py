@@ -245,7 +245,9 @@ def test_a_window_leaves_out_a_changed_file_in_a_virtual_environment(
     done = t.run(t.base, _commit(t.repo, "edit a and the environment"))
     assert done.returncode == 0, done.stdout + done.stderr
     assert _window_config(t.seen.read_text()) == {**json.loads(config), "include": ["src/a.py"]}
-    assert "1 changed .py files, leaving out 1 in a virtual environment" in done.stdout
+    assert (
+        "changed .py files in the window: 1, leaving out 1 in a virtual environment" in done.stdout
+    )
     assert not t.left_behind
 
 
@@ -279,7 +281,7 @@ def test_a_checkout_exclude_keeps_a_virtual_environment_file_in_the_window(
     done = t.run(t.base, _commit(t.repo, "edit a and the environment"))
     assert done.returncode == 0, done.stdout + done.stderr
     assert _window_config(t.seen.read_text())["include"] == ["src/a.py", "venv/x.py"]
-    assert "the window's 2 changed .py files\n" in done.stdout
+    assert "changed .py files in the window: 2\n" in done.stdout
 
 
 def test_a_linked_pyrightconfig_reads_the_whole_tree_and_says_why(tmp_path: Path) -> None:

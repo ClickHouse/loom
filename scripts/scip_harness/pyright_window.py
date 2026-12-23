@@ -95,7 +95,7 @@ def write(checkout: Path, changed: list[str]) -> str:
         return ">> pyrightconfig.json names an include: indexing the whole tree"
     # `exclude` stays as the checkout has it, so pyright reads it, or its defaults when there
     # is none, as it does for a whole-tree pass
-    said = f"the window's {len(changed)} changed .py files"
+    summary = f"changed .py files in the window: {len(changed)}"
     if not _names_exclude(config):
         # pyright then leaves out each virtual environment it walks into, but not an
         # `include` file inside one
@@ -104,10 +104,10 @@ def write(checkout: Path, changed: list[str]) -> str:
             # an empty `include` would read as the whole tree: each file is named in both
             # lists, so pyright indexes none of them
             config["exclude"] = changed
-            said = "every changed .py file lies in a virtual environment: indexing none"
+            summary = "every changed .py file lies in a virtual environment: indexing none"
         elif len(kept) < len(changed):
-            said = (
-                f"the window's {len(kept)} changed .py files, leaving out "
+            summary = (
+                f"changed .py files in the window: {len(kept)}, leaving out "
                 f"{len(changed) - len(kept)} in a virtual environment"
             )
             changed = kept
@@ -115,7 +115,7 @@ def write(checkout: Path, changed: list[str]) -> str:
     # "x" fails on anything already at the name, a link to a file yet to exist included
     with path.open("x", encoding="utf-8") as f:
         f.write(f"{MARK}\n{json.dumps(config, indent=1)}\n")
-    return f">> {CONFIG}: {said}"
+    return f">> {CONFIG}: {summary}"
 
 
 def main(argv: list[str]) -> int:
