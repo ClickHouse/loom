@@ -3,7 +3,10 @@ covers. Every statement binds its values, filters on the `(org, namespace)` pref
 carries a LIMIT where it can return many rows, except `addresses_naming`, whose caller
 binds one slice of hashes and needs every address. The app builds every column of a write.
 A statement that reads stored holds' targets inside reads past every cache, as the app
-reads the hold rows, so what it answers is about the version the app read."""
+reads the hold rows, so what it answers is about the version the app read. The reads a
+deleting path asks (`active_rows`, `active_count`, `active_namespaces`, `source_tags_of`,
+`waiting_erasure_of` and `held_params_of`) are decision statements for every caller
+(`ch.decision_reads`)."""
 
 from __future__ import annotations
 
@@ -76,7 +79,8 @@ async def held_params_of(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """`held_params` of `namespaces`, each mirror among them paired with its namespace."""
-    return held_params(org, namespaces, owners=await mirror_owners(org, namespaces, ch=ch))
+    with decision_reads():
+        return held_params(org, namespaces, owners=await mirror_owners(org, namespaces, ch=ch))
 
 
 async def active_rows(
@@ -84,12 +88,13 @@ async def active_rows(
 ) -> list[dict[str, Any]]:
     """The namespace's active holds, or for a mirror those of the namespace it belongs to,
     one more than it may hold so the app sees too many."""
-    owner = (await mirror_owners(org, [namespace], ch=ch)).get(namespace, namespace)
-    return await _ch(ch).query_all(
-        f"SELECT {COLS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
-        "AND namespace = {ns:String} AND state = 'active' LIMIT {lim:UInt32}",
-        params={"org": org, "ns": owner, "lim": MAX_ACTIVE_HOLDS + 1},
-    )
+    with decision_reads():
+        owner = (await mirror_owners(org, [namespace], ch=ch)).get(namespace, namespace)
+        return await _ch(ch).query_all(
+            f"SELECT {COLS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND state = 'active' LIMIT {lim:UInt32}",
+            params={"org": org, "ns": owner, "lim": MAX_ACTIVE_HOLDS + 1},
+        )
 
 
 async def active_held_set(
@@ -124,12 +129,13 @@ async def active_rows_in(
 
 
 async def active_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    row = await _ch(ch).query_one(
-        f"SELECT count() AS n FROM {TABLE} FINAL WHERE org = {{org:String}} "
-        "AND namespace = {ns:String} AND state = 'active'",
-        params={"org": org, "ns": namespace},
-    )
-    return int(row["n"]) if row else 0
+    with decision_reads():
+        row = await _ch(ch).query_one(
+            f"SELECT count() AS n FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND state = 'active'",
+            params={"org": org, "ns": namespace},
+        )
+        return int(row["n"]) if row else 0
 
 
 async def active_namespaces(
@@ -137,17 +143,18 @@ async def active_namespaces(
 ) -> set[str]:
     """The namespaces of `org` (of `namespaces`, when given) with an active hold, and the
     mirrors, deleted ones included, of those: their namespace's holds keep their copies."""
-    owners = {} if namespaces is None else await mirror_owners(org, namespaces, ch=ch)
-    named = "" if namespaces is None else " AND namespace IN {ns:Array(String)}"
-    rows = await _ch(ch).query_all(
-        f"SELECT DISTINCT namespace FROM {TABLE} FINAL WHERE org = {{org:String}}{named} "
-        "AND state = 'active' LIMIT 100000",
-        params={"org": org, "ns": sorted({*(namespaces or ()), *owners.values()})},
-    )
-    held = {str(r["namespace"]) for r in rows}
-    if namespaces is None:
-        return held | set(await mirrors.mirrors_of(org, sorted(held), ch=ch))
-    return {ns for ns in namespaces if owners.get(ns, ns) in held}
+    with decision_reads():
+        owners = {} if namespaces is None else await mirror_owners(org, namespaces, ch=ch)
+        named = "" if namespaces is None else " AND namespace IN {ns:Array(String)}"
+        rows = await _ch(ch).query_all(
+            f"SELECT DISTINCT namespace FROM {TABLE} FINAL WHERE org = {{org:String}}{named} "
+            "AND state = 'active' LIMIT 100000",
+            params={"org": org, "ns": sorted({*(namespaces or ()), *owners.values()})},
+        )
+        held = {str(r["namespace"]) for r in rows}
+        if namespaces is None:
+            return held | set(await mirrors.mirrors_of(org, sorted(held), ch=ch))
+        return {ns for ns in namespaces if owners.get(ns, ns) in held}
 
 
 async def held_originals(
@@ -372,16 +379,17 @@ async def source_tags_of(
 ) -> Presence:
     """Each address of `uris` that has a row: the source names and the title of its head
     (the newest row, live or a tombstone). Sliced past one parameter's bound."""
-    rows = await query_all_sliced(
-        _ch(ch),
-        f"SELECT source_uri, {_HEAD_STAGS} AS stags, "
-        "argMax(title, version) AS title FROM loom.documents "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
-        {"org": org, "ns": namespace, "uris": list(dict.fromkeys(uris))},
-        "uris",
-    )
-    return _presence(rows)
+    with decision_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            f"SELECT source_uri, {_HEAD_STAGS} AS stags, "
+            "argMax(title, version) AS title FROM loom.documents "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
+            {"org": org, "ns": namespace, "uris": list(dict.fromkeys(uris))},
+            "uris",
+        )
+        return _presence(rows)
 
 
 async def committed_names_of(
@@ -834,7 +842,7 @@ async def waiting_erasure_of(
     `uris` belongs to, over its addresses in `namespaces`: one statement for them all."""
     if not namespaces or not uris:
         return {}
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         rows = await query_all_sliced(
             _ch(ch),
             "SELECT source_uri, argMin(if(reference != '', reference, toString(erasure_id)), "

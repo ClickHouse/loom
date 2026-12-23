@@ -10,15 +10,22 @@ its funnel to `FUNNELS`; the provisioning census, which needs the attach fixture
 case in `tests/unit/test_cell_scim_precondition.py`, and the repository registry's reads
 have their cases below: those of whether a namespace is a repository's, which the unit
 fixtures stand in for, and `REGISTRY_READS`, each with the consistency it is sent at.
+One function sends every statement of the erasure's held steps
+(`server/erasure/store/steps_held.py`), which a case below checks by the module's source.
+The legal hold store's reads that a deleting path asks have one funnel, which calls the
+functions this file imported before the unit suite's stand-ins replace them, and the check
+under a tombstone write has its own.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -110,9 +117,12 @@ from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
-# of a namespace's active holds (`_no_legal_holds`).
+# of a namespace's active holds and of the erasures waiting at an address
+# (`_no_legal_holds`).
 from server.knowledge.store.legal_holds import active_count as _active_count
+from server.knowledge.store.legal_holds import active_namespaces as _active_namespaces
 from server.knowledge.store.legal_holds import active_rows as _active_rows
+from server.knowledge.store.legal_holds import waiting_erasure_of as _waiting_erasure_of
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
@@ -481,6 +491,56 @@ async def _held_originals_under_postgres(client: _SettingsRecorder) -> None:
     assert "arrayJoin([blob_path, artifact_sha256])" in originals
     assert holds.startswith("SELECT org, namespace, hold_no, state, reason, targets")
     assert addresses.startswith("SELECT source_uri, groupUniqArray(sha) AS shas")
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _hold_reads_of_a_deleting_path(client: _SettingsRecorder) -> None:
+    """The reads of a namespace's legal holds a deleting path asks before it deletes or
+    keeps (`server.knowledge.store.legal_holds`): its active holds, the head tags of the
+    addresses asked about, its count of active holds, the namespaces with one, the
+    erasures waiting at an address and the namespace a mirror belongs to, one statement
+    each, whoever calls them."""
+    await _active_rows("org-a", "team", ch=client)  # type: ignore[arg-type]
+    await legal_holds.source_tags_of("org-a", "team", ["doc://a"], ch=client)  # type: ignore[arg-type]
+    await _active_count("org-a", "team", ch=client)  # type: ignore[arg-type]
+    await _active_namespaces("org-a", ["team"], ch=client)  # type: ignore[arg-type]
+    await _waiting_erasure_of("org-a", ["team"], ["doc://a"], ch=client)  # type: ignore[arg-type]
+    await legal_holds.held_params_of("org-a", ["acl-0123456789abcdef01234567"], ch=client)  # type: ignore[arg-type]
+    assert len(client.sent) == 6
+
+
+async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
+    """The read under every write of a tombstone (`documents._refuse_held`), which calls
+    the store's reads itself: the namespace's active holds, sent and then answered as one
+    hold that names a source, and the head tags of the address written. Both statements
+    read at sequential consistency."""
+    at = datetime(2026, 1, 1)
+    hold = {
+        "org": "org-a",
+        "namespace": "team",
+        "hold_no": 1,
+        "state": "active",
+        "reason": "",
+        "targets": [("source", "api", "")],
+        "placed_by": "",
+        "placed_at": at,
+        "updated_by": "",
+        "updated_at": at,
+        "released_by": "",
+        "released_at": None,
+        "erased_at": None,
+        "version": 1,
+    }
+
+    async def one_hold(org: str, namespace: str, *, ch: Any = None) -> list[dict[str, Any]]:
+        await _active_rows(org, namespace, ch=ch)
+        return [hold]
+
+    row = {"org": "org-a", "namespace": "team", "source_uri": "doc://a", "tags": []}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(legal_holds, "active_rows", one_hold)
+        await documents._refuse_held([row])  # type: ignore[list-item]
+    assert len(client.sent) == 2
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
@@ -915,6 +975,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The originals a document purge keeps beside a hold, read next to its delete.
     "purge held originals": _held_originals,
     "purge held originals under postgres": _held_originals_under_postgres,
+    # The hold store's reads every deleting path asks, each a decision statement in the
+    # store function that sends it, and the check under a tombstone write, which calls them.
+    "hold reads of a deleting path": _hold_reads_of_a_deleting_path,
+    "tombstone hold check": _tombstone_hold_check,
     "erasure catalog walk": _catalog_walk,
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
@@ -1602,3 +1666,57 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
     [(_sql, sent)] = client.sent
     assert sent["select_sequential_consistency"] == 1
     assert "use_query_condition_cache" not in sent
+
+
+# The calls that hand a statement to a ClickHouse client, or fetch one.
+_SENDS = frozenset(
+    {
+        "query_one",
+        "query_all",
+        "query_all_sliced",
+        "raw_stream",
+        "execute",
+        "insert",
+        "_default_client",
+        "get_client",
+    }
+)
+
+
+def _sent_outside_read(source: str) -> list[tuple[str, int]]:
+    """(name, line) of each call of `_SENDS` in `source` outside its function `_read`."""
+    tree = ast.parse(source)
+    inside: set[int] = set()
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.AsyncFunctionDef) and fn.name == "_read":
+            inside = {id(node) for node in ast.walk(fn)}
+    assert inside, "the module has no _read"
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or id(node) in inside:
+            continue
+        f = node.func
+        name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+        if name in _SENDS:
+            found.append((name, node.lineno))
+    return found
+
+
+def test_every_statement_of_the_held_steps_is_sent_by_their_one_read() -> None:
+    """`steps_held._read` enters the decision block, and no other call of the module hands
+    a statement to a ClickHouse client or fetches one, so every statement of the module is
+    a decision statement, one no funnel above reaches included. The scan reads the
+    module's own source: it does not see a statement another module's function sends with
+    a client the module hands on."""
+    assert _sent_outside_read(Path(steps_held.__file__).read_text()) == []
+
+
+def test_the_scan_of_the_held_steps_names_a_statement_sent_past_the_read() -> None:
+    source = (
+        "async def _read(ch, sql):\n"
+        "    return await ch.query_all(sql)\n"
+        "\n"
+        "async def held(ch, sql):\n"
+        "    return await ch.query_all(sql)\n"
+    )
+    assert _sent_outside_read(source) == [("query_all", 5)]

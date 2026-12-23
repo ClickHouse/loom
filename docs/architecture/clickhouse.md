@@ -3655,8 +3655,15 @@ of the copies below the head of a passage gone since the preview, the org deleti
 residue count, the residue count of a released hold's documents and the whole speaker
 release runner, the reads of the legal holds an erasure works beside, which say what its
 steps keep, its record of held documents writes and a release erases
-(`server/erasure/store/steps_held.py`), a document purge's read of the originals the
-stored versions of held documents name, the directory read of a person's spellings, the
+(`server/erasure/store/steps_held.py`, where one function sends every statement of the
+module, which the test file named below checks by the module's source), a document
+purge's read of the originals the stored versions of held documents name, the reads of a
+namespace's legal holds that a deleting path asks before it deletes or keeps (its active
+holds, the head tags of the addresses asked about, its count of active holds, the
+namespaces with one, the erasures waiting at an address and the namespace a mirror
+belongs to), each a decision statement in the store function that sends it, so for every
+caller, the check under a tombstone write among them
+(`server/knowledge/store/legal_holds.py`), the directory read of a person's spellings, the
 revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the
 restricted or closed directory rows of one org and of several, the provisioning decision
@@ -3694,7 +3701,14 @@ Postgres authority):
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
 cache skips. Two registry reads keep it too: the repository counts of a quota report and
-the join policy the retirement row of an operator entry keeps. No statement under
+the join policy the retirement row of an operator entry keeps.
+Of the reads of legal holds that only fill an answer, those with a statement of their own
+keep it (the holds an admin's document and source reads show, a hold's counts by source
+and by repository, the pages of the hold ops), and so does the version of a namespace's
+holds, which only tells a leg where to look again; the head tags of a hold's document
+targets and the erasures waiting on a held document are read through the reads above and
+are decision statements with them.
+No statement under
 `server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
 or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`tests/unit/test_clickhouse_statement_lint.py`).
