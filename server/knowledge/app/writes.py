@@ -1778,7 +1778,7 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     label = await write_labels.label_for_write(ctx, write_labels.Declared.of(input, refs))
     # A label that holds a person's entry makes the document that person's.
     stamp = authorship(input)
-    if person := write_labels.person_user(label, stamp["user_id"]):
+    if person := await write_labels.person_user(input.org, label, stamp["user_id"]):
         stamp["user_id"] = person
     await write_labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
     store_in = write_labels.store_namespace(input.namespace, label)

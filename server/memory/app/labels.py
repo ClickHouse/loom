@@ -26,7 +26,7 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.auth import machines, namespace_labels, own_namespace, reach
+from server.auth import aliases, machines, namespace_labels, own_namespace, reach
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import grant_cache, naming, pg
 from server.core.errors import (
@@ -80,6 +80,10 @@ LABEL_TOO_WIDE_TEXT: Final = (
     "This write's label names {n} namespaces after removals, past "
     "write_label_max_namespaces ({limit}): {names}."
 )
+LABEL_PERSONS_TEXT: Final = (
+    "This write derives from reads made for more than one person ({names}); write for one "
+    "person per run."
+)
 TOO_MANY_READS_TEXT: Final = (
     "This run's record holds more namespaces than one label can be computed from; begin a "
     "new run for this write."
@@ -87,6 +91,10 @@ TOO_MANY_READS_TEXT: Final = (
 DERIVATION_PENDING_TEXT: Final = (
     "The record of this run's reads could not be read, so this write's label is unknown; "
     "nothing was stored. Retry."
+)
+RUN_INCOMPLETE_TEXT: Final = (
+    "This run lost reads while their record could not be stored, so this write's label is "
+    "unknown; nothing was stored. Begin a new run for this write."
 )
 LABEL_SHADOW_TEXT: Final = (
     "labels and derived_from name namespaces, not derived shadows: name the namespace "
@@ -105,7 +113,7 @@ PERSON_ENTRY_USER_TEXT: Final = (
 )
 # The derived_from items read at once.
 _ITEM_READS: Final = 8
-# A request with no run, or a person's, whose runs no label of this build reads.
+# A request with no run, or a person's into a target that does not label people's writes.
 _NO_READS: Final = RunReads(
     run_key="",
     begin=None,
@@ -254,7 +262,7 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
     out = rules.compute(ev, facts, p.rule, p.kind, max_namespaces=limit, family=p.family)
     if isinstance(out, Refusal):
         if out.reason == "derivation_pending":
-            raise DerivationPendingError(DERIVATION_PENDING_TEXT)
+            raise DerivationPendingError(RUN_INCOMPLETE_TEXT)
         if out.reason == "derivation_required" and not out.setting and ctx.op.maturity == "stable":
             metrics.count_write_derivation_missing(ctx.op.name)
             return LabelSet(
@@ -267,9 +275,9 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
                 derived_from_run=declared.derived_from_run,
             )
         raise _refused(out, limit)
-    if out.declaration:
+    if out.declaration == "external":
         metrics.count_write_label_declared_empty(ctx.op.name, out.declaration)
-    if out.declaration == "complete":
+    elif out.declaration == "complete":
         metrics.count_write_derivation_declared_complete(ctx.op.name)
     if out.token_run_excluded:
         metrics.count_write_token_run_excluded(ctx.op.name)
@@ -277,7 +285,8 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
         out.reach_removed and not await namespace_labels.removals_ready()
     ):
         raise run_reads.rollout_incomplete()
-    return dataclasses.replace(out, derived_from_run=declared.derived_from_run)
+    act = p.act if p.kind == "public_client" else ""
+    return dataclasses.replace(out, derived_from_run=declared.derived_from_run, act=act)
 
 
 async def declares_derivation(ctx: WriteContext, p: Principal) -> bool:
@@ -299,13 +308,17 @@ async def _labels_person_writes(ctx: WriteContext) -> bool:
     return (await namespace_labels.facts(ctx.org, [ctx.target]))[ctx.target].label_person_writes
 
 
-def person_user(label: LabelSet, requested: str) -> str:
-    """The user a write of `label` stores: the person of its person entry, '' when it holds
-    none. Raises 422 `person_entry_user` when the request named another concrete user."""
+async def person_user(org: str, label: LabelSet, requested: str) -> str:
+    """The user a write of `label` stores: the person of its person entry (a login handle,
+    as the audience named it), '' when it holds none. Raises 422 `person_entry_user` when
+    the request named another concrete user; an address is read as the handle the
+    directory ties it to."""
     person = label.person
-    if person and requested not in ("", "-", "*") and requested.lower() != person:
-        raise ValidationError(PERSON_ENTRY_USER_TEXT, reason="person_entry_user")
-    return person
+    if not person or requested in ("", "-", "*") or requested.lower() == person:
+        return person
+    if "@" in requested and (await aliases.canonical_subject(org, requested)).lower() == person:
+        return person
+    raise ValidationError(PERSON_ENTRY_USER_TEXT, reason="person_entry_user")
 
 
 def _refused(out: Refusal, limit: int) -> ValidationError:
@@ -314,6 +327,13 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
     if out.reason == "derived_from_mirror":
         return DerivedFromMirrorError(
             DERIVED_FROM_MIRROR_TEXT.format(names=names), namespaces=out.namespaces
+        )
+    if out.reason == "label_too_wide" and out.cause == "persons":
+        return LabelTooWideError(
+            LABEL_PERSONS_TEXT.format(names=names),
+            namespaces=out.namespaces,
+            limit=1,
+            cause=out.cause,
         )
     if out.reason == "label_too_wide":
         return LabelTooWideError(
@@ -341,17 +361,15 @@ async def _run_reads(
     """The record of the request's run and the runs it continues, under the rule the
     recorder writes it by, and whether the run is the writer's: it is when its begin row
     names the writer's family, or when it is the caller's own session run whose begin row
-    was lost with its reads (its incomplete marker then says so). A person's run is read
-    only for a target that labels people's writes (`person_reads`)."""
+    was lost with its reads (its incomplete marker then says so). A person's run is looked
+    up only for a target that labels people's writes (`person_reads`)."""
     rid = run_reads.request_run()
-    if not rid:
+    if not rid or (p.rule != "bot" and not person_reads):
         return _NO_READS, False
     b = await run_reads.family_of_run(ctx.org, rid)
     own = b.family == p.family if b is not None else rid == run_context.current_session_run()
     if not own:
         return _NO_READS, False
-    if p.rule != "bot" and not person_reads:
-        return _NO_READS, True
     return await run_reads.reads_of(ctx.org, rules.run_key(rid), chain=True), True
 
 
@@ -597,16 +615,8 @@ def audit_fields(label: LabelSet | None, refs: Sequence[str]) -> dict[str, Any]:
             out["token_run_excluded"] = list(label.token_run_excluded)
         if label.excluded_reads:
             out["excluded_reads"] = list(label.excluded_reads)
-        if label.writer_kind == "public_client" and (act := _act()):
-            out["act"] = act
+        if label.act:
+            out["act"] = label.act
     if refs:
         out["derived_from"] = list(refs[:DERIVED_FROM_REFS_MAX])
     return out
-
-
-def _act() -> str:
-    """The bot a delegation token of the bound request reads for ('' for none)."""
-    from server.auth.context import current_auth
-
-    auth = current_auth()
-    return str(auth.act or "") if auth is not None else ""

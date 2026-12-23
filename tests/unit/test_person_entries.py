@@ -32,6 +32,7 @@ def _ctx(reader: str = "", bot: str = "", audience: str = "", *allowed: str) -> 
         pytest.param(_ctx("p1"), {P1, P1_X, P1_Y}, id="the person read as, no audience"),
         pytest.param(_ctx("p1", audience=P1), {P1, P1_X, P1_Y}, id="the person for themself"),
         pytest.param(_ctx("p1", "sa:x"), {P1, P1_X, P1_Y}, id="a delegation for the person"),
+        pytest.param(_ctx("p2", "sa:x", P1), set(), id="a delegation for another person under P1"),
         pytest.param(_ctx("p1", audience="group:g"), set(), id="the person for a group"),
         pytest.param(_ctx("p2"), set(), id="another person"),
         pytest.param(_ctx("", "sa:x", P1), {P1_X}, id="bot x for the person"),
@@ -73,6 +74,9 @@ def test_past_the_bound_the_subquery_admits_a_person_as_the_request_does() -> No
     params = {}
     label_scope.namespaces_sql(_scope(ids, _ctx("", "sa:x", P1)), params)
     assert (params["ls_l0_a_pe"], params["ls_l0_a_pp"]) == ([P1_X], "")
+    params = {}
+    label_scope.namespaces_sql(_scope(ids, _ctx("p2", "sa:x", P1)), params)
+    assert (params["ls_l0_a_pe"], params["ls_l0_a_pp"]) == ([], "")
 
 
 def test_the_withheld_subquery_binds_the_caller_and_the_audience_apart() -> None:

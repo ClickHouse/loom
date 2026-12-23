@@ -26,6 +26,7 @@ from typing import Final, Literal, cast
 from server.core import set_ids
 from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule
 from server.core.label_scope import is_person_entry as is_person_entry
+from server.core.label_scope import person_of as person_of
 from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, SERVICE_ACCOUNT
 
 WriterRule = Literal["bot", "person"]
@@ -102,7 +103,8 @@ def writer_of(claims: Claims | None) -> tuple[WriterRule, WriterKind]:
     kind = claims.credential_kind
     if claims.impersonated_by:
         # A trusted caller acting for a person follows the bot rules, whatever its token is.
-        return "bot", cast("WriterKind", kind) if RULE_OF.get(kind) == "bot" else "registered_bot"
+        bot_kind = kind if RULE_OF.get(kind) == "bot" else "registered_bot"
+        return "bot", cast("WriterKind", bot_kind)
     if kind in RULE_OF:
         # A delegation token of a public client names `public_client`: it acts for the
         # person it signed in, and follows the person rules.
@@ -235,8 +237,9 @@ class LabelSet:
     built from its declarations alone), whether it was computed (`checked`; false with
     `unchecked_reason` when the write is stored without one), and the run it cites. For
     the audit row: the namespaces only the bot's token run read, left out because its run
-    recorded reads (`token_run_excluded`), and those its runs read that a declared-complete
-    label leaves out (`excluded_reads`)."""
+    recorded reads (`token_run_excluded`), those its runs read that a declared-complete
+    label leaves out (`excluded_reads`), and the bot a public client's delegation reads for
+    (`act`)."""
 
     entries: tuple[str, ...]
     reach_removed: tuple[str, ...]
@@ -248,6 +251,7 @@ class LabelSet:
     derived_from_run: str = ""
     token_run_excluded: tuple[str, ...] = ()
     excluded_reads: tuple[str, ...] = ()
+    act: str = ""
 
     @property
     def label_set_id(self) -> int:
@@ -273,11 +277,6 @@ def ns_of(entry: str) -> str:
     return head if sep else entry
 
 
-def person_of(entry: str) -> str:
-    """The person a person entry names: `<P>` of `user:<P>` and `user:<P>/<bot>`."""
-    return entry.removeprefix(PERSON_ENTRY_PREFIX).partition("/")[0]
-
-
 def person_entry(audience: str, family: str) -> str:
     """The entry a read for the single-person audience `user:<P>` gives a write of the bot
     family `family`: `user:<p>/<family>`, the person lower-cased."""
@@ -285,10 +284,12 @@ def person_entry(audience: str, family: str) -> str:
 
 
 def _normal(entry: str, family: str) -> str:
-    """A person entry as a write of `family` carries it: `user:<P>/<family>` kept, any
-    other bot's form read as the plain `user:<P>`, served to the person alone."""
+    """A person entry as a write of `family` carries it, the person lower-cased:
+    `user:<p>/<family>` kept, any other bot's form read as the plain `user:<p>`, served to
+    the person alone."""
     _, _, bot = entry.partition("/")
-    return entry if bot == family else f"{PERSON_ENTRY_PREFIX}{person_of(entry)}"
+    plain = f"{PERSON_ENTRY_PREFIX}{person_of(entry)}"
+    return f"{plain}/{bot}" if bot == family else plain
 
 
 def compute(
@@ -382,9 +383,7 @@ def _persons(ev: Evidence, gathered: set[str], rule: WriterRule, family: str) ->
         audiences = {ev.request_audience, *ev.run_audiences}
         persons |= {person_entry(a, family) for a in audiences if is_person_entry(a)}
         persons |= {
-            f"{PERSON_ENTRY_PREFIX}{person_of(a.lower())}"
-            for a in ev.cited_audiences
-            if is_person_entry(a)
+            f"{PERSON_ENTRY_PREFIX}{person_of(a)}" for a in ev.cited_audiences if is_person_entry(a)
         }
     persons |= {_normal(e, family) for e in gathered if is_person_entry(e)}
     return persons

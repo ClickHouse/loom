@@ -243,7 +243,7 @@ WRITER_RULE_CASES: list[Case] = [
         label("r1#0"),
     ),
     Case(
-        "audience_group_e_vs_s",
+        "group_audience_adds_no_person",
         Evidence(token_run=("c#0",), token_recorded=True, request_audience="group:e"),
         target(),
         label(),
@@ -353,6 +353,12 @@ WRITER_RULE_CASES: list[Case] = [
         Evidence(derived_from=("user:p1/sa:y",), derived_from_given=True),
         target(),
         label("user:p1"),
+    ),
+    Case(
+        "declared_person_entries_lower_cased",
+        Evidence(declared=("user:P1", "user:P1/sa:x"), labels_given=True),
+        target(),
+        label("user:p1", "user:p1/sa:x"),
     ),
     Case(
         "two_persons",

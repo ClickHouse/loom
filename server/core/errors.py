@@ -217,7 +217,8 @@ class LabelTooWideError(ValidationError):
     """422 VALIDATION_FAILED, reason `label_too_wide`: the write's label cannot be stored.
     `cause` says why: `width`, more namespaces after the removals than `limit`
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
-    label is computed from. Not retryable."""
+    label is computed from; `persons`, the reads were made for more than one person
+    (`limit` 1). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -1857,7 +1858,9 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
 class DerivationPendingError(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: the record of the run's reads,
     or the label state of a namespace the write read, could not be read, so the write's
-    label is unknown and nothing was stored. Retryable after `retry_after_s`."""
+    label is unknown and nothing was stored. Retryable after `retry_after_s`; a person's
+    write from a run that lost reads, into a namespace that labels people's writes, passes
+    only from a new run (the message says so)."""
 
     def __init__(self, message: str) -> None:
         super().__init__(message, retry_after_s=5, reason="derivation_pending")

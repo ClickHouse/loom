@@ -1,8 +1,9 @@
 """The writer rules of a write's label: each row of `label_cases.WRITER_RULE_CASES` through
 the pure rules, and the app around them (`server.memory.app.labels`) with the run records,
 label state and bot rows faked: a token's credential kind, who may declare a label
-complete, a person's run read where the target labels people's writes, a person audience's
-entry and the row it makes that person's, the audit fields, and a working namespace read
+complete, a person's run looked up only where the target labels people's writes, a person
+audience's entry and the row it makes that person's, a token run read under another
+audience, the refusal bodies, the audit fields and counters, and a working namespace read
 in place of itself."""
 
 from __future__ import annotations
@@ -14,11 +15,16 @@ from typing import Any, get_args
 
 import pytest
 
-from server.auth import authz, machines, namespace_labels
+from server.auth import aliases, authz, machines, namespace_labels
 from server.auth.bot_flags import BotFlags
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core.datetimes import naive_utc_now
-from server.core.errors import DerivationPendingError, DerivationRequiredError, ValidationError
+from server.core.errors import (
+    DerivationPendingError,
+    DerivationRequiredError,
+    LabelTooWideError,
+    ValidationError,
+)
 from server.core.label_scope import GrantFacts
 from server.core.principals import CREDENTIAL_KINDS
 from server.memory.app import labels, run_reads
@@ -47,6 +53,9 @@ AGENT = principal_of(
         creator="p1@example.com",
         reads_as_creator=True,
     )
+)
+PUBLIC_CLIENT = principal_of(
+    Claims("p1@example.com", token_id="jti-c", act="sa:app", credential_kind="public_client")
 )
 STABLE = SimpleNamespace(name="memory.set", maturity="stable")
 
@@ -121,6 +130,7 @@ class World:
         self.working: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
         self.bots: dict[str, dict[str, Any]] = {}
         self.counted: list[tuple[str, str]] = []
+        self.begins_read: list[str] = []
 
 
 @pytest.fixture
@@ -132,6 +142,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         return dataclasses.replace(w.records.get(key, _reads()), begin=w.begins.get(key))
 
     async def begin_of(org: str, key: str) -> BeginRow | None:
+        w.begins_read.append(key)
         return w.begins.get(key)
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
@@ -171,6 +182,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         monkeypatch.setattr(
             labels.metrics, name, lambda op, name=name: w.counted.append((name, op))
         )
+    monkeypatch.setattr(
+        labels.metrics,
+        "count_write_label_declared_empty",
+        lambda op, declaration: w.counted.append(("count_write_label_declared_empty", op)),
+    )
     yield w
     run_reads._families.clear()
 
@@ -195,6 +211,7 @@ async def test_a_bot_registered_to_declare_labels_its_write_from_its_declaration
     world.records["tok:jti-x::"] = _reads("r1", "k")
     got = await _label(auth=_bot_token(declares_derivation=True), labels=("k",), complete=True)
     assert (got.entries, got.declaration, got.excluded_reads) == (("k#0",), "complete", ("r1",))
+    # Counted as declared complete alone, not as content from outside Loom.
     assert world.counted == [("count_write_derivation_declared_complete", "memory.set")]
 
 
@@ -236,11 +253,14 @@ async def test_a_persons_run_is_read_only_where_the_target_labels_peoples_writes
     world.begins["run:p0"] = BeginRow(PERSON.family, naive_utc_now())
     world.records["run:p0"] = _reads("r1")
     assert (await _label(PERSON)).entries == ()
+    assert world.begins_read == []  # nothing of the run is looked up
     world.person_writes.add("c")
     assert (await _label(PERSON)).entries == ("r1#0",)
+    assert world.begins_read == ["run:p0"]
     world.records["run:p0"] = _reads("r1", incomplete=True)
-    with pytest.raises(DerivationPendingError):
+    with pytest.raises(DerivationPendingError) as e:
         await _label(PERSON)
+    assert e.value.to_detail()["message"] == labels.RUN_INCOMPLETE_TEXT
 
 
 async def test_a_personal_agent_that_declares_nothing_is_refused_on_a_stable_op(
@@ -260,15 +280,49 @@ async def test_a_personal_agent_that_declares_nothing_is_refused_on_a_stable_op(
     assert (await _label(AGENT)).checked
 
 
-async def test_a_write_for_one_person_is_that_persons_row(world: World) -> None:
+async def test_a_write_for_one_person_is_that_persons_row(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def canonical_subject(org: str, subject: str, **_: Any) -> str:
+        return {"p1@example.com": "P1"}.get(subject.lower(), subject)
+
+    monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
     world.records["tok:jti-x::user:p1"] = _reads("c")
     got = await _label(audience="user:p1")
     assert got.entries == ("user:p1/sa:x",) and got.person == "p1"
-    assert labels.person_user(got, "-") == "p1" == labels.person_user(got, "P1")
-    with pytest.raises(ValidationError) as e:
-        labels.person_user(got, "p2")
-    assert e.value.extra == {"reason": "person_entry_user"}
-    assert labels.person_user(LabelSet(("r1#0",), (), "bot", "agent"), "p2") == ""
+    for same in ("-", "", "*", "P1", "P1@example.com"):
+        assert await labels.person_user(ORG, got, same) == "p1", same
+    for other in ("p2", "p2@example.com"):
+        with pytest.raises(ValidationError) as e:
+            await labels.person_user(ORG, got, other)
+        assert e.value.extra == {"reason": "person_entry_user"}
+    assert await labels.person_user(ORG, LabelSet(("r1#0",), (), "bot", "agent"), "p2") == ""
+
+
+async def test_reads_for_two_people_are_refused_in_their_own_words(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "y0")
+    world.begins["run:y0"] = BeginRow("sa:x", naive_utc_now())
+    world.records["run:y0"] = _reads("c", audiences=("user:p1", "user:p2"))
+    with pytest.raises(LabelTooWideError) as e:
+        await _label()
+    names = ["user:p1/sa:x", "user:p2/sa:x"]
+    assert e.value.to_detail() == {
+        "code": "VALIDATION_FAILED",
+        "message": labels.LABEL_PERSONS_TEXT.format(names=", ".join(names)),
+        "reason": "label_too_wide",
+        "namespaces": names,
+        "limit": 1,
+        "cause": "persons",
+    }
+
+
+async def test_a_token_run_counts_only_under_the_audience_it_read_for(world: World) -> None:
+    world.records["tok:jti-x::group:s"] = _reads("r1")
+    assert (await _label(audience="group:s")).entries == ("r1#0",)
+    got = await _label(audience="group:e")
+    assert (got.entries, got.checked) == ((), False)
 
 
 async def test_a_companion_writer_citing_a_person_audience_run_names_the_person_alone(
@@ -299,13 +353,12 @@ async def test_a_token_read_the_run_leaves_out_is_audited_and_counted(
     assert world.counted == [("count_write_token_run_excluded", "memory.set")]
 
 
-def test_audit_fields_name_a_public_clients_bot(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.auth import context
-
-    monkeypatch.setattr(context, "current_auth", lambda: SimpleNamespace(act="sa:app"))
-    label = LabelSet((), (), "person", "public_client", excluded_reads=())
-    assert labels.audit_fields(label, [])["act"] == "sa:app"
-    assert "act" not in labels.audit_fields(LabelSet((), (), "bot", "registered_bot"), [])
+async def test_audit_fields_name_a_public_clients_bot(world: World) -> None:
+    got = await _label(PUBLIC_CLIENT)
+    assert (got.writer_kind, got.act) == ("public_client", "sa:app")
+    assert labels.audit_fields(got, [])["act"] == "sa:app"
+    delegated = await _label(DELEGATED, labels=())
+    assert delegated.act == "" and "act" not in labels.audit_fields(delegated, [])
 
 
 async def test_a_working_namespace_passes_on_its_default_label_to_its_bot(world: World) -> None:

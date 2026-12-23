@@ -188,7 +188,7 @@ async def write_label(input: MemorySetInput, op: str) -> LabelSet:
     ctx = labels.WriteContext.current(input.org, input.namespace, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
-    if person := labels.person_user(label, input.user_id):
+    if person := await labels.person_user(input.org, label, input.user_id):
         input.user_id = person
     if not input.dry_run:
         await labels.record_write(

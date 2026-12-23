@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from server.core.label_scope import PERSON_ENTRY_PREFIX, is_person_entry
+from server.core.label_scope import is_person_entry, person_of
 
 READ: Final = "read"
 PARENT: Final = "parent"
@@ -76,5 +76,5 @@ def subjects_of(
     user erasure finds the row through `hasAny(subjects, spellings)` alone."""
     named = [user_id, actor, family, *principal_set.split("|")]
     if is_person_entry(namespace):
-        named.append(namespace.removeprefix(PERSON_ENTRY_PREFIX).partition("/")[0])
+        named.append(person_of(namespace))
     return sorted({s.lower() for s in named} - _NO_SUBJECT)

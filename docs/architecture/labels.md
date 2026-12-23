@@ -305,10 +305,12 @@ The label is gathered from:
   the token run read are left out of the label and named in the audit row
   (`token_run_excluded`, counted as `loom.write.token_run_excluded`);
 - for a person, the same run reads only in a target whose label settings turn on
-  `label_person_writes`, which a namespace admin sets with `namespace.register`; elsewhere
-  the person's own reach stands in for them. In such a target a run that lost reads refuses the write 503
-  `derivation_pending`, and a personal agent's write that names no run of its own and sends
-  no `derived_from_run`, `derived_from` or `labels` is refused 422 `derivation_required`
+  `label_person_writes`, which a namespace admin sets with `namespace.register`
+  (`loom namespace set <ns> label_person_writes=true --apply`); elsewhere the person's own
+  reach stands in for them, and nothing of the run is looked up. In such a target a run
+  that lost reads refuses the write 503 `derivation_pending` until the person writes from
+  a new run, and a personal agent's write that names no run of its own and sends no
+  `derived_from_run`, `derived_from` or `labels` is refused 422 `derivation_required`
   with `setting: label_person_writes`, on every op;
 - the run the write cites in `derived_from_run`, once the writer may cite it: a run of its
   own family, or of a bot that names the writer its companion writer, begun within
@@ -343,7 +345,8 @@ namespace towards the width.
 
 A write that carries a person entry is that person's row: the write stores the person as
 its `user_id`, and one that names another concrete user is refused 422
-`person_entry_user`.
+`person_entry_user`; an address is read as the login handle the directory ties it to.
+Person entries a write declares in `labels` are lower-cased like the rest.
 
 A working namespace (its `working_for` names the bot, and it has a default label) is read,
 for that bot, as the namespaces its default label names in place of itself: in the run's
@@ -361,22 +364,23 @@ The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason
 | Reason                | When                                                                                                                                                                                                                                                        |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `derived_from_mirror` | The label would name an access mirror, whose items each have their own readers                                                                                                                                                                              |
-| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`)                                 |
+| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`, `limit` 1)                      |
 | `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names; a personal agent's undeclared write into a target that labels people's writes (`setting: label_person_writes`) |
 
 A stable op (`memory.set`) stores a bot's write that declares nothing and read nothing
-without a label instead (never a refusal that names a `setting`): it answers `label_checked: false` with `label_unchecked_reason:
-"derivation_required"` and counts the write (`loom.write.derivation_missing`). A record or
-label state that cannot be read refuses the write 503 `BACKEND_UNAVAILABLE` with reason
-`derivation_pending`, retryable after 5 seconds.
+without a label instead (never a refusal that names a `setting`): it answers
+`label_checked: false` with `label_unchecked_reason: "derivation_required"` and counts the
+write (`loom.write.derivation_missing`). A record or label state that cannot be read
+refuses the write 503 `BACKEND_UNAVAILABLE` with reason `derivation_pending`, retryable
+after 5 seconds.
 
 A write whose label is empty is stored in its target, with the label's removals in
-`reach_removed`. The audit row of a stored write (`memory.set`'s receipt, and one `knowledge.upsert`
-row per stored upsert) carries the writer rule and kind, `label_checked`, the declaration
-(`external` for content from outside Loom, `complete` for one built from its declarations
-alone) and the cited run, with `token_run_excluded`, `excluded_reads`, a public client's
-bot (`act`) and the `derived_from` references the write sent when there are any, never
-content.
+`reach_removed`. The audit row of a stored write (`memory.set`'s receipt, and one
+`knowledge.upsert` row per stored upsert) carries the writer rule and kind,
+`label_checked`, the declaration (`external` for content from outside Loom, `complete` for
+one built from its declarations alone) and the cited run, with `token_run_excluded`,
+`excluded_reads`, a public client's bot (`act`) and the `derived_from` references the
+write sent when there are any, never content.
 
 ## Storing a labelled write
 
@@ -431,11 +435,16 @@ A person entry is held by whom the request reads as, never through a grant
 as with no audience or the audience `user:<p>`: P's own token or personal token, a
 delegation for P, or a strict caller acting for P (an attribution caller reads as nobody).
 A bot form `user:<p>/<bot>` is also held by that bot's request under the audience exactly
-`user:<p>`, never under no audience, where the bot's answer could reach a group. The reader
-is compared by login handle (`aliases.canonical_subject`), lower-cased; the bot by its run
-family, which the memory plane's writer rules give the loader at boot
-(`namespace_labels.install`). The subquery past the bound applies the same rule. An org-wide read never serves a shadow row, an org admin's included: a labelled row
-is read through a read that names its target. A keyed memory read over a key the target and
+`user:<p>`, never under no audience, where the bot's answer could reach a group. That
+request must read as nobody (the bot's own token) or as P: a delegation reads no further
+than its person, so a bot acting for P1 under the audience `user:<p2>` holds none of P2's
+entries. The reader is compared by login handle (`aliases.canonical_subject`),
+lower-cased; the bot by its run family, which the memory plane's writer rules give the
+loader at boot (`namespace_labels.install`). The subquery past the bound applies the same
+rule.
+
+An org-wide read never serves a shadow row, an org admin's included: a labelled row is
+read through a read that names its target. A keyed memory read over a key the target and
 its shadow both hold answers the newest version.
 
 A reply names the target wherever it would name the shadow
@@ -493,12 +502,16 @@ A token from a build before this one names no credential kind, and its writer ru
 read from its other claims; a build before this one ignores the `ck` claim. Such a build
 admits no person entry, so it serves no row that carries one, and reads no person's run:
 turn `label_person_writes` on once every replica runs this build, since an older one
-stores a person's write there without its run's reads.
+stores a person's write there without its run's reads. A user erasure that a build before
+this one runs finds only the plain person entry, so it leaves a label set that holds the
+user's entry in a bot's form, which a write of this build stored, and its census does not
+count it: run a user erasure that ran during the rollout again once every replica runs
+this build.
 
 A build that does not compute write labels names the label fields in `ignored_args`
 (`labels`, `derived_from_run`, `derived_from_complete`, and `derived_from` on the memory
-writes) and stores the write unlabelled. Its answer has no `label_checked`, so the SDKs report the fields as not applied
-(`server/operations/applied_fields.py`).
+writes) and stores the write unlabelled. Its answer has no `label_checked`, so the SDKs
+report the fields as not applied (`server/operations/applied_fields.py`).
 
 `ops.capabilities` and `GET /v1/auth/whoami` answer `write_labels: "enforced"` once every
 live build stores labelled writes, and `"pending"` before: a client that must not store a

@@ -48,6 +48,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo, AuthorizationClaims
+    from server.auth.reach import Reach
     from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -507,7 +508,7 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         return scope
     try:
         sets = await shadow_sets(org, [naming.shadow_of(t) for t in targets])
-        entries = {e for held in sets.values() for _, entries in held for e in entries}
+        entries = {e for held in sets.values() for _, set_entries in held for e in set_entries}
         if not entries:
             return scope
         named = {
@@ -581,7 +582,7 @@ async def _admission(
     return held(allowed, audience), held(caller, "")
 
 
-async def _person_context(org: str, auth: AuthInfo, bound: Any) -> tuple[str, str, str]:
+async def _person_context(org: str, auth: AuthInfo, bound: Reach | None) -> tuple[str, str, str]:
     """Whom a request reads as for a person entry (its person's login handle,
     lower-cased: a person's own or personal token, a delegation's person, the person a
     strict caller acts for; '' for a bot's own token and an attribution caller), its run

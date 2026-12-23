@@ -97,6 +97,12 @@ def is_person_entry(entry: str) -> bool:
     return entry.startswith(PERSON_ENTRY_PREFIX)
 
 
+def person_of(entry: str) -> str:
+    """The person a person entry names, lower-cased: `<p>` of `user:<P>` and its bot form
+    `user:<P>/<bot>`."""
+    return entry.removeprefix(PERSON_ENTRY_PREFIX).partition("/")[0].lower()
+
+
 def entry_namespace(entry: str) -> str:
     """The namespace of a label entry (`<namespace>` of `<namespace>#<incarnation>`); a
     person entry whole."""
@@ -234,14 +240,19 @@ class AdmitContext:
         """The person entries the context holds exactly, and the prefix of the bot forms
         it holds ('' for none): the person's own entry and every bot's form of it to the
         person read as, with no audience or with their own; the request's bot form of the
-        person its audience names alone."""
+        person its audience names alone, when it reads as nobody or as that person (a
+        delegation reads no further than its person)."""
         exact: set[str] = set()
         prefix = ""
         own = f"{PERSON_ENTRY_PREFIX}{self.reader}"
         if self.reader and self.audience in ("", own):
             exact.add(own)
             prefix = f"{own}/"
-        if self.bot and self.audience.startswith(PERSON_ENTRY_PREFIX):
+        if (
+            self.bot
+            and is_person_entry(self.audience)
+            and self.reader in ("", person_of(self.audience))
+        ):
             exact.add(f"{self.audience}/{self.bot}")
         return frozenset(exact), prefix
 
@@ -249,8 +260,8 @@ class AdmitContext:
 def entry_admitted(entry: str, ctx: AdmitContext) -> bool:
     """Whether `ctx` holds one label entry. A person entry `user:<P>` is held by P read as
     with no audience or the audience `user:<P>`; its bot form `user:<P>/<bot>` by those too,
-    and by that bot's request under the audience exactly `user:<P>`, never under no
-    audience, where the bot's answer could reach a group."""
+    and by that bot's request under the audience exactly `user:<P>` that reads as nobody
+    else, never under no audience, where the bot's answer could reach a group."""
     if not is_person_entry(entry):
         return entry in ctx.allowed
     exact, prefix = ctx.persons

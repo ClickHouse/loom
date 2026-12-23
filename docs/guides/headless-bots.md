@@ -502,8 +502,10 @@ follow for a bot:
   and are then labelled from those alone. Any other writer that sends it is refused 422
   `declares_derivation_required`.
 - A write labels from the run the request names (`X-Loom-Run-Id`, or the MCP session's
-  run). Outside a run it labels from what the bot's token read for the same person and
-  audience; inside one, what only the token read is left out and named in the audit row.
+  run) and the runs it continues. When those recorded no read, or the write names no run,
+  it labels from what the bot's token read for the same person and audience; when they
+  recorded reads, what only the token read is left out and named in the audit row
+  (`token_run_excluded`).
 - A read for one person (`audience: "user:<person>"`) makes what the bot writes from it
   that person's: the row is stored with the person as its `user_id` and served to the
   person, and to the bot reading for that person alone. Do not mix two people's reads in
