@@ -130,6 +130,9 @@ _LIVE_FIELDS = [
 # What memory.list does not return, or blanks for a high row (its hash and entities are
 # served by key only); read with memory.bulk_get.
 _BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
+# What memory.bulk_get is asked with them, each only when a concept of the bundle carries
+# it: a server that predates the field answers 422 for it, and memory.list returns neither.
+_CARRIED_FIELDS = ["files", "source_resource_id"]
 # What memory.bulk_get is asked of a concept no listing returned, to find the row the target
 # rejected: the status that tells a rejected row, the hash `_holds_text` compares, and the
 # trace and time `_moved_on` reads. A rejected copy is compared by the hash alone.
@@ -1252,15 +1255,15 @@ def _row_of(payload: dict[str, Any]) -> Row:
 
 
 async def _live_rows(
-    client: _Client, org: str, args: argparse.Namespace, planned: set[Row], *, with_files: bool
+    client: _Client, org: str, args: argparse.Namespace, planned: set[Row], *, carried: list[str]
 ) -> tuple[dict[Row, dict[str, Any]], dict[Row, dict[str, Any]]]:
     """The live rows and pending proposals the import may write in the target namespace, by
     (agent, user_id, session_id, memory_key): under `--agent`, that agent's; without it,
     every writer's. A `planned` row also carries every field memory.set writes that a read
-    returns, `files` only `with_files`; the rest only what the listing returns, which is all
-    prune reads. With them, the `planned` rows the target holds as rejected, each with
-    `_REJECTED_FIELDS` alone: no listing returns one and the read by key does. They are
-    kept apart, so nothing reads one as a live row."""
+    returns, of `_CARRIED_FIELDS` only those `carried`; the rest only what the listing
+    returns, which is all prune reads. With them, the `planned` rows the target holds as
+    rejected, each with `_REJECTED_FIELDS` alone: no listing returns one and the read by key
+    does. They are kept apart, so nothing reads one as a live row."""
     agent = args.agent or "*"
     user_id = (args.user_id or SENTINEL) if args.agent else "*"
     sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
@@ -1303,8 +1306,7 @@ async def _live_rows(
             break
         offset += len(entries)
 
-    # A server that predates `files` answers 422 for it, so only a bundle that has files asks.
-    fields = [*_BULK_FIELDS, "files"] if with_files else _BULK_FIELDS
+    fields = [*_BULK_FIELDS, *carried]
     listed = rows.keys() & planned
     for row, g in (await _read_by_key(client, org, args.namespace, listed, fields)).items():
         rows[row].update({f: g.get(f) for f in fields})
@@ -1422,9 +1424,6 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
     whoever runs it. A row no import wrote (its trace is not `okf:`) is the concept coming
     home: the import's own marks, its trace, the class that trace implies and the `okf:`
     tags, are not compared, so an unedited round trip leaves the row as it was."""
-    if payload.get("source_resource_id"):
-        # No read the import makes returns the row's source_resource_id to compare.
-        return False
     home = _home(row)
     memory_type, sent = _as_stored(payload, row)
     tags = _without_owned_and_marks(sent, home)
@@ -1446,6 +1445,11 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
         # Without `files` the target keeps its own, detected from the text.
         and (
             "files" not in payload or _file_names(row.get("files")) == _file_names(payload["files"])
+        )
+        # memory.set stores the source as sent. A concept without one is not compared on it.
+        and (
+            "source_resource_id" not in payload
+            or (row.get("source_resource_id") or "") == payload["source_resource_id"]
         )
     )
 
@@ -2240,7 +2244,11 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
             live_edges: set[tuple[str, str, str]] = set()
             try:
                 live, rejected = await _live_rows(
-                    client, org, args, keep, with_files=any("files" in p for _, p in planned)
+                    client,
+                    org,
+                    args,
+                    keep,
+                    carried=[f for f in _CARRIED_FIELDS if any(f in p for _, p in planned)],
                 )
                 if links and not args.no_links:
                     edges, _ = await _fetch_edges(client, org, args.namespace)

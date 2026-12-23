@@ -19,9 +19,9 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
 - **Nothing, when nothing changed.** The import reads the live rows and pending proposals
   under its identity first and skips a concept whose row already holds the same value,
   type, tags, confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the
-  declared class, else `imported`), and the entities, the pin and the files when the
-  bundle carries them. Tags `memory.set` adds itself (`sensitivity:`, `attribute:`) are
-  not a difference, nor are the
+  declared class, else `imported`), and the entities, the pin, the files and the source
+  resource (`sources:`) when the bundle carries them. Tags `memory.set` adds itself
+  (`sensitivity:`, `attribute:`) are not a difference, nor are the
   [tags the server owns](../concepts/memory.md#how-the-state-is-stored) (`kind-status:`,
   `set-aside:`, `decision:owner:`, `decision:maker:` and their companions), which the
   public Loom drops from a write, nor the `semantic` type it stores
@@ -29,14 +29,12 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   that is already live. When several concepts in the bundle share a key (rows of different
   writers), the most recently updated one is written. Re-sending an identical row would
   count as a reinforcement: a version row, an audit row and a higher ranking boost on
-  every run. A concept with `sources:` is the exception: it is written on every run,
-  because the reads the import makes do not return the source it links to. So is a concept
-  the target merges into another key's row: each run sends it again and reinforces that
-  row, and the last line counts it as merged. A duplicate at the source that a pinned copy
-  refuses is sent again and counted the same way, and each run names its file in a
-  `skipped <path>` line. A concept the public Loom stores as a
-  proposal is sent once: while the proposal is pending and holds the concept, each run
-  counts it as unchanged and names its key among the writes that wait for an
+  every run. A concept the target merges into another key's row is the exception: each run
+  sends it again and reinforces that row, and the last line counts it as merged. A
+  duplicate at the source that a pinned copy refuses is sent again and counted the same
+  way, and each run names its file in a `skipped <path>` line. A concept the public Loom
+  stores as a proposal is sent once: while the proposal is pending and holds the concept,
+  each run counts it as unchanged and names its key among the writes that wait for an
   administrator, and a concept that changed is sent to it as a proposal, whoever runs the
   import. A rejection at the public Loom stands until the concept's text changes: a
   concept whose copy was rejected there, as a proposal or with `memory.reject`, is not
@@ -164,11 +162,13 @@ names no org with no `--org`, or an agent's run without a token.
   `--dry-run` sends no delete, so it shows neither answer.
 - Upgrade the public Loom before the job's CLI. When a bundle carries `loom.files` and the
   target's listing returns one of its rows (a live row or a pending proposal, not a
-  rejected copy), the import reads `files` of those rows with `memory.bulk_get`. A replica
-  too old to serve that field answers 422, and the run exits 1 before any write; a later
-  run against an upgraded replica writes the changes. Of a concept the listing did not
-  return, the import reads by key only `status`, `content_sha256`, `source_trace` and
-  `updated_at`, and a replica that does not serve one of them by key answers the same way.
+  rejected copy), the import reads `files` of those rows with `memory.bulk_get`. When a
+  concept of the bundle has `sources:`, the same read asks for `source_resource_id`. A
+  replica too old to serve a field it is asked for answers 422, and the run exits 1 before
+  any write; a later run against an upgraded replica writes the changes. Of a concept the
+  listing did not return, the import reads by key only `status`, `content_sha256`,
+  `source_trace` and `updated_at`, and a replica that does not serve one of them by key
+  answers the same way.
 - A link is retracted only from a bundle whose `index.md` carries
   `loom.links_complete: true`, which the export writes when it marked the bundle complete
   and read every typed edge: not with `--no-links`, and not when a page of edges was
@@ -214,7 +214,8 @@ Loom embeds a searchable text before it refuses one for a previous deletion. The
 reads by key every concept of the bundle: one `memory.bulk_get` per 500 rows of each
 (agent, user, session) that the listing returned, and one per 500 concepts of each that
 it did not return (a new concept, or a copy rejected at the public Loom, which no listing
-returns), on every run. The second read asks only for the four fields that tell a
+returns), on every run. A bundle that carries `loom.files` or `sources:` adds a field to
+the first read and no request. The second read asks only for the four fields that tell a
 rejected copy. With `LOOM_CH_READ_YOUR_WRITES` on (the default), a public Loom that keeps
 live memory in ClickHouse runs the locate of such a call twice when a key it names has no
 row there (a new concept, one merged into another key, or a text deleted there). For a

@@ -172,8 +172,9 @@ Before writing, the import reads the live rows and pending proposals it may writ
 `--agent` identity's, or every writer's without it) and skips every concept whose row
 already holds what the write would send: the value (`content_sha256`), type, tags,
 confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the declared class,
-else `imported`), and, when the bundle carries them, the entities, the pin and the files
-(in any order and case). The
+else `imported`), and, when the bundle carries them, the entities, the pin, the files
+(in any order and case) and the source resource (`sources:`, compared with the row's
+`source_resource_id`). The
 [tags the server owns](../../concepts/memory.md#how-the-state-is-stored) are compared on
 neither side, because the target drops them from a write and keeps its own: a copy carries
 no record status or set-aside from the source, and no `decision:owner:` or
@@ -189,8 +190,7 @@ rewrites its row, as `imported` with the importer as actor, with the value as th
 reads (without the outer whitespace, the leading `# <title>` line or a `# Related` section
 the value held; the earlier version stays in `memory.history`). Edits that travel only as
 `okf:` tags or a removed class (a changed `status` or `stale_after`, dropping a declared
-`source_class`) are not compared on such a row, and a concept with `sources:` rewrites it
-on every run, as below.
+`source_class`) are not compared on such a row.
 
 A row no import wrote that Loom changed after the export (its `updated_at` later than the
 file's `loom.updated_at`) is not written, so the import does not undo that change: it
@@ -272,9 +272,6 @@ a concept when the rows it read already hold what the write would send. A concep
 run sends and that the next run's reads still do not show that way is sent again. Among
 them:
 
-- a concept with `sources:`, which is written on every run because the reads the import
-  makes do not return its source (not over a copy rejected at the target, which is
-  compared by its text alone);
 - a concept the target merges into another key, which is sent again on every run and
   reinforces that row (counted as merged); that row takes no pin from a pinned concept, and
   each run names the file and the key on standard error;
