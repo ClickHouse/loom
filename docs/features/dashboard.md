@@ -840,6 +840,23 @@ unavailable, with "This namespace requires independent review: a person saves th
 guide." From a terminal, `loom proposals review-policy` reads and sets the rule
 ([without the dashboard](../guides/without-the-dashboard.md)).
 
+**Protected memories** says who may change a memory that a person pinned or verified
+([protected memories](memory/conflicts-and-refusal.md#protected-memories)). A pick of
+**People only** counts the memories it protects and saves from **Save**; **Off** saves at
+once. While a server of the deployment still runs an earlier release, the control reads
+**Turning on**, and the page sends the change again every 30 seconds until it is stored.
+Closing the dialog keeps that going; a reload or a pick of **Off** ends it, and so does any
+other refusal, whose message shows under the control, or as a notice when the dialog is
+closed. For anyone but a signed-in person who administers the namespace the control is
+read-only and says why. On a server whose sign-in is off, a stored **People only** reads
+"Not in force while this server does not require sign-in."
+
+A signed-in person who creates a namespace gets the same rule as a checkbox, ticked: "Only
+people can change pinned and verified memories". While the rule cannot be stored yet, the
+namespace is created without it, and a notice says to turn it on later. In Memories and in
+the drawer, a memory the rule covers has a **Protected** badge; a pinned memory without it
+is one an agent may change.
+
 For whoever can manage a memory namespace, the dialog's **Extraction rules** block shows,
 read-only, what extraction never stores there: the rules **For the org**, those **Added
 for this namespace** and both as extraction follows them (**In force**), each with a

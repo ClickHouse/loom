@@ -267,7 +267,8 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
   carry `protected: true` on such a row, whoever reads, within 30 seconds of a change of
   the rule. A read that cannot learn the rule in 200 ms answers without the mark.
 
-A person who administers the namespace turns it on and off on their own call, with
+A person who administers the namespace turns it on and off under **Protected memories** in
+the namespace's [settings](../dashboard.md), or on their own call, with
 `loom namespace set <namespace> memory_protection=people --apply` or
 `namespace.register`; MCP refuses the field. `people` needs a server that requires sign-in
 (422, `reason: "signed_out"`), and every replica on a build that keeps it (503,

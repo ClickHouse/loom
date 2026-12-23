@@ -2,6 +2,8 @@ import { cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listMine, registerNamespace } from "../api";
+import { toast } from "../components/Toast";
+import { ApiError } from "../lib/errors";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { CreateNamespaceDialog } from "./CreateNamespaceDialog";
@@ -14,27 +16,69 @@ vi.mock("../api", async (importOriginal) => {
   return { ...actual, registerNamespace: vi.fn(async () => ({})), listMine: vi.fn(async () => []) };
 });
 
+vi.mock("../components/Toast", () => ({ toast: vi.fn() }));
+
 beforeEach(() => {
   invalidateShared();
-  vi.mocked(listMine).mockClear();
+  vi.clearAllMocks();
   useStore.setState({
-    whoami: { authenticated: true, subject: "pat", org: "dev", roles: ["WRITER"] },
+    whoami: { authenticated: true, subject: "pat", org: "dev", roles: ["WRITER"], is_service_account: false },
     identity: { org: "dev", namespace: "team", agent: "loom-ui" },
   });
 });
 afterEach(() => cleanup());
 
+const PROTECT = "Only people can change pinned and verified memories";
+// Creates `fresh-ns` and answers the fields each register call carried.
+async function create() {
+  await userEvent.type(screen.getByRole("textbox", { name: /^Name/ }), "fresh-ns");
+  await userEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(useStore.getState().identity?.namespace).toBe("fresh-ns"));
+  return vi.mocked(registerNamespace).mock.calls.map(([, fields]) => fields);
+}
+
 describe("CreateNamespaceDialog", () => {
   it("switches to the new namespace and drops the shared list_mine read", async () => {
     await sharedMine("dev");
     expect(listMine).toHaveBeenCalledTimes(1);
-    const user = userEvent.setup();
     render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
-    await user.type(screen.getByRole("textbox", { name: /^Name/ }), "fresh-ns");
-    await user.click(screen.getByRole("button", { name: "Create" }));
-    await waitFor(() => expect(useStore.getState().identity?.namespace).toBe("fresh-ns"));
-    expect(registerNamespace).toHaveBeenCalledTimes(1);
+    expect(await create()).toHaveLength(1);
     await sharedMine("dev");
     expect(listMine).toHaveBeenCalledTimes(2);
+  });
+
+  it("ticked and sent for a person, absent without sign-in", async () => {
+    render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
+    expect(screen.getByRole("checkbox", { name: PROTECT })).toBeChecked();
+    expect(await create()).toEqual([expect.objectContaining({ memory_protection: "people" })]);
+    expect(toast).toHaveBeenCalledWith("Created fresh-ns", "ok");
+    cleanup();
+
+    useStore.setState({ whoami: { authenticated: false, subject: "", org: "dev", roles: [] } });
+    render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
+    expect(screen.queryByRole("checkbox", { name: PROTECT })).toBeNull();
+  });
+
+  it("sends no rule when a person unticks it", async () => {
+    render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
+    await userEvent.click(screen.getByRole("checkbox", { name: PROTECT }));
+    const [fields] = await create();
+    expect(fields).not.toHaveProperty("memory_protection");
+    expect(toast).toHaveBeenCalledWith("Created fresh-ns", "ok");
+  });
+
+  it("creates it without the rule while a server that does not keep it runs, and says so", async () => {
+    vi.mocked(registerNamespace).mockRejectedValueOnce(
+      new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } }),
+    );
+    render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
+    const [first, second] = await create();
+    expect(first).toMatchObject({ memory_protection: "people" });
+    expect(second).not.toHaveProperty("memory_protection");
+    expect(toast).toHaveBeenCalledWith(
+      "Created. Turn on protection in Namespace settings once every server runs this release.",
+      "info",
+      { stays: true },
+    );
   });
 });
