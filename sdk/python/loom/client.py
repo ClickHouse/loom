@@ -1308,6 +1308,33 @@ class DelegationOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def admin_consent_list(
+        self, body: _ops.DelegationAdminConsentListBody | None = None, /, **options: Any
+    ) -> _ops.DelegationAdminConsentListOutput:
+        """`delegation.admin_consent.list`."""
+        return cast(
+            "_ops.DelegationAdminConsentListOutput",
+            await self._agent.call("delegation.admin_consent.list", body, **options),
+        )
+
+    async def admin_consent_revoke(
+        self, body: _ops.DelegationAdminConsentRevokeBody | None = None, /, **options: Any
+    ) -> _ops.DelegationAdminConsentRevokeOutput:
+        """`delegation.admin_consent.revoke`."""
+        return cast(
+            "_ops.DelegationAdminConsentRevokeOutput",
+            await self._agent.call("delegation.admin_consent.revoke", body, **options),
+        )
+
+    async def admin_consent_set(
+        self, body: _ops.DelegationAdminConsentSetBody | None = None, /, **options: Any
+    ) -> _ops.DelegationAdminConsentSetOutput:
+        """`delegation.admin_consent.set`."""
+        return cast(
+            "_ops.DelegationAdminConsentSetOutput",
+            await self._agent.call("delegation.admin_consent.set", body, **options),
+        )
+
     async def consent_link(
         self, body: _ops.DelegationConsentLinkBody | None = None, /, **options: Any
     ) -> _ops.DelegationConsentLinkOutput:
@@ -1353,37 +1380,6 @@ class DeploymentOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
-    async def admin_consent_list(
-        self, body: _ops.DelegationAdminConsentListBody | None = None, /, **options: Any
-    ) -> _ops.DelegationAdminConsentListOutput:
-        """`delegation.admin_consent.list`."""
-        return cast(
-            "_ops.DelegationAdminConsentListOutput",
-            await self._agent.call("delegation.admin_consent.list", body, **options),
-        )
-
-    async def admin_consent_revoke(
-        self, body: _ops.DelegationAdminConsentRevokeBody | None = None, /, **options: Any
-    ) -> _ops.DelegationAdminConsentRevokeOutput:
-        """`delegation.admin_consent.revoke`."""
-        return cast(
-            "_ops.DelegationAdminConsentRevokeOutput",
-            await self._agent.call("delegation.admin_consent.revoke", body, **options),
-        )
-
-    async def admin_consent_set(
-        self, body: _ops.DelegationAdminConsentSetBody | None = None, /, **options: Any
-    ) -> _ops.DelegationAdminConsentSetOutput:
-        """`delegation.admin_consent.set`."""
-        return cast(
-            "_ops.DelegationAdminConsentSetOutput",
-            await self._agent.call("delegation.admin_consent.set", body, **options),
-        )
-
-    async def consent_link(
-        self, body: _ops.DelegationConsentLinkBody | None = None, /, **options: Any
-    ) -> _ops.DelegationConsentLinkOutput:
-        """`delegation.consent_link`."""
     async def status(
         self, body: _ops.DeploymentStatusBody | None = None, /, **options: Any
     ) -> _ops.DeploymentStatusOutput:

@@ -199,10 +199,6 @@ OpName = Literal[
     "delegation.grant",
     "delegation.list",
     "delegation.revoke",
-    "delegation.consent_link",
-    "delegation.grant",
-    "delegation.list",
-    "delegation.revoke",
     "deployment.status",
     "entity.decide",
     "entity.history",
@@ -789,10 +785,6 @@ OP_NAMES: tuple[str, ...] = (
     "delegation.admin_consent.list",
     "delegation.admin_consent.revoke",
     "delegation.admin_consent.set",
-    "delegation.consent_link",
-    "delegation.grant",
-    "delegation.list",
-    "delegation.revoke",
     "delegation.consent_link",
     "delegation.grant",
     "delegation.list",
@@ -8832,8 +8824,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "help.search": {"reply_offset": ""},
     "hypothesis.record": {"audience": "audience"},
     "identity.members_in": {"reply_offset": ""},
-    "inbox.list": {"reply_offset": "", "audience": "audience"},
-    "inbox.list": {"reply_offset": ""},
     "inbox.list": {"reply_offset": "", "audience": "audience"},
     "inbox.policy_list": {"reply_offset": ""},
     "inbox.register": {"audience": "audience"},
@@ -18647,8 +18637,6 @@ class DelegationAdminConsentSetOutput(TypedDict, total=False):
 
 class DelegationConsentLinkInput(TypedDict, total=False):
     "Ask for a link a person opens to approve this bot reading as them. Called by the bot"
-class DelegationConsentLinkInput(TypedDict, total=False):
-    "Ask for a link a person opens to approve this bot reading as them. Called by the bot"
 
     org: NotRequired[Optional[str]]
     platform_user_hint: Required[str]
@@ -18733,6 +18721,9 @@ class DelegationRow(TypedDict, total=False):
     consent_id: Required[str]
     bot: Required[str]
     person: Required[str]
+    kind: NotRequired[Literal["person", "admin_group"]]
+    group: NotRequired[str]
+    opted_out: NotRequired[bool]
     namespaces: Required[list[str]]
     granted_at: Required[str]  # date-time as ISO-8601 text
     expires_at: Required[str]  # date-time as ISO-8601 text
@@ -18741,14 +18732,14 @@ class DelegationRow(TypedDict, total=False):
 
 
 class DelegationRevokeInput(TypedDict, total=False):
-    "End a consent: the bot no longer reads as the person under it."
+    "End a consent: the bot no longer reads as the person under it. On a group consent"
 
     org: Required[str]
     consent_id: Required[str]
 
 
 class DelegationRevokeBody(TypedDict, total=False):
-    "End a consent: the bot no longer reads as the person under it."
+    "End a consent: the bot no longer reads as the person under it. On a group consent"
 
     org: NotRequired[str]
     consent_id: Required[str]
@@ -18758,6 +18749,7 @@ class DelegationRevokeOutput(TypedDict, total=False):
     consent_id: Required[str]
     revoked: Required[bool]
     effective_within_s: Required[int]
+    opted_out: NotRequired[bool]
 
 
 class DeploymentStatusInput(TypedDict, total=False):

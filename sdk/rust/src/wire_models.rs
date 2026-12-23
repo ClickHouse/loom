@@ -3691,7 +3691,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "inbox.list",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("inbox.list", &[("reply_offset", "")]),
     ("inbox.policy_list", &[("reply_offset", "")]),
     ("inbox.register", &[("audience", "audience")]),
     ("insights.catalog", &[("reply_offset", "")]),
@@ -45064,6 +45063,8 @@ pub struct DelegationRevokeOutput {
     pub consent_id: String,
     pub revoked: bool,
     pub effective_within_s: Integer,
+    #[serde(default = "default_delegation_revoke_output_opted_out")]
+    pub opted_out: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45276,49 +45277,6 @@ impl DeploymentStatusInput {
         self,
         client: &crate::Client,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<DelegationListOutput>, crate::CallFailure> {
-        client.call("delegation.list", &self, options).await
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct DelegationRevokeOutput {
-    pub consent_id: String,
-    pub revoked: bool,
-    pub effective_within_s: Integer,
-    #[serde(default = "default_delegation_revoke_output_opted_out")]
-    pub opted_out: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct DelegationRevokeInput {
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub org: Option<String>,
-    pub consent_id: String,
-}
-impl DelegationRevokeInput {
-    pub fn new(consent_id: impl Into<String>) -> Self {
-        Self {
-            org: None,
-            consent_id: consent_id.into(),
-        }
-    }
-    pub fn org(mut self, org: impl Into<String>) -> Self {
-        self.org = Some(org.into());
-        self
-    }
-    pub async fn send(
-        self,
-        client: &crate::Client,
-        options: crate::CallOptions,
-    ) -> Result<crate::CallResult<DelegationRevokeOutput>, crate::CallFailure> {
-        client.call("delegation.revoke", &self, options).await
     ) -> Result<crate::CallResult<DeploymentStatusOutput>, crate::CallFailure> {
         client.call("deployment.status", &self, options).await
     }

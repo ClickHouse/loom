@@ -517,15 +517,6 @@ type AssistantAskInput struct {
 	HistoryBudgetChars Optional[int64]     `json:"history_budget_chars,omitempty"`
 	Effort             *string             `json:"effort,omitempty"`
 	IncludePerItem     json.RawMessage     `json:"include_per_item,omitempty"`
-	Audience       Optional[string]    `json:"audience,omitempty"`
-	Org            string              `json:"org"`
-	Namespace      string              `json:"namespace"`
-	Question       string              `json:"question"`
-	History        *[]AssistantMessage `json:"history,omitempty"`
-	AnswerChars    Optional[int64]     `json:"answer_chars,omitempty"`
-	TurnKey        Optional[string]    `json:"turn_key,omitempty"`
-	IncludePerItem json.RawMessage     `json:"include_per_item,omitempty"`
-	IncludePerItem     json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
 // AssistantAskOutput is the response from assistant.ask.
@@ -9921,9 +9912,6 @@ type IdentityMembersInInput struct {
 	Org             *string          `json:"org,omitempty"`
 	Group           string           `json:"group"`
 	Persons         []string         `json:"persons"`
-	Org     *string  `json:"org,omitempty"`
-	Group   string   `json:"group"`
-	Persons []string `json:"persons"`
 }
 
 // IdentityMembersInOutput is the response from identity.members_in.
@@ -12450,55 +12438,6 @@ type KnowledgeSearchInput struct {
 	MachineAuthored    *string            `json:"machine_authored,omitempty"`
 	IncludeHidden      *bool              `json:"include_hidden,omitempty"`
 	IncludePerItem     json.RawMessage    `json:"include_per_item,omitempty"`
-	ReplyChars         Optional[int64]  `json:"reply_chars,omitempty"`
-	Org                string           `json:"org"`
-	Namespace          string           `json:"namespace"`
-	Query              string           `json:"query"`
-	Tags               *[]string        `json:"tags,omitempty"`
-	TagsEvery          *bool            `json:"tags_every,omitempty"`
-	ExcludeTags        *[]string        `json:"exclude_tags,omitempty"`
-	SinceSeconds       Optional[int64]  `json:"since_seconds,omitempty"`
-	Since              Optional[string] `json:"since,omitempty"`
-	Until              Optional[string] `json:"until,omitempty"`
-	Date               Optional[string] `json:"date,omitempty"`
-	Sources            *[]string        `json:"sources,omitempty"`
-	Kinds              *[]string        `json:"kinds,omitempty"`
-	TopK               *int64           `json:"top_k,omitempty"`
-	NamespaceScope     *string          `json:"namespace_scope,omitempty"`
-	Namespaces         *[]string        `json:"namespaces,omitempty"`
-	SearchMode         *string          `json:"search_mode,omitempty"`
-	Order              *string          `json:"order,omitempty"`
-	Cursor             Optional[string] `json:"cursor,omitempty"`
-	Page               *string          `json:"page,omitempty"`
-	Match              *string          `json:"match,omitempty"`
-	Contains           Optional[string] `json:"contains,omitempty"`
-	ContainsWhole      *bool            `json:"contains_whole,omitempty"`
-	Literal            *string          `json:"literal,omitempty"`
-	LexicalWeight      *float64         `json:"lexical_weight,omitempty"`
-	NarrowSpans        *bool            `json:"narrow_spans,omitempty"`
-	IncludeTurns       *bool            `json:"include_turns,omitempty"`
-	CollapseSections   *bool            `json:"collapse_sections,omitempty"`
-	CollapseDocuments  *bool            `json:"collapse_documents,omitempty"`
-	Dedupe             *bool            `json:"dedupe,omitempty"`
-	Exclude            *[]string        `json:"exclude,omitempty"`
-	Prefer             *[]string        `json:"prefer,omitempty"`
-	Rewrite            *string          `json:"rewrite,omitempty"`
-	URIPrefix          *[]string        `json:"uri_prefix,omitempty"`
-	SessionIds         *[]string        `json:"session_ids,omitempty"`
-	SourceClasses      *[]string        `json:"source_classes,omitempty"`
-	Formats            *[]string        `json:"formats,omitempty"`
-	BlockTypes         *[]string        `json:"block_types,omitempty"`
-	Rerank             *string          `json:"rerank,omitempty"`
-	BruteForce         *bool            `json:"brute_force,omitempty"`
-	KnownAsOf          Optional[string] `json:"known_as_of,omitempty"`
-	Glossary           *bool            `json:"glossary,omitempty"`
-	GlossaryNamespaces *[]string        `json:"glossary_namespaces,omitempty"`
-	LiveSources        *[]LiveSourceRef `json:"live_sources,omitempty"`
-	Coverage           *string          `json:"coverage,omitempty"`
-	Lifecycle          *string          `json:"lifecycle,omitempty"`
-	MachineAuthored    *string          `json:"machine_authored,omitempty"`
-	IncludeHidden      *bool            `json:"include_hidden,omitempty"`
-	IncludePerItem     json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeSearchOutput is the response from knowledge.search.
@@ -24629,65 +24568,6 @@ type SearchInput struct {
 	BruteForce         *bool              `json:"brute_force,omitempty"`
 	Rerank             *string            `json:"rerank,omitempty"`
 	IncludePerItem     json.RawMessage    `json:"include_per_item,omitempty"`
-	Audience          Optional[string]   `json:"audience,omitempty"`
-	ReplyChars        Optional[int64]    `json:"reply_chars,omitempty"`
-	Org               string             `json:"org"`
-	Namespace         string             `json:"namespace"`
-	Agent             *string            `json:"agent,omitempty"`
-	Query             string             `json:"query"`
-	Contains          Optional[string]   `json:"contains,omitempty"`
-	ContainsWhole     *bool              `json:"contains_whole,omitempty"`
-	Match             *string            `json:"match,omitempty"`
-	URIPrefix         *[]string          `json:"uri_prefix,omitempty"`
-	Literal           *string            `json:"literal,omitempty"`
-	MinSimilarity     Optional[float64]  `json:"min_similarity,omitempty"`
-	TopK              *int64             `json:"top_k,omitempty"`
-	Tags              *[]string          `json:"tags,omitempty"`
-	TagsEvery         *bool              `json:"tags_every,omitempty"`
-	ExcludeTags       *[]string          `json:"exclude_tags,omitempty"`
-	KindsFirst        *[]string          `json:"kinds_first,omitempty"`
-	NamespaceScope    Optional[string]   `json:"namespace_scope,omitempty"`
-	Namespaces        *[]string          `json:"namespaces,omitempty"`
-	KnownAsOf         Optional[string]   `json:"known_as_of,omitempty"`
-	AsOf              Optional[string]   `json:"as_of,omitempty"`
-	Since             Optional[string]   `json:"since,omitempty"`
-	Until             Optional[string]   `json:"until,omitempty"`
-	Date              Optional[string]   `json:"date,omitempty"`
-	Sources           *[]string          `json:"sources,omitempty"`
-	Kinds             *[]string          `json:"kinds,omitempty"`
-	Order             Optional[string]   `json:"order,omitempty"`
-	Recipe            *string            `json:"recipe,omitempty"`
-	Bodies            Optional[string]   `json:"bodies,omitempty"`
-	BodyBudgetTokens  Optional[int64]    `json:"body_budget_tokens,omitempty"`
-	Explain           *bool              `json:"explain,omitempty"`
-	Live              *bool              `json:"live,omitempty"`
-	LiveDeadlineMs    Optional[int64]    `json:"live_deadline_ms,omitempty"`
-	ReviewedOnly      *bool              `json:"reviewed_only,omitempty"`
-	IncludeScoped     *bool              `json:"include_scoped,omitempty"`
-	Page              *string            `json:"page,omitempty"`
-	IncludeTurns      *bool              `json:"include_turns,omitempty"`
-	Sections          Optional[[]string] `json:"sections,omitempty"`
-	Coverage          *string            `json:"coverage,omitempty"`
-	SnippetChars      Optional[int64]    `json:"snippet_chars,omitempty"`
-	Fields            Optional[[]string] `json:"fields,omitempty"`
-	Format            *string            `json:"format,omitempty"`
-	Lifecycle         *string            `json:"lifecycle,omitempty"`
-	Exclude           *[]string          `json:"exclude,omitempty"`
-	Dedupe            *bool              `json:"dedupe,omitempty"`
-	CollapseDocuments *bool              `json:"collapse_documents,omitempty"`
-	Prefer            *[]string          `json:"prefer,omitempty"`
-	Rewrite           *string            `json:"rewrite,omitempty"`
-	SearchMode        *string            `json:"search_mode,omitempty"`
-	LexicalWeight     *float64           `json:"lexical_weight,omitempty"`
-	NarrowSpans       *bool              `json:"narrow_spans,omitempty"`
-	CollapseSections  *bool              `json:"collapse_sections,omitempty"`
-	SessionIds        *[]string          `json:"session_ids,omitempty"`
-	SourceClasses     *[]string          `json:"source_classes,omitempty"`
-	Formats           *[]string          `json:"formats,omitempty"`
-	BlockTypes        *[]string          `json:"block_types,omitempty"`
-	BruteForce        *bool              `json:"brute_force,omitempty"`
-	Rerank            *string            `json:"rerank,omitempty"`
-	IncludePerItem    json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // SearchOutput is a model used by Loom operations.

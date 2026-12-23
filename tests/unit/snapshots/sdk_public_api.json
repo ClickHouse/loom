@@ -939,6 +939,18 @@
         "delegation": {
           "class": "DelegationOps",
           "methods": {
+            "admin_consent_list": [
+              "body",
+              "options"
+            ],
+            "admin_consent_revoke": [
+              "body",
+              "options"
+            ],
+            "admin_consent_set": [
+              "body",
+              "options"
+            ],
             "consent_link": [
               "body",
               "options"
@@ -960,23 +972,6 @@
         "deployment": {
           "class": "DeploymentOps",
           "methods": {
-            "admin_consent_list": [
-              "body",
-              "options"
-            ],
-            "admin_consent_revoke": [
-              "body",
-              "options"
-            ],
-            "admin_consent_set": [
-              "body",
-              "options"
-            ],
-            "consent_link": [
-              "body",
-              "options"
-            ],
-            "grant": [
             "status": [
               "body",
               "options"
