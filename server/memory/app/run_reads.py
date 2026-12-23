@@ -108,12 +108,17 @@ _seen: TtlCache[_SeenKey, bool] = TtlCache(300, name="run_reads_seen", maxsize=2
 _families: TtlCache[tuple[str, str], BeginRow | None] = TtlCache(
     300, name="run_reads_families", maxsize=50_000
 )
-_NO_BEGIN_TTL_S: Final = 5.0  # not a setting: bounds a run with no begin row to one read this often
-# The last refusal logged per cause, in monotonic seconds: one line a minute each.
+# not a setting: how long another replica's begin row goes unseen here, at one read a run
+# this often
+_NO_BEGIN_TTL_S: Final = 5.0
+# The last line logged per cause, a refusal or an unmarked write, in monotonic seconds: one
+# line a minute each.
 _logged: dict[str, float] = {}
-_LOG_EVERY_S: Final = 60.0  # not a setting: the log rate of one refusal cause
+_LOG_EVERY_S: Final = 60.0  # not a setting: how often a log line repeats, not what Loom does
 # How the table is stored, for Health: read at most once an hour.
-_SHAPE_TTL_S: Final = 3600.0  # not a setting: a health hint; only a migration changes it
+# not a setting: a health hint; an hour-old shape only delays the warning, and `loom doctor`
+# reads it fresh
+_SHAPE_TTL_S: Final = 3600.0
 _shape: tuple[float, str | None] | None = None
 
 
@@ -514,7 +519,8 @@ def _gated(op: Operation, namespace: str | None) -> set[str]:
 
 # The most values `answer_namespaces` reads of one answer; a larger answer is not recorded
 # (`ANSWER_TOO_LARGE`).
-# not a setting: a guard on process memory; reply budgets keep an answer far below it
+# not a setting: bounds the walk's time on the event loop; reply budgets keep an answer far
+# below it
 ANSWER_NODES_MAX: Final = 200_000
 # The cause of a reply whose answer holds more values than that: the same request always
 # answers alike, so a bot that can write is told to narrow it rather than to retry.
