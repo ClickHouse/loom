@@ -74,16 +74,16 @@ def repo_trunk(org: str, repo: str) -> tuple[str, str]:
     in `org` is that one. It reads the configured snapshot: the caller refreshes it
     (`refresh_db_repos`) and gates."""
     from server.code.app.repos import repo_slug
-    from server.code.domain.index.remote import entry_tag
 
     slug = repo_slug(repo)
-    entries = [c for c in configured_repos() if slug and c.org == org and repo_slug(c.repo) == slug]
+    snapshot = configured_repos()
+    entries = [c for c in snapshot if slug and c.org == org and repo_slug(c.repo) == slug]
     if not entries:
         return "", ""
     # The entries that spell the repository as the first does; any of them may be the one
-    # that names the remote.
+    # that names the remote. Each carries the repository's id (`repository_tag`).
     same = [c for c in entries if c.repo == entries[0].repo]
-    tag = next((t for c in same if (t := entry_tag(c.git_remote, c.repo))), "")
+    tag = next((t for c in same if (t := repository_tag(c, snapshot))), "")
     return trunk_namespace_of(org, entries[0].namespace), tag
 
 
@@ -151,6 +151,22 @@ class AnchorTarget:
     options: repo_documents.Options
 
 
+def _entry_ids(org: str) -> dict[str, str]:
+    """The id of each configured entry's own remote (`entry_tag`) -> the id of its
+    repository (`repository_tag`), in `org`: a branch fetched from another remote is found
+    by its remote's id too. RegistryUnread propagates."""
+    from server.code.domain.index.remote import entry_tag
+
+    snapshot = configured_repos()
+    ids: dict[str, str] = {}
+    for c in snapshot:
+        if c.org == org and (own := entry_tag(c.git_remote, c.repo)):
+            ids.setdefault(
+                own.removeprefix("repo:"), repository_tag(c, snapshot).removeprefix("repo:")
+            )
+    return ids
+
+
 def repositories_by_id(org: str) -> dict[str, Repository]:
     """Every configured repository of `org` by id, from one snapshot of the registry.
     RegistryUnread propagates."""
@@ -186,16 +202,18 @@ def retired_code_namespace(org: str, code_namespace: str) -> bool:
 
 
 def resolve_repository(org: str, ref: str) -> Repository | None:
-    """The configured repository `ref` names: an id form (`repo:<id>`, `<id>`, a git
-    remote URL, `host/owner/name`), an owner/name, or one of its code namespaces. None
-    when none does. No access check: a caller acting for a principal gates the answer.
-    RegistryUnread propagates, so an unread registry never reads as an unknown name."""
+    """The configured repository `ref` names: an id form (`repo:<id>`, `<id>`, a git remote
+    URL, `host/owner/name`) of the repository or of any of its entries' remotes, an
+    owner/name, or one of its code namespaces. None when none does. No access check: a
+    caller acting for a principal gates the answer. RegistryUnread propagates, so an unread
+    registry never reads as an unknown name."""
     ref = ref.strip()
     if not ref:
         return None
     by_id = repositories_by_id(org)
-    if (rid := repo_id_of(ref)) and rid in by_id:
-        return by_id[rid]
+    if rid := repo_id_of(ref):
+        if found := by_id.get(rid) or by_id.get(_entry_ids(org).get(rid, "")):
+            return found
     trunk, tag = repo_trunk(org, ref)
     if not trunk:
         trunk, tag = trunk_namespace_of(org, ref), namespace_repo_tag(org, ref)
@@ -203,15 +221,15 @@ def resolve_repository(org: str, ref: str) -> Repository | None:
 
 
 def shown_reference(org: str, repo_id: str, ref: str) -> str:
-    """`ref` as a name the registry holds for the configured repository `repo_id` of
-    `org`, in the form `ref` takes: its id (`repo:<id>` or `<id>`) as written, the key
-    of an entry of it (`repo_key`: host, a port that is not the default, and path) when
-    `ref` states that key, its `owner/name` when `ref` ends in it, a code namespace of it
-    as written. '' for a text that is none of these, for an empty id or reference, when
-    no entry has the id, and while the registry is unread. So what is shown is equal to
-    a name the registry holds, never a rewrite of a text a request sent or a row
-    stores. It scans the org's entries: a caller asks once for each distinct pair of a
-    read."""
+    """`ref` as a name the registry holds for the configured repository `repo_id` of `org`,
+    in the form `ref` takes: its id, or the id of one of its entries' remotes
+    (`repo:<id>` or `<id>`), as written, the key of an entry of it (`repo_key`: host, a
+    port that is not the default, and path) when `ref` states that key, its `owner/name`
+    when `ref` ends in it, a code namespace of it as written. '' for a text that is none
+    of these, for an empty id or reference, when no entry has the id, and while the
+    registry is unread. So what is shown is equal to a name the registry holds, never a
+    rewrite of a text a request sent or a row stores. It scans the org's entries: a
+    caller asks once for each distinct pair of a read."""
     from server.code.app.repos import repo_slug
     from server.code.domain.index.remote import entry_tag, repo_key, stated_repo_key
 
@@ -220,14 +238,14 @@ def shown_reference(org: str, repo_id: str, ref: str) -> str:
         return ""
     tag = f"repo:{repo_id}"
     try:
-        entries = [
-            c for c in configured_repos() if c.org == org and entry_tag(c.git_remote, c.repo) == tag
-        ]
+        snapshot = configured_repos()
+        entries = [c for c in snapshot if c.org == org and repository_tag(c, snapshot) == tag]
     except RegistryUnread:  # unread: closed, never the text as stored
         return ""
     if not entries:
         return ""
-    if ref.removeprefix("repo:") == repo_id:
+    ids = {tag} | {entry_tag(c.git_remote, c.repo) for c in entries}
+    if "repo:" + ref.removeprefix("repo:") in ids:
         return ref
     stated, slug = stated_repo_key(ref), repo_slug(ref)
     keys = [repo_key(c.repo, c.git_remote) for c in entries]

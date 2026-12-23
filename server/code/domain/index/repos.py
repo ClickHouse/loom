@@ -1262,11 +1262,13 @@ def repo_members(
 
 
 def repository_tag(cfg: RepoConfig, entries: Iterable[RepoConfig] | None = None) -> str:
-    """The `repo:<id>` of `cfg`'s repository: its trunk's (`repo_members`' first), so a
-    branch fetched from another remote carries the id of the repository it is a branch of,
-    and no trunk's id moves. The id of the entry's own remote still finds the repository
-    (`memory_links.trunk_entries`)."""
+    """The `repo:<id>` of `cfg`'s repository: its trunk's (`repository_trunk`, chosen by
+    who configured it, never by name order), so a branch fetched from another remote
+    carries the id of the repository it is a branch of, and no trunk's id moves. A
+    repository with no trunk has none to share: each entry keeps its own remote's id. The
+    id of the entry's own remote still finds the repository (`repo_scope.resolve_repository`,
+    `memory_links.trunk_entries`)."""
     from server.code.domain.index.remote import entry_tag
 
-    trunk = next(iter(repo_members(cfg.org, cfg.repo, entries)), cfg)
+    trunk = repository_trunk(cfg, configured_repos() if entries is None else entries) or cfg
     return entry_tag(trunk.git_remote, trunk.repo)

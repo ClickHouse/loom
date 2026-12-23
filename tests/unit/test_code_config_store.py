@@ -512,3 +512,47 @@ async def test_a_branch_from_another_remote_is_a_branch_of_the_repository_it_sha
     assert tags == {entry_tag(upstream, REPO)}
     assert list(repo_scope.repo_names(ORG)) == [entry_tag(upstream, REPO)]
     assert "code-api-fork" in branch_diff._siblings(ORG, "code-api-dev", "code-api-main")
+
+
+async def test_a_branch_from_another_remote_is_found_by_its_own_remote(configured) -> None:
+    """Bugbot 5037340920: the repository carries its trunk's id, and the fork entry's own
+    remote, its id and its namespace still find the repository and show as written."""
+    from server.code.app import repo_scope
+    from server.code.domain.index.remote import entry_tag, repo_key
+
+    upstream = "https://github.com/acme/api.git"
+    fork = "https://example.net/me/api.git"
+    await configured["configure"](
+        _entry("code-api-fork", git_remote=fork, git_dir="var/code_repos/api-fork.git"),
+        _entry("code-api-main", git_remote=upstream),
+    )
+    rid = entry_tag(upstream, REPO).removeprefix("repo:")
+    own = entry_tag(fork, REPO)
+
+    for ref in (fork, own, own.removeprefix("repo:"), "code-api-fork", upstream, REPO):
+        found = repo_scope.resolve_repository(ORG, ref)
+        assert found is not None and found.repo_id == rid, ref
+    assert repo_scope.repo_trunk(ORG, REPO) == ("code-api-main", f"repo:{rid}")
+    assert repo_scope.shown_reference(ORG, rid, fork) == repo_key(REPO, fork)
+    assert repo_scope.shown_reference(ORG, rid, own) == own
+    assert repo_scope.shown_reference(ORG, rid, "code-api-fork") == "code-api-fork"
+
+
+async def test_a_fork_on_main_never_takes_the_repository_id(configured) -> None:
+    """Bugbot 5037340932: the repository's id is its trunk's as the trunk rule decides it,
+    never the first entry by branch name and namespace. A fork on `main` whose namespace
+    sorts first leaves it to the operator's trunk."""
+    from server.code.app import repo_scope
+    from server.code.domain.index.remote import entry_tag
+
+    upstream = "https://github.com/acme/api.git"
+    fork = "https://example.net/me/api.git"
+    entries = await configured["configure"](
+        _entry(
+            "code-api-a", git_branch="main", git_remote=fork, git_dir="var/code_repos/api-fork.git"
+        ),
+        _entry("code-api-main", git_remote=upstream, trunk=True),
+    )
+
+    assert {repo_scope.namespace_repo_tag(ORG, ns) for ns in entries} == {entry_tag(upstream, REPO)}
+    assert list(repo_scope.repo_names(ORG)) == [entry_tag(upstream, REPO)]
