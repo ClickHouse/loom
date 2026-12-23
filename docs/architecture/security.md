@@ -1924,6 +1924,16 @@ and the organisation's admins. The team's namespace never holds it
   everybody else the answer is, byte for byte, the one without notes. A note about another
   team is not beside this one's rows: it is labelled where a read of the person's own
   namespace meets it, and left out of the reads of taken-up namespaces.
+- **What an empty answer says.** The sentence that names where a read looked (`searched`)
+  is built from the caller, the request and how far the read got: the namespaces it read,
+  those it ended before on a close match, which a later check can still withhold, and those
+  whose read failed. It never says that a row the caller may not read matched. Whether it
+  names the private notes depends only on the caller and the request
+  (`private_notes.searched`): it names them to a person who has written none. The team's
+  ledger row counts another sentence, that of a search that read the notes and every
+  namespace of its scope but those whose read failed, and found nothing. So the row does
+  not tell that a note answered the search or ended it early, nor that the read of the notes
+  failed. The row of a `memory.get` whose read of the notes failed is filed in no namespace.
 - **What such a read records.** Receipts and served counters go to the person's own
   namespace, and a run that was served a note has [read](../features/runs.md#run-reads-and-parent-runs)
   that namespace. The team's ledger row counts the team's part of the answer
@@ -4482,7 +4492,11 @@ The outbound calls of a server process pass one check, `egress_check` in
 - `vet_host` runs it before any name lookup, so a refused name is never resolved. A
   pinned send (a webhook delivery, an issuer's keys, a namespace's classifier) connects to
   the address `vet_host` vetted, and its name was checked there. The repository jobs'
-  egress proxy vets each host a sandboxed job connects to the same way;
+  egress proxy vets each host a sandboxed job connects to the same way. A PromQL live
+  source's request connects to the address `registrations.pin` (in checklist items
+  1 to 7, `checklist.reach`) vetted with `vet_host_addresses`, which runs `egress_check`
+  with the org's [approved live source hosts](#approved-live-hosts) before the lookup, as
+  `vet_host` does, and each caller that builds the request returns on a refused pin first;
 - a repository job on a host without the sandbox runs as a plain process that no proxy
   sees: a git job's remote is checked before git starts, and so is the host of the
   [forward proxy](../operations/code-index-operations.md#git-through-a-forward-proxy) its

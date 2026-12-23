@@ -73,7 +73,7 @@ _FIELD_TYPES = {"string", "number", "integer", "boolean"}
 def _validate_schema_fields(fields: list[SchemaFieldInput]) -> None:
     seen: set[str] = set()
     for field in fields:
-        if not FIELD_RE.match(field.name):
+        if not FIELD_RE.fullmatch(field.name):
             raise HTTPException(
                 status_code=400,
                 detail={
