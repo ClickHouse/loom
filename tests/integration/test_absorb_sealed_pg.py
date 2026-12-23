@@ -7,13 +7,14 @@ behind, one another org saved here while the copy ran refuses its commit, and a 
 that waited on the copy refuses a name the copy brought; the org's grants, groups with
 their members and collection tree land in this deployment's heads as the source held
 them, revoked, pending and deleted rows too, and so do its corrections; the token
-revocations of the org and its bots land past this deployment's revocation counter; a
-value the source's root does not open refuses the copy and leaves nothing of it; a run
-that finds a copy an earlier run committed takes it while the source matches what the
-copy recorded, whatever this deployment wrote since, and refuses, deleting nothing on
-either side, once the source wrote since; rows of the org that no absorb copy wrote
-refuse; and the org's content keys land with their wraps, its erasures' receipts read as
-retired by this deployment's files (`server/cli/consolidate_pg.py`, `absorb_postgres`)."""
+revocations of the org and its bots land past this deployment's revocation counter, a
+subject's revocations in the org with their kind; a value the source's root does not
+open refuses the copy and leaves nothing of it; a run that finds a copy an earlier run
+committed takes it while the source matches what the copy recorded, whatever this
+deployment wrote since, and refuses, deleting nothing on either side, once the source
+wrote since; rows of the org that no absorb copy wrote refuse; and the org's content
+keys land with their wraps, its erasures' receipts read as retired by this deployment's
+files (`server/cli/consolidate_pg.py`, `absorb_postgres`)."""
 
 from __future__ import annotations
 
@@ -530,7 +531,7 @@ async def test_the_orgs_revocations_land_past_this_deployments_revocation_counte
             ("deploy-bot",),
         ),
     )
-    person = (insert, ("scim", "ann@acme.example", False, 24, "", 1, 9))
+    person = (insert, ("subject_or_jti", "ann@acme.example", False, 24, "", 1, 9))
     await _execute(
         source, person, (insert, ("cutoff", "bob@acme.example", True, 24, "left", 2, 10))
     )
@@ -596,6 +597,55 @@ async def test_the_orgs_revocations_land_past_this_deployments_revocation_counte
     assert (renewed["live"], renewed["reason"], renewed["version"]) == (True, "", 10)
     assert (cut["live"], cut["outright"], cut["past"], cut["reason"]) == (True, False, True, "")
     assert by_key["bob@acme.example"]["reason"] == ""
+
+
+async def test_the_orgs_revocations_in_one_org_land_with_their_kind(
+    pair: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subject's revocation in the org and its cutoff, stored past their prefix under the
+    `in_org` and `in_org_cutoff` kinds, land with their kind, reason and revoker. Another
+    org's stays behind, an org whose `/` the key percent-encodes included. SCIM's
+    deactivation of a person lands as the subject's revocation in the org, without its
+    reason and revoker."""
+    source, target = pair
+    await _seed(source, SOURCE_ROOT)
+    insert = (
+        "INSERT INTO loom.revoked_tokens (kind, key, folded, issued_before, expires_at, "
+        "reason, revoked_by, version, seq) VALUES ($1, $2, lower($2), "
+        "CASE WHEN $3 THEN now() END, now() + interval '1 day', $4, $5, 1, $6)"
+    )
+    revoker = "human:root@acme.example"
+    await _execute(
+        source,
+        (insert, ("in_org", f"{ORG}/ann@acme.example", False, "left", revoker, 1)),
+        (insert, ("in_org_cutoff", f"{ORG}/bob@acme.example", True, "rotated", revoker, 2)),
+        (insert, ("in_org", "other/ann@acme.example", False, "", "", 3)),
+        (insert, ("in_org", f"{ORG}%2Feu/ann@acme.example", False, "", "", 4)),
+        (insert, ("scim", "jo@corp.example", False, "deprovisioned", "scim:idp", 5)),
+    )
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
+    resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
+    report = await absorb_postgres(
+        source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
+    )
+    assert report.revocations == 3
+    rows = await _fetch(
+        target,
+        "SELECT kind, key, folded, issued_before IS NULL AS outright, reason, revoked_by "
+        "FROM loom.revoked_tokens",
+    )
+    assert sorted(tuple(r) for r in rows) == [
+        ("in_org", "acme/ann@acme.example", "acme/ann@acme.example", True, "left", revoker),
+        ("in_org", "acme/jo@corp.example", "acme/jo@corp.example", True, "", ""),
+        (
+            "in_org_cutoff",
+            "acme/bob@acme.example",
+            "acme/bob@acme.example",
+            False,
+            "rotated",
+            revoker,
+        ),
+    ]
 
 
 async def test_a_value_the_source_root_does_not_open_refuses_the_copy(

@@ -873,6 +873,12 @@ def _print_revoked(
             f"({where}; a token minted after that stays valid)",
             end="",
         )
+    elif kind == "jti":
+        print(
+            " (a key of no org: the token with this id, or every token whose sub it is, "
+            "in every org)",
+            end="",
+        )
     elif kind == "subject" and end_user:
         print(" (that org's end user: every token its issuer signs for them)", end="")
     elif kind == "subject":
@@ -931,7 +937,10 @@ def _add_revoke_token_parser(sub: Any) -> None:
         default=None,
         help="The `jti` claim: retires exactly one token. Every token from "
         "`loom mint-token` (printed with --json / --save) and the admin endpoint "
-        "carries one; a gateway's token may not — use --subject.",
+        "carries one; a gateway's token may not — use --subject. It writes the key as "
+        "given, which names no org: a subject's name given here retires every token "
+        "whose sub it is, in every org (what `loom instance absorb` asks for a person "
+        "the source revoked that way).",
     )
     which.add_argument(
         "--subject",

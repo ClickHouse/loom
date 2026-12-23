@@ -184,12 +184,14 @@ connections of its own:
 - The target is migrated by this build's Postgres migrations on a session of its own
   (`pg_migrate.migrate` with the move's connection): the deployment check of `loom
 migrate` would refuse a database that records no authority yet.
-- Every copied table on the target is emptied in one `TRUNCATE`, then each is copied
-  whole with `COPY`, its binary form between servers of one major version and its text
-  form otherwise. The tables a foreign key references are copied in an earlier round than
-  the tables that reference them. Each table's copy is one transaction with its user
-  triggers off: a copied row already holds what a trigger derived at the source, and the
-  task counters' statement triggers would count every task twice.
+- Every copied table on the target is emptied in one `TRUNCATE`, in a transaction with the
+  user triggers off on each table that has any (the governance journal's refuse a
+  `TRUNCATE`), then each is copied whole with `COPY`, its binary form between servers of
+  one major version and its text form otherwise. The tables a foreign key references are
+  copied in an earlier round than the tables that reference them. Each table's copy is one
+  transaction with its user triggers off: a copied row already holds what a trigger
+  derived at the source, and the task counters' statement triggers would count every task
+  twice.
 - A partitioned table's partitions the target lacks (the journal's past hours) are created
   first with the source's bounds; generated columns are left to the target.
 - Every sequence takes the source's value, and every table is checked by its row count
@@ -741,22 +743,29 @@ merge`.
   that is no UUID (a digest, say) revoked for good is copied as a token id, and revokes
   the person in every org here. Both copies leave their reason and revoker behind, as
   this deployment's org admins list such rows. An `sa:` subject of no bot the absorb
-  carries is a token the source minted or another org's bot here, so it stays behind. A
-  subject revoked outright that names no org (a person, by an operator or by SCIM, or
-  another issuer's token id) holds in every org of the source deployment: every pass
-  refuses, naming each such subject, until this deployment revokes the same key outright
-  too, in the same case, as the token gates match a key exactly
-  (`loom revoke-token --jti <subject>`, the one command that writes a key of no org); that
-  revokes it in every org here. A copy would make that decision for this deployment's
-  other orgs, and leaving the row behind would let the person sign in here again. A copy
-  as a revocation in each absorbed org would not hold for another issuer's token id, which
-  the token gates check on its own key alone. The refusal offers waiting for the source's
-  revocations to lapse only when each of them does.
+  carries is a token the source minted or another org's bot here, so it stays behind.
+  SCIM's outright deactivation of a subject that names no org is a person's: it lands as
+  the subject's revocation in each absorbed org (`revocation.in_org_key`), until the same
+  time, without its reason and revoker, and another org's account of that name here keeps
+  working; a key two rows land on keeps both revocations. Any other subject revoked
+  outright that names no org (a person, by name under a build before revocations named
+  their org or by `loom revoke-token --jti`, or another issuer's token id) holds in every
+  org of the source deployment: every pass refuses, naming each such subject, until this
+  deployment revokes the same key outright too, in the same case, as the token gates match
+  a key exactly, and until as late, or for good (`loom revoke-token --jti <subject>`, the
+  one command that writes a person's key of no org); that revokes it in every org here. A
+  copy would make that decision for this deployment's other orgs, and leaving the row
+  behind would let the person sign in here again. A copy as a revocation in each absorbed
+  org would not hold for another issuer's token id, which the token gates check on its own
+  key alone. The refusal offers waiting for the source's revocations to lapse only when
+  each of them does.
 
 ## Tests
 
 - `tests/unit/test_deployment_move.py`: the ladder, the steps, the URL, the tables each
   copy leaves out, the row hash, the Postgres copy order, and the record rows.
+  `tests/integration/test_move_pg.py`: the Postgres copy between two databases, the
+  append-only governance journal replaced and refusing a change again after it.
 - `scripts/gates/deployment_scenario.py`: seeds a deployment over the API (memory with
   revisions, a delete, a pin, a blacklist entry, a document and its original file, a
   grant, a run, an inbox task, a conversation, a procedure) and a volume of each kind

@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import re
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +15,12 @@ from server import cli
 from server.auth import revocation
 from server.cli import absorb_revocations as ar
 from server.cli import consolidate_ch as cc
+from tests.unit import test_admin_revoke_subject as admin_revoke
 from tests.unit.test_admin_revoke_subject import _Store
+
+# This deployment's revocations, which `loom revoke-token` writes through
+# `server.auth.revocation`: the admin revocation tests' store.
+store = admin_revoke.store
 
 _AT = datetime(2026, 1, 1)
 _LATER = datetime(2026, 6, 1)
@@ -22,16 +29,17 @@ _TOKEN = "0123456789abcdef0123456789abcdef"
 _UUID = "0123456789ab4def8123456789abcdef"  # an undashed UUID, version 4
 
 
-def _row(key: str, cutoff: datetime | None = None, **kw: object) -> ar.Row:
-    fields: dict[str, object] = {
-        "expires_at": _LATER,
-        "revoked_at": _AT,
-        "reason": "",
-        "revoked_by": "",
-        "version": 1,
-        **kw,
-    }
-    return ar.Row(key, cutoff, **fields)  # type: ignore[arg-type]
+def _row(
+    key: str,
+    cutoff: datetime | None = None,
+    *,
+    expires_at: datetime = _LATER,
+    revoked_at: datetime = _AT,
+    reason: str = "",
+    revoked_by: str = "",
+    version: int = 1,
+) -> ar.Row:
+    return ar.Row(key, cutoff, expires_at, revoked_at, reason, revoked_by, version)
 
 
 @pytest.mark.parametrize(
@@ -66,9 +74,10 @@ def _row(key: str, cutoff: datetime | None = None, **kw: object) -> ar.Row:
         ("bob@acme.example", _AT, True),
         # A token id of Loom's form revokes nothing else here.
         (_TOKEN, None, True),
-        # A person revoked outright, by an operator or SCIM, and another issuer's token id.
+        # SCIM's deactivation of a person, which lands in each absorbed org (`carried`).
+        (revocation.SCIM_PREFIX + "cy@acme.example", None, True),
+        # A person revoked outright by name, and another issuer's token id.
         ("ann@acme.example", None, None),
-        (revocation.SCIM_PREFIX + "cy@acme.example", None, None),
         ("jti-from-an-idp", None, None),
     ],
 )
@@ -91,9 +100,12 @@ def test_a_token_id_revoked_for_good_that_reads_as_an_undashed_uuid_refuses() ->
     assert ar.verdict(_row(_UUID, _AT, expires_at=forever), ["acme"], []) is True
     why = ar.refusal([_row(_UUID, expires_at=forever)], ["acme"], [], [])
     assert why is not None and "32 hex characters may be a person's subject" in why
-    # A SCIM deactivation is a person's, whatever the subject's form.
-    why = ar.refusal([_row(revocation.SCIM_PREFIX + _TOKEN, expires_at=forever)], ["acme"], [], [])
-    assert why is not None and repr(_TOKEN) in why and "32 hex" not in why
+    # A SCIM deactivation is a person's, whatever the subject's form: it lands in the org.
+    scim = _row(revocation.SCIM_PREFIX + _TOKEN, expires_at=forever)
+    assert ar.refusal([scim], ["acme"], [], []) is None
+    assert [r.key for r in ar.carried([scim], ["acme"], [])] == [
+        revocation.in_org_key("acme", _TOKEN)
+    ]
     assert all(ar.UUID_FORM.fullmatch(uuid.uuid4().hex) for _ in range(100))
 
 
@@ -108,7 +120,7 @@ def test_an_org_admin_removal_is_carried_for_every_org_its_key_can_name() -> Non
 
 
 def test_a_person_the_source_revoked_outright_refuses_until_revoked_here() -> None:
-    rows = [_row("Ann@acme.example"), _row(revocation.SCIM_PREFIX + "cy@acme.example")]
+    rows = [_row("Ann@acme.example"), _row("cy@acme.example")]
     why = ar.refusal(rows, ["acme"], [], [])
     assert why is not None
     assert "2 subject(s)" in why and "'Ann@acme.example'" in why and "'cy@acme.example'" in why
@@ -125,28 +137,72 @@ def test_a_person_the_source_revoked_outright_refuses_until_revoked_here() -> No
     assert ar.refusal([_row("acme/user:u-1"), _row("globex/user:u-1")], ["acme"], [], []) is None
 
 
-@pytest.fixture
-def revoked_here(monkeypatch: pytest.MonkeyPatch) -> _Store:
-    """This deployment's revocations, which `loom revoke-token` writes through
-    `server.auth.revocation` (`tests/unit/test_admin_revoke_subject.py`'s store)."""
-    from tests.unit.claims_fake import memory_claims
+def test_a_revocation_here_that_lapses_first_does_not_clear_the_refusal() -> None:
+    """Fails when a revocation here that lapses before the source's clears it: the source's
+    row is not copied, so the person's tokens would verify here once it lapsed."""
+    forever = revocation.revocation_expiry(None)
+    rows = [_row("ann@acme.example", expires_at=forever), _row("cy@acme.example")]
+    sooner = [_row("ann@acme.example", expires_at=_LATER), _row("cy@acme.example", expires_at=_AT)]
+    why = ar.refusal(rows, ["acme"], [], sooner) or ""
+    assert "'ann@acme.example'" in why and "'cy@acme.example'" in why
+    # Until as late, or for good, clears it; of two rows here, the later counts.
+    here = [
+        _row("ann@acme.example", expires_at=_LATER),
+        _row(revocation.SCIM_PREFIX + "ann@acme.example", expires_at=forever),
+        _row("cy@acme.example", expires_at=_LATER),
+    ]
+    assert ar.refusal(rows, ["acme"], [], here) is None
+    # A store that reads its times with their zone compares the same.
+    aware = [_row("ann@acme.example", expires_at=forever.replace(tzinfo=UTC)), here[2]]
+    assert ar.refusal(rows, ["acme"], [], aware) is None
 
-    s = _Store()
-    monkeypatch.setattr("server.core.ch.get_client", lambda: s)
-    monkeypatch.setattr("server.observability.audit.get_client", lambda: s)
-    memory_claims(monkeypatch)
-    return s
+
+def test_a_scim_deactivation_lands_as_a_revocation_in_each_absorbed_org() -> None:
+    """Fails when SCIM's deactivation of a subject that names no org refuses, lands under
+    its own key (every org here), or misses an absorbed org: the source's IdP deactivated
+    the person in its deployment, and another org's account of that name here is another
+    person's."""
+    forever = revocation.revocation_expiry(None)
+    scim = _row(
+        revocation.SCIM_PREFIX + "jo@corp.example",
+        expires_at=forever,
+        reason="deprovisioned",
+        revoked_by="scim:idp",
+        version=4,
+    )
+    got = {r.key: r for r in ar.carried([scim], ["acme", "acme/eu"], [])}
+    assert sorted(got) == sorted(
+        revocation.in_org_key(org, "jo@corp.example") for org in ("acme", "acme/eu")
+    )
+    for row in got.values():
+        assert (row.issued_before, row.expires_at, row.version) == (None, forever, 4)
+        assert (row.reason, row.revoked_by) == ("", "")  # the source's row named no org
+    assert ar.refusal([scim], ["acme"], [], []) is None
+    # A cutoff from SCIM ends only tokens issued before it, and is copied as it is.
+    cut = _row(revocation.SCIM_PREFIX + "jo@corp.example", _AT)
+    assert [r.key for r in ar.carried([cut], ["acme"], [])] == [cut.key]
+    # The org's own cutoff of the subject and SCIM's deactivation land on one key, written
+    # once, outright and until the later expiry, under the org's reason.
+    own = _row(revocation.CUTOFF_PREFIX + revocation.in_org_key("acme", "jo@corp.example"), _AT)
+    in_org = _row(revocation.in_org_key("acme", "jo@corp.example"), reason="left", version=2)
+    (one,) = ar.carried([scim, in_org], ["acme"], [])
+    assert (one.key, one.issued_before, one.expires_at) == (in_org.key, None, forever)
+    assert (one.reason, one.version) == ("", 4)
+    assert len(ar.carried([own, scim, in_org], ["acme"], [])) == 2
 
 
 @pytest.mark.usefixtures("stub_model_command")
-def test_the_command_the_refusal_names_clears_it(revoked_here: _Store) -> None:
+def test_the_command_the_refusal_names_clears_it(store: _Store) -> None:
     """Fails when the command the refusal prints is refused, or writes a key the refusal
     does not count: `--subject` takes one org, and a revocation in one org is no key that
     names none."""
-    rows = [_row("Ann@acme.example"), _row(revocation.SCIM_PREFIX + "cy@acme.example")]
-    assert ar.refusal(rows, ["acme"], [], []) is not None
+    rows = [_row("Ann@acme.example"), _row("cy@acme.example")]
+    why = ar.refusal(rows, ["acme"], [], []) or ""
+    named = re.search(r"`loom (revoke-token [^`]*<subject>)`", why)
+    assert named is not None, why
     for subject in ("Ann@acme.example", "cy@acme.example"):
-        assert cli.main(["revoke-token", "--jti", subject, "--reason", "absorbed"]) == 0
+        argv = named.group(1).replace("<subject>", subject).split()
+        assert cli.main([*argv, "--reason", "absorbed"]) == 0
     here = [
         ar.Row(
             key,
@@ -157,7 +213,7 @@ def test_the_command_the_refusal_names_clears_it(revoked_here: _Store) -> None:
             r["revoked_by"],
             r["version"],
         )
-        for key, r in revoked_here.revoked().items()
+        for key, r in store.revoked().items()
     ]
     assert sorted(r.key for r in here) == ["Ann@acme.example", "cy@acme.example"]
     assert ar.refusal(rows, ["acme"], [], here) is None
@@ -168,17 +224,14 @@ def test_the_refusal_names_every_subject_and_offers_the_wait_only_when_each_laps
     why = ar.refusal(lapsing, ["acme"], [], []) or ""
     assert "8 subject(s)" in why and all(f"'p{i}@acme.example'" in why for i in range(8))
     assert "wait until the source's revocations lapse" in why
-    never = _row(revocation.SCIM_PREFIX + "q@acme.example", expires_at=datetime(2105, 12, 31))
+    never = _row("q@acme.example", expires_at=datetime(2105, 12, 31))
     assert "wait" not in (ar.refusal([*lapsing, never], ["acme"], [], []) or "")
 
 
 def test_a_carried_row_that_names_no_org_or_bot_leaves_its_reason_and_revoker() -> None:
     """This deployment's org admins list a row that names no org, and its revoker may be a
     person of an org the absorb leaves behind."""
-
-    def kept(key: str, cutoff: datetime | None = None) -> ar.Row:
-        return _row(key, cutoff, reason="left", revoked_by="human:ann@acme.example")
-
+    kept = partial(_row, reason="left", revoked_by="human:ann@acme.example")
     rows = [
         kept(_TOKEN),
         kept(revocation.CUTOFF_PREFIX + "bob@acme.example", _AT),

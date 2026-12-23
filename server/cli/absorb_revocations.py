@@ -22,12 +22,15 @@ revoked reaches the orgs here. Of the rest:
   revoking it here settles it. Such a key revoked until a given time is copied, and the
   copy lapses then. A person's subject of that form that is no UUID (a digest, say),
   revoked for good, is copied too, and revokes the person in every org here;
+- SCIM's outright deactivation of a subject is a person's: it lands as the subject's
+  revocation in each absorbed org (`revocation.in_org_key`), until the same time, and
+  leaves another org's account of that name here alone;
 - any other outright revocation (a person's subject, another issuer's token id) refuses the
-  absorb until this deployment revokes the same key outright (`refusal`), which
-  `loom revoke-token --jti` writes. The person would sign in here again, and a copy would
-  revoke the subject in every org of this deployment, which is its operator's decision. A
-  copy as a revocation in each absorbed org would not do: the token gates check a token's
-  id on its own key alone.
+  absorb until this deployment revokes the same key outright, lapsing no sooner
+  (`refusal`), which `loom revoke-token --jti` writes. The person would sign in here
+  again, and a copy would revoke the subject in every org of this deployment, which is its
+  operator's decision. A copy as a revocation in each absorbed org would not do: the key
+  may be a token id, which the token gates check on its own key alone.
 
 A copied row that names neither an org nor a bot leaves its reason and revoker behind: this
 deployment's org admins list such rows, and its revoker may be a person of an org the
@@ -99,7 +102,7 @@ def verdict(row: Row, orgs: Collection[str], bots: Collection[str]) -> bool | No
         return org in orgs
     if bot := revocation.key_bot(row.key):
         return bot in bots
-    if row.issued_before is not None:
+    if row.issued_before is not None or row.key.startswith(revocation.SCIM_PREFIX):
         return True
     for_good = revocation.never_lapses({"expires_at": row.expires_at})
     if TOKEN_ID.fullmatch(row.key) and not (for_good and UUID_FORM.fullmatch(row.key)):
@@ -107,17 +110,31 @@ def verdict(row: Row, orgs: Collection[str], bots: Collection[str]) -> bool | No
     return None
 
 
+def _in_each_org(row: Row, orgs: Collection[str]) -> list[Row]:
+    """SCIM's outright deactivation of a subject that names no org, as the subject's
+    revocation in each of `orgs`."""
+    subject = row.key.removeprefix(revocation.SCIM_PREFIX)
+    return [replace(row, key=revocation.in_org_key(org, subject)) for org in sorted(orgs)]
+
+
 def carried(rows: Sequence[Row], orgs: Collection[str], bots: Collection[str]) -> list[Row]:
-    """The rows of `rows` the absorb copies (`verdict`), one that names neither an org nor
-    a bot without its reason and revoker. `bots`: the names of the bots it carries."""
+    """The rows of `rows` the absorb copies (`verdict`), SCIM's outright deactivation of a
+    subject that names no org as its revocation in each org, and one that names neither an
+    org nor a bot without its reason and revoker. A key two rows land on keeps the two
+    revocations (`union`), so the copy writes each key once. `bots`: the names of the bots
+    it carries."""
     folded = {b.lower() for b in bots}
-    return [
-        r
-        if revocation.key_org(r.key) or revocation.key_bot(r.key)
-        else replace(r, reason="", revoked_by="")
-        for r in rows
-        if verdict(r, orgs, folded)
-    ]
+    out: dict[str, Row] = {}
+    for r in rows:
+        if not verdict(r, orgs, folded):
+            continue
+        named = revocation.key_org(r.key) or revocation.key_bot(r.key)
+        if not named:
+            r = replace(r, reason="", revoked_by="")
+        scim = not named and r.issued_before is None and r.key.startswith(revocation.SCIM_PREFIX)
+        for c in _in_each_org(r, orgs) if scim else [r]:
+            out[c.key] = union(c, out.get(c.key))
+    return list(out.values())
 
 
 def subject(key: str) -> str:
@@ -130,10 +147,24 @@ def refusal(
     rows: Sequence[Row], orgs: Collection[str], bots: Collection[str], here: Sequence[Row]
 ) -> str | None:
     """Why the absorb cannot go on while the source revokes outright a subject that names no
-    org and this deployment does not revoke it outright (`here`: its unexpired rows)."""
-    held = {subject(r.key) for r in here if r.issued_before is None}
+    org and this deployment does not revoke it outright until as late (`here`: its unexpired
+    rows); a revocation here for good covers any."""
+    from server.core.datetimes import as_aware_utc
+
+    held: dict[str, datetime] = {}
+    for r in here:
+        if r.issued_before is None:
+            name, until = subject(r.key), as_aware_utc(r.expires_at)
+            held[name] = max(until, held.get(name, until))
+
+    def covered(r: Row) -> bool:
+        until = held.get(subject(r.key))
+        return until is not None and (
+            revocation.never_lapses({"expires_at": until}) or until >= as_aware_utc(r.expires_at)
+        )
+
     folded = {b.lower() for b in bots}
-    owed = [r for r in rows if verdict(r, orgs, folded) is None and subject(r.key) not in held]
+    owed = [r for r in rows if verdict(r, orgs, folded) is None and not covered(r)]
     if not owed:
         return None
     names = sorted({subject(r.key) for r in owed})
@@ -141,12 +172,13 @@ def refusal(
         f"the source revokes {len(names)} subject(s) outright that name no org ("
         + ", ".join(repr(s) for s in names)
         + "), which hold in every org there, so this deployment would admit them: revoke "
-        "each here first by its key, as written (`loom revoke-token --jti <subject>`), "
+        "each here first by its key, as written and for at least as long "
+        "(`loom revoke-token --jti <subject>`, for good unless `--expires-at` is given), "
         "which revokes it in every org of this deployment"
     )
     if not any(revocation.never_lapses({"expires_at": r.expires_at}) for r in owed):
         why += ", or wait until the source's revocations lapse"
-    if any(TOKEN_ID.fullmatch(r.key) for r in owed):  # a SCIM key is a person's
+    if any(TOKEN_ID.fullmatch(r.key) for r in owed):
         why += (
             ". A name of 32 hex characters may be a person's subject or a token id the "
             "source revoked for good; revoking it here settles either"

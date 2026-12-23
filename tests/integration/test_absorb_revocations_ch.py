@@ -143,19 +143,24 @@ def test_a_person_the_source_revoked_outright_refuses_until_revoked_here(
         (_UUID, False, hours, "", 1),
     )
     why = ar.ch_refusal(ch_client, there, ch_client, here, ORGS)
-    assert why is not None and "'ann@a.example'" in why and "'cy@a.example'" in why
+    assert why is not None and "'ann@a.example'" in why
     assert repr(_UUID) in why and _TOKEN not in why
-    # The token gates match a key exactly, so a revocation here in another case admits it.
-    _revoke(
-        ch_client, here, ("Ann@a.example", False, 24, "", 1), ("cy@a.example", False, 24, "", 1)
-    )
+    # SCIM's deactivation of a person lands as a revocation in the org instead.
+    assert "cy@a.example" not in why
+    # The token gates match a key exactly, so a revocation here in another case admits it,
+    # and so would one that lapses before the source's.
+    _revoke(ch_client, here, ("Ann@a.example", False, 24, "", 1), (_UUID, False, hours, "", 1))
     why = ar.ch_refusal(ch_client, there, ch_client, here, ORGS)
-    assert why is not None and "'ann@a.example'" in why and "'cy@a.example'" not in why
-    _revoke(ch_client, here, ("ann@a.example", False, 24, "", 1), (_UUID, False, hours, "", 1))
+    assert why is not None and "'ann@a.example'" in why and repr(_UUID) not in why
+    _revoke(ch_client, here, ("ann@a.example", False, 12, "", 1))
+    assert "'ann@a.example'" in (ar.ch_refusal(ch_client, there, ch_client, here, ORGS) or "")
+    _revoke(ch_client, here, ("ann@a.example", False, 25, "", 2))
     assert ar.ch_refusal(ch_client, there, ch_client, here, ORGS) is None
     ar.carry_ch(ch_client, there, ch_client, here, ORGS, [])
     rows = {r.key: r for r in ar.ch_rows(ch_client, here)}
     assert revocation.never_lapses({"expires_at": rows[_TOKEN].expires_at})
+    cy = rows[revocation.in_org_key("acme", "cy@a.example")]
+    assert cy.issued_before is None and revocation.SCIM_PREFIX + "cy@a.example" not in rows
 
 
 def test_more_token_ids_than_one_parameter_carries_land(
