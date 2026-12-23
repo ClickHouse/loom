@@ -34,11 +34,15 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
     "registrations.py": (
         "the registration facts' version, caps and row shape — they write "
         "loom.code_registrations alone, and FACTS_VERSION re-reads the files by the fill step "
-        "(app/index/registration_fill.py), never a heal; raised by a change of these two modules, "
-        "of the C++ names in treesitter.py, of cpp_receivers.py or of the tree-sitter-cpp grammar"
+        "(app/index/registration_fill.py), never a heal; raised by a change of what the comment on "
+        "FACTS_VERSION lists"
     ),
     "registrations_c.py": (
         "table and handler registrations of C and C++ — outside the stamp like registrations.py"
+    ),
+    "registrations_events.py": (
+        "event, signal and observer registrations of JavaScript, TypeScript and Python — "
+        "outside the stamp like registrations.py"
     ),
     "py_notebooks.py": (
         "a notebook's code cells as one Python text with cell markers — "

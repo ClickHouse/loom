@@ -12570,6 +12570,16 @@ fn namespace_register_ontology() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register_ontology:entry"
     );
+    assert_eq!(
+        encoded["sha256"],
+        serde_json::from_str::<serde_json::Value>("\"absent\"").unwrap(),
+        "namespace.register_ontology:sha256"
+    );
+    assert_eq!(
+        encoded["written"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "namespace.register_ontology:written"
+    );
 }
 #[test]
 fn namespace_list_ontology() {

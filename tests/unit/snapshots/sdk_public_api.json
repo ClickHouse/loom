@@ -3673,6 +3673,9 @@
             "ratelimit_set": [
               "body"
             ],
+            "request_alerts": [
+              "body"
+            ],
             "reset_model_configuration": [
               "body"
             ],

@@ -38,7 +38,7 @@ from server.memory.app import capture_review, link_suggestions, user_corrections
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.extract import line_isolation
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
-from server.memory.domain import memory_stage
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
@@ -240,6 +240,7 @@ async def _step_fetch_existing_memories(
             state.messages,
             limit=50,
             line=line_isolation.capture_line(state),
+            write_tags=state.extra_tags,
         )
         # Only a coding capture's prompt marks a session or branch row and has a scope
         # field: any other capture extracts everywhere facts, judged against no such row.
@@ -969,9 +970,14 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         degradations.partial("memory.set_from_messages", "durable_check_skipped", e)
         log.warning("verify_durable: stored-memory read failed (non-fatal): %s", e)
         return []
-    # A fact is already stored only by a row of its own scope key.
+    # A fact is already stored only by a row of its own scope key that is served in the
+    # capture's repositories.
     return [
-        line_isolation.same_scope(found.get(t, []), line_isolation.write_key(f, state))
+        [
+            r
+            for r in line_isolation.same_scope(found.get(t, []), line_isolation.write_key(f, state))
+            if fact_scope.covers_repositories(r.tags, state.extra_tags)
+        ]
         for f, t in zip(facts, texts, strict=True)
     ]
 

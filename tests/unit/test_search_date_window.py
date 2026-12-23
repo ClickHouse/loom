@@ -178,15 +178,15 @@ async def test_both_bounds_are_inclusive_to_the_second(world: _World) -> None:
 
 
 async def test_one_date_read_for_the_whole_pool_before_the_cut(world: _World) -> None:
-    # Ten rows dated before the window outrank each row inside it.
-    for i in range(10):
+    # More rows than the answer holds, dated before the window, outrank each row inside it.
+    for i in range(5):
         world.row(f"old-{i}", 0.99 - i / 100, valid_at=datetime(2026, 9, 1))
     for i in range(3):
         world.row(f"new-{i}", 0.6 - i / 100, valid_at=SAID)
     out = await _search(top_k=3, since=LAST_MONDAY)
     assert _keys(out) == ["new-0", "new-1", "new-2"]
-    assert out.retrieval_work["date_window_dropped"] == 10
-    assert len([r for r in world.reads if len(r) == 13]) == 1
+    assert out.retrieval_work["date_window_dropped"] == 5
+    assert len([r for r in world.reads if len(r) == 8]) == 1
 
 
 async def test_without_a_window_nothing_is_read_or_dropped(world: _World) -> None:

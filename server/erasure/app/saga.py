@@ -341,7 +341,7 @@ def _erasure_change(
         body=body,
         actor=actor,
         filed_on=filed_on,
-        record_id=governance_journal.stable_record_id("erasure", erasure_id),
+        record_id=governance_journal.erasure_record_id(erasure_id),
     )
 
 
