@@ -78,7 +78,7 @@ ERASURE: Final = "erasure.request"
 REDACTION: Final = "memory.redact"
 CLEAR: Final = "memory.clear"
 LEGAL_HOLDS: Final = "legal_holds"
-# not a setting: the restored outbox rows one read of this command returns
+# not a setting: the outbox rows one read of this command returns
 OUTBOX_PAGE: Final = 5_000
 # not a setting: the record ids one `holds` call of this command checks
 HOLDS_BATCH: Final = 1_000
