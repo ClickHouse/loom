@@ -1030,7 +1030,12 @@ more than 20 definitions of the name) and the row is used for nothing else. `.vu
 C and C++ functions of several files that share a qualified name and parameters are one row
 of `code_symbols`, so they count as one. Only the functions of the repository are counted: a
 name that a file imports from a library, or that a C file takes from one, is given to the
-repository's function of that name when there is exactly one.
+repository's function of that name when there is exactly one. A function that only the
+compiler tier has, such as one that a macro defines, is counted only in an answer about it.
+Where the two tiers spell a function's name differently, the rows of its own file have the
+parser's name. A lookup by the bare name joins the rows of both tiers and finds them; one by
+the compiler tier's qualified name or `symbol_id` reads that tier's row alone and leaves
+them out.
 
 `server/code/app/registrations.py` also has the rules that lead from a registration to the
 calls that can reach the function through it, and, for an event, back from the call that

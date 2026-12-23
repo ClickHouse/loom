@@ -16,6 +16,7 @@ from server.code.app.index.ingest_parse import parse_file
 from server.code.app.index.sent_text import SentFile, SentTree
 from server.code.app.registrations import FACTS_MAX, SeedRegistrations, seed_registrations
 from server.code.domain.extract.registrations import Registration, registrations
+from server.code.store.index.symbol_rank import _prefer_scip
 from server.core import ch
 from server.settings import settings
 
@@ -331,6 +332,32 @@ async def test_a_name_of_several_functions_says_so_and_links_nothing() -> None:
     # a lookup by name can give fewer definitions than there are
     found = await _of_seeds(repo, seeds[:2])
     assert _texts(found)[0].endswith("(one of several functions named `init`)")
+
+
+@pytest.mark.parametrize("line", [2, 9], ids=["one row of both tiers", "a row for each tier"])
+async def test_a_function_that_the_compiler_names_differently_is_one_function(line: int) -> None:
+    package = 'from app.bus import bus\ndef helper(e):\n    pass\nbus.on("own", helper)\n'
+    repo = _Repo(
+        {
+            "pkg/__init__.py": package,
+            "app/on.py": "from app.bus import bus\nfrom pkg import helper\nbus.on('x', helper)\n",
+            "app/pay.py": "from app.bus import bus\ndef pay():\n    bus.emit('x', 1)\n",
+        }
+    )
+    row = repo.seed("helper")
+    parser = {**row, "tier": "treesitter", "symbol_id": "p", "start_line": 2, "end_line": 3}
+    compiler = {**row, "tier": "scip", "symbol_id": "c", "start_line": line, "end_line": line}
+    compiler["qualified_name"] = "pkg::helper"
+    other = "handles `'x'` on `bus` at `app/on.py:3`"
+    alone = await _of_seeds(repo, [dict(compiler)])
+    assert _texts(alone) == [other], "a lookup by the compiler's id"
+    assert alone.sure and [s["path"] for s in alone.sites] == ["app/pay.py"]
+
+    found = await _of_seeds(repo, _prefer_scip([compiler, parser]))
+    assert found.sure and [s["path"] for s in found.sites] == ["app/pay.py"]
+    own = "handles `'own'` on `bus` at `pkg/__init__.py:4`"
+    name = "" if line == 2 else "`pkg.__init__::helper` "
+    assert _texts(found) == [f"{name}{own}", f"{name}{other}"]
 
 
 async def test_an_answer_about_several_functions_says_which_is_registered() -> None:

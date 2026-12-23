@@ -44,6 +44,7 @@ EDITED = SOURCE.replace(b'    {"set", set_command},\n', b"")
 EVENTS, HANDLES = "tools/a.py", "tools/b.py"
 EMIT = b'from .bus import bus\nbus.emit("k")\n'
 HANDLER = b'from .bus import bus\ndef handle(e):\n    pass\nbus.on("k", handle)\n'
+PACKAGE = "tools/__init__.py"
 
 
 def _text(value: Any) -> str:
@@ -192,6 +193,19 @@ async def test_the_answers_say_where_a_function_is_registered_and_what_may_call_
             assert texts == ["handles `'k'` on `bus` at `tools/b.py:5`"], "of the text sent"
         _, out = await ask(handle_code_callers, CodeCallersInput, "handle", **gone)
         assert out.candidate_sites.total == 0, "the call is in a file that was deleted"
+
+        # the compiler tier's row of a function, under the name that tier gives it
+        await _ingest(repo, org, ns, PACKAGE, HANDLER.replace(b"handle", b"start"), FIRST)
+        [parser] = await repo.symbols_by_name(org, ns, "start")
+        assert parser["qualified_name"] == "tools.__init__::start"
+        compiler = {"tier": "scip", "qualified_name": "tools::start", "symbol_id": "compiler"}
+        await repo.insert_rows("code_symbols", [{**parser, **compiler}])
+        for answer, model in (
+            (handle_code_symbol, CodeSymbolInput),
+            (handle_code_callers, CodeCallersInput),
+        ):
+            texts, _ = await ask(answer, model, "start")
+            assert texts == ["handles `'k'` on `bus` at `tools/__init__.py:4`"]
     finally:
         set_registry_repos([], frozenset())
 

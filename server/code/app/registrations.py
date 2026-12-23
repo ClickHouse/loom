@@ -246,7 +246,7 @@ def family(path: str) -> str:
 
 
 class _Seed(NamedTuple):
-    name: str  # qualified, as the parser writes it
+    name: str  # qualified, as the parser writes it when its row is known
     path: str
 
     @property
@@ -285,7 +285,10 @@ async def _registered(
         if name not in known:
             unsure.append((row, "several"))
             continue
-        meant = by_name[name, of] | {f for f in known[name] if family(f.path) == of}
+        meant = {f for f in known[name] if family(f.path) == of}
+        # a seed the compiler tier spells its own way is the function its file already has
+        files = {f.path for f in meant}
+        meant |= {s for s in by_name[name, of] if s.path not in files}
         if len(meant) == 1:
             own.append((row, meant.pop()))
         else:
@@ -353,7 +356,10 @@ async def seed_registrations(
 
     def functions(rows: Iterable[Row]) -> list[_Seed]:
         kinds = [r for r in rows if str(r.get("kind") or "function") in SEED_KINDS]
-        return [_Seed(norm(definition_key(dict(r))), str(r["path"])) for r in kinds]
+        named = [
+            {**r, "qualified_name": r.get("parser_name") or r["qualified_name"]} for r in kinds
+        ]
+        return [_Seed(norm(definition_key(r)), str(r["path"])) for r in named]
 
     # the overloads of a function are one here
     wanted = list(dict.fromkeys(s for s in functions(seeds) if family(s.path)))[:SEEDS]
