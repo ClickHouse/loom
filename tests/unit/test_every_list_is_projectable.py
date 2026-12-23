@@ -7,6 +7,7 @@ takes `limit` either takes `fields` or is named below with a reason."""
 
 from __future__ import annotations
 
+import collections.abc
 import importlib
 import re
 from pathlib import Path
@@ -191,13 +192,15 @@ def _list_inputs() -> dict[str, type[BaseModel]]:
 
 
 def _projected_rows(output: type[BaseModel]) -> set[type]:
-    """The `ProjectedRow` subclasses an op's output holds in a `list[...]` field."""
+    """The `ProjectedRow` subclasses an op's output holds in a list or sequence field,
+    optional or not."""
     rows: set[type] = set()
     for field in output.model_fields.values():
-        if get_origin(field.annotation) is list:
-            (row,) = get_args(field.annotation)
-            if isinstance(row, type) and issubclass(row, read_projection.ProjectedRow):
-                rows.add(row)
+        for shape in (field.annotation, *get_args(field.annotation)):
+            if get_origin(shape) in (list, collections.abc.Sequence):
+                (row,) = get_args(shape)
+                if isinstance(row, type) and issubclass(row, read_projection.ProjectedRow):
+                    rows.add(row)
     return rows
 
 
@@ -250,6 +253,29 @@ def test_every_list_of_projected_rows_is_named() -> None:
     assert not unnamed, (
         f"{unnamed} take fields and page ProjectedRow rows: name each in PROJECTED with its row"
     )
+
+
+def test_projected_rows_reads_optional_and_sequence_fields() -> None:
+    """Fails when an output that holds its rows in an optional list or a sequence hides
+    them from `_projected_rows`, so an op that pages them escapes the ratchet above."""
+
+    class Row(read_projection.ProjectedRow):
+        key: str
+
+    class Plain(BaseModel):
+        name: str
+
+    class Output(BaseModel):
+        rows: list[Row] | None = None
+        more: collections.abc.Sequence[Row] = ()
+        names: list[Plain] = []
+
+    class Bare(BaseModel):
+        rows: list[Row]
+
+    assert _projected_rows(Output) == {Row}
+    assert _projected_rows(Bare) == {Row}
+    assert _projected_rows(Plain) == set()
 
 
 def test_each_projected_input_takes_fields() -> None:
