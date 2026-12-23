@@ -1,13 +1,13 @@
 """The token revocations an absorb carries
 (docs/architecture/deployment-moves.md#absorbing-an-installation).
 
-`loom.revoked_tokens` has no org column: a revocation spans its deployment. The source's own
-listing tells which org a key names (`revocation.key_org`: an end user's `<org>/user:<id>`
-under its own key, an operator cutoff's or SCIM's, an org admin removal, an org SCIM
-deactivation, a subject's revocation in one org or its cutoff) and which bot
-(`revocation.key_bot`). The last pass copies the unexpired rows
-that name an absorbed org or a bot the absorb carries before the identity tables, so nobody
-the source revoked reaches the orgs here. Of the rest:
+`loom.revoked_tokens` has no org column: a key that names no org holds in every org of its
+deployment. The source's own listing tells which org a key names (`revocation.key_org`: an
+end user's `<org>/user:<id>` under its own key, an operator cutoff's or SCIM's, an org admin
+removal, an org SCIM deactivation, a subject's revocation in one org or its cutoff) and
+which bot (`revocation.key_bot`). The last pass copies the unexpired rows that name an
+absorbed org or a bot the absorb carries before the identity tables, so nobody the source
+revoked reaches the orgs here. Of the rest:
 
 - a cutoff that names neither is copied: it ends only tokens issued before it, and an
   issuer both deployments trust signs tokens that verify here too;
@@ -23,9 +23,11 @@ the source revoked reaches the orgs here. Of the rest:
   copy lapses then. A person's subject of that form that is no UUID (a digest, say),
   revoked for good, is copied too, and revokes the person in every org here;
 - any other outright revocation (a person's subject, another issuer's token id) refuses the
-  absorb until this deployment revokes the same subject outright (`refusal`). The person
-  would sign in here again, and a copy would revoke the subject in every org of this
-  deployment, which is its operator's decision.
+  absorb until this deployment revokes the same key outright (`refusal`), which
+  `loom revoke-token --jti` writes. The person would sign in here again, and a copy would
+  revoke the subject in every org of this deployment, which is its operator's decision. A
+  copy as a revocation in each absorbed org would not do: the token gates check a token's
+  id on its own key alone.
 
 A copied row that names neither an org nor a bot leaves its reason and revoker behind: this
 deployment's org admins list such rows, and its revoker may be a person of an org the
@@ -138,9 +140,9 @@ def refusal(
     why = (
         f"the source revokes {len(names)} subject(s) outright that name no org ("
         + ", ".join(repr(s) for s in names)
-        + "), and a revocation spans its deployment, so this one would admit them: revoke "
-        "each here first, as written (`loom revoke-token --subject <subject>`), which "
-        "revokes it in every org of this deployment"
+        + "), which hold in every org there, so this deployment would admit them: revoke "
+        "each here first by its key, as written (`loom revoke-token --jti <subject>`), "
+        "which revokes it in every org of this deployment"
     )
     if not any(revocation.never_lapses({"expires_at": r.expires_at}) for r in owed):
         why += ", or wait until the source's revocations lapse"

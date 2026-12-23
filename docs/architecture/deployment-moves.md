@@ -717,7 +717,8 @@ merge`.
 - **Token revocations** (`server/cli/absorb_revocations.py`). `loom.revoked_tokens` has no
   org column, so the absorb reads which org a key names as the source's own listing does
   (an end user's `<org>/user:<id>` under its own key, an operator cutoff's or SCIM's, an
-  org admin removal, an org SCIM deactivation) and which bot, and copies the unexpired
+  org admin removal, an org SCIM deactivation, a subject's revocation in one org or its
+  cutoff, whose org the key percent-encodes) and which bot, and copies the unexpired
   rows of the orgs and of the bots it carries before the identity tables: in the last
   pass's Postgres transaction under the Postgres authority, last, as each row takes the
   next revocation seq that this deployment's delta reads follow; with ClickHouse alone,
@@ -742,12 +743,15 @@ merge`.
   this deployment's org admins list such rows. An `sa:` subject of no bot the absorb
   carries is a token the source minted or another org's bot here, so it stays behind. A
   subject revoked outright that names no org (a person, by an operator or by SCIM, or
-  another issuer's token id) spans the source deployment: every pass refuses, naming each
-  such subject, until this deployment revokes it outright too, in the same case, as the
-  token gates match a key exactly; that revokes it in every org here. A copy would make
-  that decision for this deployment's other orgs, and leaving the row behind would let the
-  person sign in here again. The refusal offers waiting for the source's revocations to
-  lapse only when each of them does.
+  another issuer's token id) holds in every org of the source deployment: every pass
+  refuses, naming each such subject, until this deployment revokes the same key outright
+  too, in the same case, as the token gates match a key exactly
+  (`loom revoke-token --jti <subject>`, the one command that writes a key of no org); that
+  revokes it in every org here. A copy would make that decision for this deployment's
+  other orgs, and leaving the row behind would let the person sign in here again. A copy
+  as a revocation in each absorbed org would not hold for another issuer's token id, which
+  the token gates check on its own key alone. The refusal offers waiting for the source's
+  revocations to lapse only when each of them does.
 
 ## Tests
 

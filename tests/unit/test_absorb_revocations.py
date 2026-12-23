@@ -9,9 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from server import cli
 from server.auth import revocation
 from server.cli import absorb_revocations as ar
 from server.cli import consolidate_ch as cc
+from tests.unit.test_admin_revoke_subject import _Store
 
 _AT = datetime(2026, 1, 1)
 _LATER = datetime(2026, 6, 1)
@@ -110,7 +112,7 @@ def test_a_person_the_source_revoked_outright_refuses_until_revoked_here() -> No
     why = ar.refusal(rows, ["acme"], [], [])
     assert why is not None
     assert "2 subject(s)" in why and "'Ann@acme.example'" in why and "'cy@acme.example'" in why
-    assert "loom revoke-token --subject" in why
+    assert "loom revoke-token --jti <subject>" in why
     # Revoked here outright as written, on its own key or SCIM's, each clears. In another
     # case it does not, as the token gates match a key exactly; nor does a cutoff here, as
     # a token minted after it stays valid.
@@ -121,6 +123,44 @@ def test_a_person_the_source_revoked_outright_refuses_until_revoked_here() -> No
     assert ar.refusal(rows, ["acme"], [], here) is None
     # What the absorb copies or leaves behind never refuses.
     assert ar.refusal([_row("acme/user:u-1"), _row("globex/user:u-1")], ["acme"], [], []) is None
+
+
+@pytest.fixture
+def revoked_here(monkeypatch: pytest.MonkeyPatch) -> _Store:
+    """This deployment's revocations, which `loom revoke-token` writes through
+    `server.auth.revocation` (`tests/unit/test_admin_revoke_subject.py`'s store)."""
+    from tests.unit.claims_fake import memory_claims
+
+    s = _Store()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: s)
+    monkeypatch.setattr("server.observability.audit.get_client", lambda: s)
+    memory_claims(monkeypatch)
+    return s
+
+
+@pytest.mark.usefixtures("stub_model_command")
+def test_the_command_the_refusal_names_clears_it(revoked_here: _Store) -> None:
+    """Fails when the command the refusal prints is refused, or writes a key the refusal
+    does not count: `--subject` takes one org, and a revocation in one org is no key that
+    names none."""
+    rows = [_row("Ann@acme.example"), _row(revocation.SCIM_PREFIX + "cy@acme.example")]
+    assert ar.refusal(rows, ["acme"], [], []) is not None
+    for subject in ("Ann@acme.example", "cy@acme.example"):
+        assert cli.main(["revoke-token", "--jti", subject, "--reason", "absorbed"]) == 0
+    here = [
+        ar.Row(
+            key,
+            r["issued_before"],
+            r["expires_at"],
+            r["revoked_at"],
+            r["reason"],
+            r["revoked_by"],
+            r["version"],
+        )
+        for key, r in revoked_here.revoked().items()
+    ]
+    assert sorted(r.key for r in here) == ["Ann@acme.example", "cy@acme.example"]
+    assert ar.refusal(rows, ["acme"], [], here) is None
 
 
 def test_the_refusal_names_every_subject_and_offers_the_wait_only_when_each_lapses() -> None:
@@ -135,13 +175,16 @@ def test_the_refusal_names_every_subject_and_offers_the_wait_only_when_each_laps
 def test_a_carried_row_that_names_no_org_or_bot_leaves_its_reason_and_revoker() -> None:
     """This deployment's org admins list a row that names no org, and its revoker may be a
     person of an org the absorb leaves behind."""
-    kept = dict(reason="left", revoked_by="human:ann@acme.example")
+
+    def kept(key: str, cutoff: datetime | None = None) -> ar.Row:
+        return _row(key, cutoff, reason="left", revoked_by="human:ann@acme.example")
+
     rows = [
-        _row(_TOKEN, **kept),
-        _row(revocation.CUTOFF_PREFIX + "bob@acme.example", _AT, **kept),
-        _row("acme/user:u-1", **kept),
-        _row("sa:acme-ci", **kept),
-        _row("globex/user:u-1", **kept),
+        kept(_TOKEN),
+        kept(revocation.CUTOFF_PREFIX + "bob@acme.example", _AT),
+        kept("acme/user:u-1"),
+        kept("sa:acme-ci"),
+        kept("globex/user:u-1"),
     ]
     got = {r.key: (r.reason, r.revoked_by) for r in ar.carried(rows, ["acme"], ["ACME-CI"])}
     assert got == {
