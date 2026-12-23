@@ -564,7 +564,9 @@ settings file Lite reads (`loom.env`, or the file `LOOM_ENV_FILE` names) gives t
 a non-empty `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`; and Lite's settings resolve no
 provider and no model. They resolve as the server reads them: the first of Lite's
 environment, the settings file and the YAML file `LOOM_SETTINGS_FILE` names that sets one
-wins, even with an empty value, and an empty provider or model is none. A key counts as
+wins, even with an empty value, and an empty provider or model is none.
+`LOOM_LLM_PROVIDER=none` is a provider chosen: the variable and the question leave it,
+and the option writes the preset over `loom.env`'s line. A key counts as
 choosing its provider: the server Lite starts copies the settings file's keys into its
 environment before it chooses one, all but those the environment sets, even empty, and
 none while `PYTHON_DOTENV_DISABLED` is true (`1`, `true`, `t`, `yes` or `y`, in any letter
@@ -587,8 +589,9 @@ note is left out. Where the preset cannot apply:
   `loom.lite.ephemeral()` raise `RuntimeError`). Once they are set, start Lite without
   the option. Where the variable would not write, its note names `LOOM_ENV_FILE` and
   the start goes on.
-- A `LOOM_LLM_PROVIDER` that Lite's environment sets to a provider other than `local`,
-  or to an empty value, wins over `loom.env`: the option stops the start with exit 2
+- A `LOOM_LLM_PROVIDER` that Lite's environment sets to a provider other than `local`
+  (`none` included), or to an empty value, wins over `loom.env`: the option stops the
+  start with exit 2
   (`loom.lite.ephemeral()` raises `RuntimeError`), naming the variable to unset, and a
   `LOOM_LLM_MODEL` set beside it. The variable writes nothing, and the start goes on
   with a note naming them. A `LOOM_LLM_MODEL` there without such a provider runs on the

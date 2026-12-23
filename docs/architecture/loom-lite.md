@@ -130,7 +130,8 @@ can stop both when it receives Ctrl-C.
     the first start of a new directory (no `metadata/`, which every start leaves) with
     no LLM chosen: no `LOOM_LLM_PROVIDER` in the environment, not even an empty one, no
     non-empty `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` the server reads from it or from
-    `loom.env`, and no provider or model as the settings resolve them. For each, the
+    `loom.env`, and no provider or model as the settings resolve them (`none` is a
+    provider). For each, the
     first of the environment, `loom.env` and the YAML file `LOOM_SETTINGS_FILE` names
     that sets it wins, and an empty value is none; the note names the YAML file where it
     sets either. A key counts as the user's choice of its provider, also one only in

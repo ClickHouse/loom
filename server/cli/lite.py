@@ -774,7 +774,10 @@ def _llm_kept(
         where = f"the environment or {SETTINGS_FILE}"
         if {"llm_provider", "llm_model"} & settings.loaded_from("settings_file"):
             where = f"the environment, {SETTINGS_FILE} or the file LOOM_SETTINGS_FILE names"
-        said = [f"{where} chooses an LLM ({option} over it)"]
+        chooses = "chooses an LLM"
+        if settings.llm_provider == "none":  # an explicit opt-out, which no key infers
+            chooses = "sets LOOM_LLM_PROVIDER=none, which runs no server-side LLM job"
+        said = [f"{where} {chooses} ({option} over it)"]
     elif (data / "metadata").is_dir():
         said = [
             "Lite has served this directory, which can hold an LLM saved in Models & keys "

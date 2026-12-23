@@ -509,6 +509,8 @@ def test_a_repeated_start_with_loom_local_models_keeps_the_files_edits(
         "key in a served directory's loom.env",
         "provider in shell",
         "empty provider in shell",
+        "none in shell",
+        "none in loom.env",
     ],
 )
 def test_loom_local_models_writes_nothing_over_another_llm_and_says_so(
@@ -521,7 +523,8 @@ def test_loom_local_models_writes_nothing_over_another_llm_and_says_so(
     """A key in loom.env is the user's choice of its provider, which the server Lite starts
     chooses from it, so the variable writes nothing over it, also when LOOM_ENV_FILE names
     that file from `~`: fails when Lite reads the file at the unexpanded path, where it
-    finds no key and writes the preset."""
+    finds no key and writes the preset. `LOOM_LLM_PROVIDER=none` is such a choice, an
+    opt-out the note names as one: fails when it reads as no LLM chosen, or as an LLM."""
     data.mkdir()
     served = where == "key in a served directory's loom.env"
     if served:
@@ -530,13 +533,16 @@ def test_loom_local_models_writes_nothing_over_another_llm_and_says_so(
         "key in loom.env": "OPENAI_API_KEY=sk-mine\n",
         "key in loom.env named from ~": "ANTHROPIC_API_KEY=sk-ant\n",
         "key in a served directory's loom.env": "OPENAI_API_KEY=sk-mine\n",
+        "none in loom.env": "LOOM_LLM_PROVIDER=none\n",
     }.get(where, "")
     (data / lite.SETTINGS_FILE).write_text(before)
     env = {"LOOM_LOCAL_MODELS": "ollama"}
-    shell = where in ("provider in shell", "empty provider in shell")
+    shell = where in ("provider in shell", "empty provider in shell", "none in shell")
     if shell:
         # An empty provider too: the server reads it over the preset's line.
-        env["LOOM_LLM_PROVIDER"] = "anthropic" if where == "provider in shell" else ""
+        env["LOOM_LLM_PROVIDER"] = {"provider in shell": "anthropic", "none in shell": "none"}.get(
+            where, ""
+        )
     elif where == "key in loom.env named from ~":
         env |= {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
         env["LOOM_ENV_FILE"] = f"~/{data.name}/{lite.SETTINGS_FILE}"
@@ -556,8 +562,13 @@ def test_loom_local_models_writes_nothing_over_another_llm_and_says_so(
         ) in out
         return
     # The option alone, which every launcher of Lite takes.
+    chooses = (
+        "sets LOOM_LLM_PROVIDER=none, which runs no server-side LLM job"
+        if where == "none in loom.env"
+        else "chooses an LLM"
+    )
     assert (
-        "! LOOM_LOCAL_MODELS=ollama writes nothing: the environment or loom.env chooses an LLM "
+        f"! LOOM_LOCAL_MODELS=ollama writes nothing: the environment or loom.env {chooses} "
         "(the `--local-llm ollama` option writes the local-LLM preset over it)\n"
     ) in out
 
@@ -713,8 +724,14 @@ def test_a_yaml_settings_file_choosing_the_llm_is_named_and_its_preset_lines_cou
             "local-LLM preset would not choose the LLM: unset it",
             marks=_POSIX_CASE,
         ),
+        (
+            {"LOOM_LLM_PROVIDER": "none"},
+            None,
+            "LOOM_LLM_PROVIDER in Lite's environment wins over every settings file, so the "
+            "local-LLM preset would not choose the LLM: unset it",
+        ),
     ],
-    ids=["provider", "empty provider", "both", "lower case"],
+    ids=["provider", "empty provider", "both", "lower case", "none"],
 )
 def test_the_flag_refuses_while_lites_environment_chooses_another_llm(
     monkeypatch: pytest.MonkeyPatch,
@@ -728,7 +745,8 @@ def test_the_flag_refuses_while_lites_environment_chooses_another_llm(
     """Fails when the option writes the preset under such a variable: the server would read
     the shell's provider over loom.env's, and run neither LLM it names (an Anthropic call
     for an Ollama model). An empty provider counts, as the server reads it, and so does a
-    name in another letter case."""
+    name in another letter case, and `none`, beside which the preset's model line stops
+    the server's start."""
     data.mkdir()
     target = data / lite.SETTINGS_FILE
     if before is not None:
@@ -740,9 +758,13 @@ def test_the_flag_refuses_while_lites_environment_chooses_another_llm(
         assert not target.exists()
     else:
         assert target.read_text() == before
-    # Why: under this shell the preset's own lines load another LLM.
+    # Why: under this shell the preset's own lines load another LLM, or none at all.
     preset = tmp_path / "preset.env"
     preset.write_text("".join(f"{k}={v}\n" for k, v in LITE_PRESET.items()))
+    if shell.get("LOOM_LLM_PROVIDER") == "none":
+        with pytest.raises(ValueError, match="LOOM_LLM_PROVIDER=none takes no model"):
+            Settings(_env_file=str(preset), storage="chdb")  # type: ignore[call-arg]
+        return
     loaded = Settings(_env_file=str(preset), storage="chdb")  # type: ignore[call-arg]
     assert (loaded.llm_provider, loaded.llm_model) != ("local", MODEL)
 
@@ -1186,14 +1208,25 @@ def test_the_end_of_input_declines_and_ctrl_c_stops_the_start(
 
 @pytest.mark.parametrize(
     "case",
-    ["no terminal", "served before", "key in loom.env", "provider in shell", "model", "no ollama"],
+    [
+        "no terminal",
+        "served before",
+        "key in loom.env",
+        "none in loom.env",
+        "provider in shell",
+        "model",
+        "no ollama",
+    ],
 )
 def test_no_one_is_asked_without_a_terminal_a_new_directory_ollama_or_with_an_llm_chosen(
     monkeypatch: pytest.MonkeyPatch, data: Path, case: str
 ) -> None:
     asked = _on_terminal(monkeypatch, "y")
     data.mkdir()
-    before = "OPENAI_API_KEY=sk-mine\n" if case == "key in loom.env" else ""
+    before = {
+        "key in loom.env": "OPENAI_API_KEY=sk-mine\n",
+        "none in loom.env": "LOOM_LLM_PROVIDER=none\n",
+    }.get(case, "")
     (data / lite.SETTINGS_FILE).write_text(before)
     env = {}
     if case == "no terminal":

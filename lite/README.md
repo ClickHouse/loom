@@ -180,7 +180,8 @@ with `--local-llm ollama`: it writes the local-LLM preset, the one `install.sh` 
 for the Docker stack, into `loom.env`, and names the model to pull.
 `LOOM_LOCAL_MODELS=ollama` writes it too, but only on the first start of a new data
 directory with no LLM chosen: no `LOOM_LLM_PROVIDER` in Lite's environment, not even an
-empty one, and no provider, model or key as Lite's settings resolve them, so a start
+empty one, and no provider (`none` included), model or key as Lite's settings resolve
+them, so a start
 that repeats it keeps your edits. A key alone chooses its provider: with one in Lite's
 environment, or one in `loom.env` that the server's copy of that file sets (not one the
 environment sets too, even empty), it writes nothing and extraction runs on that
