@@ -108,7 +108,7 @@ async def test_an_email_subject_with_a_grant_or_a_namespace_is_written_as_stored
 
 
 @pytest.mark.parametrize("owner", ["nobody@example.com", "nobody"])
-async def test_an_owner_no_account_holds_is_refused_and_writes_nothing(
+async def test_an_owner_who_is_nobody_in_the_org_is_refused_and_writes_nothing(
     monkeypatch: pytest.MonkeyPatch, mint_test_token: Any, owner: str
 ) -> None:
     """Fails when the call writes a row whose owner `admin.users` lists as a user nobody

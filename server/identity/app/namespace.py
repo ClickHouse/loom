@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.auth import fail_closed, identity_index, machines, namespace_rows
-from server.auth.aliases import lowered, subject_aliases
+from server.auth.aliases import lowered, subject_aliases, verified_owner
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
@@ -81,7 +81,7 @@ from server.identity.app import (
     retention_stamp,
     reviewers,
 )
-from server.identity.app.grants import account_subject, listed_subject, public_reserved
+from server.identity.app.grants import listed_subject, public_reserved
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
@@ -1018,12 +1018,13 @@ def _refuse_public_owner(owner: str, existing: dict[str, Any] | None) -> None:
 async def _with_owner(
     input: NamespaceRegisterInput, existing: dict[str, Any] | None, caller: str
 ) -> NamespaceRegisterInput:
-    """`input` with the owner the call writes: the subject of the account `owner_email`
-    names, as stored (`account_subject`), so an account's verified email names its login
-    handle and `admin.users` lists the person once. No owner, the caller, the stored owner
-    and any owner on a server that requires no token, which has no accounts to name, are
-    written as sent, with nothing read. An owner who is nobody in the org is refused:
-    written, it would list a user nobody signs in as."""
+    """`input` with the owner the call writes, as the directory stores it: an email verified
+    for an account names its login handle, so `admin.users` lists the person once; otherwise
+    the owner of an active row, or the subject of a live grant, that matches `owner_email`
+    in any case (`listed_subject`). No owner, the caller, the stored owner and any owner on
+    a server that requires no token, which has no accounts to name, are written as sent,
+    with nothing read. An owner who is nobody in the org is refused: written, it would list
+    a user nobody signs in as."""
     from server.settings import settings
 
     owner = input.owner_email
@@ -1031,11 +1032,11 @@ async def _with_owner(
     stored = str((existing or {}).get("owner_email") or "")
     if owner in ("", caller, stored) or not settings.auth_actually_required():
         return input
-    held = await account_subject(input.org, owner)
-    if held is None and "@" in owner:
-        # A person whose tokens carry their email (a gateway's, an issuer's or a minted one)
-        # has no account to verify it, and owns rows and holds grants under it.
-        held = await listed_subject(input.org, owner)
+    # The account first: an old row owned under its email would list the person twice.
+    held = await verified_owner(input.org, owner) if "@" in owner else None
+    # A person whose tokens carry their email (a gateway's, an issuer's or a minted one) has
+    # no account to verify it, and owns rows and holds grants under it.
+    held = held or await listed_subject(input.org, owner)
     if held is None:
         raise ValidationError(
             f"owner_email {quoted_name(owner)} names nobody in org {quoted_name(input.org)}: "

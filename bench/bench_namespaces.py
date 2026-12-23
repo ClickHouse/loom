@@ -84,8 +84,8 @@ def register_body(
     body: dict[str, Any] = {
         "org": org,
         "namespace": namespace,
-        # No owner: the token that registers it is its admin, and a server with sign-in
-        # refuses an owner no account of the org holds.
+        # No owner: the token that registers it is its admin, and a server that requires a
+        # token refuses an owner who is nobody in the org.
         "owner_email": "",
         "description": description,
         "kind": "memory" if keep else BENCH_KIND,

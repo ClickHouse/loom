@@ -111,8 +111,26 @@ async def test_an_owner_of_the_org_is_written_as_the_directory_stores_them(
     assert register["sent"].owner_email == written
 
 
+async def test_an_accounts_email_with_an_old_row_under_it_is_written_as_its_handle(
+    register: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row registered before this check may be owned under lee's email, a spelling
+    `admin.users` lists beside lee. Fails when that row is looked up before the account,
+    which writes the second spelling again."""
+
+    async def with_old_row(org: str, subject: str, **_: Any) -> str | None:
+        stored = {"lee": "lee", "lee@corp.example": "LEE@corp.example"}
+        return stored.get(subject.lower())
+
+    monkeypatch.setattr(namespaces_repo, "account_handle", with_old_row)
+    await _owner_written("Lee@Corp.example")
+    assert register["sent"].owner_email == "lee"
+
+
 @pytest.mark.parametrize("owner", ["nobody@corp.example", "nobody"])
-async def test_an_owner_no_account_holds_is_refused(register: dict[str, Any], owner: str) -> None:
+async def test_an_owner_who_is_nobody_in_the_org_is_refused(
+    register: dict[str, Any], owner: str
+) -> None:
     """Fails when the call writes a row whose owner is a user nobody signs in as."""
     with pytest.raises(ValidationError) as refused:
         await registry.handle_namespace_register(
@@ -126,8 +144,9 @@ async def test_an_owner_no_account_holds_is_refused(register: dict[str, Any], ow
 async def test_an_email_unverified_for_its_account_is_refused(
     register: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A password account's email is one its owner typed: it names no account, as a
-    grant's address does not."""
+    """An email counts only through an account that verified it, or through a row or grant
+    stored under it: a password account's contact_email, which its owner typed, is
+    neither."""
 
     async def verified_only(org: str, subject: str, ch: Any, **kw: Any) -> list[dict[str, Any]]:
         return [] if kw.get("verified", True) else [dict(_LEE)]

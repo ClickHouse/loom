@@ -166,8 +166,8 @@ class Run:
             kind="bench",
             traffic_class="bench",
             description="loom evaluate memory; safe to delete",
-            # No owner: the token that registers it is its admin, and a server with sign-in
-            # refuses an owner no account of the org holds.
+            # No owner: the token that registers it is its admin, and a server that requires
+            # a token refuses an owner who is nobody in the org.
             owner_email="",
         )
         if status == 200:
