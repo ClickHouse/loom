@@ -3,8 +3,10 @@
 The chart runs the chat app, apart from Loom: one Deployment, a NetworkPolicy, a
 ServiceAccount with no RBAC grants or token mount, a ConfigMap holding the app's config
 file and, by store mode, a PersistentVolumeClaim or a PodDisruptionBudget. It creates no
-Service, no Ingress and no Secret: the app takes no inbound traffic, and the values only
-name the Secrets you create.
+Secret: the values only name the Secrets you create. The app takes no inbound traffic but
+its consent callback: only with `delegation.enabled` does the chart open that port, add a
+Service in front of it and, with `delegation.ingress.enabled`, an Ingress that routes the
+callback's path alone.
 
 Use Helm 3.16.2 or later and Kubernetes 1.30 or later, with a CNI that enforces egress
 NetworkPolicy. The image is an `@sha256:` reference built from
@@ -28,33 +30,42 @@ The install steps, from registering the app's bot in Loom, are in
 
 ## Values
 
-| Value                    | Default                                                          | Meaning                                                                                                           |
-| ------------------------ | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `image`                  | required                                                         | the image, an `@sha256:` reference                                                                                |
-| `store.mode`             | `embedded`                                                       | `embedded` or `postgres`                                                                                          |
-| `store.dsnSecret`        | `{name: "", key: dsn}`                                           | postgres: the Secret and key holding the DSN                                                                      |
-| `store.embedded`         | `{size: 1Gi, storageClassName: ""}`                              | embedded: the claim                                                                                               |
-| `replicas`               | `null`                                                           | `null` runs 2 with postgres and 1 embedded                                                                        |
-| `config`                 | `{}`                                                             | the app's [config file](../README.md#configuration), less what the chart sets                                     |
-| `secrets.loomKey`        | `{name: "", key: key.pem}`                                       | the bot's private key, used with `config.loom.client_id`                                                          |
-| `secrets.loomToken`      | `{name: "", key: token}`                                         | or a token another process keeps renewed; exactly one of the two                                                  |
-| `secrets.platform`       | `{name: "", keys: {bot_token: bot-token, app_token: app-token}}` | the platform's credentials, each by the Secret key holding it                                                     |
-| `network.dns`            | `{nameservers: [], pods: []}`                                    | the resolvers' IPv4 addresses, and resolver Pods by namespace and nonempty `matchLabels`; at least one nameserver |
-| `network.httpsCidrs`     | `[]`                                                             | `[{cidr, port}]`: the platform's API, Loom and the collector                                                      |
-| `network.httpsPods`      | `[]`                                                             | `[{namespace, matchLabels, port}]`: in-cluster HTTPS peers such as Loom; at least one of the two lists            |
-| `network.store`          | `{cidrs: [], pods: [], port: 5432}`                              | postgres: the database, as CIDRs or as `[{namespace, matchLabels}]`, at least one                                 |
-| `telemetry.otlpEndpoint` | `""`                                                             | an OTLP/HTTP collector's base URL; empty exports no metrics                                                       |
-| `alerts.prometheusRule`  | `{enabled: false, labels: {}, runbookUrl: …}`                    | the app's alert rules as a Prometheus Operator PrometheusRule; needs `telemetry.otlpEndpoint`                     |
-| `resources`              | 100m and 256Mi requested, 1 CPU and 512Mi at most                | the container's resources                                                                                         |
+| Value                    | Default                                                          | Meaning                                                                                                                |
+| ------------------------ | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `image`                  | required                                                         | the image, an `@sha256:` reference                                                                                     |
+| `store.mode`             | `embedded`                                                       | `embedded` or `postgres`                                                                                               |
+| `store.dsnSecret`        | `{name: "", key: dsn}`                                           | postgres: the Secret and key holding the DSN                                                                           |
+| `store.embedded`         | `{size: 1Gi, storageClassName: ""}`                              | embedded: the claim                                                                                                    |
+| `replicas`               | `null`                                                           | `null` runs 2 with postgres and 1 embedded                                                                             |
+| `config`                 | `{}`                                                             | the app's [config file](../README.md#configuration), less what the chart sets                                          |
+| `secrets.loomKey`        | `{name: "", key: key.pem}`                                       | the bot's private key, used with `config.loom.client_id`                                                               |
+| `secrets.loomToken`      | `{name: "", key: token}`                                         | or a token another process keeps renewed; exactly one of the two                                                       |
+| `secrets.platform`       | `{name: "", keys: {bot_token: bot-token, app_token: app-token}}` | the platform's credentials, each by the Secret key holding it                                                          |
+| `secrets.stateKey`       | `{name: "", key: state-key}`                                     | with `delegation.enabled`: the key that signs a consent link's state, 32 bytes or more                                 |
+| `network.dns`            | `{nameservers: [], pods: []}`                                    | the resolvers' IPv4 addresses, and resolver Pods by namespace and nonempty `matchLabels`; at least one nameserver      |
+| `network.httpsCidrs`     | `[]`                                                             | `[{cidr, port}]`: the platform's API, Loom and the collector                                                           |
+| `network.httpsPods`      | `[]`                                                             | `[{namespace, matchLabels, port}]`: in-cluster HTTPS peers such as Loom; at least one of the two lists                 |
+| `network.store`          | `{cidrs: [], pods: [], port: 5432}`                              | postgres: the database, as CIDRs or as `[{namespace, matchLabels}]`, at least one                                      |
+| `telemetry.otlpEndpoint` | `""`                                                             | an OTLP/HTTP collector's base URL; empty exports no metrics                                                            |
+| `alerts.prometheusRule`  | `{enabled: false, labels: {}, runbookUrl: …}`                    | the app's alert rules as a Prometheus Operator PrometheusRule; needs `telemetry.otlpEndpoint`                          |
+| `delegation.enabled`     | `false`                                                          | serve the consent callback on `config.delegation.callback.port` (8080); needs `secrets.loomKey` and `secrets.stateKey` |
+| `delegation.ingressFrom` | `[]`                                                             | the NetworkPolicy peers that may reach the callback port, such as the ingress controller's Pods; required when enabled |
+| `delegation.service`     | `{type: ClusterIP, port: 80}`                                    | the Service in front of the callback port                                                                              |
+| `delegation.ingress`     | `{enabled: false, className: "", host: "", tls: []}`             | an Ingress that routes `config.delegation.callback.path` alone to the Service                                          |
+| `resources`              | 100m and 256Mi requested, 1 CPU and 512Mi at most                | the container's resources                                                                                              |
 
 The chart sets these config keys from the values and the mounts, and refuses a `config`
 that sets one: `loom.key_file` or `loom.token_file`, `platform.credential_files`,
 `store.dsn_file` or `store.embedded_file`, `readiness.status_file`,
-`telemetry.service_name`, the release's full name, and `telemetry.otlp_endpoint`, from
-`telemetry.otlpEndpoint`. The templates make these refusals, and those of one replica
-on the embedded store, at least one nameserver and HTTPS egress, a store egress under
-postgres, one Loom credential, an image digest and alerts with an endpoint, so
-`--skip-schema-validation` skips none of them. The bounds and patterns of the other
+`telemetry.service_name`, the release's full name, `telemetry.otlp_endpoint`, from
+`telemetry.otlpEndpoint`, and, with `delegation.enabled`, `delegation.enabled` and
+`delegation.state_key_file`, the mount of `secrets.stateKey`. With delegation off the
+chart adds nothing to `config.delegation`, so a build without delegation loads the
+config too during a rolling update. The templates make these
+refusals, and those of one replica on the embedded store, at least one nameserver and
+HTTPS egress, a store egress under postgres, one Loom credential, an image digest,
+alerts with an endpoint, and delegation with the bot's key, the state key and
+`delegation.ingressFrom`, so `--skip-schema-validation` skips none of them. The bounds and patterns of the other
 values, such as `replicas` at most 64, are in `values.schema.json` alone.
 
 ## Probes
@@ -75,8 +86,9 @@ gets the unavailable sentence. The failing checks are the `failures` in the file
 
 ## Examples
 
-`examples/embedded-values.yaml` and `examples/postgres-values.yaml` are the render inputs
-of the chart check, with placeholder images and addresses:
+`examples/embedded-values.yaml`, `examples/postgres-values.yaml` and
+`examples/delegation-values.yaml`, Postgres mode with the consent callback behind an
+Ingress, are the render inputs of the chart check, with placeholder images and addresses:
 
 ```bash
 python3 -IBu chat_app/tools/chart_check.py     # helm and kubeconform

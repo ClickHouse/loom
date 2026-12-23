@@ -3476,12 +3476,19 @@
     "delegation": {
       "class": "DelegationClient",
       "methods": {
+        "consent_link": [
+          "person",
+          "audiences",
+          "client_state"
+        ],
         "redeem": [
           "code",
-          "person"
+          "person",
+          "audience"
         ],
         "token_for": [
           "person",
+          "audience",
           "client_state",
           "refused"
         ]
