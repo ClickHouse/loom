@@ -827,9 +827,9 @@ settings:
   # Where a call without a token that names no namespace lands on a single-user server,
   # on the ops whose transport fills one (every MCP tool call but code.* and tracker.*,
   # and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by
-  # default (provisioned at boot). Ignored when auth is required; `personal-*` and a
-  # mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and
-  # rejected. [restart]
+  # default (provisioned at boot). Ignored when auth is required; `personal-*`, a
+  # mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) and a derived
+  # shadow's (one ending in `~derived`) are reserved and rejected. [restart]
   # default_namespace: "local"
 
   # MCP one-click connect: dynamic client registration and /oauth/authorize on top of
@@ -1350,6 +1350,11 @@ settings:
   # sends none. [live]
   # auth_delegation_renew_notice_days: 7
 
+  # Membership checks one caller may make: a burst of this many, then this many a
+  # minute, split across server copies (at least one each); past it 429. An unreadable
+  # limiter refuses. [live]
+  # identity_members_in_per_minute: 60
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]
@@ -1436,6 +1441,10 @@ settings:
   # time) past which the answer is asked to finish from the evidence it holds; the
   # budgets themselves still end it. [live]
   # assistant_wrap_up_share: 0.8
+
+  # Share of assistant_max_context_bytes the caller's earlier messages may fill, counted
+  # in UTF-8 bytes; a request's history_budget_chars may only lower it. [live]
+  # assistant_history_share: 0.3
 
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
@@ -4690,13 +4699,13 @@ settings:
   # plane and the task inbox rosters. "atomic"    — CRUD + scratchpad + run ledger
   # (_MCP_ATOMIC_OPS), policy-shaped descriptions. "readonly"  — the "all" listing
   # without the tools whose readOnlyHint is false; loom_op routes read ops only.
-  # "context"   — the typed read tools loom_search and loom_fetch, each with its fixed
-  # set of options, and loom_op, which routes read ops only. It joins any curated
-  # roster: "core+context" and "coding+context" keep their other part's tools and route
-  # writes by role. "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on
-  # a connection that resolves to it. Not a server-wide read-only switch: a request
-  # naming another toolset gets it, and the token is the boundary. "all"       — the
-  # stable ops plus the experimental ops the core or atomic roster lists; the other
+  # "context"   — the typed read tools loom_search, loom_fetch and loom_query, each with
+  # its fixed set of options, and loom_op, which routes read ops only. It joins any
+  # curated roster: "core+context" and "coding+context" keep their other part's tools
+  # and route writes by role. "assistant" — MCP_ASSISTANT_OPS only, and only those are
+  # callable on a connection that resolves to it. Not a server-wide read-only switch: a
+  # request naming another toolset gets it, and the token is the boundary. "all"       —
+  # the stable ops plus the experimental ops the core or atomic roster lists; the other
   # experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the
   # two upload ops under mcp_code_upload_tools aside. An unknown value is "core".
   # [restart]
@@ -6446,7 +6455,8 @@ settings:
   # memory_search_bm25_live_tail: true
 
   # Seconds a parked page stays readable: a `paging=true` memory search's ranked tail,
-  # or the hits a reply budget cut from a search. A page past it answers `page_expired`.
+  # or the hits a reply budget cut from a search. A page past it answers `page_expired`,
+  # and so does an `audit.reads` continuation this long after its page was served.
   # [live]
   # search_page_ttl_s: 1800
 

@@ -47,7 +47,7 @@ Search every plane of the caller's Loom content in one call.
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit'] \| None` | `None` | What each hit carries; unset serves each section's stored unit, a memory hit's write-time clip (a `kind:summary` row its head, `next` reads the rest) and a document's matched passage, whatever the namespace's retrieval defaults set. |
 | `body_budget_tokens` | `int \| None` | `None` | Tokens `bodies: "unit"` spends on whole memory values, 200 to 32,000; unset spends memory.search's 4,000. |
 | `explain` | `bool` | `False` | Every section unwithheld, and the ranking terms of each memory hit. |
-| `live` | `bool` | `False` | Search the asker's connected sources and the search operations of the live sources of the namespaces read, without storing their results; off by default. |
+| `live` | `bool` | `False` | Search the asker's connected sources and the search operations of the live sources of the namespaces read, storing only the connected-source hits a reply budget cuts, as a short-lived live handle that `cut.next_live` pages; off by default. |
 | `live_deadline_ms` | `int \| None` | `None` | Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`, clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped. |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `include_scoped` | `bool` | `False` | True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false leaves them out. |

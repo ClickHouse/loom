@@ -1803,6 +1803,24 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every gate check reads its org's namespace label settings (`namespace_labels`)
+    through the grant cache. Unit fakes answer statements by shape, so no namespace has a
+    label setting, with no read, unless a test is marked `label_state`."""
+    from server.auth import namespace_labels
+
+    before = namespace_labels._load
+    if not request.node.get_closest_marker("label_state"):
+
+        async def _none(org: str) -> namespace_labels._OrgState:
+            return namespace_labels._state_of(())
+
+        namespace_labels._load = _none  # type: ignore[assignment]
+    yield
+    namespace_labels._load = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     """Platform authority covers a check at writer or above (an org admin's at viewer
     too) only where the repository registry holds no active row for the namespace that

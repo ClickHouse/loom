@@ -69,18 +69,20 @@ entry's startup instructions carry the profile and one paragraph in place of the
 
 With `schema_profile=plugin`, add `mode=memory` or `mode=code` to the full `server_url`
 query to run hooks for one plane. The server narrows the MCP listing only for toolsets
-that include `coding`. Omit `mode` for both planes:
+that include `coding`, in every part but `context`: code mode lists the code tools,
+memory mode every other tool, and on `coding+context` the read tools stay in every mode
+([the read surface](#the-read-surface-opt-in)). Omit `mode` for both planes:
 
 ```bash
 claude plugin install clickhouse-loom@loom \
   --config "server_url=https://loom.example.com/mcp?toolset=coding&schema_profile=plugin&mode=code"
 ```
 
-| Mode             | The hooks                                                                             | The MCP entry lists                                       |
-| ---------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `both` (default) | capture the session, recall memory and answer from the code index                     | 21 tools: the `coding` toolset without three of its tools |
-| `memory`         | capture the session and recall memory; no request reaches the code index              | 7 tools: the listing without its code tools               |
-| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 14 tools: the code tools alone                            |
+| Mode             | The hooks                                                                             | The MCP entry lists                                       | On `coding+context`                                   |
+| ---------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------------- |
+| `both` (default) | capture the session, recall memory and answer from the code index                     | 21 tools: the `coding` toolset without three of its tools | 23 with `context`: adds `loom_fetch` and `loom_query` |
+| `memory`         | capture the session and recall memory; no request reaches the code index              | 7 tools: the listing without its code tools               | 9 with `context`: adds the same two                   |
+| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 14 tools: the code tools alone                            | 18 with `context`: adds the four tools of `context`   |
 
 - **`code`** is for a session that wants the index and no memory. The hooks
   record no tool call, chat turn, brief or note and hand the server no session
@@ -115,6 +117,46 @@ claude plugin install clickhouse-loom@loom \
   listings. The Claude Code plugin follows its endpoint instead.
 
 [HOOKS.md](hooks/HOOKS.md#modes) names each hook script's plane.
+
+### The read surface (opt-in)
+
+The `context` toolset adds Loom's read tools to the coding listing: `loom_search` over
+memory, documents, conversations, issues and the source catalogue, `loom_fetch` for a
+document by address, and `loom_query` for an approved live operation. Install the one
+entry on `coding+context`:
+
+```bash
+claude plugin install clickhouse-loom@loom \
+  --config "server_url=https://loom.example.com/mcp?toolset=coding%2Bcontext&schema_profile=plugin"
+```
+
+A `+` written as is also works, since the server reads a space in the toolset as `+`.
+The entry lists the coding tools and `loom_search`, `loom_fetch`, `loom_query` and
+`loom_op` once each. Do not add a second MCP entry for the read tools: it lists a second
+`loom_search` and `loom_op` and reads nothing this one cannot. The default entry stays
+`?toolset=coding`.
+
+- **Every mode keeps the read tools.** `mode` leaves the `context` tools listed: code
+  mode lists the code tools and the four tools of `context`, memory mode every tool but
+  the code tools (the table above). A server that predates this rule lists the code tools
+  alone in code mode.
+- **The token.** Use a My coding agent token: on **Settings → Tokens**, make one with
+  the **My coding agent** credential type, then pick **Coding and read** under
+  **Toolset** in the setup the new token shows, or run
+  `loom token create --personal --toolset coding+context --namespace app --namespace app-notes`
+  after `loom login`. It reads at most the namespaces it lists, and only those you still
+  hold. Its code reads follow the delegated rule: every repository the org may read,
+  every repository you joined, and a restricted repository only when the token names it
+  ([My coding agent token](../../docs/guides/tokens-and-grants.md#my-coding-agent-token)).
+- **A signed-up token is not you.** The token the first session signs up for on a server
+  that allows it (`LOOM_AUTO_SIGNUP`) is an agent identity of its own: what it writes is
+  the agent's.
+- **Ledger.** The session's requests name the listing in their ledger rows' `toolset`
+  and the client in `agent`. The MCP entry's calls take it from its URL, else the
+  deployment's default listing. The hooks send the endpoint's toolset in the
+  `x-loom-toolset` header when the endpoint names one, as this one does; on an endpoint
+  without `?toolset=` their rows carry no `toolset`. This is attribution for cost
+  reports, not a boundary, and a server that does not read the header ignores it.
 
 ## Data handling
 
@@ -713,7 +755,18 @@ by key, sends no prompt text and needs no code index: `prompt_pack` off and
   info of a URL under `http://` or `https://`, written in lower case, is cut
   first, so a bracket there changes nothing. A remote with a square bracket,
   in its user info too, and a character that renders as nothing is no
-  candidate either. An index Loom matches to the checkout any other way is
+  candidate either. Nor is a remote whose text before its host holds a `/` or
+  a square bracket, written or percent-encoded (in a URL whose scheme is not
+  `http` or `https`, its user info and any login the reduction drops after it;
+  in a remote with no scheme, the text up to the last `@` before its first
+  `/`), so a host with a login inside its
+  brackets (`[git@git.example]:acme/api.git`) is not read. git reads a remote
+  as written, so a remote is no candidate either when its URL, as the lookup
+  reads it from the line `git remote -v` prints, holds a character that
+  renders as nothing or white space at an end (a URL stored with U+FEFF or a
+  space at an end is read without it and stays a candidate), when it starts
+  with no scheme and holds a `://`, or when it has no scheme and no brackets
+  and a `:` stands before the last `@` of the text before its first `/`. An index Loom matches to the checkout any other way is
   another repository's, and under `auto` the prompt is not sent to it: the
   `upstream` remote's or another remote's, a fork's parent's, the one
   `code_repo` names, and one whose owner and name match on another host. So a
@@ -913,6 +966,7 @@ path.
 | `LOOM_PROJECT_SCOPE` | `tag` | `tag` (one namespace, `project:<name>` tag) or `namespace` (`LOOM_PROJECT_NAME` as given, else the project basename lowercased with each run of other characters one hyphen, _is_ the namespace: `My_App` writes to `my-app`; folders that slug alike (`My_App`, `my-app`, `My App`) share one namespace; rows under the old name stay in reach with `LOOM_PROJECT_NAME` set to it, or move with `namespace.snapshot` then `namespace.restore`). |
 | `LOOM_PROJECT_NAME` | _(git toplevel basename)_ | Override the resolved project. Under `LOOM_PROJECT_SCOPE=namespace` it is the namespace as given: one that does not exist yet must be lowercase letters, digits and hyphens, or the server refuses it and the hooks drop those writes. |
 | `LOOM_MODE` | `both` | Hook mode for Codex and hand-wired clients. The Claude Code plugin uses its `server_url` query. |
+| `LOOM_TOOLSET` | unset | The listing Codex's and hand-wired clients' hooks name in the ledger (`x-loom-toolset`), such as `coding+context`. A label only: the MCP entry's URL decides the listing. The Claude Code plugin names its endpoint's toolset, when the endpoint names one. |
 | `LOOM_INJECT_CONTEXT` | `true` | SessionStart context primer (once per session), its needs-attention section and the session-start notice. Set `false` to disable. |
 | `LOOM_CONTEXT_TOKEN_BUDGET` | `1200` | Token budget of the SessionStart primer, kept within the 200 to 12,000 that `context.pack` takes: a value below or above is sent as that bound. The pack's `skills` section (at most 200 tokens) and `other_namespaces` section (the guide and pinned rows of the other namespaces the user has taken up, at most 400 tokens of pinned rows plus 500 the guides share) come on top of it, and in a primer that searches its `taken_up_memories` section (the matching rows of those namespaces, at most 300 tokens) too. The hook cuts the end of the memory text to keep the primer within 10,000 bytes of UTF-8 (about 2,500 tokens), so in a primer that searches a budget past about 1,100 tokens is cut, the default included once the guides fill their share. A primer whose own lines leave no room for a cut is printed uncut. |
 | `LOOM_TASK_INBOX_LINE` | `on` | SessionStart task inbox line: one `task.counts`, cached a minute, and one line when inboxes the namespace owns hold tasks in triage or todo — `Loom task inbox: N in triage, M to do in <inbox> (oldest 40 min) — pull with the loom `tasks` toolset (task.pull)`. The line leaves out the question inboxes: the questions agents asked you there are a notice for you, at most once a day. Silent on an empty board or when the server does not answer. Set `off` to disable both. |
@@ -1233,8 +1287,8 @@ of different repositories both called `app` do not share memory, and a renamed
 clone keeps its history. `LOOM_REPO_REMOTE` overrides the URL the hooks read; a checkout with
 no remote carries the `project:` tag only. A remote's URL and that override are
 read by [the rule for a repository reference](../../docs/features/code-index/repositories.md#how-loom-reads-a-repository-reference),
-as the server reads one: the id is that of the address without its user info, and it is the
-id the server derives from the same address. One that is
+as the server reads one: the id is that of the address without its user info, and for a
+remote that names a repository it is the id the server derives from the same address. One that is
 longer than 1,024 characters once read by that rule (its user info is not counted) names no
 repository, and neither does one with no repository identity by that rule: a path on the
 machine, written with `/` or with `\` (`/srv/git/acme/api.git`, `file:///srv/git/acme/api.git`,
@@ -1242,7 +1296,12 @@ machine, written with `/` or with `\` (`/srv/git/acme/api.git`, `file:///srv/git
 (`%40`, `%3F`, `%23`, with hex digits in either case), or a `\`
 in a part of its reduction to host and path, the first three parts or one past them,
 once the host is read after its last `@` (`https://host/owner/name@v2`,
-`https://host/owner/name.git?ref=main`, `host/owner/name%40v2`). Such a checkout carries no `repo:` tag: it
+`https://host/owner/name.git?ref=main`, `host/owner/name%40v2`). Neither does a remote whose
+text before its host holds a `/`, a `[` or a `]`, written or percent-encoded (`%2F`, `%5B`,
+`%5D`): in a URL whose scheme is not `http` or `https`, its user info and any login the
+reduction drops after it; in a remote with no scheme, the text up to the last `@` before its
+first `/` (`ssh://ci%2Fteam@git.example/acme/api.git`, `[2001:db8::1]@git.example:acme/api.git`). No
+other remote is read in its place. Such a checkout carries no `repo:` tag: it
 sends no `X-Loom-Repo` header, an empty `repo` with `run.begin`, none with `run.intent` and
 no `repo_id` or `repo_slug` with its run or its observations, the
 session's first lines print no part of that remote, and the code index is asked about no

@@ -2,7 +2,9 @@
 that keeps its answer to it: a route calls `verify_bearer_header` itself only when it is
 listed here with how it keeps to it, every other route calls `verify_request_bearer`,
 which refuses both, and every other module that verifies a token itself is listed with
-how it treats the token."""
+how it treats the token. A bot that must name an audience is refused by every such other
+route that serves content (`serves_content=True`), so each other one is listed with why it
+answers no content."""
 
 from __future__ import annotations
 
@@ -16,6 +18,19 @@ ROUTE = {
     "server/transport/http.py": "the op endpoint binds the audience at its gate",
     "server/knowledge/app/download_routes.py": "the download binds the audience itself",
     "server/assistant/app/routes.py": "the chat route refuses an audience with its outcome",
+}
+
+SERVES_CONTENT = {
+    "server/tasks/app/watch_routes.py": "the watch stream serves task events and takes no audience",
+}
+
+NO_CONTENT = {
+    "server/identity/app/me_routes.py": "the caller's default namespace, names and sharing counts",
+    "server/identity/app/me_callers.py": "the caller's own sessions and devices",
+    "server/identity/app/me_service_accounts.py": "the caller's tokens and service accounts",
+    "server/insights/app/admin_routes.py": "operator state for platform and org admins",
+    "server/knowledge/app/connection_routes.py": "a source connection's sign-in flow",
+    "server/knowledge/app/upload_routes.py": "an upload writes and answers its receipt",
 }
 
 # The modules that call `authenticate_token` rather than `verify_bearer_header`.
@@ -62,6 +77,10 @@ def _mode(call: ast.Call) -> str:
     return next((ast.literal_eval(k.value) for k in call.keywords if k.arg == "audience"), "refuse")
 
 
+def _serves_content(call: ast.Call) -> bool:
+    return any(k.arg == "serves_content" and ast.literal_eval(k.value) for k in call.keywords)
+
+
 def test_only_a_listed_route_calls_verify_bearer_header() -> None:
     """`verify_bearer_header` reads no `X-Loom-Audience` header, so only a route that keeps
     its answer to the audience (`audience="route"`) calls it; every other route calls
@@ -83,4 +102,19 @@ def test_every_module_that_verifies_a_token_itself_is_listed() -> None:
         "a module that verifies a token without `verify_bearer_header` refuses an "
         "audience-bound token or keeps its answer to the audience, and is listed in "
         "VERIFIES_ITSELF with how"
+    )
+
+
+def test_every_refusing_route_says_whether_it_serves_content() -> None:
+    """Fails when a route outside the op endpoint is added, or starts or stops serving
+    content, without a decision whether a bot that must name an audience may use it."""
+    refusing = {
+        (path, _serves_content(call))
+        for path, held in _calls()["verify_request_bearer"].items()
+        for call in held
+    }
+    assert {path for path, content in refusing if content} == set(SERVES_CONTENT)
+    assert {path for path, content in refusing if not content} == set(NO_CONTENT), (
+        "a refusing route that serves content passes serves_content=True and is listed in "
+        "SERVES_CONTENT; one that answers none is listed in NO_CONTENT with why"
     )

@@ -226,9 +226,16 @@ def _unserved(leg: LegResult, state: LegState, reason: str | None) -> LegResult:
     return replace(leg, state=state, reason=reason, rows=0, bytes=0, items=(), locators=())
 
 
-def _hit_bytes(hits: Sequence[live_provider_search.LiveProviderHit]) -> int:
-    """The bytes a leg counts for `hits`: their titles and texts."""
-    return sum(len(hit.title) + len(hit.content) for hit in hits)
+def _hit_bytes(items: Iterable[LiveItem]) -> int:
+    """The bytes a leg counts for `items`: their titles and texts."""
+    return sum(len(item.title) + len(item.content) for item in items)
+
+
+def served_prefix(leg: LegResult, n: int) -> LegResult:
+    """`leg` serving only its first `n` hits, counting them and their bytes: the leg the
+    hit budget, or a reply cut of the answer's live list, leaves."""
+    items = leg.items[:n]
+    return replace(leg, rows=n, bytes=_hit_bytes(items), items=items, locators=leg.locators[:n])
 
 
 @dataclass
@@ -370,11 +377,8 @@ def _connected_runner(
             raise LegFailure("unavailable", None, breaker=False) from None
         hits = tuple(page.hits[: ask.top_k])
         parts[leg.id] = Contribution(authority, hits, ask.named, leg.id, principal=ctx.principal)
-        return EngineAnswer(
-            items=tuple(_item(source, hit) for hit in hits),
-            bytes=_hit_bytes(hits),
-            unplaceable=page.unplaceable,
-        )
+        items = tuple(_item(source, hit) for hit in hits)
+        return EngineAnswer(items=items, bytes=_hit_bytes(items), unplaceable=page.unplaceable)
 
     return run
 
@@ -445,10 +449,7 @@ def _fill(
             if take:
                 kept.append(replace(part, hits=take))
             if take or not named:
-                n = len(take)
-                r = replace(
-                    r, rows=n, bytes=_hit_bytes(take), items=r.items[:n], locators=r.locators[:n]
-                )
+                r = served_prefix(r, len(take))
             else:
                 r = _unserved(r, "cut_off", "hits")
         legs.append(r)

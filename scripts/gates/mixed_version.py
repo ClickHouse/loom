@@ -59,6 +59,9 @@ Then it writes from each build and reads from the other, and checks:
   "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
   has stopped, N takes the add past the gate to its probe, which refuses the placeholder
   credential with a 422 `CREDENTIAL_REFUSED` (skipped where N-1 carries the migration);
+- while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
+  `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
+  it (beside an N-1 with the store, at once);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -164,6 +167,9 @@ Then it writes from each build and reads from the other, and checks:
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
+- a memory and a document that carry a label set and a removal keep both through
+  a version write by N-1, which carries the columns, and then by N, whose builders
+  take them from the row they replace;
 - a request field only the newer build knows (`live_sources` on
   `knowledge.search`) is answered by a build that knows it and named in
   `ignored_args` by one that does not, and neither refuses the request;
@@ -203,10 +209,11 @@ Then it writes from each build and reads from the other, and checks:
   from, which N serves from there; a base build whose outline takes no such fields serves
   the call from the start and names `reply_offset` and `reply_set` in `ignored_args`, so
   makes the Python SDK raise `NotAppliedError` (a base build that takes them answers as N);
-- N lists `knowledge.get` over MCP as `loom_fetch` and not as
-  `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
-  `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
-  `loom_fetch` as an unknown tool unless it lists it;
+- N lists `loom_search`, `loom_fetch`, `loom_query` and `loom_op` over MCP on
+  `?toolset=context`, in that order, where a base build that lists `loom_fetch` there
+  lists the same or the three without `loom_query`, in that order; N answers a call to
+  the former fetch name `loom_knowledge_get` as an unknown tool, and a base build
+  serves `loom_fetch`, or `loom_knowledge_get` where it does not list `loom_fetch`;
 - N answers a `knowledge.get` whose `items` name two documents with both, in the
   order named; a base build without `items` refuses it with 422 for want of
   `source_uri` (a base build with `items` answers as N does);
@@ -891,6 +898,7 @@ class Scenario:
         self.required_receipts_wait_for_the_fleet()
         self.sealed_values_across()
         self.access_lists_wait_for_the_fleet()
+        self.receipt_reads_wait_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
@@ -901,6 +909,7 @@ class Scenario:
         self.branch_inheritance_waits_for_the_fleet()
         self.reads_as_across()
         self.audience_across()
+        self.audience_required_bots_wait_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -912,6 +921,7 @@ class Scenario:
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
         self.unknown_column_survives(ids)
+        self.labels_survive_across(ids["N"])
         self.live_selection_across()
         self.glossary_across()
         self.search_rerank_across()
@@ -920,7 +930,7 @@ class Scenario:
         self.parked_pages_across()
         self.catalog_cursor_across()
         self.continuation_across()
-        self.fetch_tool_rename_across()
+        self.context_listing_across()
         self.fetch_items_across()
         self.fetch_fresh_across()
         self.catalog_section_across()
@@ -1880,6 +1890,40 @@ class Scenario:
         finally:
             base.start()
 
+    def receipt_reads_wait_for_the_fleet(self) -> None:
+        """N lists no read receipt while a replica of a base build without the private
+        receipt store serves: that build writes receipts with no reader columns, and a
+        mirror leg's into the ordinary table. N answers `audit.reads` 503 `OVERLOADED`
+        `rollout_incomplete` with a 30-second retry before it reads anything, and serves
+        the page once every process runs the store's migration: beside a base build that
+        carries it at once, and otherwise after the base build stops."""
+        op = "audit.reads"
+        probe = {"org": self.org, "namespace": self.ident["namespace"]}
+
+        def served() -> bool:
+            status, _ = self.answer("N", op, probe)
+            return status == 200
+
+        if self.receipts_beside_base():
+            self.check(served(), "N lists read receipts beside an N-1 with the private store")
+            return
+        status, detail = self.answer("N", op, probe)
+        self.check(
+            (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+            == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            "N refuses audit.reads with a 503 OVERLOADED rollout_incomplete and a 30-second "
+            "retry while N-1 serves",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while self.refusal("N", op, probe)[0] == 503 and time.monotonic() < deadline:
+                time.sleep(2)
+            self.check(served(), "N lists read receipts once N-1 has stopped")
+        finally:
+            base.start()
+
     def egress_enforce_waits_for_the_fleet(self) -> None:
         """N refuses `outbound_hosts_mode=enforce` at save (409 `fleet_not_ready`) while
         N-1, which runs no outbound host check, serves: it would keep sending to unlisted
@@ -2788,7 +2832,8 @@ class Scenario:
     def audience_across(self) -> None:
         """A `knowledge.search` sent for the audience `everyone`, in the field or the
         `X-Loom-Audience` header. N-1 serves it for the caller alone: the field is named
-        in `ignored_args`, the header is not read, and neither answer echoes an audience.
+        in `ignored_args`, the header is not read, and neither answer echoes an audience,
+        which the Python SDK, built with that audience, raises as `NotAppliedError`.
         N narrows it: `everyone` reads no ordinary namespace, so N refuses the gate's
         namespace in the words it refuses a namespace that does not exist, apart from the
         request id and the name. While N-1 serves, N reports
@@ -2819,6 +2864,10 @@ class Scenario:
             bool(header) and "audience" not in header,
             "N-1 serves a read sent with X-Loom-Audience for the caller alone",
         )
+        self.check(
+            asyncio.run(self.audience_not_applied()),
+            "the Python SDK raises NotAppliedError for the audience N-1 did not apply",
+        )
         absent = f"absent-{uuid.uuid4().hex[:8]}"
 
         def refused(
@@ -2841,6 +2890,127 @@ class Scenario:
                 f"N narrows a read sent with the audience in the {how}, refusing the "
                 "namespace as one that does not exist",
             )
+
+    async def audience_not_applied(self) -> bool:
+        """Whether the Python SDK raises `NotAppliedError` for the audience it sends N-1 in
+        `X-Loom-Audience`, which N-1 does not read."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent, NotAppliedError
+
+        base = self.builds["N-1"].url
+        async with Agent(
+            **self.ident, base_url=base, api_key=self.token, audience="everyone"
+        ) as agent:
+            try:
+                await agent.call("knowledge.search", query="mixed-version audience")
+            except NotAppliedError as e:
+                return "audience" in e.fields
+        return False
+
+    def audience_required_bots_wait_for_the_fleet(self) -> None:
+        """While N-1 serves, N refuses to register a bot that must name an audience (422
+        naming the gate migration), and N-1 refuses such a bot's token 503
+        `bot_flags_pending` with a 30-second retry, since it cannot enforce the flag. Once
+        N-1 stops, N registers the bot and refuses its `knowledge.search` that names no
+        audience 400 `audience_required`. One sent with `X-Loom-Audience: everyone` is
+        read for that audience, which reads no ordinary namespace, so N refuses the
+        gate's namespace in the words it refuses a namespace that does not exist, apart
+        from the request id and the name (rule 666 of
+        `docs/architecture/rolling-upgrades.md`). A base build that carries the gate
+        migration is no such replica."""
+        from server.auth.bot_flags import REQUIRE_AUDIENCE_MIGRATION
+
+        base = self.builds["N-1"]
+        migrations = base.tree / "schemas" / "migrations"
+        if any(migrations.glob("*_require_audience_gate.sql")):
+            print("  skip  audience-required bots: N-1 carries the gate")
+            return
+        operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
+        ns = self.ident["namespace"]
+        flags = {"require_audience": True}
+        name = f"gate-audience-{uuid.uuid4().hex[:6]}"
+        token = mint(self.org, ns, role="viewer", subject=f"sa:{name}", bot_flags=flags)
+
+        def register() -> httpx.Response:
+            body = {
+                "name": name,
+                "org": self.org,
+                "namespace_roles": [f"{ns}=viewer"],
+                "generate_key": True,
+                **flags,
+            }
+            return httpx.post(
+                f"{self.new.url}/v1/admin/bots.create",
+                json=body,
+                headers={"Authorization": f"Bearer {operator}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+
+        def search(server: Server) -> httpx.Response:
+            return httpx.post(
+                f"{server.url}/v1/knowledge.search",
+                json={"org": self.org, "namespace": ns, "query": "gate"},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+
+        def said(r: httpx.Response) -> tuple[int, str, str | None]:
+            reason = ""
+            with contextlib.suppress(ValueError, AttributeError, KeyError):
+                reason = str(r.json()["detail"].get("reason", ""))
+            return r.status_code, reason, r.headers.get("Retry-After")
+
+        refused = register()
+        self.check(
+            refused.status_code == 422
+            and f"migration {REQUIRE_AUDIENCE_MIGRATION}" in refused.text,
+            f"N refuses a bot that must name an audience while N-1 serves ({refused.status_code})",
+        )
+        if any(migrations.glob("*_bot_flags.sql")):
+            got = said(search(base))
+            self.check(
+                got == (503, "bot_flags_pending", "30"),
+                f"N-1 refuses the token of a bot that must name an audience {got}",
+            )
+        else:
+            print("  note  N-1 reads no bot flags: a rollback to it disables the bot first")
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            saved = register()
+            while saved.status_code == 422 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                saved = register()
+            self.check(
+                saved.status_code == 200,
+                f"N registers the bot once N-1 stops ({saved.status_code})",
+            )
+            bare = said(search(self.new))
+            self.check(
+                bare[:2] == (400, "audience_required"),
+                f"N refuses the bot's search that names no audience {bare}",
+            )
+            absent = f"absent-{uuid.uuid4().hex[:8]}"
+
+            def withheld(namespace: str) -> tuple[int, str]:
+                """N's status for the bot's search sent with the audience, and its refusal
+                without the request id, `absent` read as the gate's namespace."""
+                body = {"org": self.org, "namespace": namespace, "query": "gate"}
+                sent = {"X-Loom-Audience": "everyone"}
+                status, detail = self.answer("N", "knowledge.search", body, token, sent)
+                words = json.dumps({k: v for k, v in detail.items() if k != "request_id"})
+                return status, words.replace(absent, ns)
+
+            named = withheld(ns)
+            self.check(
+                named[0] == 403 and named == withheld(absent),
+                "N reads the bot's search sent with X-Loom-Audience for that audience, "
+                f"refusing the namespace as one that does not exist ({named[0]})",
+            )
+        finally:
+            base.start()
+            with contextlib.suppress(AssertionError):
+                self.call("N", "admin/bots.disable", {"name": name}, operator)
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
@@ -3856,11 +4026,16 @@ class Scenario:
             "N-1 reads a catalogue on after N's cursor or names cursor in ignored_args",
         )
 
-    def fetch_tool_rename_across(self) -> None:
-        """`knowledge.get` over MCP by its tool name, of one document N added. N lists it
-        as `loom_fetch` and not by its former name `loom_knowledge_get`, and answers a call
-        to the former name as it answers `loom_fetch`. A base build serves the former name;
-        it answers `loom_fetch` as an unknown tool, unless it lists it."""
+    def context_listing_across(self) -> None:
+        """The `context` listing and the fetch tool's names over MCP. N lists `loom_search`,
+        `loom_fetch`, `loom_query` and `loom_op` on `?toolset=context`, in that order; a
+        base build that lists `loom_fetch` there has the `context` toolset and lists the
+        same, or the three without `loom_query`, in that order. N answers a call to the
+        former fetch name `loom_knowledge_get` as an unknown tool. A base build serves
+        `loom_fetch` when it lists it, and else the former name: a build without the
+        `context` toolset answers `?toolset=context` with its default listing, which names
+        neither, and serves `loom_knowledge_get`, by its own name before the rename and as
+        an alias after it."""
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
         uri = "gate://fetch-tool"
         text = "The ferry leaves the north pier on the hour."
@@ -3871,42 +4046,33 @@ class Scenario:
             self.check(False, "N answers knowledge.add")
             return
         arguments = {"namespace": scope["namespace"], "source_uri": uri}
+        roster = ["loom_search", "loom_fetch", "loom_query", "loom_op"]
 
-        def listed(build: str) -> set[str]:
-            tools = self.builds[build].mcp(self.token, "tools/list", {}).get("tools") or []
-            return {str(t.get("name")) for t in tools}
+        def listed(build: str) -> list[str]:
+            out = self.builds[build].mcp(self.token, "tools/list", {}, toolset="context")
+            return [str(t.get("name")) for t in out.get("tools") or []]
 
         def fetched(build: str, tool: str) -> dict[str, Any]:
             params = {"name": tool, "arguments": arguments}
-            return self.builds[build].mcp(self.token, "tools/call", params)
-
-        def served(out: dict[str, Any]) -> bool:
-            body = out.get("structuredContent") or {}
-            return out.get("isError") is False and text in str(body.get("content") or "")
+            return self.builds[build].mcp(self.token, "tools/call", params, toolset="context")
 
         try:
-            new = listed("N")
+            self.check(listed("N") == roster, "N lists the four context tools in order")
+            base = listed("N-1")
+            if "loom_fetch" in base:
+                self.check(
+                    base in (roster, [t for t in roster if t != "loom_query"]),
+                    "N-1 lists its context tools in order, the same or all but loom_query",
+                )
+            former = fetched("N", "loom_knowledge_get")
+            refusal = former.get("structuredContent") or {}
             self.check(
-                "loom_fetch" in new and "loom_knowledge_get" not in new,
-                "N lists loom_fetch and not loom_knowledge_get",
+                former.get("isError") is True and refusal.get("code") == "UNKNOWN_OP",
+                "N answers loom_knowledge_get as an unknown tool",
             )
-            current, former = fetched("N", "loom_fetch"), fetched("N", "loom_knowledge_get")
-            self.check(
-                served(current) and former == current,
-                "N answers loom_knowledge_get with the document, as it answers loom_fetch",
-            )
-            self.check(
-                served(fetched("N-1", "loom_knowledge_get")), "N-1 serves loom_knowledge_get"
-            )
-            out = fetched("N-1", "loom_fetch")
-            if "loom_fetch" in listed("N-1"):
-                self.check(served(out), "N-1 serves loom_fetch, which it lists")
-                return
-            refusal = out.get("structuredContent") or {}
-            self.check(
-                out.get("isError") is True and refusal.get("code") == "UNKNOWN_OP",
-                "N-1 answers loom_fetch, which it does not list, as an unknown tool",
-            )
+            tool = "loom_fetch" if "loom_fetch" in base else "loom_knowledge_get"
+            body = fetched("N-1", tool).get("structuredContent") or {}
+            self.check(text in str(body.get("content") or ""), f"N-1 serves {tool}")
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers tools/list and tools/call over MCP")
@@ -5474,6 +5640,56 @@ class Scenario:
         sql(self.ch_port, "ALTER TABLE loom.memory DROP COLUMN gate_probe")
         # A build names the column in its next version write until it reads its lists again.
         self.await_carry_acks()
+
+    def labels_survive_across(self, memory_id: str) -> None:
+        """A memory and a document labelled as a later build labels them keep their
+        label set and removal through a version write by each build in turn."""
+        uri = "gate://labelled"
+        self.call("N", "knowledge.add", {**self.ident, "source_uri": uri, "content": "Tide one."})
+        rows = {
+            "memory": ("loom.memory", "memory_key = {key:String}", {"key": "facts/N"}),
+            "document": ("loom.documents", "source_uri = {uri:String}", {"uri": uri}),
+        }
+        scope = {"org": self.org, "ns": self.ident["namespace"]}
+        where = "org = {org:String} AND namespace = {ns:String} AND "
+
+        def stored(table: str, key: str, params: dict[str, str]) -> tuple[int, bool]:
+            """The row's version, and whether it holds the label written below."""
+            version, labelled = sql(
+                self.ch_port,
+                "SELECT version, label_set_id = 7 AND reach_removed = ['mixed#1:closed'] "
+                f"FROM {table} FINAL WHERE {where}{key} FORMAT TSV",
+                {**scope, **params},
+            ).split("\t")
+            return int(version), labelled == "1"
+
+        written = {}
+        for what, (table, key, params) in rows.items():
+            sql(
+                self.ch_port,
+                f"INSERT INTO {table} SELECT * REPLACE "
+                "(7 AS label_set_id, ['mixed#1:closed'] AS reach_removed, version + 1 AS version) "
+                f"FROM {table} FINAL WHERE {where}{key}",
+                {**scope, **params},
+            )
+            written[what] = stored(table, key, params)[0]
+        for build in ("N-1", "N"):
+            try:
+                tags = {"org": self.org, "memory_id": memory_id, "tags": [f"by-{build}"]}
+                self.call(build, "memory.update_by_id", tags)
+                text = f"Tide two, as {build} stored it."
+                self.call(
+                    build, "knowledge.add", {**self.ident, "source_uri": uri, "content": text}
+                )
+            except AssertionError as e:
+                print(f"  {e}")
+            for what, (table, key, params) in rows.items():
+                version, labelled = stored(table, key, params)
+                self.check(
+                    version > written[what] and labelled,
+                    f"{build}'s version write of a labelled {what} keeps its label",
+                )
+                written[what] = version
 
     def await_carry_acks(self) -> None:
         """Every live `loom.carry_acks` row has loom.memory's current columns

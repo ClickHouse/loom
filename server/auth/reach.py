@@ -31,6 +31,9 @@ Under a narrowed reach (an audience that is not the person read as, or any audie
 trusted caller acting for a person by attribution) a read also leaves out personal
 collections, rows of one user, mirrored documents and live reads of a connected account.
 
+A bot registered to require an audience (`require_audience`) reads content only under
+one: a content read that names none is refused before anything is read for it.
+
 Nothing outside a request binds a reach, so a worker never narrows.
 """
 
@@ -49,6 +52,7 @@ from typing import TYPE_CHECKING, Final, Literal
 from server.core.ch import query_tag
 from server.core.errors import (
     AudienceRequestError,
+    AudienceRequiredError,
     AuthInsufficientError,
     BackendUnavailableError,
     LoomServerError,
@@ -75,6 +79,7 @@ log = logging.getLogger(__name__)
 AUDIENCE_MIGRATION: Final = 347
 AUDIENCE_HEADER: Final = "X-Loom-Audience"
 # The longest address a person audience names.
+# not a setting: an input bound, the longest a mail address can be
 _ADDRESS_MAX_CHARS: Final = 254
 _ADDRESS: Final = re.compile(r"[^\s@:,]+@[^\s@:,]+")
 
@@ -90,6 +95,24 @@ _QUERY_TAG: Final = "auth.audience"
 _UNRESOLVED = "audience must be group:<id>, everyone, public or user:<person>"
 _NO_GROUP = "no group of this org with that name has members"
 _NO_PERSON = "no person of this org with that name"
+# The refusal of a bot that requires an audience and named none. It names the argument
+# first: MCP reads the argument alone.
+_REQUIRED = (
+    "this bot must name an audience on every call that answers content: send the audience "
+    "argument (over HTTP, the X-Loom-Audience header also works), or use a token bound to one"
+)
+# A pinned token's refusal: served only under `user:<the person it reads as>`, so the
+# way through names that audience to a token that reads as a person, and none to one
+# that reads as no person (`_reads_as_a_person`).
+_PINNED_REFUSED = (
+    "an audience-scoped read serves shared rows only, and this token reads one user's rows: "
+    "send it without an audience, or with user:<the person this token reads as>, spelled as "
+    "the request names that person (the token's subject, or X-Loom-On-Behalf-Of)"
+)
+_PINNED_REFUSED_NO_PERSON = (
+    "an audience-scoped read serves shared rows only, and this token reads one user's rows "
+    "as no person: send it without an audience"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,10 +232,11 @@ def header_names_audience(headers: Mapping[str, str]) -> bool:
     return bool((headers.get(AUDIENCE_HEADER) or "").strip())
 
 
-def _person(auth: AuthInfo) -> str:
+def person_of(auth: AuthInfo) -> str:
     """The person the request reads as or for: the subject of a person's own token, of a
     delegation's, or the one a trusted bot acts for, whose token, a service account's or
-    not, is the bot's own; '' for a service account or a grant principal."""
+    not, is the bot's own; '' for a service account or a grant principal. A read receipt
+    names the same person where no reach is bound."""
     if auth.subject.startswith((SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)):
         return ""
     return auth.subject if auth.impersonated_by or not auth.is_service_account else ""
@@ -235,7 +259,7 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
         org=org,
         mode=mode,
         bot=bot_of(auth),
-        person=_person(auth),
+        person=person_of(auth),
         delegation_id=auth.delegation_id,
         reader=reader_subject(auth),
     )
@@ -248,16 +272,27 @@ async def resolve(
     field: str | None,
     header: str | None,
     content: bool,
+    pinned: bool,
 ) -> Reach:
-    """The request's reach. `content`: whether the op answers content (the op gate), or
-    the download route; any other op reads for the caller alone, and its `audience`
-    field is named in `ignored_args`. Raises, before anything is read for the request:
-    400 `audience_conflict` when the field and the header name different audiences, 403
-    `audience_bound` when the token's `aud_principal` names another, and 422
-    `audience_unresolved` for an audience that names nothing, no group of the org with a
-    member, no person of the org, or one whose membership cannot be read (the same words
-    as the absent case of its kind, so a client never retries into a read). Each is
-    counted in `loom.read.audience`."""
+    """The request's reach. `content`: whether the request reads for an audience: a call
+    of an op that answers content which the gate does not refuse whatever it names
+    (`gates.audience`), or the download route; any other reads for the caller alone, and
+    an op that answers no content names its `audience` field in `ignored_args`.
+    `pinned`: the token reads one user's rows (`read_user_id`), which a content read
+    never serves under an audience that narrows it (`gates.read_scope`). Raises, before
+    anything is read for the request: 400 `audience_conflict` when the field and the
+    header name different audiences, 403 `audience_bound` when the token's
+    `aud_principal` names another, 403 `audience_user_rows` for a pinned token under any
+    audience but `user:<the person it reads as>`, spelled as the request names that
+    person (`_names_the_caller`), so under every audience for one that reads as no
+    person, decided with no lookup, so the answer is the same whether whom it names
+    exists, and 422 `audience_unresolved` for an audience that names nothing, no group
+    of the org with a member, no person of the org, or one whose membership cannot be
+    read (the same words as the absent case of its kind, so a client never retries into
+    a read). Each is counted in `loom.read.audience`. A bot registered to require an
+    audience whose request names none by field, header or claim is refused 400
+    `audience_required` (`AudienceRequiredError`), which the caller counts in
+    `loom.auth.refusals`."""
     base = for_token(auth, org)
     if not content:
         return base
@@ -286,8 +321,35 @@ async def resolve(
             )
         requested = claim
     if not requested.sent:
+        if auth is not None and auth.bot_flags.require_audience:
+            raise AudienceRequiredError(_REQUIRED, reason="audience_required", field="audience")
         return base
+    if pinned and not _names_the_caller(base, requested):
+        words = _PINNED_REFUSED if _reads_as_a_person(base) else _PINNED_REFUSED_NO_PERSON
+        raise _refused(AuthInsufficientError(words, reason="audience_user_rows"))
     return await _resolved(base, requested)
+
+
+def _reads_as_a_person(base: Reach) -> bool:
+    """Whether an audience can name the person `base` reads as: not for a reach that
+    reads as no person (a service account's token, a grant principal's, an end user's),
+    nor for a trusted bot acting by attribution, which reads under its own token's roles,
+    so every audience narrows it."""
+    return bool(base.person) and base.mode != "attribution"
+
+
+def _names_the_caller(base: Reach, audience: Audience) -> bool:
+    """Whether `audience` names the person `base` reads as, spelled as the request names
+    that person (`person`: the token's subject, or the subject `X-Loom-On-Behalf-Of`
+    names), decided with no lookup. None does unless the reach reads as a person
+    (`_reads_as_a_person`). Another spelling of the same person (an address of a handle,
+    or the reverse), which only the directory could tell, counts as another person, so
+    it is refused: fail closed."""
+    return (
+        audience.kind == "user"
+        and _reads_as_a_person(base)
+        and audience.name == base.person.lower()
+    )
 
 
 async def _resolved(base: Reach, audience: Audience) -> Reach:
@@ -327,6 +389,9 @@ class _Bound:
     namespaces: asyncio.Future[frozenset[str]] | None = None
     withheld: set[str] = field(default_factory=set)
     unlisted: bool = False
+    served: bool = False
+    # The login handle of each spelling the request asked for (`login_handle`).
+    login_handles: dict[str, asyncio.Future[str]] = field(default_factory=dict)
 
 
 _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
@@ -335,23 +400,31 @@ _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
 @contextmanager
 def bound(reach: Reach) -> Iterator[None]:
     """`reach` for the request inside the block: `current` answers it, and the gate
-    narrows by its audience. A narrowed request ticks `loom.read.audience` once, `served`
-    or `withheld` (a namespace was cut)."""
+    narrows by its audience. A narrowed request ticks `loom.read.audience` once as the
+    block ends, whether the transport answers a refusal by raising it or by returning it:
+    `withheld` when a namespace was cut, else `served` once its reply was built or
+    replayed (`note_served`). A request refused before that with nothing cut ticks
+    nothing here."""
     from server.observability.metrics import record_read_audience
 
     held = _Bound(reach)
     token = _BOUND.set(held)
     try:
         yield
-    except BaseException:
-        if reach.narrowed and (held.withheld or held.unlisted):
-            record_read_audience("withheld")
-        raise
-    else:
-        if reach.narrowed:
-            record_read_audience("withheld" if held.withheld or held.unlisted else "served")
     finally:
         _BOUND.reset(token)
+        if reach.narrowed and (held.withheld or held.unlisted):
+            record_read_audience("withheld")
+        elif reach.narrowed and held.served:
+            record_read_audience("served")
+
+
+def note_served() -> None:
+    """Note that the bound request's reply was built, or a stored one replayed, which
+    `bound` counts as `served` when nothing was cut."""
+    held = _BOUND.get()
+    if held is not None:
+        held.served = True
 
 
 def current() -> Reach | None:
@@ -374,6 +447,27 @@ def sent_argument() -> dict[str, str]:
     held = _BOUND.get()
     echo = held.reach.audience.echo() if held is not None else None
     return {"audience": echo} if echo else {}
+
+
+async def login_handle(org: str, subject: str) -> str:
+    """The login handle of `subject` (`aliases.canonical_subject`), read once per bound
+    request for each spelling, so the person's connected-account check and the live
+    broker's identity check read one answer; outside a bound request, or for another org,
+    read each time. A failed read raises, and raises again for the rest of the request."""
+    from server.auth import aliases
+
+    state = _BOUND.get()
+    if state is None or state.reach.org != org:
+        return await aliases.canonical_subject(org, subject)
+    read = state.login_handles.get(subject)
+    if read is None:
+        read = state.login_handles[subject] = asyncio.ensure_future(
+            aliases.canonical_subject(org, subject)
+        )
+        # The read runs on when its awaiter is cancelled; its failure is retrieved here,
+        # as in `audience_namespaces`.
+        read.add_done_callback(lambda done: done.cancelled() or done.exception())
+    return await asyncio.shield(read)
 
 
 async def audience_namespaces(org: str, audience: Audience) -> frozenset[str]:
@@ -517,10 +611,13 @@ __all__ = [
     "current",
     "for_token",
     "header_names_audience",
+    "login_handle",
     "narrowed",
+    "note_served",
     "note_unlisted",
     "note_withheld",
     "parse_audience",
+    "person_of",
     "resolve",
     "sent_argument",
     "state",

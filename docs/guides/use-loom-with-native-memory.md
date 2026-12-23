@@ -98,7 +98,7 @@ while a second clone of the repository, or another person's import, keeps its ow
 Codex's summary is keyed by the short hash of your token's subject alone. Writes are
 `imported` content tagged `source:native-memory`, `native-type:<the note's type>`, the
 batch (`import-batch:imp_<16 hex>`) and, for a project note, the repository tag, or
-`project:<folder name>` without a git remote that has a repository identity. The
+`project:<folder name>` without a git remote that names a repository for a checkout. The
 repository tag is the one the plugin's captures carry from the same remote, by
 [the server's reduction](../features/code-index/repositories.md#how-loom-reads-a-repository-reference);
 the plugin names no repository for a remote of more than 1,024 characters once read (its

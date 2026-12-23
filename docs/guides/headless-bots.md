@@ -67,6 +67,18 @@ See [tokens and grants](tokens-and-grants.md) for roles, lifetimes and rotation.
 `LOOM_DPOP=1` that token is bound to a key the process holds, so a copy of it is useless
 alone: see [tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop).
 
+**A chat bot that answers conversations** is registered as a bot with a key, and with the
+groups whose membership it may check before it answers a private conversation under one:
+
+```bash
+loom bot create --name support-chat --org <org> --namespace-role col-support=viewer \
+  --generate-key support-chat.pem --audience-groups group:support
+```
+
+Its own token then calls `identity.members_in` for those groups alone
+([choosing an audience](audience-scoped-retrieval.md#choosing-an-audience)). Changing the
+groups is a replace (`--replace`), which ends the bot's earlier tokens.
+
 ## 2. Check the connection before the first run
 
 ```bash
@@ -445,12 +457,18 @@ async with Agent(org="acme", namespace="agent-nightly-triage", agent="nightly-tr
 ```
 
 `Agent` reads the server from `base_url=` or `LOOM_BASE_URL`, and the token from
-`api_key=`, `LOOM_API_KEY`, then `~/.loom/token`. Other entry points:
+`api_key=`, `LOOM_API_KEY`, then `~/.loom/token`. `audience=` or `LOOM_AUDIENCE` names who
+will read the answers; a bot registered with `--require-audience` must send it
+([clients that carry the audience](audience-scoped-retrieval.md#clients-that-carry-the-audience)).
+Other entry points:
 
 - `agent.tools()` hands a model Loom's verbs (`loom_remember`, `loom_recall`, `loom_ask`,
   `loom_offload`, `loom_read_parked`, `loom_note`) as tool definitions with one
   `execute()`.
 - `agent.session(id)` is the unit an agent framework holds: resume, append, flush, close.
+- A bot that answers a conversation names who will read the reply: `agent.with_audience(...)`
+  around the reads, after `agent.audience.check_members(...)` and `choose_audience(...)`
+  ([choosing an audience](audience-scoped-retrieval.md#choosing-an-audience)).
 - A LangGraph graph passes `LoomStore` (`loom.integrations.langgraph`) to
   `compile(store=...)`; a Strands agent uses `LoomMemoryStore` (`loom.integrations.strands`).
 - [`examples/claude_agent_loop.py`](../../examples/claude_agent_loop.py) is a minimal loop

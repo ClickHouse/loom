@@ -158,6 +158,23 @@ LOOM_CODE_REPOS_JSON='[
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
 
+An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a remote
+`code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
+password under `ssh://`, no query and no fragment. A token goes in `github_token` or
+`LOOM_CODE_GITHUB_TOKEN`. An `https://` URL may also hold a user name, or a user name
+and a token, with no `/`, `?`, `#`, `@`, square bracket, backslash, white space or
+non-printing character in them, written or percent-encoded, and the URL is shown with
+them to the viewers of the entry's namespace. For any other remote that is no path and
+no `file` URL, as `host:path` with no login, a URL under `git+ssh://` or one that reads
+as `local/<10 hex>/<name>`, the name of a
+[repository added by path](#repositories-added-by-path), no clone and no fetch starts:
+`loom code init` prints
+`repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`
+and exits 1. `loom doctor` and Health name an entry whose mirror the worker holds
+under `code_tier_failing` with the fix ([when a tier fails](#when-a-tier-fails)). An
+entry not indexed yet shows the reason as its stage, and an indexed entry on a worker
+without its mirror shows it in the worker log and the mirror counts.
+
 A git server under a private certificate authority needs `LOOM_CODE_GIT_CA_FILE`: a PEM
 bundle git verifies https remotes with in place of the image's default roots. The bundle
 applies to every git a repository job runs, the compiler tier's dependency fetches and
@@ -3170,7 +3187,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 664). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 673). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -3452,7 +3469,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 664). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 673). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds, from its first apply or, after a full run, from that run's read of the

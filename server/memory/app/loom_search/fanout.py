@@ -52,6 +52,7 @@ from server.core.read_envelope import (
 )
 from server.identity.app.request_scope import request_scope
 from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass, shaping_arguments
+from server.knowledge.api.models_live_search import LiveSourceRef
 from server.knowledge.app import (
     catalog_section,
     coverage_sources,
@@ -756,15 +757,22 @@ class _MemorySection:
         # A later page continues the home search alone; the knowledge leg re-runs on
         # every page and keeps the repository's documents.
         page = plan.input.page.strip()
-        found = await memory_with_repo_decisions(
-            _memory_input(plan), repo_namespace="" if page else plan.repo_namespace
-        )
+        # Its own tally: what it withheld for the audience is the memory leg's count.
+        with coverage_tally.collect() as tally:
+            found = await memory_with_repo_decisions(
+                _memory_input(plan), repo_namespace="" if page else plan.repo_namespace
+            )
         await drop_off_line_search_hits(
             plan.org, memory_home(plan), found.results, plan.input.include_scoped
         )
         fanned = list(plan.namespaces_skipped)
         unread = list(dict.fromkeys([*fanned, *found.namespaces_skipped]))
-        return _searched(self.name, found, unread, "fanout_limit" if fanned else "scope_ceiling")
+        result = _searched(self.name, found, unread, "fanout_limit" if fanned else "scope_ceiling")
+        result.withheld = tally.counts()
+        # Only a first page of the fan-out counts what the audience cost it.
+        if plan.namespace_scope == "all_mine" and not page:
+            result.audience_lost = tally.audience_uncounted
+        return result
 
 
 class _KnowledgeSection:
@@ -971,7 +979,8 @@ class _TrackerSection:
 
 class _LiveSection:
     """The asker's connected sources and the search operations of the live sources of the
-    namespaces read (`search_ops`), all read live and never stored, each source its own
+    namespaces read (`search_ops`), all read live and stored only as the live handle of the
+    connected-source hits a reply budget cuts (`parked.park_live`), each source its own
     leg (`live:<name>`) listed after the section's, the connected ones first. A caller
     with neither to search is skipped, for the connected sources' reason. The section's
     leg is searched when every source's leg was, partly searched when some were, and
@@ -1068,8 +1077,13 @@ class _LiveSection:
                     url=hit.url,
                     provider=hit.provider,
                     content=hit.content if bodies else "",
+                    source=LiveSourceRef(
+                        namespace=part.authority.source.namespace,
+                        name=part.authority.source.name,
+                    ),
                 )
-                for hit in found.hits
+                for part in found.contributions
+                for hit in part.hits
             ]
         return hits, found.legs, None
 
@@ -1202,8 +1216,14 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             _raise_fatal([knowledge], reviewed_only=reviewed_only)
             results["knowledge"] = knowledge
         if knowledge is not None and knowledge.leg.state in SERVED_STATES:
-            # The copies the documents leg's reads left out for their state.
+            # The copies the documents leg's reads left out for their state, and the chunks
+            # they left out for the audience.
             knowledge.withheld = tally.counts()
+            knowledge.audience_lost = tally.audience_uncounted
+        if plan.repo_cut:
+            # Neither leg counted the repository's documents or decisions it lost.
+            for result in results.values():
+                result.audience_lost = True
         note_dropped(results.values())
 
         # The QA verdict leads when the question is a defect report.
@@ -1385,7 +1405,9 @@ def _coverage(
     section and reason), which count as trims of the answer. Every section's coverage
     notes join the block in the same order. `cut`: the request's audience cut a namespace
     some section would have read, so every leg searched whole reads partly searched for
-    the audience (`audience_marked`), once every section finished."""
+    the audience (`audience_marked`), once every section finished, but a section's that
+    counted what the audience cost it, which reads so when part of that went uncounted
+    (`SectionResult.audience_lost`)."""
     cov = Coverage(complete=True, summary="")
     for result in results:
         leg = result.leg
@@ -1395,7 +1417,8 @@ def _coverage(
             if result.literal is not None:
                 leg.literal = literal_coverage(result.literal, _first_matched_by(served))
         leg.held_back = held_back_of(held.get(result.name, {}))
-        coverage_add_leg(cov, audience_marked(leg, cut))
+        lost = cut if result.audience_lost is None else result.audience_lost
+        coverage_add_leg(cov, audience_marked(leg, lost))
         for extra in result.legs:
             coverage_add_leg(cov, audience_marked(extra, cut))
         for withheld, n in result.withheld.items():

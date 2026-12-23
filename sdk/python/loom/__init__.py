@@ -22,6 +22,7 @@ from loom.assistant import (
     AssistantAnswer,
     AssistantCitation,
     AssistantCompletion,
+    AssistantHistoryUsed,
     AssistantNotChecked,
     AssistantProgress,
     AssistantStep,
@@ -29,6 +30,7 @@ from loom.assistant import (
     AssistantTextRetry,
     AssistantUsage,
 )
+from loom.audience import WITHHELD_FOR_AUDIENCE, asker_note, choose_audience
 from loom.capabilities import Capabilities
 from loom.client import OpsClient
 from loom.credentials import login, logout, whoami
@@ -70,12 +72,14 @@ __all__ = [
     "LOOM_TOOL_SPECS",
     "NETWORK_ERROR_CODE",
     "ROLE_RANK",
+    "WITHHELD_FOR_AUDIENCE",
     "Agent",
     "AgentTools",
     "AnswerAlreadyStarted",
     "AssistantAnswer",
     "AssistantCitation",
     "AssistantCompletion",
+    "AssistantHistoryUsed",
     "AssistantNotChecked",
     "AssistantProgress",
     "AssistantStep",
@@ -120,6 +124,8 @@ __all__ = [
     "ValidationError",
     "WrongCell",
     "__version__",
+    "asker_note",
+    "choose_audience",
     "decode_token_claims",
     "login",
     "logout",

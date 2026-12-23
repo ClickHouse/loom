@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import logging
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -29,7 +30,13 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.app import knowledge_search
-from server.memory.api.models_loom_search import CatalogSearchHit, SearchInput, SearchOutput
+from server.memory.api.models_loom_search import (
+    CatalogSearchHit,
+    LiveSearchHit,
+    LiveSearchResults,
+    SearchInput,
+    SearchOutput,
+)
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import search_pages
 from server.memory.app.loom_search import parked, sections, tracker_leg
@@ -589,6 +596,192 @@ async def test_an_answer_that_is_not_the_one_cut_parks_nothing(
             )
             assert call is None
     assert parked_blobs == []
+
+
+def _live_hit(i: int, namespace: str = NS) -> dict[str, Any]:
+    return {
+        "id": f"file-{i}",
+        "title": f"Roadmap draft {i}",
+        "url": f"https://drive.example.com/file-{i}",
+        "provider": "gdrive",
+        "content": f"the private excerpt {i}",
+        "source": {"namespace": namespace, "name": "team-drive"},
+    }
+
+
+async def test_a_cut_that_leaves_out_live_hits_parks_none_of_them(
+    parked_blobs: list[dict[str, Any]],
+) -> None:
+    """Live hits come after every parked section: the list of a cut that left them out
+    holds none of their text or locators."""
+    answer = _search_answer([_memory_hit("kept"), _memory_hit("chunk", chunk=True)])
+    answer.live = LiveSearchResults.model_validate({"results": [_live_hit(0), _live_hit(1)]})
+    input = SearchInput(org=ORG, namespace=NS, query="launch plan", reply_chars=900)
+    with parked.ref_book(), bind_budget(ReplyBudget(900, "call")):
+        _note_documents()
+        call = await parked.park(
+            op="search.query", auth=_auth(), input=input, result=answer, kept=1, dropped=5
+        )
+    assert call is not None
+    [row] = parked_blobs
+    assert {ref["section"] for ref in row["blob"]["refs"]} <= set(parked.PARKABLE)
+    for hit in answer.live.results:
+        for text in (hit.id, hit.url, hit.title, hit.content):
+            assert text not in row["content"]
+
+
+@pytest.fixture
+def stored_handles(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """What `park_live` hands the live handle store, in place of the insert."""
+    from server.live.app import handles
+
+    stored: list[dict[str, Any]] = []
+
+    async def store(org: str, results: Any, *, owner: Any, ttl_s: float) -> list[Any]:
+        stored.append({"org": org, "results": list(results), "owner": owner, "ttl_s": ttl_s})
+        rows = sum(len(r) for r in results[0].rows_by_namespace.values())
+        return [
+            handles.HandleRef(
+                handle_id="lh_acme_" + "0" * 32,
+                expires_at=T0,
+                rows_total=rows,
+                total_exact=True,
+                bytes=1,
+            )
+        ]
+
+    monkeypatch.setattr(handles, "store", store)
+    return stored
+
+
+async def test_live_hits_a_cut_left_out_are_stored_as_one_handle_of_the_callers(
+    stored_handles: list[dict[str, Any]],
+) -> None:
+    """Each left-out live hit is a row filed under its source's namespace, ranked by its
+    place in the answer's live list and of the `external` class its page is fenced by, in
+    a handle only the caller's principal set pages; the call that pages it is `live.query`
+    over that handle, within the search's budget and as objects though the search asked
+    for a table, since every build of a rolling upgrade fences a page of objects."""
+    from server.settings import settings
+
+    hits = [
+        LiveSearchHit.model_validate(_live_hit(i, ns))
+        for i, ns in ((2, NS), (3, "research"), (4, NS))
+    ]
+    input = SearchInput(
+        org=ORG, namespace=NS, query="q", agent="planner", format="table", reply_chars=2_000
+    )
+    call = await parked.park_live(hits, start=2, auth=_auth(), input=input)
+    assert call == NextCall(
+        op="live.query",
+        arguments={
+            "org": ORG,
+            "handle": "lh_acme_" + "0" * 32,
+            "offset": 0,
+            "limit": 3,
+            "reply_chars": 2_000,
+        },
+    )
+    [stored] = stored_handles
+    assert stored["org"] == ORG and stored["ttl_s"] == settings.live_handle_ttl_s
+    owner = stored["owner"]
+    assert owner.principal == principal_of(_auth())
+    assert (owner.agent, owner.user_id, owner.session_id) == ("planner", "-", "-")
+    [held] = stored["results"]
+    assert held.columns == parked.LIVE_HIT_COLUMNS
+    by_ns = {
+        ns: [(r["rank"], r["id"], r["source_class"], r["source_name"]) for r in rows]
+        for ns, rows in held.rows_by_namespace.items()
+    }
+    assert by_ns == {
+        NS: [(2, "file-2", "external", "team-drive"), (4, "file-4", "external", "team-drive")],
+        "research": [(3, "file-3", "external", "team-drive")],
+    }
+    # A search that sent no budget names none.
+    unbounded = SearchInput(org=ORG, namespace=NS, query="q")
+    call = await parked.park_live(hits, start=2, auth=_auth(), input=unbounded)
+    assert call is not None and set(call.arguments) == {"org", "handle", "offset", "limit"}
+
+
+async def test_live_hits_cut_under_an_audience_read_on_under_the_same_audience(
+    stored_handles: list[dict[str, Any]],
+) -> None:
+    """Fails when the call that reads a live handle drops the audience the cut search
+    named: the handle is stored under who asked for whom (`principal_of`), so a read
+    without it would find no handle. A search that named none names none."""
+    hits = [LiveSearchHit.model_validate(_live_hit(2))]
+    input = SearchInput(org=ORG, namespace=NS, query="q", audience="user:alice")
+    with reach.bound(reach.Reach(org=ORG, audience=reach.parse_audience("user:alice"))):
+        call = await parked.park_live(hits, start=2, auth=_auth(), input=input)
+    assert call is not None and call.arguments["audience"] == "user:alice"
+    # The read the call makes is bound to the audience it names.
+    named = reach.parse_audience(call.arguments["audience"])
+    with reach.bound(reach.Reach(org=ORG, audience=named)):
+        reader = principal_of(_auth())
+    assert stored_handles[0]["owner"].principal == reader != principal_of(_auth())
+    plain = SearchInput(org=ORG, namespace=NS, query="q")
+    call = await parked.park_live(hits, start=2, auth=_auth(), input=plain)
+    assert call is not None and "audience" not in call.arguments
+
+
+async def test_live_hits_with_no_handle_name_no_live_call(
+    stored_handles: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """No caller, a personal source of a caller who is no end user, a hit that names no
+    source, or a store that refuses or fails names no live call. The parker notes none of
+    them in the request: the search's reply is built before its fit, which names the
+    missing handle in that reply's `degraded`. The failure is logged."""
+    from server.live.app import handles
+    from server.observability import degradations
+
+    noted: list[str] = []
+    monkeypatch.setattr(degradations, "note", lambda op, effect, *_a, **_k: noted.append(effect))
+    input = SearchInput(org=ORG, namespace=NS, query="q")
+    hit = LiveSearchHit.model_validate(_live_hit(0))
+    personal = LiveSearchHit.model_validate(_live_hit(1, "@me"))
+    unsourced = LiveSearchHit.model_validate({**_live_hit(2), "source": None})
+    park = parked.park_live
+    assert await park([hit], start=0, auth=None, input=input) is None
+    assert await park([personal], start=0, auth=_auth(), input=input) is None
+    assert await park([unsourced], start=0, auth=_auth(), input=input) is None
+    assert stored_handles == []
+
+    async def refuse(*_a: Any, **_k: Any) -> list[Any]:
+        return [None]
+
+    async def fail(*_a: Any, **_k: Any) -> list[Any]:
+        raise RuntimeError("insert failed")
+
+    for store in (refuse, fail):
+        monkeypatch.setattr(handles, "store", store)
+        with caplog.at_level(logging.WARNING, logger=parked.__name__):
+            assert await park([hit], start=0, auth=_auth(), input=input) is None
+    assert noted == []
+    assert [r.getMessage() for r in caplog.records if r.name == parked.__name__] == [
+        "search cut: live handle not stored: RuntimeError"
+    ]
+
+
+async def test_the_live_parker_stores_only_the_answer_that_was_cut(
+    stored_handles: list[dict[str, Any]],
+) -> None:
+    """Counts that do not match the answer's live hits, or nothing left out, store
+    nothing; the parker hands on the live hits after the ones kept."""
+    answer = _search_answer([])
+    answer.live = LiveSearchResults.model_validate(
+        {"results": [_live_hit(0), _live_hit(1), _live_hit(2)]}
+    )
+    input = SearchInput(org=ORG, namespace=NS, query="q")
+    park_dropped = parked.live_parker("search.query")(answer, _auth(), input)
+    assert await park_dropped([], 3) is None
+    assert await park_dropped([object()], 1) is None
+    assert stored_handles == []
+    call = await park_dropped(list(answer.live.results[1:]), 1)
+    assert call is not None and call.arguments["limit"] == 2
+    [held] = stored_handles[0]["results"]
+    assert [r["rank"] for r in held.rows_by_namespace[NS]] == [1, 2]
 
 
 async def test_a_page_cut_again_continues_in_its_own_list(
@@ -2021,7 +2214,7 @@ async def test_a_page_of_a_search_with_include_hidden_is_read_by_a_person_over_h
     call = (
         invocation.http_call({}, "knowledge.search")
         if transport == "http"
-        else invocation.mcp_call({}, {}, "knowledge.search")
+        else invocation.mcp_call({}, {}, "knowledge.search", toolset="core")
     )
     with call, degradations.scoped() as noted:
         answer = await parked.serve_page(op="knowledge.search", found=("page/k", 0, blob))

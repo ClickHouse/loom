@@ -137,6 +137,9 @@ type AssistantCitation = wire.AssistantCitation
 // AssistantCompletion is a model used by Loom operations.
 type AssistantCompletion = wire.AssistantCompletion
 
+// AssistantHistoryUsed is a model used by Loom operations.
+type AssistantHistoryUsed = wire.AssistantHistoryUsed
+
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage = wire.AssistantMessage
 
@@ -163,6 +166,12 @@ type AuditListOutput = wire.AuditListOutput
 
 // AuditListRow is a model used by Loom operations.
 type AuditListRow = wire.AuditListRow
+
+// AuditReadsInput is the request to audit.reads.
+type AuditReadsInput = wire.AuditReadsInput
+
+// AuditReadsOutput is the response from audit.reads.
+type AuditReadsOutput = wire.AuditReadsOutput
 
 // AutomaticJoin is a model used by Loom operations.
 type AutomaticJoin = wire.AutomaticJoin
@@ -2135,6 +2144,12 @@ type IdentityDecisionRef = wire.IdentityDecisionRef
 // IdentityEntry is a model used by Loom operations.
 type IdentityEntry = wire.IdentityEntry
 
+// IdentityMembersInInput is the request to identity.members_in.
+type IdentityMembersInInput = wire.IdentityMembersInInput
+
+// IdentityMembersInOutput is the response from identity.members_in.
+type IdentityMembersInOutput = wire.IdentityMembersInOutput
+
 // InboxCount is a model used by Loom operations.
 type InboxCount = wire.InboxCount
 
@@ -2320,6 +2335,9 @@ type InventorySection = wire.InventorySection
 
 // InviteEntry is a model used by Loom operations.
 type InviteEntry = wire.InviteEntry
+
+// ItemFilter is a model used by Loom operations.
+type ItemFilter = wire.ItemFilter
 
 // KeepCall is a model used by Loom operations.
 type KeepCall = wire.KeepCall
@@ -3379,6 +3397,9 @@ type MarkedWrong = wire.MarkedWrong
 
 // MatchKeySpec is a model used by Loom operations.
 type MatchKeySpec = wire.MatchKeySpec
+
+// Matcher is a model used by Loom operations.
+type Matcher = wire.Matcher
 
 // MemoriesWrittenLeft is a model used by Loom operations.
 type MemoriesWrittenLeft = wire.MemoriesWrittenLeft
@@ -4970,6 +4991,9 @@ type ProjectionFailureRetryRow = wire.ProjectionFailureRetryRow
 // ProjectionFailureRow is a model used by Loom operations.
 type ProjectionFailureRow = wire.ProjectionFailureRow
 
+// PromqlOptions is a model used by Loom operations.
+type PromqlOptions = wire.PromqlOptions
+
 // ProposalAdviceReason is a model used by Loom operations.
 type ProposalAdviceReason = wire.ProposalAdviceReason
 
@@ -5116,6 +5140,9 @@ type RecallByAgent = wire.RecallByAgent
 
 // RecallTurn is a model used by Loom operations.
 type RecallTurn = wire.RecallTurn
+
+// ReceiptRow is a model used by Loom operations.
+type ReceiptRow = wire.ReceiptRow
 
 // RecentMessage is a model used by Loom operations.
 type RecentMessage = wire.RecentMessage
@@ -6604,6 +6631,7 @@ type Client struct {
 	Grants           GrantsService
 	Help             HelpService
 	Hypothesis       HypothesisService
+	Identity         IdentityService
 	Inbox            InboxService
 	Insights         InsightsService
 	Instance         InstanceService
@@ -6666,6 +6694,7 @@ func (c *Client) initServices() {
 	c.Grants = GrantsService{client: c.clientTransport}
 	c.Help = HelpService{client: c.clientTransport}
 	c.Hypothesis = HypothesisService{client: c.clientTransport}
+	c.Identity = IdentityService{client: c.clientTransport}
 	c.Inbox = InboxService{client: c.clientTransport}
 	c.Insights = InsightsService{client: c.clientTransport}
 	c.Instance = InstanceService{client: c.clientTransport}
@@ -6776,6 +6805,9 @@ type HelpService struct{ client *clientTransport }
 
 // HypothesisService provides the operations on Client.Hypothesis.
 type HypothesisService struct{ client *clientTransport }
+
+// IdentityService provides the operations on Client.Identity.
+type IdentityService struct{ client *clientTransport }
 
 // InboxService provides the operations on Client.Inbox.
 type InboxService struct{ client *clientTransport }
@@ -6921,6 +6953,19 @@ func (s AuditService) List(ctx context.Context, opts ...Option[AuditListInput]) 
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[AuditListOutput](s.client, ctx, "audit.list", in)
+}
+
+// Reads calls audit.reads.
+// Use WithInput to supply additional request fields.
+func (s AuditService) Reads(ctx context.Context, opts ...Option[AuditReadsInput]) (*AuditReadsOutput, error) {
+	in := applyOptions(opts)
+	if len(in.Namespace) == 0 && s.client.identity.Namespace != "" {
+		in.Namespace = Some(s.client.identity.Namespace)
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[AuditReadsOutput](s.client, ctx, "audit.reads", in)
 }
 
 // Add calls blacklist.add.
@@ -9221,6 +9266,14 @@ func (s HypothesisService) Record(ctx context.Context, in HypothesisRecordInput)
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[HypothesisRecordOutput](s.client, ctx, "hypothesis.record", in)
+}
+
+// MembersIn calls identity.members_in.
+func (s IdentityService) MembersIn(ctx context.Context, in IdentityMembersInInput) (*IdentityMembersInOutput, error) {
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[IdentityMembersInOutput](s.client, ctx, "identity.members_in", in)
 }
 
 // List calls inbox.list.
@@ -14660,6 +14713,7 @@ var operationPolicies = map[string]operationPolicy{
 	"agents.connected":                       {idempotent: true, readOnly: true, replays: true},
 	"assistant.ask":                          {idempotent: false, readOnly: false, replays: false},
 	"audit.list":                             {idempotent: true, readOnly: true, replays: true},
+	"audit.reads":                            {idempotent: true, readOnly: true, replays: true},
 	"blacklist.add":                          {idempotent: true, readOnly: false, replays: true},
 	"blacklist.list":                         {idempotent: true, readOnly: true, replays: true},
 	"blacklist.remove":                       {idempotent: true, readOnly: false, replays: true},
@@ -14824,6 +14878,7 @@ var operationPolicies = map[string]operationPolicy{
 	"help.get":                               {idempotent: true, readOnly: true, replays: true},
 	"help.search":                            {idempotent: true, readOnly: true, replays: true},
 	"hypothesis.record":                      {idempotent: true, readOnly: false, replays: true},
+	"identity.members_in":                    {idempotent: true, readOnly: true, replays: true},
 	"inbox.list":                             {idempotent: true, readOnly: true, replays: true},
 	"inbox.policy_list":                      {idempotent: true, readOnly: true, replays: true},
 	"inbox.policy_set":                       {idempotent: true, readOnly: false, replays: true},

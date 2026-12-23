@@ -144,9 +144,11 @@ from server.transport.mcp_outcome import (
     _success_response,
 )
 from server.transport.mcp_primer import (
+    ACTIVATE_WITHOUT_PROFILE_OP,
     _render_primer_and_emit,
     audience_bound,
     audience_refusal,
+    profile_withheld,
 )
 from server.transport.mcp_refusals import refusal_result, refusal_text, server_failure
 from server.transport.mcp_schemas import compact_shapes, resolve_schema_profile
@@ -622,7 +624,8 @@ async def _handled_within_budget(
     (`_handler_failed`); a success's telemetry and ledger row follow the fit, so a refused
     reply counts in no search metric, as over HTTP, and the row records the cut. Either
     row's time counts the commit of the receipts the call held (`held_commit_ms`), as a
-    direct read's counts the commit inside its handler."""
+    direct read's counts the commit inside its handler. A built success response is noted
+    served for the bound reach (`reach.note_served`), as over HTTP."""
     op, arguments, auth, request_id = call.op, call.arguments, call.auth, call.request_id
 
     def failed(e: BaseException, elapsed_ms: int) -> dict[str, Any]:
@@ -663,6 +666,7 @@ async def _handled_within_budget(
         except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as e:
             return failed(e, elapsed_ms + read_receipts.held_commit_ms())
         elapsed_ms += read_receipts.held_commit_ms()
+    reach.note_served()
     _record_success_telemetry(call, result)
     _emit_success(op, arguments, elapsed_ms, request_id, result)
     return response
@@ -950,13 +954,14 @@ async def _resolve_tool(
     or the tool is unknown / hidden)."""
     # loom_activate is answered before the registry lookup (it is no op); it
     # still emits observability so its calls aren't invisible. It serves the primer the
-    # `loom` prompt does, so it refuses an audience-bound token as the prompt does.
+    # `loom` prompt does, so it refuses an audience-bound token as the prompt does. Its
+    # row counts as a profile read, so a primer without the caller's profile
+    # (`profile_withheld`) records its row under a name that counts none.
     if name == _LOOM_ACTIVATE_TOOL_NAME:
         if audience_bound(auth):
             return _ok(req_id, refusal_result(audience_refusal()))
-        primer = await _render_primer_and_emit(
-            auth, client_name, "loom_activate", toolset, schema_profile
-        )
+        op_name = ACTIVATE_WITHOUT_PROFILE_OP if profile_withheld(auth) else "loom_activate"
+        primer = await _render_primer_and_emit(auth, client_name, op_name, toolset, schema_profile)
         return _ok(
             req_id,
             {
@@ -1381,8 +1386,10 @@ async def _call_reach(
     """The call's reach (`gates.audience`): its `audience` argument or the token's claim.
     A connection that sends the header was refused before any call
     (`mcp_auth._audience_header_refused`), so no argument conflicts with one. Returns the
-    reach, or the refusal as a tool result: VALIDATION_FAILED (`audience_unresolved`) or
-    AUTH_INSUFFICIENT (`audience_bound`)."""
+    reach, or the refusal as a tool result: VALIDATION_FAILED (`audience_unresolved`, and
+    `audience_required` for a bot that must name an audience and named none) or
+    AUTH_INSUFFICIENT (`audience_bound`, or `audience_user_rows` for a token pinned to one
+    user's rows)."""
     try:
         return await gates.audience(op, auth, input_obj, None, transport="mcp")
     except LoomServerError as e:
@@ -1412,19 +1419,15 @@ async def _address_for_audience(
     the first item's, which the gate then decides as it decides every namespace: the
     filled-in one names no document the call reads. A named namespace is never rewritten,
     nor is the namespace of an assistant connection, which the connection sets: an
-    audience that does not read it is refused by the gate; nor is a grants-only bot's
-    call, which the gate refuses whatever it names. Returns the input, or the refusal as
-    a tool result; a store that cannot answer is ledgered and raised, as the gate's."""
+    audience that does not read it is refused by the gate. A call the gate refuses
+    whatever it names, a grants-only bot's among them, reads for no audience
+    (`gates.audience`), so it is never addressed here. Returns the input, or the refusal
+    as a tool result; a store that cannot answer is ledgered and raised, as the gate's."""
     from server.auth.fanout import resolve_fanout
     from server.settings import settings
 
     bound = reach.current()
     if addressed or bound is None or not bound.narrowed or assistant_call():
-        return input_obj
-    if auth is not None and bot_flags.refuses(auth):
-        # A grants-only bot's content read, which the op gate refuses whatever it names
-        # (`bot_flags.refusal`): no namespace is read for it, so the refusal tells nothing
-        # of what the audience reads (`mcp_auth._screen_tool_call` skips it alike).
         return input_obj
     if isinstance(input_obj, KnowledgeGetInput):
         try:

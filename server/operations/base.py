@@ -176,8 +176,8 @@ class Operation:
     # The op reference and `loom call <op> --help` print it beside the maturity.
     contract: int = 0
     # The MCP tool name when it is not derived from `name`: a name clients already
-    # hold (`search.query` is the `loom_search` tool), or a rename, whose former name
-    # `RENAMED_TOOLS` in `server/transport/mcp_op.py` still answers.
+    # hold (`search.query` is the `loom_search` tool), or a rename (`knowledge.get` is
+    # `loom_fetch`). A former name answers as any unknown tool does.
     mcp_tool: str = ""
     # What an `audit=True` row records, from the input and the response; None records
     # the input as `audit.input_subject` shapes it (naming fields as sent, other text
@@ -203,9 +203,10 @@ class Operation:
     error_detail: Callable[[dict[str, Any], int], dict[str, Any]] | None = None
     # The op's arguments and answer stay out of every diagnostic, even when the caller
     # opts into capture; its ledger row keeps only a closed outcome status
-    # (`server.core.operation_privacy.PRIVATE_STATUSES`). Its answer is fenced per
-    # frame, so MCP also refuses it inside a multi-entry batch and drops it unrun as a
-    # notification: a payload-free op that needs neither rule must not set this.
+    # (`server.core.operation_privacy.PRIVATE_STATUSES`) and the measurements
+    # `server.observability.ledger.PRIVATE_MEASURES` names for the op. Its answer is
+    # fenced per frame, so MCP also refuses it inside a multi-entry batch and drops it
+    # unrun as a notification: a payload-free op that needs neither rule must not set this.
     retains_no_payload: bool = False
     # False: the replay cache keeps no answer of this op for a retry sent with its
     # idempotency key, which runs it again (`gates.idempotency_check`). For an answer that

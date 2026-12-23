@@ -1,14 +1,15 @@
 """A bot's flags (`server/auth/bot_flags.py`): read from its row, copied into its tokens,
 read back from them, and refused where this build cannot enforce them.
 
-This build enforces `read_only`, `grants_only` and `acting_for`: a grants-only bot's grant
-ops pass to their own checks, a content read is refused in a missing namespace's words and
-every other op 403 `grants_only`, and a token with any other flag, or one it cannot read,
-is refused 503 `bot_flags_pending` with a 30-second retry. Row-only attributes never enter
+This build enforces `read_only`, `grants_only`, `acting_for` and `require_audience`: a
+grants-only bot's grant ops pass to their own checks, a content read is refused in a missing
+namespace's words and every other op 403 `grants_only`, and a token with a flag it cannot
+read is refused 503 `bot_flags_pending` with a 30-second retry. Row-only attributes never enter
 a token and are read through `for_subject`. A replace names each flag it would drop."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -164,10 +165,8 @@ def test_a_claim_that_is_no_object_is_an_invalid_token(claim: object) -> None:
 @pytest.mark.parametrize(
     "flags",
     [
-        BotFlags(require_audience=True),
-        BotFlags(read_only=True, require_audience=True),
-        BotFlags(acting_for="strict", require_audience=True),
         BotFlags(unknown=("later",)),
+        BotFlags(require_audience=True, unknown=("later",)),
         BotFlags(grants_only=True, unknown=("grants_only",)),
     ],
 )
@@ -187,11 +186,27 @@ def test_a_flag_this_build_does_not_enforce_is_refused_with_a_retry(flags: BotFl
         BotFlags(read_only=True),
         BotFlags(acting_for="strict"),
         BotFlags(read_only=True, acting_for="strict"),
+        BotFlags(require_audience=True),
+        BotFlags(read_only=True, acting_for="strict", require_audience=True),
         BotFlags(reads_as=("support",)),
     ],
 )
 def test_a_token_whose_flags_this_build_enforces_is_served(flags: BotFlags) -> None:
     bot_flags.check_enforced(_bot(flags))
+
+
+def test_this_build_enforces_and_sets_require_audience() -> None:
+    """Fails when a bot that requires an audience is refused 503 by this build, which
+    refuses its calls that answer content and name none, or when `bots.create` cannot set
+    the flag."""
+    assert "require_audience" in bot_flags.ENFORCED
+    assert bot_flags.unenforced(BotFlags(require_audience=True)) == frozenset()
+    assert "require_audience" in bot_flags.SETTABLE
+    # The flag waits for the fleet at its own file, not at the earlier flags' gate.
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    gate = f"{bot_flags.REQUIRE_AUDIENCE_MIGRATION}_require_audience_gate.sql"
+    assert (migrations / gate).is_file()
+    assert bot_flags.REQUIRE_AUDIENCE_MIGRATION > bot_flags.BOT_FLAGS_MIGRATION
 
 
 @pytest.mark.parametrize(
@@ -582,7 +597,7 @@ def test_a_replace_names_each_flag_it_would_drop_as_it_is_passed() -> None:
         "--redirect-uri https://a.example/cb",
         "--redirect-uri https://b.example/cb",
         "--reads-as support",
-        f"--audience-groups group:eng {_LATER}",
+        "--audience-groups group:eng",
     )
     assert bot_flags.dropped(old, old) == ()
     other = BotFlags(
@@ -607,7 +622,7 @@ def test_every_other_flag_a_replace_would_drop_is_named() -> None:
     )
     assert bot_flags.dropped(old, NO_FLAGS) == (
         "--read-only",
-        f"--require-audience {_LATER}",
+        "--require-audience",
         f"--public-client --client-id-url https://bot.example.com/client.json {_LATER}",
         f"acting_for {_LATER}",
     )

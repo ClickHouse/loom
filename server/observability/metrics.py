@@ -147,6 +147,7 @@ _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
 _read_audience: Any = None
+_members_in: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -1029,6 +1030,7 @@ def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
     global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up, _delegation
     global _jit_orgs_created, _identity_index_skips, _security_events, _read_audience
+    global _members_in
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
@@ -1110,16 +1112,28 @@ def _init_auth_instruments(meter: Any) -> None:
     _read_audience = meter.create_counter(
         name="loom.read.audience",
         description=(
-            "Content reads that named an audience, by outcome: served (nothing was cut),"
-            " withheld (a namespace the caller reads was cut), refused (the audience was"
-            " refused), unreadable (its membership could not be read, and the read was"
-            " refused) or groups_capped (a person past the group limit was read without"
-            " their groups)"
+            "Content reads that named an audience, by outcome: served (a reply was built or"
+            " replayed and nothing was cut), withheld (a namespace the caller reads was"
+            " cut), refused (the audience was refused), unreadable (its membership could"
+            " not be read, and the read was refused) or groups_capped (a person past the"
+            " group limit was read without their groups)"
         ),
         unit="1",
     )
     for outcome in READ_AUDIENCE_OUTCOMES:
         _read_audience.add(0, attributes={"outcome": outcome})
+    # Bots checking a conversation's members. A burst of not_registered or rate_limited is
+    # a caller probing for groups; unavailable answers no check.
+    _members_in = meter.create_counter(
+        name="loom.identity.members_in",
+        description=(
+            "Membership checks (identity.members_in), by outcome: all (every person is in"
+            " the group), not_all, not_registered (the caller may not check that group),"
+            " rate_limited or unavailable (the limiter, the bot's row or a membership could"
+            " not be read)"
+        ),
+        unit="1",
+    )
     # Deployment-wide and unlabelled: an alert on its hourly increase is the platform's
     # one view of a sign-up flood; refusing on it would let a few addresses stop everyone.
     _orgs_signed_up = meter.create_counter(
@@ -1417,6 +1431,7 @@ AUTH_REFUSAL_REASONS = (
     "dpop_proof_invalid",
     "audience_bound",
     "audience_unsupported",
+    "audience_required",
 )
 # `loom.auth.security_events`' outcomes.
 SECURITY_EVENT_OUTCOMES = ("applied", "ignored", "unverifiable", "unavailable")
@@ -1610,6 +1625,22 @@ def record_delegation(*, outcome: str) -> None:
         return
     try:
         _delegation.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+# The outcomes `loom.identity.members_in` counts.
+MEMBERS_IN_OUTCOMES = ("all", "not_all", "not_registered", "rate_limited", "unavailable")
+
+
+@public_only
+def record_members_in(outcome: str) -> None:
+    """One tick of `loom.identity.members_in`; `outcome` is one of `MEMBERS_IN_OUTCOMES`.
+    Never raises."""
+    if _members_in is None:
+        return
+    try:
+        _members_in.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

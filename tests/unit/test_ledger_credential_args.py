@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, TypedDict, get_args
 
 import pytest
 from pydantic import (
@@ -27,7 +27,7 @@ from pydantic import (
 )
 
 from server.core import ch as ch_core
-from server.core.credential_fields import carries_credential
+from server.core.credential_fields import alias_keys, carries_credential
 from server.identity.api.models_policy import PolicyCheckInput
 from server.identity.app import history_policy_ops, policy_gate
 from server.observability import event_args, events, ledger
@@ -180,13 +180,20 @@ def test_the_row_of_a_search_keeps_the_entries_of_the_arguments_its_input_declar
     """Fails when the row of an op that takes no credential, built through its input
     model, loses the entry of an argument the model declares (the digest of a text, an
     identifier, the count of a list), or when its digest leaves an argument out."""
-    sent = {"query": "deploy", "snippet_chars": 200, "format": "table", "fields": ["title", "uri"]}
+    sent = {
+        "query": "deploy",
+        "snippet_chars": 200,
+        "format": "table",
+        "fields": ["title", "uri"],
+        "kinds": ["wiki", "tickets"],
+    }
     row = stored("search.query", {"org": "acme", "namespace": "team", **sent})
     assert {key: row.get(key) for key in sent} == {
         "query": text_digest("deploy"),
         "snippet_chars": "200",
         "format": "table",
-        "fields": "2",
+        "fields": "title,uri",
+        "kinds": "2",
     }
     assert row["_sha256"] == project_args(sent, None)["_sha256"]
 
@@ -365,8 +372,14 @@ def test_every_input_refuses_an_object_and_a_list_under_a_key_of_any_op_it_decla
     read = []
     for op in ALL_OPERATIONS:
         model = op.input_model
-        declared = event_args._declared(model) if model else frozenset()
-        for key in sorted(event_args._ANY_OP_KEYS & declared):
+        # Every key the model reads, by a field's name or alias, whatever it does with
+        # undeclared arguments: a model that keeps them declares none to the map.
+        reads = {
+            key
+            for name, info in model.model_fields.items()
+            for key in (name, *alias_keys(info.alias), *alias_keys(info.validation_alias))
+        }
+        for key in sorted(event_args._ANY_OP_KEYS & reads):
             for value in ({"k": "v"}, ["v"]):
                 try:
                     model.model_validate({key: value})
@@ -392,6 +405,7 @@ class _HoldsATree(BaseModel):
 def test_a_root_model_that_holds_itself_is_read_once() -> None:
     """Fails when the walk of the models an input holds does not end on a root model that
     holds itself: the row of a call of such an input would lose its arguments."""
+    assert _Tree in get_args(_Tree.model_fields["root"].annotation)  # the root holds the model
     body = {"name": "eng", "tree": [[], [[]]]}
     short, longer = (project_args({**body, "password": s}, _HoldsATree) for s in (SHORT, LONG))
     assert short == longer == project_args(body, _HoldsATree) and "_sha256" in short

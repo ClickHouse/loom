@@ -426,16 +426,18 @@ def upload_pack_args(remote: str) -> list[str]:
 
 
 def remote_port(remote: str) -> int | None:
-    """The port a network remote is reached on: an explicit `:port`, else 443
-    for https and 22 for ssh. None for a local path."""
+    """The port a network remote is reached on: an explicit `:port` of ASCII digits,
+    else 443 for https and 22 for ssh. None for a local path. A port written any other
+    way is one `parse_remote` refuses, so no job starts for its remote."""
     if is_local_remote(remote):
         return None
     if "://" not in remote:
         return 22  # scp-style user@host:path
     scheme, rest = remote.split("://", 1)
     authority = rest.split("/", 1)[0].rsplit("@", 1)[-1]
-    if authority.rsplit(":", 1)[-1].isdigit() and not authority.endswith("]"):
-        return int(authority.rsplit(":", 1)[-1])
+    port = authority.rsplit(":", 1)[-1]
+    if port.isascii() and port.isdigit() and not authority.endswith("]"):
+        return int(port)
     return 22 if scheme == "ssh" else 443
 
 
@@ -606,7 +608,7 @@ async def _network_git(
         # The fixed reason, as any failed fetch: the tier's health records it.
         raise GitError(e.reason) from None
     except EgressRefused as e:
-        raise GitError(e.message) from None  # fixed too: Health names the host
+        raise GitError(e.message) from None  # fixed too: no host, no part of the remote
     return done.returncode, done.stdout, done.stderr
 
 

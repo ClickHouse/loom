@@ -1,18 +1,15 @@
 /**
- * A bot's own quota on the Users page (docs/architecture/failure-and-recovery.md, "Rate
- * limits"): its rate, burst, daily requests and daily cost bound as set, read from the
- * registered bots, with the dialog that sets them and the control that clears them. Only a
- * platform admin reads the registered bots, so only a platform admin sees the cell. An unset
- * rate leaves the bot the subject tier's share ("shared rate"); an unset daily bound is "no
- * daily cap".
+ * A bot's own quota on Users → Bots (docs/architecture/failure-and-recovery.md, "Rate
+ * limits"): its rate, burst, daily requests and daily cost bound as set, with the dialog that
+ * sets them and the control that clears them for a platform admin; an org admin reads it. An
+ * unset rate leaves the bot the subject tier's share ("shared rate"); an unset daily bound is
+ * "no daily cap".
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
-import { clearBotQuota, listBots, setBotQuota, type BotQuota, type BotQuotaBounds } from "../../api";
-import { ApiError } from "../../lib/errors";
+import { clearBotQuota, setBotQuota, type BotQuota, type BotQuotaBounds } from "../../api";
 import { humanizeError } from "../../lib/errorWords";
-import { useAbortableEffect } from "../../lib/hooks";
 import { usd } from "../../lib/usd";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -25,43 +22,6 @@ const MAX_RATE = 10_000;
 const MAX_BURST = 100_000;
 const MAX_DAILY_REQUESTS = 1_000_000_000;
 const MAX_DAILY_COST = 1_000_000;
-
-/** Each registered bot's quota by name, in the org read; "hidden" when there is none to show:
- *  the server withholds the bots (403), its answer carries no quota (an older build's), or
- *  the org has no registered bot; null until the first answer. */
-export type BotQuotas = Map<string, BotQuota> | "hidden" | null;
-
-/** The bot a Users row is, for a bot's own subject `sa:<name>`; null for any other row (a
- *  person, or an agent `sa:<trust>:<agent>`). */
-export function botOfSubject(subject: string): string | null {
-  if (!subject.startsWith("sa:")) return null;
-  const name = subject.slice(3);
-  return name && !name.includes(":") ? name : null;
-}
-
-/** The quotas of `org`'s registered bots while `enabled`; `reload` reads them again. */
-export function useBotQuotas(org: string | undefined, enabled: boolean): { quotas: BotQuotas; reload: () => void } {
-  const [quotas, setQuotas] = useState<BotQuotas>(null);
-  const [reads, setReads] = useState(0);
-  useAbortableEffect(
-    (signal, live) => {
-      if (!org || !enabled) return;
-      listBots(signal)
-        .then((answer) => {
-          if (!live()) return;
-          const own = answer.bots.filter((b) => b.org === org && b.quota !== undefined);
-          setQuotas(own.length ? new Map(own.map((b) => [b.name, b.quota as BotQuota])) : "hidden");
-        })
-        .catch((e) => {
-          if (!live()) return;
-          if (e instanceof ApiError && e.status === 403) setQuotas("hidden");
-          else toastError("Reading the bot quotas failed", e, { read: true });
-        });
-    },
-    [org, enabled, reads],
-  );
-  return { quotas, reload: () => setReads((n) => n + 1) };
-}
 
 function figure(n: number): string {
   return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -83,16 +43,19 @@ export function quotaLines(q: BotQuota): string[] {
   return [rate, requests, cost];
 }
 
-/** A bot's quota as set, with Set… and, for a quota of its own, Clear. */
+/** A bot's quota as set, with Set… and, for a quota of its own, Clear; `readOnly`, the
+ *  quota alone. */
 export function BotQuotaCell({
   org,
   name,
   quota,
+  readOnly = false,
   onChanged,
 }: {
   org: string;
   name: string;
   quota: BotQuota;
+  readOnly?: boolean;
   onChanged: () => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -123,28 +86,30 @@ export function BotQuotaCell({
           <li key={line}>{line}</li>
         ))}
       </ul>
-      <div className="mt-1 flex gap-1.5">
-        <Button
-          type="secondary"
-          htmlType="button"
-          aria-label={`Set… the quota of ${name}`}
-          disabled={busy}
-          onClick={() => setEditing(true)}
-        >
-          Set…
-        </Button>
-        {quota.own && (
+      {!readOnly && (
+        <div className="mt-1 flex gap-1.5">
           <Button
             type="secondary"
             htmlType="button"
-            aria-label={`Clear the quota of ${name}`}
+            aria-label={`Set… the quota of ${name}`}
             disabled={busy}
-            onClick={() => void clear()}
+            onClick={() => setEditing(true)}
           >
-            Clear
+            Set…
           </Button>
-        )}
-      </div>
+          {quota.own && (
+            <Button
+              type="secondary"
+              htmlType="button"
+              aria-label={`Clear the quota of ${name}`}
+              disabled={busy}
+              onClick={() => void clear()}
+            >
+              Clear
+            </Button>
+          )}
+        </div>
+      )}
       {editing && (
         <BotQuotaDialog
           org={org}

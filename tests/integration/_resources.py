@@ -17,9 +17,9 @@ refuses it as contended. `as_person` runs an in-process handler call as a person
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
 sensitivity. `auth_on` tells whether the server checks bearers. `register_rows` writes
 namespace registry rows where the server keeps them, and `seed_namespaces` does so for a
-sync test seeding an org no server has read. `in_postgres` runs a Postgres call from a
-sync helper. `own_scip_batches` keeps a `code_scip_apply` pass to the uploads one org
-staged.
+sync test seeding an org no server has read. `grant_row` builds a live grant row for
+`grant_rows` to write. `in_postgres` runs a Postgres call from a sync helper.
+`own_scip_batches` keeps a `code_scip_apply` pass to the uploads one org staged.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -297,6 +298,19 @@ def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
 
 # The columns a grant seed names, in this order.
 GRANT_COLUMNS = ("org", "namespace", "subject", "role", "granted_by", "version")
+
+
+def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, Any]:
+    """A live grant of `role` on `namespace` to `subject`, for `grant_rows` to write."""
+    return {
+        "org": org,
+        "namespace": namespace,
+        "subject": subject,
+        "role": role,
+        "granted_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
+        "granted_by": "it",
+        "version": time.time_ns(),
+    }
 
 
 async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:

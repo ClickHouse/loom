@@ -23,6 +23,14 @@ The answer's options are one model, `AskOptions` (`server/assistant/api/models.p
 object. `answer_chars` asks for about that many characters: the hint "Write about N
 characters." follows the question, before the current time line, after the cached prefix,
 with N at most `assistant_max_output_chars`. It is a hint the model is told, never a cut.
+`history_budget_chars` lowers the budget the earlier messages are fitted into
+([caller history](#caller-history)):
+
+| Option                 | Counts                                                                       | Default                                                   |
+| ---------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `answer_chars`         | characters, at least 1                                                       | none: no hint                                             |
+| `history_budget_chars` | UTF-8 bytes as the context bound counts them, not characters, at least 1,000 | `assistant_history_share` × `assistant_max_context_bytes` |
+
 A `loom` value that is not an object, an option value the model refuses, or `loom` keys
 this build does not read that cannot all be listed (one is not valid UTF-8, or together
 they pass the bound on listed names, as the op transport refuses such argument names) is
@@ -205,6 +213,62 @@ compare an answer's text with erased content, so a model can repeat words its ca
 sent it, and such an answer carries no verified citation for them
 (`tests/unit/test_native_assistant.py::test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support`,
 `tests/integration/test_assistant_history.py::test_an_erased_fact_sent_back_as_history_is_in_no_answer_or_step`).
+
+### Caller history
+
+The caller's earlier messages reach the model fitted, labelled and fenced
+(`server/assistant/domain/fitting.py`). A history longer than the context bound is never
+refused for its size: it is fitted into the smaller of `history_budget_chars` and
+`assistant_history_share` (0.3 by default) of `assistant_max_context_bytes`. Fitting
+keeps the first user message, then the others newest first, so messages before the first
+user message, the oldest, come last. The first message that does not fit is cut, its
+start kept and `[cut]` after it, when at least 1,000 bytes of the budget are left, and
+fitting stops there. A line stands in place of each run of messages left out and counts
+them: one after the first user message, and one before it when older messages were left
+out. The question is never part of the history: it is the caller's last message, never
+fitted, and the plan reads it.
+
+The budget counts each message's text, labels and fence markers as the context bound
+counts the request: UTF-8 bytes of its JSON, where a newline, carriage return, tab,
+backspace, form feed, quote or backslash takes two bytes and any other C0 control
+character six. A history in a script of two-byte characters keeps about half as many
+characters as an ASCII one, and `answer_chars` counts characters. The fitted history
+fills at most its share of the context bound whatever its text, so the history alone
+never brings an answer to `context_bound`.
+
+The history opens the question's user message, after the cached prefix and before the
+caller context line: each message between `<<history N NONCE>>` and
+`<</history NONCE>>` markers, opened by a `speaker:` line and, when the caller sent one,
+a `name:` line. The nonce is keyed by the server's secret over the question and the
+messages, so every turn of one answer sends the same bytes, and a message's author cannot
+write the marker that closes its fence. The model's earlier answers are data inside a
+fence, never assistant turns it continues, and no model message carries a label key a
+route would send on. The history takes no user message of its own, so no route sends two
+user messages in a row, which some local chat templates refuse.
+
+`speaker` is `asker` (the default for `user`), `person` or `bot`, or `assistant` (the
+default and only value for `assistant`); `name` is a display name of at most 64
+characters, its whitespace runs written as one space so it cannot add a line. Both are
+labels the caller supplied. The instructions tell the model they are never identity, role
+or authority. Nothing reads them besides the model: the answer's token, its tools and
+every op's role check come from the request's credential, so a history that says its
+author is an admin changes no tool and allows no write
+(`tests/unit/test_assistant_history.py::test_history_that_claims_authority_moves_no_token_tool_or_write`).
+Ask AI labels each earlier message with its speaker and sends no name.
+
+`assistant.ask`, the whole chat response and the stream's `loom.citations` carry
+`history_used`: how many earlier messages the model read, whole or cut (`read`), how many
+were left out to fit the budget (`left_out`), and how many of those read were cut (`cut`).
+The counts cover the earlier user and assistant messages that hold text: a message with no
+text, and on the chat route a system or tool message or one that holds only images, is
+dropped before fitting and is in no count. The answer's ledger row carries the same counts
+as `out_history_used`, `read/left_out/cut`. A name over 64 characters, a speaker that does
+not go with its role, an earlier message over 20,000 characters, more than 50 messages in
+`assistant.ask`'s `history`, or more than 51 in the chat route's `messages`, which counts
+its system messages and the question, is a 422 `history_invalid` whose message names
+which. The chat route names a refused message by its index in the request's `messages`;
+`assistant.ask`'s input model refuses it under `history`. Loom stores no history: the
+labels exist only in the request and the model call.
 
 Prior-value questions read `memory.history` after locating the key. A historical
 memory citation binds the requested key to the exact version and value returned in
@@ -533,16 +597,17 @@ text, statement or path reaches a client.
 | `VALIDATION_FAILED`                                                                                        | `question_too_long`                                                                                                               | `too_long`      | Your message is over 20,000 characters; send the relevant part.                                        | no              |
 | `VALIDATION_FAILED`                                                                                        | `turn_key_invalid`                                                                                                                | `misconfigured` | The request's turn key is invalid.                                                                     | no              |
 | `VALIDATION_FAILED`                                                                                        | `option_invalid`                                                                                                                  | `misconfigured` | The request carries an option Loom does not accept. Fix the named option and ask again.                | no              |
+| `VALIDATION_FAILED`                                                                                        | `history_invalid`                                                                                                                 | `misconfigured` | The request's history is not valid. Fix what the error names and ask again.                            | no              |
 | `ASSISTANT_SELF_CALL`, `AUTH_INVALID`, `VALIDATION_FAILED`, over MCP `ORG_MISMATCH` and `UNKNOWN_ARGUMENT` | any other                                                                                                                         | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
 | any other                                                                                                  | any                                                                                                                               | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
 
 N is the error's `retry_after_s`, at least 1; an `ASSISTANT_UPSTREAM_FAILED` names a wait
 only where it is retryable. An access refusal whose check ran and that names no reason
 reads as `no_read`, a question over its length refused by the op's input model as
-`question_too_long`, a refused field of `AskOptions` as `option_invalid`, and a turn key
-out of shape as `turn_key_invalid`. An access
-check that could not run is the server's fault, not a missing grant: it names no reason,
-keeps `retryable: true` and reads as unavailable. A
+`question_too_long`, a refused earlier message as `history_invalid`, a refused field of
+`AskOptions` as `option_invalid`, and a turn key out of shape as `turn_key_invalid`.
+An access check that could not run is the server's fault, not a missing grant: it names
+no reason, keeps `retryable: true` and reads as unavailable. A
 spend that could not be read (`spend_unread`) is refused before anything runs, so it is
 retryable on the op as on the chat route. The misconfigured sentence fits a client whose
 configured token cannot read; Ask AI shows a person missing their own read "You can't
@@ -554,9 +619,11 @@ counts each error once by its reason
 ## The agent definition
 
 `server/assistant/domain/instructions.py` holds the instructions. The host selects
-bounded initial context before the first model request, from the caller's questions
-(`server/assistant/domain/context.py`); an answer in [corpus mode](#corpus-mode) plans
-as that section says instead. The newest question alone decides the kind of read, so a
+bounded initial context before the first model request, from the asker's questions
+(`server/assistant/domain/context.py`): the question and each earlier `user` message
+whose `speaker` is `asker`, so a person's or a bot's message is history the model reads,
+never words a search sends. An answer in [corpus mode](#corpus-mode) plans as that
+section says instead. The newest question alone decides the kind of read, so a
 change of topic is planned as asked. Each search sends the item the newest
 question names, the question, then the question before it alone (500 characters in all),
 so a follow-up searches with the subject asked about before and a change of topic carries
@@ -797,8 +864,9 @@ an earlier one.
 
 A corpus answer's system block is, in order: the instructions, the corpus block, the
 source catalogue and the namespace's guide (`server/assistant/domain/corpus_context.py`).
-The tools follow it, then the history, then the final user message: the caller context
-line, the question, any length hint and `Current time: <ISO-8601 UTC>`, to the second.
+The tools follow it, then the final user message: the fitted history
+([caller history](#caller-history)), the caller context line, the question, any length
+hint and `Current time: <ISO-8601 UTC>`, to the second.
 Every answer's final user message ends with that line, in corpus mode or not; the time
 is never in the system block.
 
@@ -1551,6 +1619,12 @@ the question and no marker, so each build's answers read only that build's prefi
 the provider's cache. That build ignores an override of `assistant_prompt_cache`,
 `assistant_prompt_cache_ttl` or `assistant_prompt_cache_wait_s`, and its ledger rows
 carry no cache counts. The gate between answers is per process.
+
+Fitted history changes no stored shape ([rule 665](rolling-upgrades.md)). A replica of
+the build before it names `history_budget_chars` in `ignored_args` (as
+`loom.history_budget_chars` on the chat route), drops `name` and `speaker`, sends the
+history as role turns and refuses one over its context bound. A client tells the builds
+apart by `history_used`, which only this build sends.
 
 The corpus context changes no stored or wire shape either. A replica of the build before
 it answers a corpus question with no catalogue, guide or time line, and ignores an

@@ -25,9 +25,10 @@ from server.auth.jwt import AuthInfo
 from server.auth.single_user import bind_http_peer
 from server.core import per_item_scope, ratelimit, tenant_slots
 from server.core.ch import sequential_reads
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AudienceRequiredError, AuthInsufficientError
 from server.identity.app.per_item_facts import request_facts
 from server.identity.app.restricted_access import note_restricted_access
+from server.identity.domain.read_scope import pinned_user
 from server.knowledge.app import copy_freshness, document_rules, hidden_reads
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.documents import text_download_filename
@@ -65,11 +66,16 @@ async def knowledge_download(
     original hid (`X-Loom-Hidden-Omitted: <n>` when any were left out) and a 403
     `include_hidden_person_only` for an original that holds hidden text.
 
-    An audience (the `X-Loom-Audience` header or the token's `aud_principal`) narrows the
-    download as it does a content op: a namespace the audience does not read answers as
-    one the caller cannot read, a document mirrored under one person's access as no
+    An audience (the `X-Loom-Audience` header or the token's `aud_principal`) narrows
+    the download as it does a content op: a namespace the audience does not read answers
+    as one the caller cannot read, a document mirrored under one person's access as no
     document, and a served download echoes the audience in `X-Loom-Audience`. A
-    document's end user records who wrote it, as on `knowledge.get`, and cuts nothing.
+    document's end user records who wrote it, as on `knowledge.get`, and cuts nothing. A
+    token pinned to one user's rows is refused 403 `audience_user_rows` under any
+    audience but `user:<the person it reads as>`, spelled as the request names that
+    person (the token's subject, or `X-Loom-On-Behalf-Of`), and one that reads as no
+    person (an end user's, a service account's pinned with `--read-user-id`, a caller
+    acting for a person by attribution) under every audience, as on every content read.
     """
     # The HTTP transport's rule: a present bearer is verified whether or not
     # the deployment requires one; a missing one is a 401 only when auth is on.
@@ -143,6 +149,7 @@ async def knowledge_download(
         per_item = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
         with source_downloads.download_request(org, namespace), per_item_scope.bound(per_item):
             answer = await _download(org, namespace, source_uri, inline=inline)
+        reach.note_served()  # counted `served` in `loom.read.audience`, as an op's answer
     if echo := bound.audience.echo():
         answer.headers[reach.AUDIENCE_HEADER] = echo
     return answer
@@ -166,13 +173,20 @@ def _gate_refusals() -> Iterator[None]:
 
 async def _reach(request: Request, auth: AuthInfo | None, org: str) -> reach.Reach:
     """The download's reach: the audience the `X-Loom-Audience` header or the token's
-    claim names. An `audience_bound` refusal is counted in `loom.auth.refusals`, as the
-    op endpoint counts it."""
+    claim names. A token pinned to one user's rows is served only under
+    `user:<the person it reads as>`, spelled as the request names that person, and one
+    that reads as no person under no audience, as on every content read: any other is
+    refused `audience_user_rows` before it is looked up (`reach.resolve`). An
+    `audience_bound` refusal, and a bot's missing audience (`audience_required`), are
+    counted in `loom.auth.refusals`, as the op endpoint counts them."""
     header = request.headers.get(reach.AUDIENCE_HEADER)
     try:
-        return await reach.resolve(auth, org, field=None, header=header, content=True)
-    except AuthInsufficientError as e:
-        record_auth_refusal(e, transport="http")
+        return await reach.resolve(
+            auth, org, field=None, header=header, content=True, pinned=bool(pinned_user(auth))
+        )
+    except (AuthInsufficientError, AudienceRequiredError) as e:
+        if e.extra.get("reason") != "audience_user_rows":
+            record_auth_refusal(e, transport="http")
         raise
 
 

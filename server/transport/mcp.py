@@ -134,6 +134,8 @@ from server.transport.mcp_primer import (
     audience_bound,
     audience_refusal,
     inlines_profile,
+    must_name_audience,
+    profile_withheld,
 )
 from server.transport.mcp_refusals import (
     classify_tool_errors,
@@ -199,6 +201,16 @@ def _listing_params(request: Any) -> dict[str, str | None]:
     }
 
 
+def _connection_listing(request: Any) -> tuple[dict[str, str | None], str]:
+    """The URL's selectors (`_listing_params`), read once per request so routing, the
+    screen, the call and its ledger rows agree, and the toolset they resolve to, which
+    names every ledger row of the request."""
+    from server.settings import settings
+
+    listing = _listing_params(request)
+    return listing, resolve_toolset(listing["toolset"], settings.mcp_toolset)
+
+
 def _call_label(params: dict[str, Any]) -> str:
     """A `tools/call` span's label until the call resolves its op (`invocation.name_call`)."""
     name = params.get("name")
@@ -245,10 +257,12 @@ async def _gate_and_observe(
     headers: Mapping[str, str],
     dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]],
     auth: Any,
+    toolset: str,
 ) -> dict[str, Any] | None:
     """A message with no `id` runs nothing; then refuse an id no answer can return, then
     an unsupported protocol version, then dispatch; a `tools/call` runs in its own call
-    span."""
+    span. ``toolset`` is the connection's listing, which every ledger row the message
+    files names, an `initialize`'s and a primer read's as well as a call's."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
     # A message with no `id` is a notification whatever its method: it gets no answer,
@@ -260,11 +274,12 @@ async def _gate_and_observe(
         return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, REQUEST_ID_ERROR)
     refusal = _version_refusal(payload)
     if payload.get("method") != "tools/call":
-        return refusal if refusal is not None else await dispatch(payload)
+        with invocation.bind({"toolset": toolset}):
+            return refusal if refusal is not None else await dispatch(payload)
     params = payload.get("params")
     params = params if isinstance(params, dict) else {}
     operation = _call_label(params)
-    with invocation.mcp_call(params, headers=headers, operation=operation) as span:
+    with invocation.mcp_call(params, headers=headers, operation=operation, toolset=toolset) as span:
         otel.stamp_token_identity(auth, operation)
         result = refusal if refusal is not None else await dispatch(payload)
         if result is not None:
@@ -360,10 +375,10 @@ async def _dispatch_request(
             # chip stops saying "never read" to a client that reads it on
             # every connect. Anonymous probes carry no profile and no row, and neither
             # does a primer that inlines none: the assistant toolset's, a plugin's in
-            # code mode, and an audience-bound token's.
+            # code mode, and one that withholds the caller's (`profile_withheld`).
             if (
                 auth is not None
-                and not audience_bound(auth)
+                and not profile_withheld(auth)
                 and inlines_profile(toolset, schema_profile)
             ):
                 await _emit_initialize_event(auth, client_name)
@@ -800,8 +815,14 @@ async def _with_startup_recall(
 
     result = (answer or {}).get("result")
     # A coding plugin's connection names its client (`X-Loom-Client: claude-code` or
-    # `codex`), and the plugin's hook prints its own recall.
-    if method != "initialize" or auth is None or current_request_client():
+    # `codex`), and the plugin's hook prints its own recall. The recall names no audience,
+    # so a bot that must name one would be refused it, and counted, on every handshake.
+    if (
+        method != "initialize"
+        or auth is None
+        or current_request_client()
+        or must_name_audience(auth)
+    ):
         return answer
     if not isinstance(result, dict) or not result.get("instructions"):
         return answer
@@ -954,6 +975,9 @@ def attach(app: FastAPI) -> None:
         ) is not None:
             return refused
 
+        listing, toolset = _connection_listing(request)
+        _observed = partial(_gate_and_observe, headers=request.headers, auth=auth, toolset=toolset)
+
         async def _dispatch_one(req: Any) -> dict[str, Any] | None:
             nonlocal session_id
             if not isinstance(req, dict):
@@ -967,8 +991,6 @@ def attach(app: FastAPI) -> None:
                 session_id = _opened_session(req, auth, session_id)
                 response.headers["Mcp-Session-Id"] = session_id
             client_name = _resolve_client_name(req, _mcp_runs.caller_session(auth, session_id))
-            # One read of the selectors, so routing, the screen and the call agree.
-            listing = _listing_params(request)
             if (refused := _bound_connection(request, req, method)) is not None:
                 return refused
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
@@ -981,10 +1003,8 @@ def attach(app: FastAPI) -> None:
                     listing["toolset"],
                     client_name,
                     # In a call span of its own, as a client's `tools/call` is.
-                    lambda call: _gate_and_observe(
+                    lambda call: _observed(
                         call,
-                        headers=request.headers,
-                        auth=auth,
                         dispatch=lambda c: _charged_call(
                             c, auth, partial(_routed, c, client_name, listing)
                         ),
@@ -1011,12 +1031,7 @@ def attach(app: FastAPI) -> None:
                 **listing,
             )
 
-        _dispatch = partial(
-            _gate_and_observe,
-            headers=request.headers,
-            dispatch=partial(_admitted_entry, run=_dispatch_one),
-            auth=auth,
-        )
+        _dispatch = partial(_observed, dispatch=partial(_admitted_entry, run=_dispatch_one))
 
         if isinstance(payload, list):
             invocation.mark_batch_request(auth)
