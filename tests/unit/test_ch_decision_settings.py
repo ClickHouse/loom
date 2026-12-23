@@ -43,6 +43,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
+from server.cli import journal_widening
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
@@ -1393,6 +1394,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "journal replay head": lambda c: governance_replay.heads(
         "loom.service_accounts",
         [{"org": "acme", "name": "ci"}],
+        ch=c,
+    ),
+    # A restore writes the audit event of a lost widening change this read does not find.
+    "restore widening events written": lambda c: journal_widening.written(
+        "0123456789abcdef:",
+        ["acme"],
+        datetime(2026, 1, 1),
         ch=c,
     ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.

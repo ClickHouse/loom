@@ -121,6 +121,7 @@ def _run(st: journal_store.JournalStore, *, read_only: bool = False) -> JournalR
 async def _reconciled(st: journal_store.JournalStore, ch: CHClient) -> JournalRun:
     run = _run(st)
     assert await run.prepare("clickhouse") == 0
+    await run.read_widening_heads("clickhouse", ch=ch)
     assert await run.replay("clickhouse", apply=True, ch=ch) == 0
     return run
 
@@ -266,6 +267,7 @@ async def test_the_restored_table_decides_and_never_the_outbox(
     assert await run.prepare("clickhouse") == 0
     assert await run.drain(apply=True, ch=ch) == 0
     assert run.report.drained == {"namespace_grants": 1}
+    await run.read_widening_heads("clickhouse", ch=ch)
     assert await run.replay("clickhouse", apply=True, ch=ch) == 0
     [listed] = run.report.widening
     assert (listed.record_id, listed.seq, listed.ids) == (
@@ -298,6 +300,7 @@ async def test_a_document_move_gets_no_event(
     st = await _journal(_outbox_rows(moved, CHANGED), monkeypatch)
     run = _run(st)
     assert await run.prepare("clickhouse") == 0
+    await run.read_widening_heads("clickhouse", ch=ch)
     await run.replay("clickhouse", apply=True, ch=ch)
     assert [r.kind for r in run.report.restrictive] == ["knowledge.move.source"] * 30
     assert run.widening == [] and run.report.widening == []

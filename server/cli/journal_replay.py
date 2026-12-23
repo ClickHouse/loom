@@ -43,7 +43,8 @@ documents alone, so a redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying`, so it journals nothing of its own.
 Then every widening change the restored store lacks is listed as an audit event
-(`journal_widening`), from the restored rows read before the first replay wrote one.
+(`journal_widening`), from the restored rows read once the outbox is drained, before any
+step of the reconcile writes to the restored store.
 docs/operations/backup-and-recovery.md describes the run, its report and its exit codes.
 """
 
@@ -53,8 +54,8 @@ import sys
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
-from typing import Any, Final, Literal
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.cli.restore_report import (
     CensusOut,
@@ -74,6 +75,9 @@ from server.core.ch import query_tag
 from server.core.datetimes import as_aware_utc
 from server.core.error_summary import error_with_code
 from server.core.governance_fields import GOVERNANCE_TABLES, TABLE_KEYS
+
+if TYPE_CHECKING:
+    from server.cli.journal_widening import Heads
 
 Restored = Literal["clickhouse", "postgres", "both"]
 
@@ -275,6 +279,9 @@ class JournalRun:
     read_only: bool = False
     records: list[Opened] = field(default_factory=list)  # restrictive, opened
     widening: list[Opened] = field(default_factory=list)  # widening, opened
+    # The restored rows the widening records name (`read_widening_heads`); None until read,
+    # or when the read failed.
+    heads: Heads | None = None
     replays: bool = False  # whether the journal is replayed into the restored store
     erased: list[dict[str, Any]] = field(default_factory=list)  # the erasures run again
     unplaced: list[Unplaced] = field(default_factory=list)  # the holds not made again
@@ -432,6 +439,16 @@ class JournalRun:
         self.widening += [_pending(p) for p in pending if not _restrictive(p)]
         return 0
 
+    async def read_widening_heads(self, restored: str, *, ch: Any) -> None:
+        """The restored rows the widening records name, read once the outbox is drained and
+        before any step writes to the restored store: the source cleanup and the replay
+        write versions that would read as holding a lost widening change."""
+        from server.cli import journal_widening
+
+        if self.replays:
+            listed = (r for r in self.widening if journal_widening.selected(r, self.points))
+            self.heads = await journal_widening.read_heads(listed, restored, ch=ch)
+
     async def replay(
         self,
         restored: Literal["clickhouse", "postgres"],
@@ -443,17 +460,16 @@ class JournalRun:
         ahead: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
     ) -> int:
         """Every selected record made again, or in a dry run listed, then every widening
-        change the restored store lacks listed: how many failed. `from_ledger` and
-        `ledger_redactions` are the erasures and redactions the reconcile's own steps run,
-        which run once, from their richer entries. `ahead` holds, by table, the rows an
-        apply writes before its replay (the legal holds written back): a dry run reads them
-        as restored, so it lists what the apply does."""
+        change the restored store lacks listed, from the rows `read_widening_heads` read:
+        how many failed. `from_ledger` and `ledger_redactions` are the erasures and
+        redactions the reconcile's own steps run, which run once, from their richer
+        entries. `ahead` holds, by table, the rows an apply writes before its replay (the
+        legal holds written back): a dry run reads them as restored, so it lists what the
+        apply does."""
         from server.cli import journal_widening
 
         if not self.replays:
             return 0
-        # Before any replay writes a version over a row the widening changes name.
-        heads = await journal_widening.read_heads(self.widening, restored, ch=ch)
         run = _Run(
             restored,
             self.points,
@@ -479,7 +495,7 @@ class JournalRun:
         if reissue := [r for r in self.report.restrictive if r.status == "re-issue"]:
             self.reissue(*(f"  {r.kind} {r.record_id}: {r.detail}" for r in reissue))
         return failed + await journal_widening.report_widening(
-            self, restored, heads, apply=apply, ch=ch
+            self, restored, self.heads, apply=apply, ch=ch
         )
 
     def hold_back[E: Mapping[str, Any]](self, erasures: Iterable[E]) -> list[E]:

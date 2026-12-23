@@ -113,11 +113,7 @@ million rows, a few hundred MB before compression, a day.
 
 `record_id`, `kind`, `effect` (`restrictive` for a removal), `filed_on` (`namespace`,
 `org` or `deployment`), `change_id` (the request id), `actor` and the identity columns
-`agent`, `user_id` and `session_id` sit beside `body`. A governed write the deployment's
-configuration applies runs inside `governance_journal.configuration(actor, generation)`:
-its records name that actor and carry the configuration generation in
-`config_generation`, which is empty for every other change. A restore that lacks such a
-widening change reports it as made again by the configuration, with no event to redo it.
+`agent`, `user_id` and `session_id` sit beside `body`.
 
 ## Quorum writes
 

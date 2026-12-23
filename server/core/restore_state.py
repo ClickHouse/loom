@@ -1,8 +1,10 @@
-"""The last restore's outcome, for readiness and `loom doctor`: `loom reconcile --apply`
-writes it as the `last_restore` row of `loom.deployment_config`, and while that restore
-missed its recovery target and no governance backup completed after it, the
-`restore_recovery_target` check warns (reported, never required: the restore is done and
-the operator's checklist is what remains).
+"""The last restore of each store, for readiness and `loom doctor`: `loom reconcile --apply`
+writes its outcome as the store's row of `loom.deployment_config` (`last_restore:clickhouse`,
+`last_restore:postgres`), and while either restore missed its recovery target and no
+governance backup completed after it, the `restore_recovery_target` check warns (reported,
+never required: the restore is done and the operator's checklist is what remains). A row per
+store, since a restore of both stores is reconciled one store at a time: the second run
+keeps the first one's outcome.
 
 Deployment-wide and without tenant data: times, the restored store, and the reasons the
 report gives, which name stores and times, never a record's values.
@@ -18,9 +20,15 @@ from server.core import backup_points, deployment_config, readiness
 from server.core.ch import get_client
 
 ROW: Final = "last_restore"
+STORES: Final = ("clickhouse", "postgres")
 CHECK: Final = "restore_recovery_target"
 # The reasons a row keeps; the report holds them all.
 REASONS_KEPT: Final = 10
+
+
+def row_name(restored: str) -> str:
+    """The row of the last restore of the `restored` store."""
+    return f"{ROW}:{restored}"
 
 
 async def record(
@@ -32,10 +40,11 @@ async def record(
     met: bool,
     reasons: Sequence[str],
 ) -> None:
-    """The restore that ran at `at` from `points`, and whether it met its recovery target."""
+    """The restore of `restored` that ran at `at` from `points`, and whether it met its
+    recovery target."""
     await deployment_config.write_named(
         ch,
-        ROW,
+        row_name(restored),
         {
             "at": at.isoformat(),
             "restored": restored,
@@ -60,19 +69,24 @@ def missed_at(row: Mapping[str, Any] | None) -> datetime | None:
 
 def warning(row: Mapping[str, Any], at: datetime) -> str:
     reasons = row.get("reasons") or ["no reason recorded"]
-    return f"recovery target not met for the restore at {at.isoformat()}: {reasons[0]}"
+    restored = row.get("restored", "a store")
+    return (
+        f"recovery target not met for the restore of {restored} at {at.isoformat()}: {reasons[0]}"
+    )
 
 
 async def check() -> readiness.CheckResult:
-    """Fails, as a reported check, while the last restore missed its recovery target and no
-    governance backup completed after it."""
+    """Fails, as a reported check, while the last restore of either store missed its
+    recovery target and no governance backup completed after it."""
     ch = get_client()
-    row = await deployment_config.read_named(ch, ROW)
-    at = missed_at(row)
-    if row is None or at is None:
-        return readiness.CheckResult(True)
-    newer = await backup_points.first_completed("governance", after=at.replace(tzinfo=None), ch=ch)
-    return readiness.result(newer is not None, warning(row, at))
+    for store in STORES:
+        row = await deployment_config.read_named(ch, row_name(store))
+        if row is None or (at := missed_at(row)) is None:
+            continue
+        after = at.replace(tzinfo=None)
+        if await backup_points.first_completed("governance", after=after, ch=ch) is None:
+            return readiness.result(False, warning(row, at))
+    return readiness.CheckResult(True)
 
 
 def register() -> None:

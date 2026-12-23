@@ -203,7 +203,7 @@ describe("Audit rows", () => {
       expect(summarize("governance.restore_not_reapplied", { ...event, checked: true })).not.toContain("not checked");
     });
 
-    it("tells the person a self-service change is theirs to make again", () => {
+    it("prints a self-service change's redo as its plain Redo text", () => {
       const consent = {
         ...event,
         ids: { bot_id: "triage-bot", consent_id: "c-1" },

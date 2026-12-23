@@ -133,28 +133,6 @@ async def test_a_widening_change_is_recorded_after_its_write(
     assert journal.log[1][1].record_id  # stable across a retry of the same request
 
 
-async def test_a_write_the_configuration_applies_names_it_and_its_generation(
-    journal: Journal, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Inside `configuration` both records of a change name the configuration and carry
-    its generation, which a restore reads as a change the configuration makes again;
-    outside it a record carries none."""
-    old = {"org": "acme", "namespace": "team", "visibility": "private", "requires_approval": 0}
-    new = {**old, "visibility": "public", "requires_approval": 1}
-    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([old]))
-    with governance_journal.configuration("config:code_repos", 7):
-        await governance_journal.governed_write("loom.namespaces", [new], journal.write())
-    await governance_journal.governed_write("loom.namespaces", [new], journal.write())
-    stamped = [(c.effect, c.actor, c.config_generation) for _, c in journal.log if c]
-    assert stamped == [
-        ("restrictive", "config:code_repos", "7"),
-        ("widening", "config:code_repos", "7"),
-        ("restrictive", ACTOR, ""),
-        ("widening", ACTOR, ""),
-    ]
-    assert governance_journal._row(journal.log[0][1], 0)["config_generation"] == "7"
-
-
 @pytest.mark.parametrize("subject", ["user:ada@example.com", "everyone"])
 async def test_a_new_viewer_grant_writes_one_widening_record(
     journal: Journal, monkeypatch: pytest.MonkeyPatch, subject: str

@@ -84,7 +84,7 @@ def _add_reconcile_parser(sub: Any) -> None:
         "Every document vector index is then built again, and searches scan until each is "
         "ready. Each widening change the restored store lacks is listed, and an applied run "
         "writes a governance.restore_not_reapplied audit event for each and records its "
-        "outcome as the last_restore row of loom.deployment_config. "
+        "outcome as the restored store's last_restore row of loom.deployment_config. "
         "Stop every server and worker first. Dry run by default.",
     )
     p.add_argument(
@@ -137,8 +137,8 @@ def _add_reconcile_parser(sub: Any) -> None:
         writes="make again the journal's restrictive changes and the other store's erasures "
         "and redactions, write a governance.restore_not_reapplied audit event for each "
         "widening change the restored store lacks, ask every document vector index to be "
-        "built again, publish, and record the run as the last_restore row of "
-        "loom.deployment_config",
+        "built again, publish, and record the run as the restored store's last_restore "
+        "row of loom.deployment_config",
     )
     p.set_defaults(func=_cmd_reconcile)
 
@@ -633,10 +633,10 @@ async def _applied(
 async def _journal_ready(
     journal: JournalRun, restored: str, apply: bool, ch: Any, steps: list[StepTime]
 ) -> int:
-    """The governance journal verified and opened, then the outbox drained: 0, or
-    the exit code that stops the run before anything is applied. With no journal to read
-    (no store, or the restored Postgres that holds it), the re-issue checklist alone,
-    untimed."""
+    """The governance journal verified and opened, the outbox drained, then the restored
+    rows its widening changes name read: 0, or the exit code that stops the run before
+    anything is applied. With no journal to read (no store, or the restored Postgres that
+    holds it), the re-issue checklist alone, untimed."""
     from server.cli.journal_replay import reads_journal
 
     if not reads_journal(journal.kind, restored):
@@ -649,7 +649,14 @@ async def _journal_ready(
     with timed(steps, "journal_drain") as step:
         code = await journal.drain(apply=apply, ch=ch)
         step.rows = sum(journal.report.drained.values())
-    return code
+    if code:
+        return code
+    # Before any step writes to the restored store: the source cleanup and the replay write
+    # versions that would read as holding a lost widening change.
+    with timed(steps, "journal_heads") as step:
+        await journal.read_widening_heads(restored, ch=ch)
+        step.rows = len(journal.heads or ())
+    return 0
 
 
 async def _journal_alone(

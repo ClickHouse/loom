@@ -422,14 +422,18 @@ def _plan_row(
         return Planned(key, "apply", row=row, sets=row)
     if head is None:
         return Planned(key, "held", HELD_NO_ROW)
-    if not own and _newer(table, head, at):
+    if not own and newer(table, head, at):
         return Planned(key, "held", HELD_NEWER)
     return Planned(key, "re-issue", "the record deleted the row, which a replay does not delete")
 
 
-def _newer(table: str, head: Mapping[str, Any], at: datetime) -> bool:
+def newer(table: str, head: Mapping[str, Any], at: datetime, *, strict: bool = False) -> bool:
+    """Whether `head`'s version was drawn at or after `at` (with `strict`, after it)."""
     drawn = written_at(head.get(version_column(table), 0))
-    return drawn is not None and drawn >= as_aware_utc(at)
+    if drawn is None:
+        return False
+    at = as_aware_utc(at)
+    return drawn > at if strict else drawn >= at
 
 
 def plan(
@@ -453,7 +457,7 @@ def plan(
             if table == "loom.runtime_overrides":
                 return Planned(key, "re-issue", NO_OVERRIDE)
             return Planned(key, "held", HELD_NO_ROW)
-        if not own and _newer(table, head, at):
+        if not own and newer(table, head, at):
             return Planned(key, "held", HELD_NEWER)
         updates: dict[str, Any] = {}
         for name, fragment in fields.items():

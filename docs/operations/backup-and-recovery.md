@@ -1627,10 +1627,12 @@ was configured or the journal was the restored Postgres one, and for a governed 
 joined the journal after its group's replay start, until every replica ran the build that
 journals it. Each leaves the recovery target not met.
 
-After an applied run, `/v1/health/ready` lists the `restore_recovery_target` check, and
-`loom doctor` prints a `last_restore` line. Both warn while the last restore missed its
-recovery target and no governance backup completed after it, naming the restore's time and
-its first reason. The check is reported and never makes a replica unready.
+An applied run records its outcome as the last restore of the store it reconciled, one row
+for each store, so the run for one store of a restore of both keeps the other's outcome.
+`/v1/health/ready` lists the `restore_recovery_target` check, and `loom doctor` prints a
+`last_restore` line. Both warn while the last restore of either store missed its recovery
+target and no governance backup completed after it, naming the store, the restore's time
+and its first reason. The check is reported and never makes a replica unready.
 
 ### Widening changes after a restore
 
@@ -1641,10 +1643,11 @@ journal holds from the governance tables' replay start that the restored store l
 writes one `governance.restore_not_reapplied` audit event for each row of it (with
 `--apply`; a dry run says `would write`).
 
-- The check reads the restored rows before any restrictive record is made again, so a
-  version the replay writes never reads as holding a widening of another field of the same
-  row. A row written after the change was recorded holds it, or a later change of the row;
-  an older one holds it when it holds the change's values. The outbox is never asked: a
+- The check reads the restored rows once the outbox is drained, before any step of the run
+  writes to the restored store, so a version the source cleanup or the replay writes never
+  reads as holding a widening of the same row. A row written after the change was recorded
+  holds it, or a later change of the row; an older one, or one written at the same time,
+  holds it when it holds the change's values. The outbox is never asked: a
   backup copies its tables one after another, so a restored outbox row says nothing about
   the table the change was made in.
 - The event is filed where the change's own record was: its namespace, its org (namespace
@@ -1661,10 +1664,6 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   redo it. A change whose restored row cannot be read by its key (a Postgres head keyed
   apart from its record) has `checked` false, and both say "not checked: confirm before
   redoing": the restored store may hold it.
-- A change the deployment's configuration made carries the configuration generation it
-  applied in its record. It gets no event: the configuration writes it again at the next
-  start. The report lists it under the widening changes the configuration makes again, with
-  that generation.
 - The widening part of a change that also restricted is `widening part`: a bot whose
   ceiling lost one namespace and gained another has its loss made again and its gain
   listed. A change that releases an earlier restriction of the same row and field names it

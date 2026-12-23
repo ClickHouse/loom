@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -61,8 +61,14 @@ GRANT_KEY = {"org": "acme", "namespace": "team", "subject": "public"}
 SA = "loom.service_accounts"
 SA_KEY = {"org": "acme", "name": "ci-bot"}
 GROUPS = "loom.principal_groups"
+OVERRIDES = "loom.runtime_overrides"
 TYPES = {
-    NS: {"updated_at": "DateTime", "retention_days": "UInt16", "visibility": "String"},
+    NS: {
+        "updated_at": "DateTime",
+        "retention_days": "UInt16",
+        "visibility": "String",
+        "daily_cost_cap_usd": "Float64",
+    },
     SA: {"namespaces": "Array(String)", "version": "UInt64"},
 }
 
@@ -91,7 +97,6 @@ def _records(
     *,
     change_id: str = "",
     pairs: Sequence[tuple[Mapping[str, Any] | None, Mapping[str, Any] | None]] = (),
-    config_generation: str = "",
 ) -> list[dict[str, Any]]:
     """The outbox rows a governed write of one row (or of each of `pairs`) commits: its
     restrictive record just before `at`, its widening one at `at`, as `governed_write`
@@ -114,7 +119,6 @@ def _records(
                 "effect": c.effect,
                 "filed_on": c.filed_on,
                 "change_id": change_id,
-                "config_generation": config_generation,
             }
         )
     return rows
@@ -182,9 +186,17 @@ class _Store:
         return self.namespaces
 
 
-def _reconciled(run: JournalRun, *, apply: bool = True) -> int:
-    assert asyncio.run(run.prepare("clickhouse")) == 0
-    return asyncio.run(run.replay("clickhouse", apply=apply, ch=None))
+def _reconciled(
+    run: JournalRun,
+    *,
+    apply: bool = True,
+    restored: Literal["clickhouse", "postgres"] = "clickhouse",
+) -> int:
+    """The journal's side of a reconcile in its order: verified, the restored rows read, then
+    replayed and the widening changes listed."""
+    assert asyncio.run(run.prepare(restored)) == 0
+    asyncio.run(run.read_widening_heads(restored, ch=None))
+    return asyncio.run(run.replay(restored, apply=apply, ch=None))
 
 
 # -- held -------------------------------------------------------------------------------------
@@ -303,6 +315,42 @@ def test_a_lost_widening_is_listed_from_the_row_read_before_any_replay(
     assert run.report.recovery_target_met
 
 
+def test_a_step_that_writes_the_row_after_the_head_read_hides_no_lost_widening(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rows are read once the outbox is drained. A step before the replay (the source
+    cleanup) writes a version drawn now, which read after it would hold every change
+    recorded before it."""
+    old = _ns_head()
+    rows = _records(NS, old, {**old, "visibility": "public"}, T0 + timedelta(minutes=1))
+    store = _Store(monkeypatch, (NS, old))
+    run = _run(_journal(ring, rows))
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    asyncio.run(run.read_widening_heads("clickhouse", ch=None))
+    rewritten = {**old, "updated_at": datetime.now(UTC).replace(tzinfo=None, microsecond=0)}
+    store.rows[(NS, governance_replay.key_of(NS, NS_KEY))] = rewritten
+    assert asyncio.run(run.replay("clickhouse", apply=True, ch=None)) == 0
+    assert [(w.kind, w.event) for w in run.report.widening] == [("namespaces", "written")]
+    assert store.log.count(f"read {NS}") == 1  # the replay reads no widening head again
+
+
+def test_a_change_listed_with_no_head_read_fails_the_run(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the restored rows a lost widening cannot be told from a held one: the run
+    fails, and a run with no widening change to list does not."""
+    old = _ns_head()
+    rows = _records(NS, old, {**old, "visibility": "public"}, T0 + timedelta(minutes=1))
+    store = _Store(monkeypatch, (NS, old))
+    run = _run(_journal(ring, rows))
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    assert asyncio.run(run.replay("clickhouse", apply=True, ch=None)) == 1
+    assert run.report.widening == [] and store.events == []
+    empty = _run(_journal(ring, []))
+    assert asyncio.run(empty.prepare("clickhouse")) == 0
+    assert asyncio.run(empty.replay("clickhouse", apply=True, ch=None)) == 0
+
+
 def test_a_rerun_of_the_same_restore_writes_no_event_twice(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -376,8 +424,7 @@ def test_a_change_whose_restored_row_is_not_read_is_listed_unchecked(
     rows = _records(machines, bot, {**bot, "active": True}, T0 + timedelta(minutes=1))
     store = _Store(monkeypatch)
     run = _run(_journal(ring, rows))
-    assert asyncio.run(run.prepare("postgres")) == 0
-    assert asyncio.run(run.replay("postgres", apply=True, ch=None)) == 0
+    assert _reconciled(run, restored="postgres") == 0
     [listed] = run.report.widening
     [event] = store.events
     assert (listed.checked, event["subject"]["checked"]) == (False, False)
@@ -413,31 +460,6 @@ def test_a_failed_listing_read_fails_the_run_and_the_restrictive_replay_still_ru
     assert _reconciled(run) == 1
     assert [r.status for r in run.report.restrictive] == ["applied"]
     assert run.report.widening == [] and store.events == []
-
-
-def test_a_change_the_configuration_made_is_re_applied_from_it_with_no_event(
-    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A record carrying the configuration generation is the configuration's, which
-    writes it again at the next start: the report lists it, and no event asks an admin
-    to redo it."""
-    grant = {**GRANT_KEY, "role": "viewer", "status": "active"}
-    rows = _records(GRANTS, None, grant, T0 + timedelta(minutes=1), config_generation="7")
-    store = _Store(monkeypatch)
-    run = _run(_journal(ring, rows))
-    assert _reconciled(run) == 0
-    assert run.report.widening == [] and store.events == []
-    [held] = run.report.configuration
-    assert (held.record_id, held.kind, held.generation) == (
-        rows[0]["record_id"],
-        "namespace_grants",
-        "7",
-    )
-    assert (held.org, held.namespace, held.ids) == ("acme", "team", {"subject": "public"})
-    assert (
-        f"namespace_grants {held.record_id}#0 on acme/team (subject public): re-applied from "
-        "configuration at generation 7"
-    ) in restore_report.render_text(run.report)
 
 
 def test_a_record_of_several_rows_is_named_once_as_superseded_or_reversing(
@@ -573,6 +595,63 @@ def test_directory_changes_are_summed_for_a_re_provisioning(
     assert all(e["subject"]["self_service"] for e in store.events)
 
 
+def test_each_kind_of_lost_change_is_counted_and_filed_where_its_change_was(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the backup an org's documents quota was raised, a namespace's cost cap lowered,
+    an admin consented to a bot for the org, a bot was enabled again and 50 people were
+    granted a namespace. The lowered cap is made again; each widening change gets its event
+    where its change was filed, and the report counts them by kind."""
+    at = T0 + timedelta(minutes=1)
+    before = _ns(T0 - timedelta(days=1))
+    quota = {"kind": "tenant.quota", "key": '["acme", "documents"]', "value": '{"limit": 50}'}
+    quota |= {"deleted": 0, "version": before}
+    capped = _ns_head(daily_cost_cap_usd=20.0)
+    bot = {"name": "triage", "org": "acme", "active": False, "version": before}
+    consent = {
+        "org": "acme",
+        "bot_id": "triage",
+        "person_id": "-",
+        "consent_id": "c-1",
+        "kind": "admin",
+        "namespaces": ["team"],
+        "revoked": False,
+    }
+    joins = [
+        (None, {**GRANT_KEY, "subject": f"p{i}@example.com", "role": "viewer", "status": "active"})
+        for i in range(50)
+    ]
+    rows = [
+        *_records(OVERRIDES, quota, {**quota, "value": '{"limit": 500}'}, at),
+        *_records(NS, capped, {**capped, "daily_cost_cap_usd": 5.0}, at),
+        *_records("loom.delegation_consents", None, consent, at),
+        *_records("loom.machine_identities", bot, {**bot, "active": True}, at),
+        *_records(GRANTS, None, None, at, pairs=joins),
+    ]
+    store = _Store(monkeypatch, (OVERRIDES, quota), (NS, capped), ("loom.machine_identities", bot))
+    run = _run(_journal(ring, rows))
+    assert _reconciled(run) == 0
+    assert [(r.kind, r.status) for r in run.report.restrictive] == [("namespaces", "applied")]
+    assert store.rows[(NS, governance_replay.key_of(NS, NS_KEY))]["daily_cost_cap_usd"] == 5.0
+    assert run.report.widening_by_kind == {
+        "runtime_overrides": 1,
+        "delegation_consents": 1,
+        "machine_identities": 1,
+        "namespace_grants": 50,
+    }
+    filed = {(e["subject"]["kind"], e["org"], e["namespace"]) for e in store.events}
+    assert filed == {
+        ("runtime_overrides", "acme", "-"),
+        ("delegation_consents", "acme", "-"),
+        ("machine_identities", "acme", "-"),
+        ("namespace_grants", "acme", "team"),
+    }
+    assert len(store.events) == 53
+    [raised] = [w for w in run.report.widening if w.kind == "runtime_overrides"]
+    assert raised.label == REDO["tenant.quota"].label
+    assert raised.ids == {"kind": "tenant.quota", "key": '["acme", "documents"]'}
+
+
 def test_a_widening_before_the_governance_replay_start_is_in_the_backup(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -601,6 +680,7 @@ def test_a_restored_outbox_row_of_a_widening_change_is_listed(
     run = _run(_journal(ring, []), apply=False)
     assert asyncio.run(run.prepare("clickhouse")) == 0
     assert asyncio.run(run.drain(apply=False, ch=None)) == 0
+    asyncio.run(run.read_widening_heads("clickhouse", ch=None))
     assert asyncio.run(run.replay("clickhouse", apply=False, ch=None)) == 0
     assert [(w.record_id, w.seq) for w in run.report.widening] == [(row["record_id"], 0)]
 
@@ -759,8 +839,10 @@ def test_each_redo_control_is_a_page_and_one_of_its_tabs() -> None:
 
 
 class _Config:
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> None:
-        self.row = row
+    """The last restore's rows by name, and the governance backups completed after one."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, **rows: dict[str, Any] | None) -> None:
+        self.rows = {restore_state.row_name(store): row for store, row in rows.items()}
         self.later: datetime | None = None
         self.asked: list[datetime] = []
         monkeypatch.setattr(restore_state, "get_client", lambda: object())
@@ -768,8 +850,7 @@ class _Config:
         monkeypatch.setattr(backup_points, "first_completed", self.first)
 
     async def read(self, ch: Any, name: str) -> dict[str, Any] | None:
-        assert name == restore_state.ROW
-        return self.row
+        return self.rows.get(name)
 
     async def first(self, group: str, *, after: datetime, ch: Any) -> datetime | None:
         assert group == "governance" and after.tzinfo is None
@@ -777,29 +858,48 @@ class _Config:
         return self.later
 
 
+def _missed(restored: str, at: datetime, *reasons: str) -> dict[str, Any]:
+    return {
+        "at": at.isoformat(),
+        "restored": restored,
+        "recovery_target_met": False,
+        "reasons": list(reasons),
+    }
+
+
 def test_a_restore_that_missed_its_target_warns_until_a_later_governance_backup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    row = {
-        "at": T0.isoformat(),
-        "recovery_target_met": False,
-        "reasons": ["no governance journal store", "another"],
-    }
-    config = _Config(monkeypatch, row)
+    row = _missed("clickhouse", T0, "no governance journal store", "another")
+    config = _Config(monkeypatch, clickhouse=row)
     found = asyncio.run(restore_state.check())
     assert not found.ok
     assert found.reason == (
-        f"recovery target not met for the restore at {T0.isoformat()}: no governance journal store"
+        f"recovery target not met for the restore of clickhouse at {T0.isoformat()}: "
+        "no governance journal store"
     )
     assert config.asked == [T0.replace(tzinfo=None)]
     config.later = (T0 + timedelta(hours=1)).replace(tzinfo=None)
     assert asyncio.run(restore_state.check()).ok
     for quiet in (None, {**row, "recovery_target_met": True}):
-        config.row = quiet
+        config.rows = {restore_state.row_name("clickhouse"): quiet}
         assert asyncio.run(restore_state.check()).ok
 
 
-def test_the_last_restore_is_written_as_its_own_named_row() -> None:
+def test_a_restore_of_both_stores_keeps_the_miss_of_the_store_reconciled_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restore of both stores is reconciled one store at a time: the second run, which
+    met its target, leaves the first one's miss warning."""
+    ch_row = _missed("clickhouse", T0, "re-issue the records listed")
+    pg_row = {**_missed("postgres", T0 + timedelta(minutes=5)), "recovery_target_met": True}
+    _Config(monkeypatch, clickhouse=ch_row, postgres=pg_row)
+    found = asyncio.run(restore_state.check())
+    assert found.reason == restore_state.warning(ch_row, T0)
+    assert "restore of clickhouse" in found.reason
+
+
+def test_the_last_restore_is_written_as_the_row_of_its_store() -> None:
     class Ch:
         rows: list[dict[str, Any]] = []
 
@@ -808,19 +908,21 @@ def test_the_last_restore_is_written_as_its_own_named_row() -> None:
             self.rows += rows
 
     ch = Ch()
-    asyncio.run(
-        restore_state.record(
-            ch,
-            at=T0,
-            restored="clickhouse",
-            points={"governance": T0 - timedelta(hours=1)},
-            met=False,
-            reasons=[f"reason {i}" for i in range(12)],
+    for restored in ("clickhouse", "postgres"):
+        asyncio.run(
+            restore_state.record(
+                ch,
+                at=T0,
+                restored=restored,
+                points={"governance": T0 - timedelta(hours=1)},
+                met=False,
+                reasons=[f"reason {i}" for i in range(12)],
+            )
         )
-    )
-    [row] = ch.rows
-    value = json.loads(row["value"])
-    assert row["name"] == "last_restore" and row["published_by"] == "loom-reconcile"
+    first, second = ch.rows
+    assert (first["name"], second["name"]) == ("last_restore:clickhouse", "last_restore:postgres")
+    value = json.loads(first["value"])
+    assert first["published_by"] == "loom-reconcile" and value["restored"] == "clickhouse"
     assert value["points"] == {"governance": (T0 - timedelta(hours=1)).isoformat()}
     assert (value["recovery_target_met"], len(value["reasons"])) == (False, 10)
 
@@ -910,24 +1012,28 @@ def test_the_doctor_line_reads_the_last_restore_as_readiness_does(
 
     from server.cli import doctor
 
-    row = {"at": T0.isoformat(), "recovery_target_met": False, "reasons": ["no genesis"]}
-    stored: list[dict[str, Any]] = [{"value": json.dumps(row)}]
+    row = _missed("postgres", T0, "no genesis")
+    stored: dict[str, dict[str, Any]] = {"last_restore:postgres": {"value": json.dumps(row)}}
     later: list[dict[str, Any]] = [{"n": 0, "p": None}]
     asked: list[dict[str, Any]] = []
 
     def query(_settings: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         asked.append(params)
-        return stored if "deployment_config" in sql else later
+        if "deployment_config" in sql:
+            return [stored[params["name"]]] if params["name"] in stored else []
+        return later
 
     monkeypatch.setattr(doctor, "_doctor_ch_query", query)
     line = doctor._doctor_last_restore_check(SimpleNamespace())
     assert line == ("last_restore", doctor.WARN, restore_state.warning(row, T0))
     assert asked == [
-        {"name": "last_restore"},
+        {"name": "last_restore:clickhouse"},
+        {"name": "last_restore:postgres"},
         {"g": "governance", "after": "2026-03-01 10:00:00.000"},
     ]
     later[0]["n"] = 1
-    assert doctor._doctor_last_restore_check(SimpleNamespace())[1] == doctor.PASS
+    status, detail = doctor._doctor_last_restore_check(SimpleNamespace())[1:]
+    assert status == doctor.PASS and "after the restore of postgres" in detail
     stored.clear()
     assert doctor._doctor_last_restore_check(SimpleNamespace()) == (
         "last_restore",

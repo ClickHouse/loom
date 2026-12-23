@@ -162,7 +162,6 @@ class Change:
     body: Mapping[str, Any]
     change_id: str = ""  # '' -> the request id, else a fresh id
     actor: str = ""
-    config_generation: str = ""  # the configuration generation it applied ('' for none)
     agent: str = "-"
     user_id: str = "-"
     session_id: str = "-"
@@ -1116,8 +1115,6 @@ _WARNED: dict[str, float] = {}
 _replaying: ContextVar[str] = ContextVar("governance_replaying", default="")
 # Whether a restore drill is running (`drilling`).
 _drilling: ContextVar[bool] = ContextVar("governance_drilling", default=False)
-# The (actor, generation) of the deployment configuration a block applies (`configuration`).
-_configured: ContextVar[tuple[str, str] | None] = ContextVar("governance_configured", default=None)
 
 
 @contextmanager
@@ -1145,19 +1142,6 @@ def drilling() -> Iterator[None]:
         _drilling.reset(token)
 
 
-@contextmanager
-def configuration(actor: str, generation: int) -> Iterator[None]:
-    """Inside the block the governed writes apply the deployment's configuration at
-    `generation`: their records name `actor` and carry the generation. A restore that
-    lacks such a widening change reports it as re-applied from configuration, which writes
-    it again at the next start, and lists no change to make again."""
-    token = _configured.set((actor, str(generation)))
-    try:
-        yield
-    finally:
-        _configured.reset(token)
-
-
 def _row(change: Change, n: int) -> dict[str, Any]:
     change_id = change.change_id or request_id_var.get() or uuid.uuid4().hex
     record_id = change.record_id or (
@@ -1174,7 +1158,6 @@ def _row(change: Change, n: int) -> dict[str, Any]:
         "filed_on": change.filed_on,
         "change_id": change_id,
         "actor": change.actor,
-        "config_generation": change.config_generation,
         "body": canonical(change.body),
         "agent": change.agent,
         "user_id": change.user_id,
@@ -1571,7 +1554,6 @@ def _changes(
                 by.setdefault(place, []).extend(_entries(record_key(table, row), fields))  # type: ignore[arg-type]
     out: dict[Effect, list[Change]] = {"restrictive": [], "widening": []}
     change_id = request_id_var.get() or uuid.uuid4().hex
-    actor, generation = _configured.get() or (actor, "")
     for (effect, filed, org, namespace), entries in by.items():
         for body in paged("rows", entries):
             digest = hashlib.sha256(dumps(body).encode()).hexdigest()
@@ -1586,7 +1568,6 @@ def _changes(
                     body,
                     change_id=change_id,
                     actor=actor,
-                    config_generation=generation,
                     record_id=str(uuid.uuid5(OUTBOX_NS, widening_id))
                     if effect == "widening"
                     else "",

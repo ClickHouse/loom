@@ -107,22 +107,6 @@ class NotReapplied(_Out):
     event: EventStatus
 
 
-class ConfigurationHeld(_Out):
-    """A widening change the deployment's configuration made that the restored store lacks,
-    one row of its record: the configuration writes it again at the next start, so it has
-    no audit event and nothing to redo."""
-
-    record_id: str
-    entry: int
-    kind: str
-    committed_at: datetime
-    org: str
-    namespace: str
-    fields: list[str]
-    ids: dict[str, str] = Field(max_length=20)  # the row's key but its org and namespace
-    generation: str  # the configuration generation the change applied
-
-
 class ScimSummary(_Out):
     """The directory changes of one org the restore lacks, which a full re-provisioning
     from the identity provider makes again."""
@@ -177,7 +161,6 @@ class RestoreReport(_Out):
     widening_by_kind: dict[str, int] = {}
     superseded: list[str] = []  # widening record ids a later restriction overrides
     reversals: list[tuple[str, str]] = []  # (widening record id, the restrictive one it reverses)
-    configuration: list[ConfigurationHeld] = []  # re-applied from configuration, no event
     scim: list[ScimSummary] = []
     uncovered: list[Uncovered] = []
     census: list[CensusOut] = []
@@ -257,18 +240,11 @@ def render_text(report: RestoreReport) -> str:
 
 
 def _widening_lines(report: RestoreReport) -> list[str]:
-    """The widening changes the configuration makes again, then those the restore did not
-    re-apply: their counts by kind, then each with the address of its audit event."""
-    lines = [
-        f"  {c.kind} {c.record_id}#{c.entry} on {c.org or '-'}/{c.namespace or '-'} "
-        f"({_ids(c.ids)}): re-applied from configuration at generation {c.generation}"
-        for c in report.configuration
-    ]
-    if lines:
-        lines.insert(0, "widening changes the configuration makes again:")
+    """The widening changes the restore did not re-apply: their counts by kind, then each
+    with the address of its audit event."""
     if not report.widening:
-        return lines
-    lines.append("widening changes not re-applied:")
+        return []
+    lines = ["widening changes not re-applied:"]
     lines += [f"  {kind}: {n}" for kind, n in sorted(report.widening_by_kind.items())]
     for w in report.widening:
         org, namespace = w.filed
