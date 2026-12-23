@@ -496,7 +496,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         true,
         true,
         &["namespace", "org"],
-        &["agent", "run_id", "session_id", "user_id"],
+        &[],
     ),
     (
         "memory.agents_list",

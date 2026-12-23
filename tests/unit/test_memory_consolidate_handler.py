@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -2006,6 +2006,66 @@ async def test_an_unmerged_run_fits_the_ledger_table(
         "cluster_size": 2,
     }
     assert stored["failure_reason"].startswith("merge lost distinguishing values: ") == lossy
+
+
+# The runs `_listed_runs` records, oldest first, each named `<agent>/<user>` by its key.
+_LISTED_RUNS = (("a1", "u1"), ("a1", "-"), ("a2", "u1"), ("a2", "u2"))
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("asked", "listed"),
+    [
+        ({}, ["a2/u2", "a2/u1", "a1/-", "a1/u1"]),
+        ({"agent": "a1"}, ["a1/-", "a1/u1"]),
+        ({"user_id": "u1"}, ["a2/u1", "a1/u1"]),
+        ({"agent": "a2", "user_id": "u2"}, ["a2/u2"]),
+        ({"agent": "a1", "user_id": "u2"}, []),
+        # `*`, and the `-` an SDK stamps on a call that names no user, name no one.
+        ({"agent": "*", "user_id": "*"}, ["a2/u2", "a2/u1", "a1/-", "a1/u1"]),
+        ({"agent": "-", "user_id": "-"}, ["a2/u2", "a2/u1", "a1/-", "a1/u1"]),
+        ({"user_id": ""}, ["a2/u2", "a2/u1", "a1/-", "a1/u1"]),
+    ],
+    ids=["every", "agent", "user", "both", "none-match", "star", "sentinel", "empty-user"],
+)
+@pytest.mark.asyncio
+async def test_consolidations_list_keeps_to_the_agent_and_user_asked(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    asked: dict[str, str],
+    listed: list[str],
+) -> None:
+    """Runs recorded by consolidations under two agents and three users (one of them
+    none), read back through `consolidations.list` on clickhouse-local. Fails when the
+    list ignores `agent` or `user_id`, or when one that names no one narrows it."""
+    from server.memory.api.models_admin import ConsolidationsListInput
+
+    ledger = KeptCH(tmp_path, ddl("consolidation_runs"))
+    # Within the table's TTL, which clickhouse-local applies at the insert.
+    start = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
+    for i, (agent, user) in enumerate(_LISTED_RUNS):
+        await consolidate._record_consolidation_run(
+            ledger,
+            _input(agent=agent, user_id=user),
+            merged_keys=["k1", "k2"],
+            cluster_size=2,
+            cluster_cohesion=0.9,
+            output_memory_key=f"{agent}/{user}",
+            memory_type="semantic",
+            llm=None,
+            llm_result=None,
+            duration_ms=1,
+            status="written",
+            failure_reason="",
+            source_memory_ids=[],
+            output_memory_id=None,
+            ran_at=start + timedelta(minutes=i),
+        )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ledger)
+    out = await consolidate.handle_consolidations_list(
+        ConsolidationsListInput(org="o", namespace="n", **asked)
+    )
+    assert [r.output_memory_key for r in out.rows] == listed
 
 
 @pytest.mark.asyncio

@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `consolidations.list`
 
-Namespace-scoped consolidation-run history. agent + user_id are optional — runs aggregate across them when omitted.
+A namespace's consolidation runs, newest first, of every agent and every user; `agent` and `user_id` keep the list to the runs a `memory.consolidate` call made under them.
 
 `POST /v1/consolidations.list` · MCP `loom_consolidations_list` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -22,8 +22,8 @@ Namespace-scoped consolidation-run history. agent + user_id are optional — run
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
-| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `agent` | `str` | `'*'` | Only the runs of this agent; `*` (the default) or `-` lists every agent's. |
+| `user_id` | `str` | `'-'` | Only the runs for this user; `-` (the default) or `*` lists every user's. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `limit` | `int` | `50` | At most this many runs returned, newest first. |

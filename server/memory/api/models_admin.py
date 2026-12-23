@@ -196,10 +196,13 @@ class MemoryConsolidateApplyOutput(BaseModel):
 
 
 class ConsolidationsListInput(_Identity, ReplyResume):
-    """Namespace-scoped consolidation-run history. agent + user_id are
-    optional — runs aggregate across them when omitted."""
+    """A namespace's consolidation runs, newest first, of every agent and every user;
+    `agent` and `user_id` keep the list to the runs a `memory.consolidate` call made
+    under them."""
 
-    agent: str = "-"
+    # Only the runs of this agent; `*` (the default) or `-` lists every agent's.
+    agent: str = "*"
+    # Only the runs for this user; `-` (the default) or `*` lists every user's.
     user_id: IdentityName = "-"
     # At most this many runs returned, newest first.
     limit: int = Field(default=50, ge=1, le=500)

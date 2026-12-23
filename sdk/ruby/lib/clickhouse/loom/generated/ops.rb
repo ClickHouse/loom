@@ -1033,6 +1033,7 @@ module ClickHouse
       # The reads whose agent defaults to every agent's rows: Client#call sends "*"
       # there, not the bound agent, unless the input names one.
       EVERY_AGENT_OPS = [
+        "consolidations.list",
         "conversation.threads",
         "decision.precedents",
         "memory.ask",
@@ -1694,7 +1695,7 @@ module ClickHouse
       # The `consolidations.*` operations.
       class ConsolidationsOps < OpGroup
         # `consolidations.list` (viewer, read-only, experimental).
-        # Namespace-scoped consolidation-run history. agent + user_id are
+        # A namespace's consolidation runs, newest first, of every agent and every user;
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("consolidations.list", body, fields, request_options)

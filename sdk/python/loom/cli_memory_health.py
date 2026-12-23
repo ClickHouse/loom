@@ -405,7 +405,8 @@ def _request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
     """The op a command calls and the body its flags and tokens make. Raises
     `FieldError` for a field set by a flag and by a token."""
     if args.memory_command == "consolidations":
-        # The op has no other field its handler reads, so the command takes no token.
+        # The command takes no token: the session sends `*` for the agent and `-` for the
+        # user, so the list holds every agent's and user's runs.
         return RUNS_OP, {"limit": PAGE if args.limit is None else args.limit}
     if args.memory_command == "health":
         window, listing = args.window_days, args.out_of_date or None
