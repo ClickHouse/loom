@@ -13638,7 +13638,7 @@ export interface KnowledgeSourceUpdateInput {
   config?: Record<string, unknown> | null;
   /** Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves  */
   mine_decisions?: boolean | null;
-  /** true pauses the source's sync and false resumes it; default unchanged. Sent with no other change (BAD_CONFIG `paused_alone` for a native source), beside `rate_b */
+  /** true pauses the source's sync and false resumes it; default unchanged. Sent with no other change, beside `rate_budget` only for a source assigned to a worker su */
   paused?: boolean | null;
   /** Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. Its live documents are tagged again over the next sy */
   repo?: string | null;

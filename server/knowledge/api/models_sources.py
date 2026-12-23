@@ -2346,29 +2346,29 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     its owner, with writer, or a namespace admin, and a source assigned to a worker
     subject for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for anyone
     else), whose resume also needs admin. The card fields (`description`, `tags`,
-    `item_descriptions`, `item_tags`, `authority`,
-    `examples`) set the source's card, of any kind, for a namespace admin, sent with no
-    other change; a text that instructs agents or links to another origin, or a tag Loom
-    sets itself, is refused and nothing is written. Changed `examples` are run at once,
-    as a plain reader of the namespace, and the catalogue card shows the outcome. `modes`,
-    `lag_bounds` and `terms` set the source's contract the same way, as card fields: a
-    rung whose words the source has not proven, or above what its terms allow, is refused
-    naming why (BAD_CONFIG `rung_unproven`, `terms_ceiling`), `delegated` is refused as not
-    built (`mode_not_built`), and a bound or terms looser than the spec's are refused.
+    `item_descriptions`, `item_tags`, `authority`, `examples`) set the source's card, of
+    any kind, for a namespace admin, sent with no other change; a text that instructs
+    agents or links to another origin, or a tag Loom sets itself, is refused and nothing
+    is written. Changed `examples` are run at once, as a plain reader of the namespace,
+    and the catalogue card shows the outcome. `modes`, `lag_bounds` and `terms` set the
+    source's contract the same way, as card fields: a rung whose words the source has
+    not proven, or above what its terms allow, is refused naming why (BAD_CONFIG
+    `rung_unproven`, `terms_ceiling`), `delegated` is refused as not built
+    (`mode_not_built`), and a bound or terms looser than the spec's are refused.
     `rate_budget` sets the source's declared upstream rate, for a namespace admin, and
     for a connected source its owner, sent with no other change but `paused` on a source
-    assigned to a worker subject. `reads_as` maps bot identity labels to the principals a
-    mirrored source's lists name, for a namespace admin, sent with no other change but
+    assigned to a worker subject. `reads_as` maps bot identity labels to the principals
+    a mirrored source's lists name, for a namespace admin, sent with no other change but
     `dry_run` or `preview_sha256`; the answer names each label no active bot of the org
-    declares (`labels_without_bot`). A mapping names a service identity, a shared identity
-    or a group, never a person: a `user:` target it adds that Loom knows as a person (a
-    verified email or alias of an account) answers 422 VALIDATION_FAILED `reads_as_person`,
-    since a bot reads as a person only through that person's consented delegation. A
-    mapping that adds a target widens who reads the copies: `dry_run` answers, per label and
-    target, the copies whose list names it (`reads_as_preview`) and the `preview_sha256`
-    that confirms it; the change without that hash answers 409 PRECONDITION_FAILED
-    `preview_required`, and with one that no longer matches it `preview_changed`. A change
-    that only removes targets needs none.
+    declares (`labels_without_bot`). A mapping names a service identity, a shared
+    identity or a group, never a person: a `user:` target it adds that Loom knows as a
+    person (a verified email or alias of an account) answers 422 VALIDATION_FAILED
+    `reads_as_person`, since a bot reads as a person only through that person's
+    consented delegation. A mapping that adds a target widens who reads the copies:
+    `dry_run` answers, per label and target, the copies whose list names it
+    (`reads_as_preview`) and the `preview_sha256` that confirms it; the change without
+    that hash answers 409 PRECONDITION_FAILED `preview_required`, and with one that no
+    longer matches it `preview_changed`. A change that only removes targets needs none.
     `recheck_after_s` sets, for a namespace admin and sent with no other change, the age
     of a per-item copy's access list past which a read asks the source live before
     serving the copy, and withholds it when the source gives no answer."""

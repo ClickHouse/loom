@@ -420,12 +420,12 @@ class KnowledgeSource:
     # that read the registry before the pause, an act that names the source (an item
     # update's or rotation's probe, `check`, `push_configure`) and a speaker erasure's
     # preview, which looks up a person's chat member ids with a Slack source's token,
-    # still call its upstream. Its copies follow their clocks meanwhile: a mirrored source's are withheld once its
-    # last listing is older than `knowledge_source_acl_stale_seconds`, and a namespace
-    # source's follow its card's `deletion_lag_action` once its last complete listing
-    # passes the deletion bound. Stored under PAUSED in a native row's options only when
-    # on; a worker row keeps its own pause in its registration or assignment, and reads
-    # False here.
+    # still call its upstream. Its copies follow their clocks meanwhile: a mirrored
+    # source's are withheld once its last listing is older than
+    # `knowledge_source_acl_stale_seconds`, and a namespace source's follow its card's
+    # `deletion_lag_action` once its last complete listing passes the deletion bound.
+    # Stored under PAUSED in a native row's options only when on; a worker row keeps its
+    # own pause in its registration or assignment, and reads False here.
     paused: bool = False
     created_by: str = ""
     active: bool = True

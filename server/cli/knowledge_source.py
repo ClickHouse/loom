@@ -45,16 +45,16 @@ again. A pause, a resume, a refresh and a removal of a worker source, and the pa
 mirrored source, say what becomes of its stored copies (`_copies_sentence`). The
 `worker-*` commands call the source worker setup ops: a selection is given as
 `--resource` flags or a JSON file, and `worker-preview --save` writes the answer
-`worker-register --preview-file` reads. `worker-resources` prints one page of the ids and titles of the
-caller's own worker account, which `--resource` takes, and `worker-capabilities` what
-the server behind that account supports. `worker-connect` prints where a person connects
-their own account and starts nothing: the browser that finishes a connection holds its
-cookie. `live` reads one resource of a
-worker source and stores nothing. Those ops answer only a call that declares session
-protection (`server.cli._client.declares`). `search` names up to three connected sources
-in one `knowledge.search` and prints each source's hits and outcome, never the stored
-passages. A command that words its answer ends with, on standard error, the fields the
-server did not apply and what the answer is missing (`_call`)."""
+`worker-register --preview-file` reads. `worker-resources` prints one page of the ids
+and titles of the caller's own worker account, which `--resource` takes, and
+`worker-capabilities` what the server behind that account supports. `worker-connect`
+prints where a person connects their own account and starts nothing: the browser that
+finishes a connection holds its cookie. `live` reads one resource of a worker source and
+stores nothing. Those ops answer only a call that declares session protection
+(`server.cli._client.declares`). `search` names up to three connected sources in one
+`knowledge.search` and prints each source's hits and outcome, never the stored passages.
+A command that words its answer ends with, on standard error, the fields the server did
+not apply and what the answer is missing (`_call`)."""
 
 from __future__ import annotations
 
