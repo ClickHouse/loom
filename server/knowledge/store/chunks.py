@@ -572,13 +572,15 @@ async def first_written_s(
 
 @dataclass(frozen=True)
 class RevisionChunk:
-    """A served chunk's hidden-text columns, and its text when asked for."""
+    """A served chunk's hidden-text columns, its text when asked for, and whether it
+    holds an exact key."""
 
     chunk_idx: int
     reason: str
     passage: str
     hidden: int
     content: str = ""
+    keyed: bool = False
 
 
 @dataclass(frozen=True)
@@ -607,7 +609,8 @@ async def revision_chunks(
     text = ", content" if content else ""
     rows = await ch.query_all(
         "SELECT chunk_idx, toString(hidden_reason) AS reason, hidden_passage AS passage,"
-        f" hidden{text} FROM loom.chunks WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+        f" hidden, notEmpty(keys) AS keyed{text} FROM loom.chunks"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
         f" AND source_uri = {{uri:String}} AND {SERVED_SQL}"
         " ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx LIMIT {cap:UInt32}",
         params={
@@ -626,6 +629,7 @@ async def revision_chunks(
             str(r["passage"]),
             int(r["hidden"]),
             str(r.get("content", "")),
+            bool(r["keyed"]),
         )
         for r in rows
     ]

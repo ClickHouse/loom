@@ -2793,9 +2793,12 @@ own, with `container` reading an item's own container from its address), and whi
 origins make a link strong (`trust`; a field rule's link of a relation whose authority
 class is `strong` is strong too, and any other link is a lead). Each item's links are
 derived from its stored copy, and `knowledge.get` and a search's `expand.links` read
-them. `knowledge.source.list` answers each source's `extractors`, with what each matched,
-linked and dropped since its version first ran and the items it read in part, and
-`extractor_defaults`, the rules Loom ships.
+them. An extractor's `key` output writes no link: the sync's write of an item gives the
+chunks that hold each match the exact key `<kind>:<value>`
+([key outputs](../guides/source-profiles.md#key-outputs)). `knowledge.source.list`
+answers each source's `extractors`, with what each matched, linked and dropped since its
+version first ran and the items it read in part, and `extractor_defaults`, the rules
+Loom ships.
 
 `profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a
 key left out keeps what is stored, and `[]` clears a list. It is sent alone, with

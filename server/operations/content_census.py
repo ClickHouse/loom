@@ -1135,6 +1135,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:PreviewItem.dropped": "count",
     "server.knowledge.api.models_sources:PreviewItem.invalid": "count",
     "server.knowledge.api.models_sources:PreviewItem.refused": "count",
+    "server.knowledge.api.models_sources:PreviewKey.kind": "id",
     "server.knowledge.api.models_sources:PreviewLink.asserter": "id",
     "server.knowledge.api.models_sources:PreviewLink.authority_rule": "id",
     "server.knowledge.api.models_sources:PreviewLink.basis": "enum",

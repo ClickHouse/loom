@@ -1,0 +1,221 @@
+"""Key outputs of source extractors (docs/guides/source-profiles.md#key-outputs): a
+write that leaves the sync as its item's author keys the item's chunks with the key
+outputs of the item's source profile (`key_profile`) before it takes the source's
+claim (`keyed`), through the one matcher (`key_spans`) the dry run (`rows_matcher`)
+and a check of stored chunk keys (`document_keys`) read too.
+
+Keys never enter the embedding input, so a write that changes only keys reuses every
+stored vector.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+from server.knowledge.app import item_links_write, source_profile
+from server.knowledge.domain import extraction, hidden_text, item_keys
+from server.knowledge.domain.chunking import Chunk
+from server.knowledge.domain.extraction import CompiledExtractor
+from server.knowledge.domain.item_keys import KeyRun
+from server.knowledge.domain.item_links import DeriveInput, ItemRef
+from server.knowledge.domain.source_profile import (
+    KEYS_CLASS,
+    ProfileUnreadable,
+    StoredProfile,
+    class_digests,
+)
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
+from server.knowledge.store.documents import DocumentRow
+from server.settings import settings
+
+
+@dataclass(frozen=True, slots=True)
+class Keyed:
+    """A write's chunks with the keys of its item's profile, and the `keys` digest of that
+    profile; '' for chunks no key output keyed, so the record names no `keys` part."""
+
+    chunks: list[Chunk]
+    digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class KeyProfile:
+    """The source profile whose key outputs key a write of an item whose stored row keeps
+    the sync as its author: the item as its derive names it, the profile, and the
+    profile's `keys` digest, never ''."""
+
+    item: ItemRef
+    stored: StoredProfile
+    digest: str
+
+
+def key_spans(stored: StoredProfile, inp: DeriveInput, hidden: Sequence[tuple[int, int]]) -> KeyRun:
+    """The one matcher of key outputs: the item's facts, the key matches of the profile's
+    extractors with a key output over its body outside the passages it hides (`hidden`),
+    then the spans whose value fits, and the counts of what gives no key: the candidates
+    in a hidden passage, the matches past the limit or whose value does not fit, and the
+    extractors whose scan stopped short. ([], {}) for a profile with no key output. A
+    range check reads the highest numbers in `inp.known_numbers`, as the derive's does.
+    Pure: the compiled extractors and the known numbers come from `inp`, read before, so
+    it runs in a worker thread."""
+    extractors = [e for e in inp.extractors if e.emits_keys]
+    if not extractors:
+        return [], Counter()
+    facts = extraction.item_facts(inp, source_profile.container_spec(stored.profile))
+    matches, unmatched = extraction.key_matches(
+        facts, extractors, limit=settings.knowledge_extractor_matches_per_item_max, hidden=hidden
+    )
+    spans, dropped = item_keys.spans_of(matches)
+    return spans, dropped + unmatched
+
+
+def keys_author(actor: str) -> bool:
+    """Whether a write whose stored row names `actor` as its author takes its item's key
+    outputs: only one that keeps the sync as the author, whom the item's derive reads."""
+    return actor == SYNC_WORKER_ACTOR
+
+
+async def key_profile(
+    org: str, namespace: str, *, actor: str, source_uri: str, tags: Sequence[str]
+) -> KeyProfile | None:
+    """The source profile whose key outputs key a write of the item at `source_uri` with
+    `tags` in `namespace` whose stored row names `actor` as its author, as the item's
+    derive reads it (`source_profile.for_item`). None, with no read, for an author that
+    is not the sync (`keys_author`), and None for an item no source profile governs, for
+    a profile with no key output and for one whose stored rows this build cannot decode:
+    its derive fails the same way and leaves the record pending. Any other failed read
+    raises, so the write fails and the sync takes the item up again: a write never
+    stores unkeyed chunks under a record that names a profile with key outputs."""
+    if not keys_author(actor):
+        return None
+    try:
+        found = await source_profile.for_item(org, namespace, source_uri, tags)
+    except ProfileUnreadable:
+        return None
+    if found is None:
+        return None
+    item, stored = found
+    digest = class_digests(stored.profile, (KEYS_CLASS,))[KEYS_CLASS]
+    return KeyProfile(item, stored, digest) if digest else None
+
+
+async def keyed(
+    profile: KeyProfile | None,
+    *,
+    tags: Sequence[str],
+    title: str,
+    content: str,
+    metadata: Mapping[str, Any],
+    chunks: list[Chunk],
+    hidden: Sequence[tuple[int, int]],
+) -> Keyed:
+    """`chunks` with the key outputs of the item's source profile (`key_profile`;
+    `item_keys.assign`), the passages `hidden` holds giving none, and the profile's
+    `keys` digest, which the write's derive stamps on the item's record; with no
+    profile, `chunks` as they are, digest ''. A range check of a key output reads the
+    highest number stored in the item's container (`source_profile.known_numbers`, which
+    reads none when no key output checks a range). The extractors compile and match in
+    worker threads however short the text, as the derive's do, since a deployment's
+    rule may scan even a short text slowly."""
+    if profile is None:
+        return Keyed(chunks, "")
+    item, stored = profile.item, profile.stored
+    loaded = await asyncio.to_thread(source_profile.compiled_extractors, stored.profile)
+    keying = replace(loaded, compiled=tuple(e for e in loaded.compiled if e.emits_keys))
+    owner = item_links_write.owner_address(item.owner_uri)
+    known = await source_profile.known_numbers(
+        item.org, item.namespace, stored.profile, keying, [owner]
+    )
+    inp = _key_input(
+        item,
+        stored,
+        keying.compiled,
+        known,
+        title=title,
+        text=content,
+        tags=tags,
+        metadata=metadata,
+    )
+    spans, _ = await asyncio.to_thread(key_spans, stored, inp, hidden)
+    return Keyed(item_keys.assign(chunks, spans) if spans else chunks, profile.digest)
+
+
+def _key_input(
+    item: ItemRef,
+    stored: StoredProfile,
+    extractors: Sequence[CompiledExtractor],
+    known_numbers: Mapping[str, int],
+    *,
+    title: str,
+    text: str,
+    tags: Sequence[str],
+    metadata: Mapping[str, Any],
+) -> DeriveInput:
+    """The matcher's input for `item`'s `text` under `stored`, as the item's derive
+    builds it for a row the sync wrote (`writer_is_sync`)."""
+    return DeriveInput(
+        item=item,
+        owner_address=item_links_write.owner_address(item.owner_uri),
+        title=title,
+        text=text,
+        tags=tuple(tags),
+        metadata=metadata,
+        profile=stored,
+        writer_is_sync=True,
+        known_numbers=known_numbers,
+        extractors=tuple(extractors),
+    )
+
+
+def rows_matcher(
+    stored: StoredProfile, rows: Sequence[DocumentRow]
+) -> Callable[[DeriveInput], KeyRun]:
+    """`key_spans` over the input of one of the stored `rows`, with the passages its
+    stored text hides (`hidden_text.row_ranges`), as `document_keys` reads it: a dry
+    run's key step, which runs beside the contributors."""
+    # An ingested file's row is absent: its chunks hold its artifact's keys, none of a
+    # key output.
+    hidden = {r.source_uri: hidden_text.row_ranges(r) for r in rows if not r.format}
+
+    def run(inp: DeriveInput) -> KeyRun:
+        ranges = hidden.get(inp.item.owner_uri)
+        return ([], Counter()) if ranges is None else key_spans(stored, inp, ranges)
+
+    return run
+
+
+def document_keys(
+    stored: StoredProfile,
+    extractors: Sequence[CompiledExtractor],
+    row: DocumentRow,
+    *,
+    known_numbers: Mapping[str, int],
+) -> frozenset[str]:
+    """The keys `<kind>:<value>` the key outputs of `stored` give the chunks of the
+    stored `row` when a write keys them as the sync's, its hidden passages left out:
+    the key outputs' keys its chunks hold once written under that profile, since each
+    key reaches a chunk the insert keeps it on, none of a held value's
+    (`item_keys.assign`). None for an ingested file's row (`row.format`), whose chunks
+    follow its blocks and hold only its artifact's keys, which these leave out. Pure:
+    `extractors` is `source_profile.compiled_extractors(stored.profile).compiled` and
+    `known_numbers` the highest numbers a range check reads (`source_profile.known_numbers`
+    for the row's owner address), both read by the caller."""
+    if row.format:
+        return frozenset()
+    item = ItemRef(row.org, row.namespace, row.source_uri, row.revision)
+    inp = _key_input(
+        item,
+        stored,
+        extractors,
+        known_numbers,
+        title=row.title,
+        text=row.content,
+        tags=row.tags,
+        metadata=json_object(row.metadata),
+    )
+    spans, _ = key_spans(stored, inp, hidden_text.row_ranges(row))
+    return frozenset(s.key for s in spans)

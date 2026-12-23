@@ -27934,6 +27934,8 @@ class PreviewItem(TypedDict, total=False):
     dropped: NotRequired[dict[str, int]]
     matches: NotRequired[Optional[list["PreviewMatch"]]]
     matches_total: NotRequired[Optional[int]]
+    keys: NotRequired[Optional[list["PreviewKey"]]]
+    keys_total: NotRequired[Optional[int]]
 
 
 PreviewLink = TypedDict(
@@ -27962,6 +27964,14 @@ class PreviewMatch(TypedDict, total=False):
     after: NotRequired[str]
     address: NotRequired[str]
     outcome: Required[str]
+
+
+class PreviewKey(TypedDict, total=False):
+    "One exact key `<kind>:<value>` a profile change would give an item's chunks."
+
+    kind: Required[str]
+    value: Required[str]
+    span: Required[tuple[int, int]]
 
 
 class RuleChanges(TypedDict, total=False):

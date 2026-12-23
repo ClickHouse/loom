@@ -13985,6 +13985,8 @@ export interface PreviewItem {
   dropped?: Record<string, number>;
   matches?: PreviewMatch[] | null;
   matches_total?: number | null;
+  keys?: PreviewKey[] | null;
+  keys_total?: number | null;
 }
 
 export interface PreviewLink {
@@ -14006,6 +14008,12 @@ export interface PreviewMatch {
   after?: string;
   address?: string;
   outcome: string;
+}
+
+export interface PreviewKey {
+  kind: string;
+  value: string;
+  span: [number, number];
 }
 
 export interface RuleChanges {

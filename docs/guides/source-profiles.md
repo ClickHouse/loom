@@ -124,8 +124,8 @@ references past the cut are unknown. Loom's shipped rules read each item whole. 
 `mention` output links it to the entity its capture names (`mentions`, to
 `entity:<kind>/<value>`). A match whose end holds a contact, such as an email address,
 is counted `contact_dropped`, and one that names a person while `person_edges` is off
-is counted `person_edges_off`; neither is written. A `key` output is refused: keys are
-not written yet.
+is counted `person_edges_off`; neither is written. A `key` output writes no link: it
+keys the item's chunks (see [Key outputs](#key-outputs)).
 
 A reference that names no container of its own, such as a bare `#12`, takes the item's
 own: set `container` to the pattern that reads it from the item's address and the
@@ -182,6 +182,60 @@ addresses:
   hash, under `references`: bare, as `owner/repo@<hash>` or as the commit's URL. A bare
   hash needs the container rule above; a short hash matches nothing.
 
+## Key outputs
+
+A `key` output turns each accepted match into an exact lookup key, `<kind>:<value>`,
+on the chunks of the item's body that hold the match: `kind` is the output's key kind
+and `value` its capture, case-folded. One extractor can mention an entity and key the
+same match:
+
+```json
+{
+  "extractors": [
+    {
+      "id": "error_codes",
+      "pattern": "\\berror (?P<code>[0-9]{1,5})\\b",
+      "address": { "template": "error:{code}", "context": "none" },
+      "output": [
+        { "type": "mention", "entity_kind": "error_code", "capture": "code" },
+        { "type": "key", "kind": "error_code", "capture": "code" }
+      ]
+    }
+  ]
+}
+```
+
+An item whose text says `failed with error 62` gets a `mentions` link to
+`entity:error_code/62`, and the chunk that holds the match gets the key
+`error_code:62`. A match that spans two chunks keys the chunk it starts in, and one in
+the overlap of two chunks keys both. A value the text repeats is one match, so only the
+chunk where it first appears outside a hidden passage gets its key.
+
+- **Kinds.** A key kind is lowercase letters, digits and `_`, starting with a letter,
+  as the profile's schema checks every kind, and at most 32 characters
+  (`profile_key_kind`). It is not the name of a source kind, such as `recording`
+  (`profile_key_kind_reserved`).
+- **Text.** Keys come from the body only, and never from a passage the text hides, so
+  no key holds hidden text. A value longer than 128 characters gives no key. A `range`
+  validator reads the highest number stored in the item's container, as it does for a
+  link.
+- **Limit.** The extractors with a key output share the item's match limit and scan
+  budget among themselves, in profile order, apart from the link and mention outputs,
+  and your own rules among them read at most 8,192 characters of each item, as they do
+  for links. A match past the limit, or past the budget or the characters read, gives
+  no key, and a match in a hidden passage takes none of the limit. An extractor whose outputs are all keys runs only in
+  a write that keys the item's chunks (see **When**), never in the derive, so it takes
+  none of the links' limit and `knowledge.source.list` counts no match of it.
+- **When.** An item's chunks are keyed, with the profile stored at that moment, by
+  every write that leaves the sync as the item's author: the sync's own write, and a
+  write that sends a synced item's text again unchanged, such as `loom rechunk` or
+  `knowledge.update_metadata` with `reindex=true`. A write that makes an agent, a
+  person or an uploader the author, with new text or a new original, keys nothing. An
+  item stored before a key output was added keeps its chunks as they are until one of
+  those writes: a sync pass writes an item again when its text changes upstream, not
+  for a profile change. Keys are not part of what is embedded, so a write that only
+  changes keys reuses every stored vector.
+
 ## Trust
 
 A link is strong when a trust entry matches its origin or, for a field rule's link, when
@@ -211,7 +265,13 @@ entry or attributes, and lose (up to 50 items and 20 links of each), and the cou
 what the registry refuses and what is dropped. With extractors, each item lists its
 first 10 matches with their text, up to 60 characters either side and the end each
 asserted or why it asserted none, and the totals add what the extractors matched and
-dropped by reason (`match_out_of_range`, for example). A range check in a preview
+dropped by reason (`match_out_of_range`, for example). With a key output, each item
+lists the first 20 keys a write would give its chunks, one for each key output of a
+match, with the characters each was matched at, and the totals count the key matches
+that give a key, those that give none (`key_too_long`, `key_capped`), the candidates in
+a hidden passage (`key_hidden`, counted before the exclusions, validators and repeats
+are checked) and the extractors whose scan stopped short (`key_read_in_part`); an item
+with a key is listed even when its links do not change. A range check in a preview
 reads the highest number among the sampled items you can read. A dry run leaves a
 [read receipt](../architecture/read-receipts.md) of each item it lists, as a read of
 the item would. A writer of the namespace may preview a change, and a namespace
@@ -227,7 +287,10 @@ next write, and, for a Google Drive, Notion or recording source that is not
 [mirrored](../features/knowledge.md#who-reads-a-sources-copies), at the sync turns that
 compare its stored copies, which derive unchanged copies again from their stored text, up
 to 2,000 a turn. An unchanged item of any other source, such as a Slack or a mirrored
-source, keeps its links until it is written again.
+source, keeps its links until it is written again. Keys are written only by a write of
+an item that leaves the sync as its author, never by a derive from stored text, so a
+changed key output reaches an item at its next such write, and a change to an extractor
+whose outputs are all keys derives no stored copy again.
 
 A profile is written once every replica runs the link writers. Before that, an apply,
 and an add that stores a profile, are refused with `rollout_incomplete` (503,
@@ -246,9 +309,9 @@ opens the list's template as JSON, and a row's menu edits or removes the rule; i
 by its id. **Container** holds one rule, and removing it clears the key. **Content** also
 lists the extractors the stored profile runs, with what each matched, linked and dropped
 since its version first ran, and the items its scan read in part. **Dry run** sends only
-the keys you changed, and its preview marks each match in its context with its outcome;
-**Apply** is enabled once a dry run of exactly those changes succeeded, and any edit asks
-for a new one.
+the keys you changed, and its preview marks each match in its context with its outcome
+and lists each item's **Keys**, with "+N more" past the 20 listed; **Apply** is enabled
+once a dry run of exactly those changes succeeded, and any edit asks for a new one.
 
 ## With the server CLI
 
@@ -261,7 +324,8 @@ loom knowledge source update --namespace eng --name tickets --profile-file profi
 loom knowledge source update --namespace eng --name tickets --profile-file profile.json --apply
 ```
 
-Without `--apply` the update is a dry run and prints the preview. `--json` prints the
+Without `--apply` the update is a dry run and prints the preview, with one
+`key error_code:62 12-20` line for each key an item would get. `--json` prints the
 answer as JSON. The file is sent alone: an update that also changes items, tags or
 another setting, or that gives `--dry-run`, `--apply` or `--json` without the file, is
 refused before any call. `loom knowledge source add --profile-file` stores a profile

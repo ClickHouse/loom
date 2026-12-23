@@ -72589,6 +72589,14 @@ pub struct PreviewMatch {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct PreviewKey {
+    pub kind: String,
+    pub value: String,
+    pub span: (Integer, Integer),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PreviewItem {
     pub source_uri: String,
     #[serde(default = "default_preview_item_title")]
@@ -72611,6 +72619,10 @@ pub struct PreviewItem {
     pub matches: Option<Vec<PreviewMatch>>,
     #[serde(default = "default_preview_item_matches_total")]
     pub matches_total: Option<Integer>,
+    #[serde(default = "default_preview_item_keys")]
+    pub keys: Option<Vec<PreviewKey>>,
+    #[serde(default = "default_preview_item_keys_total")]
+    pub keys_total: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -156330,6 +156342,12 @@ fn default_preview_item_matches() -> Option<Vec<PreviewMatch>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_preview_item_matches_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_preview_item_keys() -> Option<Vec<PreviewKey>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_preview_item_keys_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_profile_preview_items() -> Vec<PreviewItem> {

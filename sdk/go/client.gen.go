@@ -4994,6 +4994,9 @@ type PrecisionBucket = wire.PrecisionBucket
 // PreviewItem is a model used by Loom operations.
 type PreviewItem = wire.PreviewItem
 
+// PreviewKey is a model used by Loom operations.
+type PreviewKey = wire.PreviewKey
+
 // PreviewLink is a model used by Loom operations.
 type PreviewLink = wire.PreviewLink
 

@@ -22167,6 +22167,15 @@ type PreviewItem struct {
 	Dropped      *map[string]int64        `json:"dropped,omitempty"`
 	Matches      Optional[[]PreviewMatch] `json:"matches,omitempty"`
 	MatchesTotal Optional[int64]          `json:"matches_total,omitempty"`
+	Keys         Optional[[]PreviewKey]   `json:"keys,omitempty"`
+	KeysTotal    Optional[int64]          `json:"keys_total,omitempty"`
+}
+
+// PreviewKey is a model used by Loom operations.
+type PreviewKey struct {
+	Kind  string   `json:"kind"`
+	Value string   `json:"value"`
+	Span  [2]int64 `json:"span"`
 }
 
 // PreviewLink is a model used by Loom operations.

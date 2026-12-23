@@ -4057,8 +4057,10 @@ class KnowledgeSettings(BaseModel):
     # The reference extractors one source profile runs, Loom's defaults it names included,
     # 1 to 512; a profile past it is refused with 422 `extractors_max`.
     knowledge_extractors_per_source_max: Annotated[int, LIVE] = Field(default=64, ge=1, le=512)
-    # The distinct extractor matches one item keeps across its extractors, in profile
-    # order, 10 to 10,000; the rest are counted per item and extractor (`capped`).
+    # The distinct extractor matches one item keeps, 10 to 10,000, in profile order: its
+    # extractors with a link or mention output share one allowance, the rest counted per
+    # item and extractor (`capped`), and those with a key output share another, the rest
+    # giving no key and counted in a dry run's totals (`key_capped`).
     knowledge_extractor_matches_per_item_max: Annotated[int, LIVE] = Field(
         default=500, ge=10, le=10_000
     )

@@ -139,7 +139,8 @@ class ValidationError(LoomServerError):
     extractors with the `extractor` too: `extractor_duplicate` for an id two entries take,
     `extractor_default_unknown` for a default Loom does not ship, `extractors_max` (with
     `limit`) for more than the deployment runs, `rule_id_shared` for an id a field rule
-    has, `extractor_output_unsupported` for a key output, `pattern_invalid`,
+    has, `profile_key_kind` for a key output's kind longer than 32 characters and
+    `profile_key_kind_reserved` for one that names a source kind, `pattern_invalid`,
     `pattern_too_large` or `template_field` for a rule that does not compile, and
     `container_invalid` for a container rule that names no container field; an update
     answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
