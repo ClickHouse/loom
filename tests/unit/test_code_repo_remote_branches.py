@@ -352,6 +352,40 @@ async def test_remote_branches_hands_on_the_refusal_of_a_job_that_does_not_start
     assert (ei.value.to_detail()["code"], ei.value.status_code) == ("EGRESS_REFUSED", 503)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chosen", [{}, {"branch": "main"}], ids=["the branch listing", "the branch probe"]
+)
+async def test_add_hands_on_the_refusal_of_a_job_and_registers_nothing(
+    monkeypatch, chosen: dict[str, str]
+) -> None:
+    """Fails when `code.repo.add` answers a validation error, or another code or status
+    than `EGRESS_REFUSED` and 503, where the job of its branch listing or of its branch
+    probe is refused with the fixed sentence, or when it registers an entry for that
+    remote."""
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+    from server.core.errors import EgressRefused
+
+    registered: list[dict[str, Any]] = []
+
+    async def _refused(*a: Any, **kw: Any):
+        raise EgressRefused(UNREAD_REMOTE_REFUSAL)
+
+    async def _register(**kw: Any):
+        registered.append(kw)
+
+    monkeypatch.setattr(admin, "_namespace_taken", AsyncMock(return_value=False))
+    monkeypatch.setattr(reg, "active_count", AsyncMock(return_value=0))
+    monkeypatch.setattr(reg, "remote_branches", _refused)
+    monkeypatch.setattr(reg, "remote_has_branch", _refused)
+    monkeypatch.setattr(admin, "_register", _register)
+    with pytest.raises(EgressRefused) as ei:
+        await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/api", **chosen))
+    assert not isinstance(ei.value, ValidationError | ValueError)
+    assert (ei.value.to_detail()["code"], ei.value.status_code) == ("EGRESS_REFUSED", 503)
+    assert str(ei.value) == UNREAD_REMOTE_REFUSAL and registered == []
+
+
 # ---------------------------------------------------------------- add with branches
 
 
