@@ -532,7 +532,7 @@ def test_a_job_leaves_a_refused_identitys_rows_for_the_cooldown(wire, clock, mon
         return dict.fromkeys(pairs, False)
 
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
 
     def run() -> Any:
         repo.applied.clear()

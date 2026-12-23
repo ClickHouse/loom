@@ -896,8 +896,10 @@ only that user's batches. Until a batch runs, `memory.search` and `memory.ask` r
 `pending_extraction`. With the worker off, deferred saves stay `pending`.
 
 Model spend is recorded as one `worker.extraction_queue` ledger row for each replay that
-spent, under the request's namespace, agent, user and session, whether the replay
-finished, failed or was cut short. It counts toward the namespace's and the user's
+spent, under the request's namespace, agent, user, session and run, whether the replay
+finished, failed or was cut short. The `observe_extract` worker writes one
+`worker.observe_extract` row the same way for each session it distils, under the run its
+observations share. Both count toward the namespace's and the user's
 [daily spend caps](../observability/cost-and-usage.md#daily-spend-caps).
 
 Through the `anthropic` provider, a replay's calls ask for their cached system prompt

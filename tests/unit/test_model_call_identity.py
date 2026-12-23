@@ -383,7 +383,7 @@ def test_the_entity_extractor_calls_for_each_rows_writer(directory, monkeypatch)
         return ["alice"]
 
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(ee, "_extract", extract)
     result = asyncio.run(ee.run_pass(ee.EntityExtractorConfig()))
     assert not result.failures

@@ -258,7 +258,7 @@ def _fetch_model(settings: Any, env: dict[str, str], service_stop: Path | None =
                     raise KeyboardInterrupt
                 time.sleep(_HEALTH_POLL_S)
             return proc.returncode == 0
-    fetch = [sys.executable, "-m", "server.embedding.local_models", "fetch", alias]
+    fetch = [sys.executable, "-P", "-m", "server.embedding.local_models", "fetch", alias]
     with subprocess.Popen(fetch, env=env, stdout=subprocess.DEVNULL) as proc:
         try:
             while proc.poll() is None:
@@ -282,7 +282,10 @@ def _child(
     module: str, args: list[str], env: dict[str, str], **kwargs: Any
 ) -> subprocess.Popen[bytes]:
     """Isolate children from the terminal. Windows uses a pipe to request a clean stop."""
-    command = [sys.executable, "-m"]
+    # -P: `python -m` puts the directory it starts in first on the module path, and that
+    # is wherever `loom lite` was run. A file there must not stand in for an installed
+    # module of the same name.
+    command = [sys.executable, "-P", "-m"]
     if _WINDOWS:
         command.append("server.cli._lite_child")
         if Path(sys.executable).stem.lower() == "pythonw":
@@ -601,7 +604,8 @@ def restore_cleanup(args: argparse.Namespace) -> int:
         env = _labelled(_server_env(settings, data), port_of(args))
         cleanup = ["restore-cleanup", "--apply" if args.apply else "--dry-run"]
         for step in (["migrate"], cleanup):
-            done = subprocess.run([sys.executable, "-m", "server.cli", *step], env=env, check=False)
+            command = [sys.executable, "-P", "-m", "server.cli", *step]
+            done = subprocess.run(command, env=env, check=False)
             if done.returncode:
                 return done.returncode
         return 0

@@ -191,8 +191,8 @@ class CostSummaryRow(BaseModel):
     prompt_id: str | None = None
     run_id: str | None = None
     session_id: str | None = None
-    # When the group's first call started (its end less its latency). Turn rows only, as
-    # every field below.
+    # When the group's first call started (its end less its latency), or its first worker
+    # row's work when it made no call. Turn rows only, as every field below.
     started_at: datetime | None = None
     # The group's request rows; `ops` also counts its worker rows.
     calls: int | None = None
@@ -221,8 +221,8 @@ class CostSummaryRow(BaseModel):
 
 class CostSummaryOutput(BaseModel):
     # One row per distinct value of the `group_by` dimensions, most ops first (by turn, run
-    # or session, the undeclared group first, then the most recently started), at most
-    # 5,000; empty when the caller can read no namespace in the org.
+    # or session: the undeclared group, then those with a call, latest started first), at
+    # most 5,000; empty when the caller can read no namespace in the org.
     rows: list[CostSummaryRow]
     # Sum of `ops` over the returned rows; grouped by `model`, each op counts once, under
     # its costliest model; grouped by `idp_group`, each op counts once over the scope.

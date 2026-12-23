@@ -201,6 +201,7 @@ async def _run_one(p: _Pass, row: Mapping[str, Any]) -> None:
             agent=job.agent,
             user_id=job.user_id,
             session_id=job.session_id,
+            run_id=job.run_id,
         )
 
 

@@ -1627,13 +1627,18 @@ _CONTRACT = (
     "bounds, terms and credential mode, and to a namespace admin its qualification and why a "
     "word is unproven; null when its card could not be read."
 )
-# `copies` on an answer that changes a worker source, a closed set: `kept` (the action
-# removes no stored copy and starts no expiry), `retiring` (the stored copies are being
-# removed), `expiring` (the copies stay until two times pass, which the answer carries),
-# `none` (nothing is stored for the source); '' for a source that is not a worker source.
+# `copies` on an answer that changes a source, a closed set: for a worker source `kept`
+# (the action removes no stored copy and starts no expiry), `retiring` (the stored copies
+# are being removed), `expiring` (the copies stay until two times pass, which the answer
+# carries) or `none` (nothing is stored for the source); `withheld_after_acl_bound` for
+# the pause of a mirrored source Loom syncs itself (shared, connected or crawl); '' for
+# any other call (a namespace source's pause, a resume of a native source).
 _COPIES = (
-    "What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` "
-    "or `none`; '' for any other source."
+    "What the call does to the source's stored copies: a worker source's `kept`, "
+    "`retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a "
+    "mirrored source Loom syncs itself (shared, connected or crawl), whose copies are "
+    "withheld once its last listing is older than knowledge_source_acl_stale_seconds; '' "
+    "for any other call."
 )
 
 
@@ -1781,9 +1786,11 @@ class KnowledgeSourceEntry(BaseModel):
     # assigned to a worker subject. Its private details may still be withheld (no items,
     # empty sync).
     owned_by_caller: bool = False
-    # Whether a worker source is paused: a registration takes no sync pass and serves no
-    # copy, an assigned source is not claimed by its worker subject. False for any other
-    # source.
+    # Whether an admin paused the source: a native source starts no sync turn, probe or
+    # live read (the exceptions: docs/architecture/document-sources.md, "A paused
+    # source"), its copies served as their permission and deletion clocks allow; a worker
+    # registration takes no sync pass and serves no copy; an assigned source is not
+    # claimed by its worker subject.
     paused: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
@@ -2325,34 +2332,45 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     refused: remove the source instead. A crawl update requires org and namespace
     administration and reapproves its exact selectors, items and credential for a fresh
     generation; it probes the delegation, not the items, which each sync pass checks as
-    each selected person. `paused` pauses or resumes a worker source, which takes no
-    other change but its card and, assigned to a worker subject, `rate_budget`: a source
-    worker's registration for its owner, with writer, or a namespace admin, and a source
-    assigned to a worker subject for the subject that assigned it
-    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin. The
-    card fields (`description`, `tags`, `item_descriptions`, `item_tags`, `authority`,
-    `examples`) set the source's card, of any kind, for a namespace admin, sent with no
-    other change; a text that instructs agents or links to another origin, or a tag Loom
-    sets itself, is refused and nothing is written. Changed `examples` are run at once,
-    as a plain reader of the namespace, and the catalogue card shows the outcome. `modes`,
-    `lag_bounds` and `terms` set the source's contract the same way, as card fields: a
-    rung whose words the source has not proven, or above what its terms allow, is refused
-    naming why (BAD_CONFIG `rung_unproven`, `terms_ceiling`), `delegated` is refused as not
-    built (`mode_not_built`), and a bound or terms looser than the spec's are refused.
+    each selected person. `paused` pauses or resumes a source. A native source takes it
+    alone, from a namespace admin (and for a crawl source its current operator): a
+    paused one starts no sync turn, probe, backfill or live read, a live search or fresh
+    read of it answering `unavailable`. A turn already running ends, a pass that read
+    the registry before the pause may still ask, and an act that names the source (an
+    item update's probe, `check`, `push_configure`, a rotation's probe) and a speaker
+    erasure's preview still call its upstream. Its copies are served as their clocks
+    allow: a mirrored source's are withheld once its last listing is older than
+    `knowledge_source_acl_stale_seconds` (`copies` `withheld_after_acl_bound`), and a
+    namespace source's follow its card's `deletion_lag_action`. A request or change
+    notification meanwhile waits for the source's first sync after the resume, which
+    goes on from its stored cursor. A worker source takes no other change but its card
+    and, assigned to a worker subject, `rate_budget`: a source worker's registration for
+    its owner, with writer, or a namespace admin, and a source assigned to a worker
+    subject for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for anyone
+    else), whose resume also needs admin. The card fields (`description`, `tags`,
+    `item_descriptions`, `item_tags`, `authority`, `examples`) set the source's card, of
+    any kind, for a namespace admin, sent with no other change; a text that instructs
+    agents or links to another origin, or a tag Loom sets itself, is refused and nothing
+    is written. Changed `examples` are run at once, as a plain reader of the namespace,
+    and the catalogue card shows the outcome. `modes`, `lag_bounds` and `terms` set the
+    source's contract the same way, as card fields: a rung whose words the source has
+    not proven, or above what its terms allow, is refused naming why (BAD_CONFIG
+    `rung_unproven`, `terms_ceiling`), `delegated` is refused as not built
+    (`mode_not_built`), and a bound or terms looser than the spec's are refused.
     `rate_budget` sets the source's declared upstream rate, for a namespace admin, and
     for a connected source its owner, sent with no other change but `paused` on a source
-    assigned to a worker subject. `reads_as` maps bot identity labels to the principals a
-    mirrored source's lists name, for a namespace admin, sent with no other change but
+    assigned to a worker subject. `reads_as` maps bot identity labels to the principals
+    a mirrored source's lists name, for a namespace admin, sent with no other change but
     `dry_run` or `preview_sha256`; the answer names each label no active bot of the org
-    declares (`labels_without_bot`). A mapping names a service identity, a shared identity
-    or a group, never a person: a `user:` target it adds that Loom knows as a person (a
-    verified email or alias of an account) answers 422 VALIDATION_FAILED `reads_as_person`,
-    since a bot reads as a person only through that person's consented delegation. A
-    mapping that adds a target widens who reads the copies: `dry_run` answers, per label and
-    target, the copies whose list names it (`reads_as_preview`) and the `preview_sha256`
-    that confirms it; the change without that hash answers 409 PRECONDITION_FAILED
-    `preview_required`, and with one that no longer matches it `preview_changed`. A change
-    that only removes targets needs none.
+    declares (`labels_without_bot`). A mapping names a service identity, a shared
+    identity or a group, never a person: a `user:` target it adds that Loom knows as a
+    person (a verified email or alias of an account) answers 422 VALIDATION_FAILED
+    `reads_as_person`, since a bot reads as a person only through that person's
+    consented delegation. A mapping that adds a target widens who reads the copies:
+    `dry_run` answers, per label and target, the copies whose list names it
+    (`reads_as_preview`) and the `preview_sha256` that confirms it; the change without
+    that hash answers 409 PRECONDITION_FAILED `preview_required`, and with one that no
+    longer matches it `preview_changed`. A change that only removes targets needs none.
     `recheck_after_s` sets, for a namespace admin and sent with no other change, the age
     of a per-item copy's access list past which a read asks the source live before
     serving the copy, and withholds it when the source gives no answer."""
@@ -2421,8 +2439,10 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     )
     paused: bool | None = Field(
         None,
-        description="Worker source only: true pauses it and false resumes it; default "
-        "unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source.",
+        description="true pauses the source's sync and false resumes it; default unchanged. "
+        "Sent with no other change, beside `rate_budget` only for a source assigned to a "
+        "worker subject: beside another change of a native source it is BAD_CONFIG "
+        "`paused_alone`, or the other change's own reason when that change is one set alone.",
     )
     repo: OptionalRepoReference = Field(
         None,
@@ -2861,9 +2881,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # assigned to a worker subject. Its private details may still be withheld (no items,
     # empty sync).
     owned_by_caller: bool = False
-    # Whether a worker source is paused: a registration takes no sync pass and serves no
-    # copy, an assigned source is not claimed by its worker subject. False for any other
-    # source.
+    # Whether an admin paused the source: a native source starts no sync turn, probe or
+    # live read (the exceptions: docs/architecture/document-sources.md, "A paused
+    # source"), its copies served as their permission and deletion clocks allow; a worker
+    # registration takes no sync pass and serves no copy; an assigned source is not
+    # claimed by its worker subject.
     paused: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
@@ -3301,7 +3323,7 @@ class KnowledgeSourceSyncNowInput(BaseModel):
     keeps copies takes it from its owner, with writer, or a namespace admin, one waiting
     at a time: its next sync pass in the sync worker's round reads every selected
     resource once, `full` is ignored, and a `live` one stores nothing to refresh
-    (BAD_CONFIG). A paused worker source of either kind answers SOURCE_PAUSED.
+    (BAD_CONFIG). A paused source of any kind answers SOURCE_PAUSED.
     `accept_absent` accepts the retirement an assigned source's sync pass held
     (`sync.absent_held`): it always records a
     request of its own, in place of one that waits, and only the subject that assigned
