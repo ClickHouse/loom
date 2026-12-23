@@ -197,6 +197,8 @@ class _FakeCH:
         self.disconnected += 1
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        if "FROM loom.namespaces WHERE org" in sql:  # acme holds a namespace
+            return {"x": 1} if params["org"] == "acme" else None
         return revocation_read(self.rows, sql, params)
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
@@ -248,19 +250,20 @@ def test_revoke_by_jti_goes_through_the_module_and_flips_is_revoked(
     assert err == ""
 
 
-def test_revoke_by_subject_records_the_exp_and_says_it_is_org_wide(
+def test_revoke_by_subject_records_the_exp_and_names_its_org(
     fake_ch: _FakeCH, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rc = cli.main(
-        ["revoke-token", "--subject", "bot@x", "--expires-at", "2027-01-31T00:00:00Z", "--json"]
-    )
+    lapses = ["--expires-at", "2027-01-31T00:00:00Z", "--json"]
+    rc = cli.main(["revoke-token", "--subject", "bot@x", "--org", "acme", *lapses])
     assert rc == 0
     (row,) = fake_ch.inserts[0][1]
-    assert row["jti"] == "bot@x"
+    assert row["jti"] == revocation.in_org_key("acme", "bot@x")
     assert row["expires_at"] == datetime(2027, 1, 31)
-    assert revocation.is_revoked("bot@x")
+    assert revocation.is_revoked("bot@x", org="acme")
+    assert not revocation.is_revoked("bot@x", org="globex")
     summary = json.loads(capsys.readouterr().out)
     assert summary["matched_claim"] == "subject" and summary["jti"] == "bot@x"
+    assert summary["org"] == "acme"
 
 
 def test_revoke_list_prints_active_rows_from_the_cheap_read(

@@ -30,7 +30,15 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import blacklist_guard, kind_status, pg_admission, pin_guard, scan_ceiling
+from server.memory.app import (
+    blacklist_guard,
+    graph_holders,
+    kind_status,
+    pg_admission,
+    pin_guard,
+    scan_ceiling,
+    write_notes,
+)
 from server.memory.app import provenance as app_provenance
 from server.memory.app.provenance import stored_evidence_class
 from server.memory.app.reused_vectors import ReusedVectors
@@ -254,7 +262,13 @@ async def handle_memory_set(
     unmapped 4xx, a refused body and a required suite's refusal are `rejected`, and
     anything else — including the non-HTTPException failures a ClickHouse outage
     actually raises — is `error`.
+
+    The write's ontology notes are read before it writes anything (`write_notes`) and
+    answered only when it states its relations on a row (`_states_facts`), which a dry run
+    never does, so it reads none.
     """
+    relations = () if input.dry_run else input.relations
+    (notes,) = await write_notes.for_writes(input.org, input.namespace, [relations])
     try:
         out = await _handle_memory_set(input, op=op, retry_what=retry_what)
     except HTTPException as e:
@@ -287,6 +301,8 @@ async def handle_memory_set(
         # `error`, then re-raised untouched — this is an accounting hook, not error handling.
         count_write(_WRITE_OUTCOME_UNMAPPED)
         raise
+    if notes and out._states_facts:
+        out.ontology_notes = write_notes.answered(notes)
     # A first write that registered the name with no owner says who completes it.
     if ownerless := ownerless_advisory(input.org, input.namespace):
         out.advisories = [*out.advisories, ownerless]
@@ -983,6 +999,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         out._row = w.memory_row
         if w.memory_row["pinned_by"] == protection.AGENT:  # not a person's pin said again
             out.next = out.next or pin_step
+        out._states_facts = graph_holders.states_graph_facts(w.memory_row)
     if review and _waits_for_review(out):
         out.advisories = [review_policy.SET_ADVISORY, *out.advisories]
     out.advisories = [*out.advisories, *advice]

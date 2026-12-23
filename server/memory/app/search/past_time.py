@@ -267,7 +267,9 @@ async def _legs(
         if input.search_mode == "semantic":
             return []
         score_params: dict[str, Any] = {}
-        score = _lexical_score_expr(_words_query(input, model, "lexical"), score_params)
+        score = _lexical_score_expr(
+            _words_query(input, model, "lexical"), score_params, stored_json=True
+        )
         sql, params = store.words_leg(as_of, score, limit, label=label)
         return await store.candidates(sql, params | score_params, "score")
 
@@ -462,7 +464,9 @@ async def _shared_legs(
         if input.search_mode == "semantic":
             return []
         score_params: dict[str, Any] = {}
-        score = _lexical_score_expr(_words_query(input, model, "lexical"), score_params)
+        score = _lexical_score_expr(
+            _words_query(input, model, "lexical"), score_params, stored_json=True
+        )
         sql, params = store.shared_words_leg(org, namespace, score, limit, *types)
         return await store.shared_candidates(sql, params | score_params, pairs, "score")
 

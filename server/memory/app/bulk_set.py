@@ -30,6 +30,7 @@ from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.ontology_notes import Note
 from server.identity.domain.read_scope import scope_and
 from server.llm import customer
 from server.memory.api.models_bulk import (
@@ -51,6 +52,7 @@ from server.memory.app import (
     scan_ceiling,
     suite_holds,
     webhooks,
+    write_notes,
 )
 from server.memory.app import standing as row_standing
 from server.memory.app.bulk_rows import (
@@ -1463,6 +1465,8 @@ async def _bulk_run_projections(
     # An entry whose key landed superseded writes no current graph facts; the input and
     # its results are filtered together (the writers zip them), and so is the replay.
     p_input, p_results = _projected(input, state)
+    for result in p_results:
+        result._states_facts = True  # its ontology notes say what was stored
     # The edges leg also sees the high rows, with their declared entities only.
     e_input, e_results = _projected(input, state, declared_high=True)
     await _drop_undeclared_of_rows_made_high(input, state)
@@ -1721,12 +1725,16 @@ async def handle_memory_bulk_set(
 ) -> MemoryBulkSetOutput:
     """`_write_batch`, then the namespace's scan-ceiling flag when the batch stored a row,
     as memory.set flags its write. `entity_types`: memory key -> {entity: an accepted
-    type}, the types an extraction gave the entries (`entity_type_rows`)."""
+    type}, the types an extraction gave the entries (`entity_type_rows`). Each entry's
+    ontology notes are read before the batch writes anything, or taken from the entry an
+    extraction noted, and answered and counted on its result once its row states its
+    facts. A dry run states none, so it reads none."""
     if any(e.stage or e.only_for for e in input.entries):
         said = [
             e.model_copy(update={"tags": said_tags(e, input.session_id)}) for e in input.entries
         ]
         input = input.model_copy(update={"entries": said})
+    notes = [] if dry_run else await _entry_notes(input)
     out = await _write_batch(
         input,
         dry_run=dry_run,
@@ -1735,9 +1743,24 @@ async def handle_memory_bulk_set(
         strict_append=strict_append,
         entity_types=entity_types or {},
     )
+    if any(notes):
+        # One result per entry, in order (`_bulk_output`).
+        for result, entry_notes in zip(out.written, notes, strict=True):
+            if entry_notes and result._states_facts:
+                result.ontology_notes = write_notes.answered(entry_notes)
     if not dry_run and any(r.memory_id for r in out.written):
         scan_ceiling.flag_write(input.org, input.namespace)
     return out
+
+
+async def _entry_notes(input: MemoryBulkSetInput) -> Sequence[Sequence[Note]]:
+    """Each entry's ontology notes, in order: those an extraction gave every entry with
+    its types (`pipeline._fact_notes`), else read from the namespace's vocabulary."""
+    if all(e._notes is not None for e in input.entries):
+        return [e._notes or () for e in input.entries]
+    return await write_notes.for_writes(
+        input.org, input.namespace, [e.relations for e in input.entries]
+    )
 
 
 async def _write_batch(

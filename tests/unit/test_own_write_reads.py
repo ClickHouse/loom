@@ -266,7 +266,6 @@ def test_a_section_written_a_moment_ago_is_scored_from_its_own_text(
         "session_id": "-",
         "memory_key": "drinks",
         "value": '"likes tea"',
-        "text_hash": 7,
     }
     emb = _Emb({q: [1.0, 0.0], ps.profile_embed_text("drinks", '"likes tea"'): [0.8, 0.6]})
     queued: list[Any] = []
@@ -294,7 +293,6 @@ def test_a_current_vector_is_not_re_embedded(monkeypatch: pytest.MonkeyPatch) ->
         "session_id": "-",
         "memory_key": "drinks",
         "value": '"likes tea"',
-        "text_hash": 7,
     }
     emb = _Emb({"q": [1.0, 0.0]})
 
@@ -307,7 +305,7 @@ def test_a_current_vector_is_not_re_embedded(monkeypatch: pytest.MonkeyPatch) ->
                         for k in ("namespace", "agent", "user_id", "session_id", "memory_key")
                     },
                     "scope": "private",
-                    "excerpt_hash": 7,
+                    "content_excerpt": ps.profile_embed_text("drinks", '"likes tea"'),
                     "embedding_dim": 2,
                     "similarity": 0.9,
                 }
