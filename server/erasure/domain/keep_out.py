@@ -34,8 +34,8 @@ from server.erasure.domain.speaker_match import SuppressionEntry
 KEEP_OUT_UIDS_MIGRATION = 296  # not a setting: the number of the migration
 # The most active entries a build before KEEP_OUT_UIDS_MIGRATION reads in one namespace.
 KEEP_OUT_BEFORE_GATE = 10_000  # not a setting: the bound of the previous release
-# How a text writes one of the person's forms: an email, login or raw mention, a mention
-# of a display name, or the words of a name.
+# How a text writes one of the person's forms: an identifier (an email, a login, `@` and a
+# login or chat member id, a raw mention), a mention of a display name, or a name's words.
 FormKind = Literal["identifier", "display_name", "name"]
 
 # A chat's unrendered mention of an account, `<@U024BE7LH>` or `<@U024BE7LH|ana>`.
@@ -43,8 +43,6 @@ _RAW_MENTION = re.compile(r"<@([\w.-]+)(?:\|[^>]*)?>")
 # An `@` that starts a mention: not inside an email, a raw mention or another word.
 _MENTION_AT = re.compile(r"(?<![\w.+<-])@(?=\w)")
 _LOGIN = re.compile(r"\w(?:[\w.-]*\w)?")
-# A mention of a display name: `@` and a word, never an email or a raw mention.
-_DISPLAY_MENTION = re.compile(r"@\w")
 _WORD = re.compile(r"\w+")
 
 
@@ -88,14 +86,31 @@ def forms_of(identifiers: Identifiers, names: Sequence[str]) -> tuple[str, ...]:
     return (*forms, *given)
 
 
+def form_kinds(org: str, identifiers: Identifiers, names: Sequence[str]) -> dict[str, FormKind]:
+    """`form_sha256` with how each form writes the person: a name's run hash as `name`, `@`
+    and a display name as `display_name`, every other form as `identifier`. A display
+    name that hashes as an identifier form does (`@octo-ana`, the login `octo-ana`'s
+    mention) is that identifier."""
+
+    def hashed(written: Iterable[str], kind: FormKind) -> dict[str, FormKind]:
+        return {person_hash(org, "form", f): kind for f in written if normalize_form(f)}
+
+    bare = Identifiers(
+        identifiers.emails, identifiers.upstream_ids, dict.fromkeys(identifiers.member_ids, ())
+    )
+    forms, given = _split(bare, names)
+    shown = _distinct(f"@{d}" for display in identifiers.member_ids.values() for d in display)
+    runs: dict[str, FormKind] = {
+        title_token_hash(org, t): "name" for t in title_token_sequences(given, ())
+    }
+    return runs | hashed(shown, "display_name") | hashed(forms, "identifier")
+
+
 def form_sha256(org: str, identifiers: Identifiers, names: Sequence[str]) -> frozenset[str]:
     """What an entry stores of the person's forms: `person_hash(org, "form", f)` of each
     identifier form and the run hash of each name's words (a name too short to search
     for, as `title_token_sequences` judges it, adds none)."""
-    forms, given = _split(identifiers, names)
-    hashes = {person_hash(org, "form", f) for f in forms if normalize_form(f)}
-    hashes |= {title_token_hash(org, t) for t in title_token_sequences(given, ())}
-    return frozenset(hashes)
+    return frozenset(form_kinds(org, identifiers, names))
 
 
 def _mention_runs(text: str, at: int) -> Iterable[str]:
@@ -120,23 +135,15 @@ def _text_forms(text: str) -> Iterator[str]:
     yield from (m.group() for m in _LOGIN.finditer(text))
 
 
-def form_hits(org: str, text: str) -> Iterator[tuple[FormKind, str]]:
-    """(kind, hash) of every form `text` may write the person by: each identifier-shaped
-    token as `person_hash(org, "form", ...)` hashes it, a mention of a display name (`@`
-    and words) as `display_name` and any other as `identifier`, then each run of up to
-    MAX_NGRAM words as a `name`'s run hash (`run_hashes`). Lazy and unsorted."""
+def form_hashes(org: str, text: str) -> Iterator[str]:
+    """The hash of every form `text` may write the person by: each identifier-shaped token
+    as `person_hash(org, "form", ...)` hashes it, then each run of up to MAX_NGRAM words as
+    a name's run hash (`run_hashes`). Lazy and unsorted, so a test stops at its first hit
+    and a long text is never held as a set of hashes."""
     for f in _text_forms(text):
         if normalize_form(f):
-            kind: FormKind = "display_name" if _DISPLAY_MENTION.match(f) else "identifier"
-            yield kind, person_hash(org, "form", f)
-    yield from (("name", h) for h in run_hashes(org, text))
-
-
-def form_hashes(org: str, text: str) -> Iterator[str]:
-    """The hash of every form `text` may write the person by (`form_hits`). Lazy and
-    unsorted, so a test stops at its first hit and a long text is never held as a set of
-    hashes."""
-    return (h for _kind, h in form_hits(org, text))
+            yield person_hash(org, "form", f)
+    yield from run_hashes(org, text)
 
 
 def version_held(
@@ -160,7 +167,7 @@ __all__ = [
     "FormKind",
     "Identifiers",
     "form_hashes",
-    "form_hits",
+    "form_kinds",
     "form_sha256",
     "forms_of",
     "version_held",

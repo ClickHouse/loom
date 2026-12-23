@@ -217,7 +217,7 @@ class AddedOutcome(BaseModel):
     # purged), `held` (until its legal hold is released) or `already_removed`.
     namespace: str
     key: str  # a document's address, or a memory's id
-    kind: str  # document | memory | shadow
+    kind: str  # document | memory
     label: str
     outcome: str
     repo_file: bool = False
@@ -420,8 +420,9 @@ class ErasureStatusOutput(BaseModel):
     held_derived: list[HeldDerived] | None = None
     # A `speaker` erasure's rows its requester added from the identifier search (None
     # for other scopes): each one in a namespace you read (500 at most), how many it kept,
-    # those erased by kind (a held document once its hold is released), and the
-    # namespaces its preview did not search where it erased one, under their label.
+    # those erased by kind (`document`, `memory`; a held document once its hold is
+    # released), and the namespaces its preview did not search where it erased one, under
+    # their label.
     added_rows: list[AddedOutcome] | None = None
     added_rows_total: int | None = None
     added_erased: dict[str, int] | None = None

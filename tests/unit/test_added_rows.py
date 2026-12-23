@@ -16,7 +16,7 @@ IDS = keep_out.Identifiers(
     upstream_ids=["github:octo-ana", "chatops:12345"],
     member_ids={"U07ANA": ["Ana Ruiz"]},
 )
-FORMS = keep_out.form_sha256(ORG, IDS, ["Ana Ruiz"])
+FORMS = keep_out.form_kinds(ORG, IDS, ["Ana Ruiz"])
 TEXT = "\n".join(
     [
         "agenda",
@@ -28,6 +28,8 @@ TEXT = "\n".join(
         "account <@12345>",
         "Ana Ruiz wrote this",
         "a bare 12345 names no one",
+        "maintainer: @octo-ana",
+        "cc @U07ANA on it",
     ]
 )
 
@@ -41,7 +43,14 @@ def test_each_form_matches_its_line_with_its_kind() -> None:
         (5, "identifier"),
         (7, "identifier"),
         (8, "name"),
+        # `@` and a login or a member id is that identifier, never a display name.
+        (10, "identifier"),
+        (11, "identifier"),
     ]
+
+
+def test_the_forms_hash_as_an_entry_stores_them() -> None:
+    assert frozenset(FORMS) == keep_out.form_sha256(ORG, IDS, ["Ana Ruiz"])
 
 
 def test_an_email_matches_in_any_case_and_a_login_only_as_written() -> None:

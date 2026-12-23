@@ -663,7 +663,7 @@ async def _person_and_added(
         at=record.at,
         digest=_digest(input),
         person=speaker_added.hashed_person(org, keyed),
-        forms=keep_out.form_sha256(org, identifiers, given.speaker_names),
+        forms=keep_out.form_kinds(org, identifiers, given.speaker_names),
         parts=_hash_parts(org, answered),
     )
     await record.add([person_row.item()])

@@ -95,7 +95,9 @@ instead. Then, for each form and each namespace:
 Each answer is appended to `rows.json` unchanged. A form is quoted as one shell word, so
 a name with a quote or a space is searched as written, and it goes to `loom call` as a
 JSON string (`pattern:=`, `contains:=`): a mention such as `@Ana Ruiz` sent as
-`pattern=@Ana Ruiz` would be read as the file `Ana Ruiz`.
+`pattern=@Ana Ruiz` would be read as the file `Ana Ruiz`. A form that holds a control or
+format character, which a chat display name may, is left out of the script, so the
+script prints as it runs.
 
 ## Add the rows
 
@@ -108,7 +110,8 @@ reads each document and memory again and lists it with the lines that name the p
 now and what an erasure does with it: erased whole, only the person's units removed, a
 repository's document kept at its current text with the versions below it purged, or
 left. A key you cannot read or that does not exist is answered "not found, or not
-readable by you"; a row whose current text names the person on no line is not added. A
+readable by you", as is a labelled row, which an erasure reaches through the sources it
+was derived from; a row whose current text names the person on no line is not added. A
 file that holds no search answer is refused before anything is sent.
 
 Leave out a row that is not about the person with `--skip-document NS/ADDRESS` or

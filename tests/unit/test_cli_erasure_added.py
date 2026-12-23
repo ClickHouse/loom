@@ -7,9 +7,11 @@ and `erase` naming the follow-up of a repository document whose text it kept.
 
 A defect these fail on: a page past the 20 a call takes sent anyway, an added row's
 listing cut at its first page, a hash from a call before the last, an added row's token
-sent as a document the preview never listed, a fresh preview from an older server taken
-as one with the rows added, a kept head's line printed without how it writes the
-person, or a kept repository document's follow-up lost with the deleted preview file."""
+sent as a document the preview never listed, a leave-out of a row a later preview no
+longer adds kept in the saved request, a fresh preview from an older server taken as one
+with the rows added, a kept head's line printed without how it writes the person, an
+erased synced row printed without the source that holds it upstream, or a kept
+repository document's follow-up lost with the deleted preview file."""
 
 from __future__ import annotations
 
@@ -147,6 +149,31 @@ def _preview_with_rows(tmp_path: Path, save: Path) -> int:
     )
 
 
+def test_preview_again_drops_the_leave_out_of_a_row_it_no_longer_adds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from tests.unit.test_cli_curator import _wired
+
+    gone, kept = "drive://d/0", "drive://d/1"
+    first = {**_answer(_block()), "preview_id": "p-1", "added_rows": [_row(gone), _row(kept)]}
+    # By the next preview the row no longer names the person: it is not added again, and
+    # a request that left it out would be refused as naming a row the preview did not add.
+    unrecorded = {"namespace": "eng", "key": gone, "reason": "no_match", "words": "w"}
+    again = {**first, "preview_id": "p-2", "added_rows": [_row(kept)]}
+    again["added_unrecorded"] = [unrecorded]
+    _wired(monkeypatch, tmp_path, _Wire((200, first), (200, again)))
+    save = tmp_path / "ana.json"
+    argv = ["erasure", "speaker", "preview", "--namespace", "eng", "--email", "ana@acme.com"]
+    skips = ["--skip-document", f"eng/{gone}", "--skip-document", f"eng/{kept}"]
+    rows = _rows_file(tmp_path)
+    assert cli.main([*argv, "--add-rows", str(rows), *skips, "--save", str(save)]) == 0
+    saved = json.loads(save.read_text())["request"]
+    assert saved["added_left_out"] == [f"eng/{gone}", f"eng/{kept}"]
+    argv = ["erasure", "speaker", "preview", "--from-preview", str(save), "--save", str(save)]
+    assert cli.main(argv) == 0
+    assert json.loads(save.read_text())["request"]["added_left_out"] == [f"eng/{kept}"]
+
+
 def test_a_server_that_ignores_the_added_rows_is_refused_with_nothing_saved(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -227,9 +254,9 @@ def test_a_kept_repository_head_is_named_with_its_follow_up() -> None:
 def test_the_receipt_lists_the_added_rows_and_their_namespaces() -> None:
     status = {
         "added_rows_total": 2,
-        "added_erased": {"document": 1, "memory": 0, "shadow": 0},
+        "added_erased": {"document": 1, "memory": 0},
         "added_rows": [
-            {"namespace": "eng", "key": "drive://d/0", "outcome": "erased"},
+            {"namespace": "eng", "key": "drive://d/0", "outcome": "erased", "source": "drive"},
             {
                 "namespace": "ops",
                 "key": "repo-doc:r1:A.md",
@@ -242,6 +269,7 @@ def test_the_receipt_lists_the_added_rows_and_their_namespaces() -> None:
     }
     lines = cli_erasure_saga._added_lines(status)
     assert lines[0].startswith("Rows added from the identifier search: 2")
+    assert lines[1] == "  erased · eng/drive://d/0 · held upstream by drive"
     assert "  head_kept" in lines[2] and lines[3] == "    F"
     assert lines[-1] == (
         "Namespaces reached for added rows: ops (reached only for the rows added here)"

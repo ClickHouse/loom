@@ -26,7 +26,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
-from server.erasure.app import org_delete, speaker_entries, speaker_saga
+from server.erasure.app import org_delete, speaker_added, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import census, steps_principals
@@ -58,7 +58,12 @@ from server.knowledge.store.ingestions import Lane
 from server.knowledge.store.source_retirements import switched_in
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.app import decision_people_read, decision_versions_read, run_reads
+from server.memory.app import (
+    decision_people_read,
+    decision_versions_read,
+    derived_erasure,
+    run_reads,
+)
 from server.memory.store import MemoryRow, history
 
 OFF = {"use_query_condition_cache": 0}
@@ -292,6 +297,27 @@ async def _speaker_release(client: _SettingsRecorder) -> None:
         await speaker_saga.erase_released("acme", "docs", [doc], erasure_id="e-1", rows=rows)
 
 
+async def _speaker_added_memories(client: _SettingsRecorder) -> None:
+    """The versions the speaker erasure reads to redact the memories a person's words
+    were added to, after their heads are tombstoned."""
+
+    async def record(rows: Any) -> None:
+        return None
+
+    async def tombstone(org: str, key: Any, *, trace: str) -> bool:
+        return False
+
+    async def redact(org: str, pairs: Any, **_: Any) -> int:
+        return 0
+
+    run = SimpleNamespace(org="acme", erasure_id="e-1", record=record)
+    item = ("m-1", {"label": "erased_whole", "mkey": ["agent", "-", "-", "fact"]})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(derived_erasure, "tombstone", tombstone)
+        patch.setattr(derived_erasure, "redact", redact)
+        await speaker_added._memories(run, "docs", [item], {})  # type: ignore[arg-type]
+
+
 async def _hold_release_residue(client: _SettingsRecorder) -> None:
     """The count of a released document's rows that the release runner reads before
     reporting it erased."""
@@ -390,6 +416,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
+    "speaker added memories": _speaker_added_memories,
     "hold release residue": _hold_release_residue,
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.

@@ -1121,8 +1121,9 @@ describe("ErasuresPanel", () => {
       expect(screen.getByLabelText("Email addresses")).toHaveValue("");
     });
 
-    // Fails when the receipt hides a row added from the search, a repository file's
-    // follow-up or the namespaces reached for them, or its Preview again carries nothing.
+    // Fails when the receipt hides a row added from the search, the source holding a synced
+    // one upstream, a repository file's follow-up or the namespaces reached for them, or its
+    // Preview again carries nothing.
     it("details a speaker erasure's added rows and previews them again, carrying the erasure", async () => {
       signIn(["writer"], "admin");
       const label = "reached only to erase rows added from the identifier search";
@@ -1142,7 +1143,7 @@ describe("ErasuresPanel", () => {
             outcome: "erased",
             repo_file: false,
             follow_up: "",
-            source: "",
+            source: "wiki-sync",
           },
           {
             namespace: "code",
@@ -1152,15 +1153,16 @@ describe("ErasuresPanel", () => {
             outcome: "head_kept",
             repo_file: true,
             follow_up: follow,
-            source: "repo",
+            source: "",
           },
         ],
-        added_erased: { document: 1, memory: 0, shadow: 0 },
+        added_erased: { document: 1, memory: 0 },
         added_namespaces: ["wiki", "code"],
         added_namespaces_label: label,
       });
       expect(within(dialog).getByText(/3 rows · erased 1 document/)).toBeInTheDocument();
       expect(within(dialog).getByText("wiki/notes/a.md")).toBeInTheDocument();
+      expect(within(dialog).getByText(/held upstream by wiki-sync/)).toBeInTheDocument();
       expect(within(dialog).getByText(/current text kept, versions below it purged/)).toBeInTheDocument();
       expect(within(dialog).getByText(follow)).toBeInTheDocument();
       expect(within(dialog).getByText("wiki, code")).toBeInTheDocument();

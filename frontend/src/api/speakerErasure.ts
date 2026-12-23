@@ -221,7 +221,7 @@ export interface SpeakerAddedRow {
   namespace: string;
   /** A document's address, or a memory's id. */
   key: string;
-  kind: "document" | "memory" | "shadow";
+  kind: "document" | "memory";
   label: AddedLabel;
   /** The label's fixed words, the same on every client. */
   words: string;

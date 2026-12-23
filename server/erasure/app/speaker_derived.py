@@ -560,13 +560,9 @@ async def _apply_documents(
     row, then its item is rewritten `held`, so a later run leaves it to the release leg;
     one already `held` is left. The rest are erased whole or lose their named
     revisions."""
-    held = await legal_holds.held_set(run.org, ns)
     todo = [(k, v) for k, v in (*erase, *scrub) if not v.get("held")]
     uris = sorted({str(v.get("uri") or "") for _k, v in todo} - {""})
-    on_hold: dict[str, tuple[int, ...]] = {}
-    if uris and not held.empty():
-        found = await legal_holds.held_documents(run.org, ns, uris, held=held)
-        on_hold = {u: ids for u, ids in found.items() if ids}
+    held, on_hold = await legal_holds.held_now(run.org, ns, uris)
     for scope_type, group in ((WAIT_ERASE, erase), (WAIT_SCRUB, scrub)):
         now_held = [(k, v) for k, v in group if not v.get("held") and str(v["uri"]) in on_hold]
         await _wait(run, ns, scope_type, now_held, on_hold)
@@ -757,14 +753,6 @@ RECEIPT_LINES: Final = {"held_sentence": HELD_SENTENCE, "derived_line": DERIVED_
 # ============================================================
 
 
-async def _held_now(org: str, namespace: str, uris: Sequence[str]) -> tuple[HeldSet, set[str]]:
-    held = await legal_holds.held_set(org, namespace)
-    if held.empty():
-        return held, set()
-    found = await legal_holds.held_documents(org, namespace, list(uris), held=held)
-    return held, {u for u, ids in found.items() if ids}
-
-
 async def release_erase(
     org: str,
     namespace: str,
@@ -775,7 +763,8 @@ async def release_erase(
 ) -> None:
     """A released hold's derived documents the erasure erases: each one no hold covers
     now erased whole. ReleaseLeft for those still held or left by the purge."""
-    held, left = await _held_now(org, namespace, docs_)
+    held, on_hold = await legal_holds.held_now(org, namespace, docs_)
+    left = set(on_hold)
     free = [u for u in docs_ if u not in left]
     for page in saga._pages(sorted(free)):
         res = await docs.erase_derived(org, namespace, page, erasure_id=erasure_id, held=held)
@@ -796,7 +785,7 @@ async def release_scrub(
 ) -> None:
     """A released hold's derived documents the erasure keeps: the revisions its wait row
     names deleted from each one no hold covers now. ReleaseLeft for those still held."""
-    _held, left = await _held_now(org, namespace, docs_)
+    _held, left = await legal_holds.held_now(org, namespace, docs_)
     revisions = {
         str(r["source_uri"]): [
             int(k.removeprefix(REVISION_KEY))

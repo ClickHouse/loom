@@ -6210,7 +6210,7 @@ export interface SpeakerOutsideRow {
 export interface SpeakerAddedRow {
   namespace: string;
   key: string;
-  kind: "document" | "memory" | "shadow";
+  kind: "document" | "memory";
   label: "covered_by_selection" | "matched_item" | "matched_name_only" | "not_erased_outside" | "head_kept" | "head_clear" | "erased_whole";
   words: string;
   synced?: boolean;

@@ -25,7 +25,15 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -186,6 +194,21 @@ def _full_text(namespace: str, cap: int) -> str:
         f"later syncs ({KEEP_OUT_MAX_SETTING}); remove entries no longer needed, or have a "
         f"platform admin raise {KEEP_OUT_MAX_SETTING}, then erase again."
     )
+
+
+async def refuse_full_namespaces(org: str, namespaces: Iterable[str]) -> None:
+    """409 `suppressions_full` for the first of `namespaces` that keeps
+    `erasure_keep_out_max_entries` people out already: a confirmation that would write it
+    one more entry is refused before anything is erased."""
+    cap = settings.erasure_keep_out_max_entries
+    for ns in namespaces:
+        if await speaker_entries.active_count(org, ns) >= cap:
+            raise PreconditionFailedError(
+                _full_text(ns, cap),
+                reason="suppressions_full",
+                namespace=ns,
+                setting=KEEP_OUT_MAX_SETTING,
+            )
 
 
 class SuppressionsFull(Exception):
@@ -454,15 +477,7 @@ async def prepare(
     if not scope.preview_id:
         raise _stale_without_record(_NO_PREVIEW_ID, scope)
     org = input.org
-    cap = settings.erasure_keep_out_max_entries
-    for ns in scope.namespaces:
-        if await speaker_entries.active_count(org, ns) >= cap:
-            raise PreconditionFailedError(
-                _full_text(ns, cap),
-                reason="suppressions_full",
-                namespace=ns,
-                setting=KEEP_OUT_MAX_SETTING,
-            )
+    await refuse_full_namespaces(org, scope.namespaces)
     person = HashedPerson.of_request(org, scope)
     parts: dict[str, str] = {}
     narrowed: dict[str, dict[str, tuple[str, ...]]] = {}
@@ -500,7 +515,7 @@ async def prepare(
             documents=stale,
             added_rows=added.stale,
         )
-    await speaker_added.check_entries(org, added.entries)
+    await refuse_full_namespaces(org, sorted(added.entries))
     return input.model_copy(
         update={
             "scope_value": hash_speaker_scope(

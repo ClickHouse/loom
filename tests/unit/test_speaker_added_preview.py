@@ -41,7 +41,7 @@ from server.memory.app import id_namespace
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import EMAIL, NS, ORG, PREVIEW_ID, World
 
-FORMS = keep_out.form_sha256(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
+FORMS = keep_out.form_kinds(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
 MEMORY = "11111111-1111-4111-8111-111111111111"
 MIRRORED = "33333333-3333-4333-8333-333333333333"
 # The namespace that holds each memory id: MIRRORED's is a mirror's.

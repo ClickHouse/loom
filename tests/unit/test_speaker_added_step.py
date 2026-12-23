@@ -1,17 +1,20 @@
 """`speaker.added`: each kept row the requester added from the identifier search is
 recorded with its outcome before its write, then erased by its label and kind: a memory
-tombstoned with every version redacted, an upload erased whole, a synced document erased
-with its source named, a held one, live or deleted, left to its hold with the outcome
-its release applies, the person's item in a namespace the preview did not search
-rewritten without their units, a repository's document purged below its head and kept,
-or `erased` once its head names the person no more. A left-out row or one labelled to
-stay is never touched; the census counts what an outcome left.
+tombstoned from the memory authority's head with every version redacted, an upload
+erased whole, a synced document erased with its source named, a held one, live or
+deleted, left to its hold with the outcome its release applies, the person's item in a
+namespace the preview did not search rewritten without their units, a repository's
+document purged below its head and kept, or `erased` once its head names the person no
+more. A left-out row or one labelled to stay is never touched; a resume keeps each
+recorded outcome and finishes its writes; the census counts what an outcome left.
 
 A defect these fail on: a write before its record, an upload's removal naming no
 source, a held document erased or recorded as erased, a held item given a second wait
-row, a whole item erased where only the person's units go, a kept head purged, or a
-census that counts a clear head's rows as an erased document's or a held one's at
-all."""
+row, a whole item erased where only the person's units go, a kept head purged, a memory
+left live because ClickHouse holds no unredacted version of it yet, a resume that
+records an erased document as already removed, or a census that counts a clear head's
+rows as an erased document's or a held one's at all, or skips a memory found already
+removed."""
 
 from __future__ import annotations
 
@@ -23,7 +26,7 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import naive_utc_now
-from server.erasure.app import speaker_added, speaker_saga
+from server.erasure.app import hold_waits, speaker_added, speaker_saga
 from server.erasure.domain import keep_out, scopes
 from server.erasure.domain import speaker_match as sm
 from server.erasure.store import derived_rows, speaker_items
@@ -36,7 +39,7 @@ from server.memory.app import derived_erasure
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import EMAIL, ERASURE_ID, NS, ORG, PREVIEW_ID, World
 
-FORMS = keep_out.form_sha256(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
+FORMS = keep_out.form_kinds(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
 MEMORY = "11111111-1111-4111-8111-111111111111"
 UPLOAD, SYNCED, HELD = "upload://ops/notes", "drive://ops/sheet", "drive://ops/held"
 ITEM, REPO, CLEAR = "zoom://ops/standup", "repo-doc:r1:README.md", "repo-doc:r1:NOTES.md"
@@ -55,9 +58,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     writes: list[str] = w.writes  # type: ignore[attr-defined]
     w.on_hold: set[str] = {HELD}  # type: ignore[attr-defined]
     w.deleted: set[str] = set()  # type: ignore[attr-defined]
+    w.gone: set[str] = set()  # type: ignore[attr-defined]
+    world_waits = hold_waits.record_waits
 
     async def head_facts(org: str, ns: str, uris: Sequence[str]) -> dict[str, HeadFacts]:
-        return {u: _head(u, deleted=u in w.deleted) for u in uris}  # type: ignore[attr-defined]
+        return {
+            u: _head(u, deleted=u in w.deleted)  # type: ignore[attr-defined]
+            for u in uris
+            if u not in w.gone  # type: ignore[attr-defined]
+        }
 
     async def held_set(org: str, ns: str) -> HeldSet:
         return HeldSet({}, {HELD: (7,)})
@@ -96,8 +105,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return True
 
     async def redact(org: str, versions: Any, **kw: Any) -> int:
-        writes.append(f"redact:{len(versions)}")
+        writes.append(f"{unrecorded([MEMORY])}redact:{len(versions)}")
         return len(versions)
+
+    async def record_waits(
+        org: str, ns: str, erasure_id: str, kind: str, held: Any, **kw: Any
+    ) -> Any:
+        writes.append(f"{unrecorded(list(held))}waits:{','.join(sorted(held))}")
+        return await world_waits(org, ns, erasure_id, kind, held, **kw)
 
     async def rewrite_page(run: Any, ns: str, sel: Any, page: Sequence[str], held: Any) -> int:
         writes.append(f"{unrecorded(page)}rewrite:{','.join(page)}")
@@ -106,7 +121,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(document_state, "head_facts", head_facts)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
-    monkeypatch.setattr(docs, "erase_synced", eraser("erase"))
+    monkeypatch.setattr(docs, "erase_derived", eraser("erase"))
     monkeypatch.setattr(docs, "version_heads", version_heads)
     monkeypatch.setattr(docs, "purge_older_versions", purge_older_versions)
     monkeypatch.setattr(docs, "derived_heads", derived_heads)
@@ -114,6 +129,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(derived_erasure, "tombstone", tombstone)
     monkeypatch.setattr(derived_erasure, "redact", redact)
     monkeypatch.setattr(speaker_saga, "_rewrite_page", rewrite_page)
+    monkeypatch.setattr(hold_waits, "record_waits", record_waits)
     _copy(w)
     return w
 
@@ -167,6 +183,14 @@ def _outcomes(world: World) -> dict[str, tuple[str, str]]:
     return out
 
 
+def _values(world: World) -> dict[str, dict[str, Any]]:
+    return {
+        key: json.loads(value)
+        for kind, _ns, key, value in world.items
+        if kind == speaker_added.ITEM
+    }
+
+
 def _released(world: World) -> dict[str, str]:
     """What the release of each held row applies, as the step recorded it."""
     return {
@@ -179,6 +203,8 @@ def _released(world: World) -> dict[str, str]:
 async def test_each_kept_row_is_recorded_before_its_write_then_erased_by_its_label(
     world: World,
 ) -> None:
+    """Each write is logged as UNRECORDED when a row it changes has no outcome recorded
+    yet, so the writes listed below prove every record came first."""
     run = _run()
     erased = await speaker_added.step(run)
     assert _outcomes(world) == {
@@ -193,6 +219,7 @@ async def test_each_kept_row_is_recorded_before_its_write_then_erased_by_its_lab
     writes: list[str] = world.writes  # type: ignore[attr-defined]
     # An upload's removal names its source as a synced one's does: none.
     assert writes == [
+        f"waits:{HELD}",
         f"erase:{SYNCED},{UPLOAD}",
         f"rewrite:{ITEM}",
         f"below:{CLEAR},{REPO},{ITEM}",
@@ -224,6 +251,67 @@ async def test_a_held_item_waits_through_the_rewrite_and_a_deleted_held_document
     assert [w["docs"] for w in world.waits] == [{HELD: (7,), UPLOAD: (7,)}]
 
 
+async def test_a_resume_keeps_each_recorded_outcome_and_finishes_its_writes(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A purge left incomplete fails the step after its records; on the retry the erased
+    documents have no head, and keep the outcome, doc id and source recorded for them."""
+    writes: list[str] = world.writes  # type: ignore[attr-defined]
+    finish = docs.erase_derived
+
+    async def unfinished(org: str, ns: str, uris: Sequence[str], **kw: Any) -> PurgeResult:
+        return PurgeResult(done=[], left=list(uris), statements=1)
+
+    monkeypatch.setattr(docs, "erase_derived", unfinished)
+    run = _run()
+    with pytest.raises(speaker_saga.SpeakerPurgeIncomplete):
+        await speaker_added.step(run)
+    first = _values(world)
+    assert first[SYNCED]["outcome"] == "erased" and first[SYNCED]["source"] == "drive"
+    world.gone = {SYNCED, UPLOAD}  # type: ignore[attr-defined]
+    monkeypatch.setattr(docs, "erase_derived", finish)
+    await speaker_added.step(run)
+    again = _values(world)
+    assert again[SYNCED] == first[SYNCED] and again[UPLOAD] == first[UPLOAD]
+    assert again[HELD] == first[HELD]
+    # The writes are done again from the record: the removal of both erased documents.
+    assert f"erase:{SYNCED},{UPLOAD}" in writes
+    assert run.counts["added_erased_document"] == 3
+
+
+async def test_a_memory_is_tombstoned_from_its_authority_whatever_clickhouse_holds(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ClickHouse holds no unredacted version of the memory yet (a delivery owed by the
+    Postgres authority): the authority's live head is tombstoned and the memory erased."""
+
+    async def none_yet(org: str, keys: Sequence[Any], **kw: Any) -> Any:
+        return {}
+
+    monkeypatch.setattr(derived_rows, "memory_versions_by_keys", none_yet)
+    await speaker_added.step(_run())
+    assert _outcomes(world)[MEMORY] == ("erased_whole", "erased")
+    assert "tombstone:fact" in world.writes  # type: ignore[attr-defined]
+
+
+async def test_a_memory_with_no_live_head_and_nothing_to_redact_is_already_removed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def gone(org: str, key: Any, *, trace: str) -> bool:
+        return False
+
+    async def redacted(org: str, keys: Sequence[Any], **kw: Any) -> Any:
+        return {k: [derived_rows.MemoryVersion(MEMORY, 1, "", True, True)] for k in keys}
+
+    monkeypatch.setattr(derived_erasure, "tombstone", gone)
+    monkeypatch.setattr(derived_rows, "memory_versions_by_keys", redacted)
+    run = _run()
+    await speaker_added.step(run)
+    assert _outcomes(world)[MEMORY] == ("erased_whole", "already_removed")
+    # Written ahead as erased, then recorded with what the writes found.
+    assert run.counts["added_erased_memory"] == 1
+
+
 async def test_the_census_counts_what_each_outcome_left(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -239,25 +327,21 @@ async def test_the_census_counts_what_each_outcome_left(
         asked["below"] = sorted(heads)
         return {"loom.document_versions": 2}
 
-    async def memory_left_by_keys(org: str, keys: Sequence[Any]) -> dict[Any, int]:
+    async def memory_left_by_keys(org: str, keys: Sequence[Any]) -> Any:
         asked["memories"] = list(keys)
-        return {k: 3 for k in keys}
+        return {k: derived_rows.MemoryLeft(versions=3, live_head=True) for k in keys}
 
     async def units_left(run: Any, ns: str, uris: Sequence[str]) -> int:
         asked["units"] = list(uris)
         return 0
 
-    async def tombstoned(org: str, keys: Sequence[Any], **kw: Any) -> Any:
-        return {k: [derived_rows.MemoryVersion(MEMORY, 2, "", True, True)] for k in keys}
-
     monkeypatch.setattr(docs, "deleted_residue", deleted_residue)
     monkeypatch.setattr(docs, "version_residue", version_residue)
     monkeypatch.setattr(derived_rows, "memory_left_by_keys", memory_left_by_keys)
-    monkeypatch.setattr(derived_rows, "memory_versions_by_keys", tombstoned)
     monkeypatch.setattr(speaker_added, "_units_left", units_left)
     left = await speaker_added.residue(run)
     assert left == {
-        "added:loom.memory": 3,
+        "added:loom.memory": 4,  # three versions holding text, and a live head
         "added:loom.documents": 1,
         "added:loom.document_versions": 2,
     }
@@ -267,3 +351,25 @@ async def test_the_census_counts_what_each_outcome_left(
     assert asked["below"] == [CLEAR, REPO, ITEM]
     assert asked["units"] == [ITEM]
     assert asked["memories"] == [("ops", "agent", "-", "-", "fact")]
+
+
+async def test_the_census_reads_a_memory_found_already_removed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def gone(org: str, key: Any, *, trace: str) -> bool:
+        return False
+
+    async def nothing(org: str, keys: Sequence[Any], **kw: Any) -> Any:
+        return {}
+
+    async def memory_left_by_keys(org: str, keys: Sequence[Any]) -> Any:
+        return {k: derived_rows.MemoryLeft(versions=1, live_head=False) for k in keys}
+
+    monkeypatch.setattr(derived_erasure, "tombstone", gone)
+    monkeypatch.setattr(derived_rows, "memory_versions_by_keys", nothing)
+    run = _run()
+    await speaker_added.step(run)
+    assert _outcomes(world)[MEMORY] == ("erased_whole", "already_removed")
+    monkeypatch.setattr(derived_rows, "memory_left_by_keys", memory_left_by_keys)
+    left = await speaker_added.residue(run)
+    assert left["added:loom.memory"] == 1

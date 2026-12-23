@@ -10,10 +10,20 @@ org admin's preview is refused without O named. The org admin's confirmation era
 both: the search finds neither again, the receipt lists each row erased and names O as
 reached for them, and the census ends at zero.
 
+A page whose matched line is edited after the preview refuses the confirmation 409
+`preview_stale`, naming that row; previewed again, the erasure leaves the row its request
+leaves out, and Preview again from the completed erasure carries that row and its
+leave-out while the erased row is answered missing. One synced document past what an
+answer lists: the rows are added over two pages and listed across two answers, the
+request names none of them, and one confirmation erases every one, the receipt counting
+them all.
+
 A defect these fail on: an added row erased from a stale text or labelled from the
 file's line, a row listed to a caller who does not read its namespace, a namespace
 admin's confirmation that writes past its namespace, an added row left in place or
-counted as left by the census, or a receipt that does not name what it erased.
+counted as left by the census, a receipt that does not name what it erased, a
+confirmation that erases a row whose line changed since the preview, a leave-out lost
+by Preview again, and a listing, request or erasure that stops at one page.
 
 CI runs the file under either memory authority (the ClickHouse parts and
 `integration-postgres`). Skips without LOOM_BASE_URL and LOOM_CH_HOST.
@@ -27,19 +37,28 @@ from collections.abc import Callable
 from typing import Any
 
 import httpx
+import pytest
 from loom.erasure import parse_added_text, speaker_request_from_preview
 
+from server.core.background import bounded_gather
+from server.erasure.domain.added_rows import ADDED_LISTED, ADDED_PAGE_KEYS
+from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+from server.knowledge.app import writes
 from server.knowledge.domain.discussion import Participant
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import sources as sources_store
+from server.memory.domain.provenance import pipeline_actor
 from tests.integration import _speakers
 from tests.integration._eventually import wait_until
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
+from tests.integration._sources import seed_source
 
 EMAIL = "ana.ruiz@acme.test"
 ANA = Participant("Ana Ruiz", EMAIL, "zoom-ana")
 BEN = Participant("Ben Ortiz", "ben@acme.test", "zoom-ben")
 PAGE = f"budget review\nowner: {EMAIL}\nreply: thanks, noted"
+SYNCED = "team-drive"
 
 
 def _call(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
@@ -67,22 +86,24 @@ def _finished(url: str, token: str, org: str, erasure_id: str) -> dict[str, Any]
 
 def _search(url: str, token: str, org: str, ns: str) -> str:
     """The identifier search's answers in `ns` for the person's email, as its script
-    appends them to its file."""
+    appends them to its file: each grep page until `next_cursor` is null."""
     grep = {"org": org, "namespace": ns, "pattern": EMAIL, "ignore_case": True, "limit": 1000}
-    found = _post(url, token, "knowledge.grep", grep)
+    answers: list[dict[str, Any]] = []
+    cursor: str | None = None
+    while True:
+        answers.append(_post(url, token, "knowledge.grep", {**grep, "cursor": cursor}))
+        cursor = answers[-1].get("next_cursor")
+        if not cursor:
+            break
     every = {"agent": "*", "user_id": "*", "session_id": "*"}
     memories = {"org": org, "namespace": ns, **every, "contains": EMAIL, "offset": 0}
-    listed = _post(url, token, "memory.list", memories)
-    return f"{json.dumps(found)}\n{json.dumps(listed)}\n"
+    answers.append(_post(url, token, "memory.list", memories))
+    return "".join(f"{json.dumps(a)}\n" for a in answers)
 
 
-def test_rows_added_from_the_search_are_erased_only_by_a_caller_who_reaches_them(
-    control_plane_url: str, mint_test_token: Callable[..., str]
-) -> None:
-    url = control_plane_url
-    org = unique_org("speaker-added")
-    e, o = f"eng-{uuid.uuid4().hex[:8]}", f"ops-{uuid.uuid4().hex[:8]}"
-    weekly = _speakers.source(org, e, "Weekly planning", "recording")
+def _meeting(org: str, ns: str) -> None:
+    """A meeting of `ns` where the person speaks: what the preview searches."""
+    weekly = _speakers.source(org, ns, "Weekly planning", "recording")
 
     async def seed() -> None:
         await sources_store.insert_source(weekly)
@@ -94,6 +115,19 @@ def test_rows_added_from_the_search_are_erased_only_by_a_caller_who_reaches_them
         )
 
     run(seed)
+
+
+def _namespaces() -> tuple[str, str]:
+    return f"eng-{uuid.uuid4().hex[:8]}", f"ops-{uuid.uuid4().hex[:8]}"
+
+
+def test_rows_added_from_the_search_are_erased_only_by_a_caller_who_reaches_them(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    url = control_plane_url
+    org = unique_org("speaker-added")
+    e, o = _namespaces()
+    _meeting(org, e)
     org_admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
     scope = {"org": org, "namespace": o, "agent": "w"}
     uri = f"doc://notes/budget-{uuid.uuid4().hex[:6]}"
@@ -139,6 +173,134 @@ def test_rows_added_from_the_search_are_erased_only_by_a_caller_who_reaches_them
         uri: "erased",
         memory_id: "erased",
     }
-    assert status["added_erased"] == {"document": 1, "memory": 1, "shadow": 0}
+    assert status["added_erased"] == {"document": 1, "memory": 1}
     assert status["added_namespaces"] == [o]
+    assert parse_added_text(_search(url, org_admin, org, o)) == []
+
+
+def test_a_row_changed_since_the_preview_refuses_and_preview_again_carries_its_leave_outs(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    url = control_plane_url
+    org = unique_org("speaker-added-stale")
+    e, o = _namespaces()
+    _meeting(org, e)
+    org_admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    scope = {"org": org, "namespace": o, "agent": "w"}
+    tag = uuid.uuid4().hex[:6]
+    changed, kept = f"doc://notes/budget-{tag}", f"doc://notes/retro-{tag}"
+    for uri in (changed, kept):
+        _post(url, org_admin, "knowledge.add", {**scope, "content": PAGE, "source_uri": uri})
+    request = {"org": org, "namespaces": [e], "identifiers": {"emails": [EMAIL]}}
+    pages = parse_added_text(_search(url, org_admin, org, o))
+    answer = _post(url, org_admin, "erasure.speaker_preview", {**request, "added_rows": pages})
+    assert sorted(r["key"] for r in answer["added_rows"]) == sorted([changed, kept])
+    left_out = [f"{o}/{kept}"]
+
+    # The line that names the person changes after the preview: its confirmation erases
+    # nothing and names the row.
+    edited = PAGE.replace("owner:", "owner until May:")
+    _post(url, org_admin, "knowledge.upsert", {**scope, "content": edited, "source_uri": changed})
+    body = speaker_request_from_preview(
+        {"request": request, "answer": answer},
+        requester="ops@acme.test",
+        reference="T-4",
+        added_left_out=left_out,
+    )
+    stale = _call(url, org_admin, "erasure.request", {"org": org, **body})
+    assert stale.status_code == 409, stale.text[:500]
+    detail = stale.json()["detail"]
+    assert detail["reason"] == "preview_stale"
+    assert detail["added_rows"] == [{"namespace": o, "key": changed}]
+
+    # Previewed again: the edited line is shown, and the erasure leaves the row left out.
+    again = _post(url, org_admin, "erasure.speaker_preview", {**request, "added_rows": pages})
+    lines = {r["key"]: [x["text"] for x in r["lines"]] for r in again["added_rows"]}
+    assert lines[changed] == [f"owner until May: {EMAIL}"]
+    body = speaker_request_from_preview(
+        {"request": request, "answer": again},
+        requester="ops@acme.test",
+        reference="T-4",
+        added_left_out=left_out,
+    )
+    started = _post(url, org_admin, "erasure.request", {"org": org, **body})
+    status = _finished(url, org_admin, org, started["erasure_id"])
+    assert status["status"] == "completed", status
+    assert status["residue_count"] == 0, status
+    assert {r["key"]: r["outcome"] for r in status["added_rows"]} == {changed: "erased"}
+
+    # Preview again from the erasure: the row it left is added again with its leave-out;
+    # the one it erased is answered missing.
+    carried = _post(
+        url,
+        org_admin,
+        "erasure.speaker_preview",
+        {**request, "from_erasure": started["erasure_id"]},
+    )
+    assert [(r["key"], r["label"]) for r in carried["added_rows"]] == [(kept, "erased_whole")]
+    assert carried["added_left_out"] == left_out
+    assert [(u["namespace"], u["key"], u["reason"]) for u in carried["added_unrecorded"]] == [
+        (o, changed, "missing")
+    ]
+
+
+@pytest.mark.slow
+def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_confirmation(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    url = control_plane_url
+    org = unique_org("speaker-added-pages")
+    e, o = _namespaces()
+    _meeting(org, e)
+    seed_source(ch_client, org, o, SYNCED)
+    tag = uuid.uuid4().hex[:6]
+    uris = [f"drive://budget/{tag}-{i:04d}" for i in range(ADDED_LISTED + 1)]
+
+    async def write(uri: str) -> None:
+        body = KnowledgeUpsertInput(
+            org=org,
+            namespace=o,
+            source_uri=uri,
+            title=uri,
+            content=PAGE,
+            tags=[f"source:{SYNCED}"],
+            source_class="imported",
+        )
+        with pipeline_actor(SYNC_WORKER_ACTOR):
+            assert (await writes.handle_knowledge_upsert(body, duplicate_hints=False)).written
+
+    async def seed() -> None:
+        await bounded_gather(8, (write(u) for u in uris))
+
+    run(seed)
+    org_admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    request = {"org": org, "namespaces": [e], "identifiers": {"emails": [EMAIL]}}
+    pages = parse_added_text(_search(url, org_admin, org, o))
+    assert [len(p["documents"]) for p in pages] == [ADDED_PAGE_KEYS, len(uris) - ADDED_PAGE_KEYS]
+    answer = _post(url, org_admin, "erasure.speaker_preview", {**request, "added_rows": pages})
+    assert (answer["added_unrecorded"], answer["added_rows_total"]) == ([], len(uris))
+    listed = list(answer["added_rows"])
+    assert len(listed) == ADDED_LISTED
+    following = answer["added_next"]
+    assert following is not None
+    rest = _post(url, org_admin, following["op"], {"org": org, **following["arguments"]})
+    assert rest.get("added_next") is None
+    listed += rest["added_rows"]
+    assert sorted(r["key"] for r in listed) == uris
+    assert {(r["label"], r["synced"], r["not_searched"]) for r in listed} == {
+        ("erased_whole", True, True)
+    }
+
+    body = speaker_request_from_preview(
+        {"request": request, "answer": answer}, requester="ops@acme.test", reference="T-5"
+    )
+    sent = json.dumps(body)
+    assert not any(u in sent for u in uris)
+    started = _post(url, org_admin, "erasure.request", {"org": org, **body})
+    status = _finished(url, org_admin, org, started["erasure_id"])
+    assert status["status"] == "completed", status
+    assert status["residue_count"] == 0, status
+    assert status["added_erased"] == {"document": len(uris), "memory": 0}
+    assert len(status["added_rows"]) == ADDED_LISTED
+    assert {r["outcome"] for r in status["added_rows"]} == {"erased"}
     assert parse_added_text(_search(url, org_admin, org, o)) == []

@@ -12,7 +12,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -910,8 +910,10 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         counts = _detail_counts(detail)
         _set_speaker_counts(out, counts)
         await _set_derived_fields(out, str(row["org"]), counts)
-        await _set_added_fields(out, auth, row, counts)
-        await _set_outside_fields(out, auth, row, _detail_reached(detail), counts)
+        reached, added = _detail_reached(detail), _added_namespaces(row)
+        shown = await _reader_shows(auth, str(row["org"]), bool(reached or added))
+        await _set_added_fields(out, row, added, shown, counts)
+        _set_outside_fields(out, row, reached, shown, counts)
     if str(row["scope_type"]) == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
@@ -1046,30 +1048,37 @@ def _detail_reached(detail: str) -> list[str]:
     return [str(ns) for ns in reached] if isinstance(reached, list) else []
 
 
-async def _set_outside_fields(
+async def _reader_shows(auth: AuthInfo | None, org: str, wanted: bool) -> Callable[[str], bool]:
+    """Whether the caller's org-wide view shows a namespace a person receipt names past
+    its scope, the view read once for every list that asks (`wanted`): any namespace for
+    no caller, none when the view cannot be read (noted in `degraded`)."""
+    if auth is None:
+        return lambda _ns: True
+    view = None
+    if wanted:
+        try:
+            view = await org_wide_view(auth, org)
+        except Exception as e:  # noqa: BLE001 — a receipt never fails on its reached namespaces
+            log.warning("erasure.status: reached namespaces unread: %s", type(e).__name__)
+            degradations.partial("erasure.status", "reached_namespaces_unread", e)
+    return lambda ns: view is not None and admits_org_wide(ns, view)
+
+
+def _set_outside_fields(
     out: ErasureStatusOutput,
-    auth: AuthInfo | None,
     row: Mapping[str, Any],
     reached: Sequence[str],
+    shown: Callable[[str], bool],
     counts: Mapping[str, int],
 ) -> None:
     """A person receipt's namespaces reached, the ones past its scope only as the caller's
-    view shows them (none, noted in `degraded`, when the view cannot be read), and the
-    copies it left outside its reach with who erases them."""
+    view shows them (`shown`), and the copies it left outside its reach with who erases
+    them."""
     try:
         scope = parse_speaker_scope(str(row["scope_value"])).namespaces
     except ValueError:
         scope = ()
-    view = None
-    if auth is not None and reached:
-        try:
-            view = await org_wide_view(auth, str(row["org"]))
-        except Exception as e:  # noqa: BLE001 — a receipt never fails on its reached namespaces
-            log.warning("erasure.status: reached namespaces unread: %s", type(e).__name__)
-            degradations.partial("erasure.status", "reached_namespaces_unread", e)
-    out.reached_namespaces = reached_namespaces(
-        scope, reached, lambda ns: auth is None or (view is not None and admits_org_wide(ns, view))
-    )
+    out.reached_namespaces = reached_namespaces(scope, reached, shown)
     out.outside_left = outside_left(counts)
     out.outside_line = OUTSIDE_LINE
 
@@ -1106,34 +1115,30 @@ async def _set_derived_fields(
     out.held_derived = [HeldDerived(namespace=ns, source_uri=uri) for ns, uri in fields.held]
 
 
+def _added_namespaces(row: Mapping[str, Any]) -> list[str]:
+    """The namespaces a person erasure reached only for rows added from the identifier
+    search, as its stored scope names them."""
+    try:
+        return list(parse_speaker_scope(str(row["scope_value"])).added_namespaces)
+    except ValueError:
+        return []
+
+
 async def _set_added_fields(
     out: ErasureStatusOutput,
-    auth: AuthInfo | None,
     row: Mapping[str, Any],
+    names: Sequence[str],
+    shown: Callable[[str], bool],
     counts: Mapping[str, int],
 ) -> None:
     """A person receipt's rows added from the identifier search, each one in a namespace
-    the caller reads, and the namespaces reached only for them under their label, as the
-    caller's view shows them (none, noted in `degraded`, when the view cannot be read);
-    the rows are left out, noted in `degraded`, when they cannot be read."""
-    org = str(row["org"])
-    try:
-        names = list(parse_speaker_scope(str(row["scope_value"])).added_namespaces)
-    except ValueError:
-        names = []
-    view = None
-    if auth is not None and names:
-        try:
-            view = await org_wide_view(auth, org)
-        except Exception as e:  # noqa: BLE001 — a receipt never fails on its added namespaces
-            log.warning("erasure.status: added namespaces unread: %s", type(e).__name__)
-            degradations.partial("erasure.status", "reached_namespaces_unread", e)
-    out.added_namespaces = [
-        ns for ns in names if auth is None or (view is not None and admits_org_wide(ns, view))
-    ]
+    the caller reads, and the namespaces reached only for them (`names`) under their
+    label, as the caller's view shows them (`shown`); the rows are left out, noted in
+    `degraded`, when they cannot be read."""
+    out.added_namespaces = [ns for ns in names if shown(ns)]
     out.added_namespaces_label = ADDED_NAMESPACES_LABEL
     try:
-        fields = await speaker_added.status_fields(org, out.erasure_id, counts)
+        fields = await speaker_added.status_fields(str(row["org"]), out.erasure_id, counts)
     except Exception as e:  # noqa: BLE001 — an answer never fails on its added rows
         log.warning("erasure.status: added rows unread: %s", type(e).__name__)
         degradations.partial("erasure.status", "added_rows_unread", e)

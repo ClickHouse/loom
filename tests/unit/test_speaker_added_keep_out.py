@@ -25,7 +25,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import DEMO, EMAIL, NS, ORG, PREVIEW_ID, SHIP, World
 
-FORMS = keep_out.form_sha256(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
+FORMS = keep_out.form_kinds(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
 SYNCED = "drive://acme/sheet"
 MEMORY = "11111111-1111-4111-8111-111111111111"
 
@@ -91,12 +91,12 @@ async def test_entries_hold_only_the_addresses_of_rows_that_need_one(world: Worl
         {address_sha256(SYNCED)},
         set(),
     )
-    assert full["forms"] == FORMS
+    assert full["forms"] == frozenset(FORMS)
     limited = _entry(world, "ops")
     assert limited["limited"] is True
     assert limited["added"] == {address_sha256("drive://ops/synced")}
     assert limited["units"] == {address_sha256("zoom://ops/standup")}
-    assert limited["forms"] == FORMS
+    assert limited["forms"] == frozenset(FORMS)
 
 
 async def test_a_searched_namespace_with_no_kept_synced_document_stores_no_form(

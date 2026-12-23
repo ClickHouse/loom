@@ -46,7 +46,7 @@ import json
 import os
 import sys
 from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from loom import cli_erasure_saga, cli_erasure_suppressions, cli_output
 from loom._address import server_shown
@@ -60,6 +60,9 @@ from loom.erasure import (
     search_commands,
 )
 from loom.errors import LoomError, NotAppliedError
+
+if TYPE_CHECKING:
+    from loom.erasure import ErasureClient
 
 OP: Final = "erasure.speaker_preview"
 SAVE_VERSION: Final = 1
@@ -927,6 +930,15 @@ async def _call(
         return answer, server_shown(agent.transport.base_url), agent.org
 
 
+def listed_left_out(left_out: Sequence[str], answer: Mapping[str, Any]) -> list[str]:
+    """The added rows' leave-outs that name a row the answer adds, every page of it: a
+    row the new preview did not add again (gone, or no longer naming the person) loses
+    its leave-out, as on the dashboard, so the saved request names no row the server
+    would refuse as one the preview did not add."""
+    added = {_token(r) for r in answer.get("added_rows") or []}
+    return [t for t in left_out if t in added]
+
+
 def _applied(answer: dict[str, Any], sent: Sequence[str]) -> dict[str, Any]:
     """`answer`, or NotAppliedError when it names a field of `sent` in `ignored_args`: a
     server a release behind previews afresh, taking no added row and adding to no
@@ -937,7 +949,7 @@ def _applied(answer: dict[str, Any], sent: Sequence[str]) -> dict[str, Any]:
 
 
 async def _added_answer(
-    client: Any,
+    client: ErasureClient,
     identifiers: Mapping[str, Any],
     answer: dict[str, Any],
     rest: Sequence[Mapping[str, Any]],
@@ -1002,6 +1014,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         message = str(e.detail.get("message") or e)
         print(f"loom erasure: {e.code}: {_line(message)}", file=sys.stderr)
         return 1
+    if left_out := body.get("added_left_out"):
+        body = {**body, "added_left_out": listed_left_out(left_out, answer)}
     if rest := body.get("unchecked_rest"):
         # The namespaces this preview did not reach yet, after those it ran out of time for.
         left = [str(ns) for ns in answer.get("unchecked_namespaces") or []]

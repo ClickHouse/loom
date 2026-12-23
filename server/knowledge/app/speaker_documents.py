@@ -1075,36 +1075,12 @@ async def erase_derived(
 ) -> PurgeResult:
     """Every version and copy of each document of `uris` (at most
     `document_purge.MAX_ADDRESSES`): a privacy removal record (cause `erasure`) that
-    takes the head out of every read, then the whole purge (`purge_deleted`). A document
-    a hold covers gets a `deferred` record and stays, in `left`; the caller records a
-    wait for it rather than naming it here."""
-    if not uris:
-        return PurgeResult(done=[], left=[], statements=0)
-    facts = await document_state.head_facts(org, ns, list(uris))
-    removed = await document_removals.privacy_remove(
-        org,
-        ns,
-        list(uris),
-        cause="erasure",
-        source=None,
-        pass_id=erasure_id,
-        actor=SPEAKER_ERASURE_ACTOR,
-        held=held,
-        decided=document_removals.decided_for(None, "erasure"),
-    )
-    docs = {u: facts[u].doc_id for u in removed.removed if u in facts}
-    res = await purge_deleted(org, ns, docs, erasure_id=erasure_id, actor=SPEAKER_ERASURE_ACTOR)
-    res.left = sorted({*res.left, *removed.deferred})
-    return res
-
-
-async def erase_synced(
-    org: str, ns: str, uris: Sequence[str], *, erasure_id: str, held: HeldSet
-) -> PurgeResult:
-    """`erase_derived` for documents a source syncs: each removal record names the
-    source its head names and how the erasure was decided for it
-    (`decided_for(source, "erasure")`), so a later sync of the same item is judged by
-    the keep-out entry, not written back as new."""
+    takes the head out of every read, then the whole purge (`purge_deleted`). Each record
+    of a document a source syncs names that source and how the erasure was decided for it
+    (`decided_for(source, "erasure")`), so a later sync of the same item is judged by the
+    keep-out entry, not written back as new. A document a hold covers gets a `deferred`
+    record and stays, in `left`; the caller records a wait for it rather than naming it
+    here."""
     if not uris:
         return PurgeResult(done=[], left=[], statements=0)
     facts = await document_state.head_facts(org, ns, list(uris))

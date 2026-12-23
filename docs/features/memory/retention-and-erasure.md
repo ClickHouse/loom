@@ -1432,7 +1432,9 @@ does with it:
   this request may not erase.
 
 A key you cannot read and one that does not exist both answer "not found, or not readable
-by you"; a row whose current text names the person on no line is not added. A file that
+by you", and so does a labelled row (one written from reads of other namespaces), which an
+erasure reaches through the sources it was derived from; a row whose current text names
+the person on no line is not added. A file that
 holds no search answer, or a value that is neither a `knowledge.grep` nor a `memory.list`
 answer, is refused with the same words in the CLI and the dashboard. Leave a row out with
 `--skip-document NS/ADDRESS` or `NS/MEMORY_ID`, or its checkbox on the tab. An org-wide
@@ -1443,8 +1445,9 @@ namespaces the caller reads. A row changed since the preview refuses the
 erasure `preview_stale`, naming it, and a namespace it needs a keep-out entry in counts
 toward `erasure_keep_out_max_entries`.
 
-The receipt lists each added row you can read with its outcome, counts those erased by
-kind, and names the repository documents to follow up. A completed person erasure's
+The receipt lists each added row you can read with its outcome and the source that holds
+a synced one upstream, counts those erased by kind, and names the repository documents to
+follow up. A completed person erasure's
 **Details** offers **Preview again** beside its added rows, within 89 days of its request:
 the preview carries the erasure's added rows and the rows it left out. How the rows are
 recorded and erased:

@@ -3,15 +3,15 @@
 
 **Preview.** The first call writes the record's person row (`PersonRecord`): a digest of
 the identifiers as given, the person's keyed hashes (with the chat member ids the preview
-resolved), the hashes of the forms the search reads, and each namespace the preview
-answered with its part of the hash. Each page of keys the requester adds (`Resolver`) is
-read again: a key the caller cannot read or that does not exist answers `missing`, one
-whose current text names the person on no line `no_match`; every other one is labelled
-(`added_rows.label_for`) and recorded as a `preview_added` row under its own namespace,
-with the keyed hashes of its matched lines, never their text. A call with `preview_id`
-adds pages to that record without previewing again, and every answer lists the record's
-added rows a page at a time, each one in a namespace the current caller reads, with its
-current text read again (`listing`).
+resolved), the hashes of the forms the search reads with how each writes the person, and
+each namespace the preview answered with its part of the hash. Each page of keys the
+requester adds (`Resolver`) is read again: a key the caller cannot read or that does not
+exist answers `missing`, one whose current text names the person on no line `no_match`;
+every other one is labelled (`added_rows.label_for`) and recorded as a `preview_added`
+row under its own namespace, with the keyed hashes of its matched lines, never their
+text. A call with `preview_id` adds pages to that record without previewing again, and
+every answer lists the record's added rows a page at a time, each one in a namespace the
+current caller reads, with its current text read again (`listing`).
 
 **Confirmation.** `plan` checks the record's added rows for `prepare` in one pass: the
 leave-outs name recorded rows, a row the erasure changes still writes each line the
@@ -20,12 +20,13 @@ room for one. The confirming caller must itself be allowed to erase there
 (`check_reach`): a preview's labels are its previewer's. `speaker.suppress` writes the
 entries' added addresses, forms and units (`entry_parts`). `step` (`speaker.added`, after
 `speaker.derived`) erases each kept row by its label and kind, each recorded as an
-`added` item before its write: a memory with every version, an upload or synced document
-whole, a repository document's versions below its head, the person's item in a namespace
-the preview did not search by the rewrite of their units. A document a hold covers is
-recorded `held` with what its release does (`released`) and waits for its hold: the
-person's item through the rewrite's own wait row, any other one through a `speaker_added`
-wait row, run by the release runner registered at the end of this module.
+`added` item before its write, and a resume keeps each recorded outcome: a memory with
+every version, an upload or synced document whole, a repository document's versions below
+its head, the person's item in a namespace the preview did not search by the rewrite of
+their units. A document a hold covers is recorded `held` with what its release does
+(`released`) and waits for its hold: the person's item through the rewrite's own wait
+row, any other one through a `speaker_added` wait row, run by the release runner
+registered at the end of this module.
 """
 
 from __future__ import annotations
@@ -43,9 +44,9 @@ from server.code.domain.index.repo_documents import ADDRESS_ROOT
 from server.core import ch
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
+from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.hashing import sha256_value
-from server.core.naming import is_reserved_name, is_shadow, target_of
+from server.core.naming import is_reserved_name
 from server.core.read_envelope import NextCall
 from server.erasure.api.models_speaker import (
     AddedRowsPage,
@@ -53,10 +54,11 @@ from server.erasure.api.models_speaker import (
     SpeakerAddedRow,
     SpeakerAddedUnrecorded,
 )
-from server.erasure.app import hold_waits, speaker_entries
+from server.erasure.app import hold_waits
 from server.erasure.app import speaker_saga as saga
 from server.erasure.domain import added_rows as ar
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.keep_out import FormKind
 from server.erasure.domain.person_hash import key_prefix, person_hash
 from server.erasure.domain.scopes import (
     PERSON_ADDED_MIGRATION,
@@ -70,13 +72,13 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.speaker_items import Item, dumps, key_text
 from server.knowledge.app import document_state, legal_holds
 from server.knowledge.app import speaker_documents as docs
+from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.memory.app import derived_erasure, id_namespace
 from server.memory.domain.lineage import MemoryKey
 from server.operations.base import Role
-from server.settings import KEEP_OUT_MAX_SETTING, settings
 
 ITEM: Final = "added"  # the saga's item of each kept added row, with its outcome
 WAIT: Final = "speaker_added"  # the wait row of a held added document
@@ -142,7 +144,7 @@ class PersonRecord:
     at: datetime
     digest: str
     person: sm.HashedPerson
-    forms: frozenset[str]  # keep_out.form_sha256 of the forms the search reads
+    forms: Mapping[str, FormKind]  # keep_out.form_kinds of the forms the search reads
     parts: Mapping[str, str]  # each namespace the preview answered -> its part of the hash
 
     def item(self) -> Item:
@@ -154,7 +156,7 @@ class PersonRecord:
             "slack_ids": sorted(p.slack_ids),
             "names": sorted(p.names),
             "uids": sorted(p.uids),
-            "forms": sorted(self.forms),
+            "forms": dict(sorted(self.forms.items())),
             "parts": dict(sorted(self.parts.items())),
         }
         return (speaker_items.PREVIEW_PERSON, "", "", dumps(value))
@@ -170,7 +172,7 @@ class PersonRecord:
             person=sm.HashedPerson(
                 org, hashes("emails"), hashes("slack_ids"), hashes("names"), uids=hashes("uids")
             ),
-            forms=hashes("forms"),
+            forms={str(h): cast(FormKind, k) for h, k in (v.get("forms") or {}).items()},
             parts={str(k): str(h) for k, h in (v.get("parts") or {}).items()},
         )
 
@@ -255,9 +257,9 @@ class Resolver:
         ]
 
     async def _readable(self, ns: str) -> bool:
-        """A namespace whose own rows the caller reads: never a mirror, a code store or
-        a shadow namespace, whose rows no identifier search lists as their own."""
-        if is_reserved_name(ns) or is_shadow(ns):
+        """A namespace whose own rows the caller reads: never a mirror, a code store or a
+        derived shadow, whose rows the caller reads through its target alone."""
+        if is_reserved_name(ns):
             return False
         return await authz.row_reach(self.org, ns, Role.VIEWER) is True
 
@@ -284,8 +286,8 @@ class Resolver:
         ids, n = sorted(loose), ar.ADDED_PAGE_KEYS
         for i in range(0, len(ids), n):
             page = ids[i : i + n]
-            # A mirror or code store holds no row of the requester's own: such an id is
-            # answered as one no namespace holds.
+            # A mirror, a code store or a derived shadow holds no row of the requester's
+            # own: such an id is answered as one no namespace holds.
             found = {
                 m: ns
                 for m, ns in (await id_namespace.namespaces_for_ids(self.org, page)).items()
@@ -306,8 +308,7 @@ class Resolver:
         kept = sorted(u for u, found in lines.items() if found)
         if not kept:
             return
-        held = await legal_holds.held_set(self.org, ns)
-        on_hold = await legal_holds.held_documents(self.org, ns, kept, held=held)
+        _held, on_hold = await legal_holds.held_now(self.org, ns, kept)
         listed = await speaker_items.values(
             self.org, self.preview_id, speaker_items.PREVIEW_DOC, ns, kept
         )
@@ -338,7 +339,7 @@ class Resolver:
                     "revision": head.revision,
                     "line_sha256": sorted({ar.line_sha256(self.org, m.text) for m in lines[uri]}),
                     "synced": source_name_of(head.tags) is not None,
-                    "held": bool(on_hold.get(uri)),
+                    "held": uri in on_hold,
                     "repo_file": facts.repo_file,
                     "searched": searched,
                 }
@@ -366,12 +367,12 @@ class Resolver:
             h = heads[(ns, memory_id)]
             facts = ar.AddedFacts(
                 covered=any(k in derived for k in _derived_keys(h.key)),
-                erasable=await self.may_erase(target_of(ns)),
+                erasable=await self.may_erase(ns),
                 match="",
                 repo_file=False,
             )
             value = {
-                "kind": "shadow" if is_shadow(ns) else "memory",
+                "kind": "memory",
                 "label": ar.label_for(facts),
                 "revision": h.version,
                 "line_sha256": sorted(
@@ -390,13 +391,9 @@ class Resolver:
 
 
 def _derived_keys(key: MemoryKey) -> list[str]:
-    """The keys a preview record holds a memory under when it found it: as a decision, a
-    derived memory or a shadow row."""
-    return [
-        key_text(key),
-        derived_rows.memory_key_text("memory", key),
-        derived_rows.memory_key_text("shadow", key),
-    ]
+    """The keys a preview record holds a memory under when it found it: as a decision or
+    as a derived memory."""
+    return [key_text(key), derived_rows.memory_key_text("memory", key)]
 
 
 def _mkey(ns: str, v: Mapping[str, Any]) -> MemoryKey:
@@ -521,11 +518,10 @@ def next_call(arguments: Mapping[str, Any], cursor: str | None) -> NextCall | No
 
 
 async def _reads(org: str, namespaces: Iterable[str]) -> dict[str, bool]:
-    """namespace -> whether the current caller reads its rows (a shadow row by its
-    namespace's), asked once a namespace: what a listing or a receipt shows of a row."""
+    """namespace -> whether the current caller reads its rows, asked once a namespace:
+    what a listing or a receipt shows of a row."""
     return {
-        ns: await authz.row_reach(org, target_of(ns), Role.VIEWER) is True
-        for ns in sorted(set(namespaces))
+        ns: await authz.row_reach(org, ns, Role.VIEWER) is True for ns in sorted(set(namespaces))
     }
 
 
@@ -707,21 +703,6 @@ def _unknown_left_out() -> ValidationError:
     )
 
 
-async def check_entries(org: str, namespaces: Iterable[str]) -> None:
-    """409 `suppressions_full` for the first namespace the preview did not search where a
-    kept added row needs an entry and `erasure_keep_out_max_entries` people are kept out
-    already."""
-    cap = settings.erasure_keep_out_max_entries
-    for ns in sorted(namespaces):
-        if await speaker_entries.active_count(org, ns) >= cap:
-            raise PreconditionFailedError(
-                saga._full_text(ns, cap),
-                reason="suppressions_full",
-                namespace=ns,
-                setting=KEEP_OUT_MAX_SETTING,
-            )
-
-
 # ============================================================
 # speaker.suppress
 # ============================================================
@@ -767,13 +748,14 @@ async def entry_parts(run: saga.SpeakerRun) -> tuple[dict[str, EntryPart], froze
                 continue
             target = parts[ns].units if label == "matched_item" else parts[ns].added
             target.add(address_sha256(key))
-    return dict(parts), await _forms(run)
+    return dict(parts), frozenset(await _forms(run))
 
 
-async def _forms(run: saga.SpeakerRun) -> frozenset[str]:
-    """The person's form hashes, from the saga's copy of the record's person row."""
+async def _forms(run: saga.SpeakerRun) -> Mapping[str, FormKind]:
+    """The person's form hashes with their kinds, from the saga's copy of the record's
+    person row."""
     values = await run.values(speaker_items.PREVIEW_PERSON, "", [""])
-    return PersonRecord.of_value(run.org, json.loads(values[""])).forms if values else frozenset()
+    return PersonRecord.of_value(run.org, json.loads(values[""])).forms if values else {}
 
 
 # ============================================================
@@ -783,8 +765,9 @@ async def _forms(run: saga.SpeakerRun) -> frozenset[str]:
 
 async def step(run: saga.SpeakerRun) -> int:
     """`speaker.added`: each kept added row erased by its label and kind, a namespace's
-    page at a time, each recorded with its outcome before the write; counts read from
-    the record. Answers the rows erased."""
+    page at a time. A row the saga recorded keeps its outcome and only has its writes
+    done again, so a resume never judges it twice; any other one is recorded with its
+    outcome before its write. Counts read from the record. Answers the rows erased."""
     left = set(run.scope.added_left_out)
     touched: set[str] = set()
     async for rows in _added_pages(run.org, run.erasure_id, saga_run=run):
@@ -793,13 +776,17 @@ async def step(run: saga.SpeakerRun) -> int:
             if v.get("label") in ar.ERASING and ar.token(ns, key) not in left:
                 by_ns[ns].append((key, v))
         for ns, items in sorted(by_ns.items()):
+            recorded = {
+                k: json.loads(v or "{}")
+                for k, v in (await run.values(ITEM, ns, [k for k, _v in items])).items()
+            }
             documents = [(k, v) for k, v in items if v.get("kind") == "document"]
             memories = [(k, v) for k, v in items if v.get("kind") != "document"]
             if documents:
-                await _documents(run, ns, documents)
+                await _documents(run, ns, documents, recorded)
             if memories:
-                await _memories(run, ns, memories)
-                touched.add(target_of(ns))
+                await _memories(run, ns, memories, recorded)
+                touched.add(ns)
     await saga._drop_answer_caches(run.org, touched)
     counts = await _counts(run)
     if not run.replay:
@@ -817,52 +804,70 @@ def _applied(label: str, *, deleted: bool) -> Outcome:
     return "units_removed" if label == "matched_item" else "head_kept"
 
 
+Plan = tuple[Outcome, Mapping[str, Any]]  # a document's outcome, and its item
+
+
+def _judged(v: Mapping[str, Any], f: HeadFacts | None, *, held: bool) -> Plan:
+    """A kept document's outcome by its label and its head now: gone, `already_removed`;
+    one a hold covers, `held` with what its release does (`released`); else what the
+    step applies (`_applied`). An erased one names its doc_id and source."""
+    value: dict[str, Any] = {
+        "kind": "document",
+        "label": str(v["label"]),
+        "synced": bool(v.get("synced")),
+        "repo_file": bool(v.get("repo_file")),
+    }
+    if f is None:
+        return "already_removed", value
+    applied = _applied(value["label"], deleted=f.deleted)
+    if applied == "erased":
+        value |= {"doc_id": f.doc_id, "source": source_name_of(f.tags)}
+    return ("held", {**value, "released": applied}) if held else (applied, value)
+
+
 async def _documents(
-    run: saga.SpeakerRun, ns: str, items: Sequence[tuple[str, dict[str, Any]]]
+    run: saga.SpeakerRun,
+    ns: str,
+    items: Sequence[tuple[str, dict[str, Any]]],
+    recorded: Mapping[str, Mapping[str, Any]],
 ) -> None:
-    """Each kept document by its label, every outcome recorded before the writes: one a
-    hold covers now, live or deleted, `held` with what its release does (`released`) and
-    a wait row (the person's item through the rewrite's own); the person's item
-    rewritten without their units; one erased whole or deleted since erased with every
-    version; a repository's document purged below its head."""
-    uris = [k for k, _v in items]
-    facts = await document_state.head_facts(run.org, ns, uris)
-    held = await legal_holds.held_set(run.org, ns)
-    on_hold: dict[str, tuple[int, ...]] = {}
-    if facts and not held.empty():
-        found = await legal_holds.held_documents(run.org, ns, sorted(facts), held=held)
-        on_hold = {u: tuple(ids) for u, ids in found.items() if ids}
-    plans: dict[str, tuple[Outcome, dict[str, Any]]] = {}
+    """Each kept document by its label (`_judged`), every new outcome recorded before the
+    writes. A recorded one keeps its outcome, unless it waits as `held` while no hold
+    covers it now and it is still there: its hold was released before its wait row was
+    written, so it is judged again. Then the writes of every outcome, each one
+    idempotent: a held one's wait row (the person's item through the rewrite's own); the
+    person's item rewritten without their units; one erased whole or deleted since erased
+    with every version; a repository's document purged below its head."""
+    facts = await document_state.head_facts(run.org, ns, [k for k, _v in items])
+    held, on_hold = await legal_holds.held_now(run.org, ns, sorted(facts))
+    plans: dict[str, Plan] = {}
+    judged: list[str] = []
     for uri, v in items:
-        f, label = facts.get(uri), str(v["label"])
-        value: dict[str, Any] = {
-            "kind": "document",
-            "label": label,
-            "synced": bool(v.get("synced")),
-        }
-        value["repo_file"] = bool(v.get("repo_file"))
-        if f is None:
-            plans[uri] = ("already_removed", value)
-            continue
-        applied = _applied(label, deleted=f.deleted)
-        if applied == "erased":
-            value |= {"doc_id": f.doc_id, "source": source_name_of(f.tags)}
-        plans[uri] = (
-            ("held", {**value, "released": applied}) if uri in on_hold else (applied, value)
-        )
+        f, prior = facts.get(uri), recorded.get(uri)
+        if prior and (prior.get("outcome") != "held" or uri in on_hold or f is None):
+            plans[uri] = (cast(Outcome, prior["outcome"]), prior)
+        else:
+            plans[uri] = _judged(v, f, held=uri in on_hold)
+            judged.append(uri)
     await run.record(
-        [(ITEM, ns, u, dumps({**value, "outcome": o})) for u, (o, value) in sorted(plans.items())]
+        [(ITEM, ns, u, dumps({**plans[u][1], "outcome": plans[u][0]})) for u in sorted(judged)]
     )
     # The person's held items wait through the rewrite's own wait row.
-    items_held = {
-        u for u, (o, v) in plans.items() if o == "held" and v["released"] == "units_removed"
+    held_items = {
+        u for u, (o, v) in plans.items() if o == "held" and v.get("released") == "units_removed"
     }
-    waits = {u: on_hold[u] for u, (o, _v) in plans.items() if o == "held" and u not in items_held}
+    waits = {
+        u: on_hold[u]
+        for u, (o, _v) in plans.items()
+        if o == "held" and u in on_hold and u not in held_items
+    }
     if waits:
         await hold_waits.record_waits(
             run.org, ns, run.erasure_id, WAIT, waits, reference=run.reference
         )
-    erase = sorted(u for u, (o, _v) in plans.items() if o == "erased")
+    erase = sorted(
+        u for u, (o, v) in plans.items() if o == "erased" and v.get("label") != "head_clear"
+    )
     await _erase(run.org, ns, erase, run.erasure_id, held)
     # The person's items, a held one too, which the rewrite leaves to its hold. In a
     # namespace the preview searched, `speaker.rewrite` finds the person's items and
@@ -870,12 +875,13 @@ async def _documents(
     rewrite: list[str] = []
     if ns not in run.scope.namespaces:
         rewrite = sorted(
-            u for u, (o, _v) in plans.items() if o == "units_removed" or u in items_held
+            u for u, (o, _v) in plans.items() if o == "units_removed" or u in held_items
         )
     for i in range(0, len(rewrite), PAGE):
         await saga._rewrite_page(run, ns, {}, rewrite[i : i + PAGE], held)
     kept = sorted(u for u, (o, _v) in plans.items() if o == "head_kept")
-    await _purge_below(run, ns, [*kept, *(u for u in rewrite if u not in items_held)])
+    clear = [u for u, (_o, v) in plans.items() if v.get("label") == "head_clear"]
+    await _purge_below(run, ns, [*kept, *clear, *(u for u in rewrite if u not in held_items)])
     await _settle_heads(run, ns, kept, plans)
 
 
@@ -883,7 +889,9 @@ async def _erase(org: str, ns: str, uris: Sequence[str], erasure_id: str, held: 
     """Every version and copy of each document of `uris`, each removal naming the source
     its head names, so later syncs are judged by the entry."""
     for i in range(0, len(uris), PAGE):
-        res = await docs.erase_synced(org, ns, uris[i : i + PAGE], erasure_id=erasure_id, held=held)
+        res = await docs.erase_derived(
+            org, ns, uris[i : i + PAGE], erasure_id=erasure_id, held=held
+        )
         if res.left:
             raise saga.SpeakerPurgeIncomplete(
                 f"{len(res.left)} added documents wait for a purge to finish"
@@ -903,10 +911,7 @@ async def _purge_below(run: saga.SpeakerRun, ns: str, uris: Sequence[str]) -> No
 
 
 async def _settle_heads(
-    run: saga.SpeakerRun,
-    ns: str,
-    uris: Sequence[str],
-    plans: Mapping[str, tuple[Outcome, dict[str, Any]]],
+    run: saga.SpeakerRun, ns: str, uris: Sequence[str], plans: Mapping[str, Plan]
 ) -> None:
     """A repository document whose head no longer names the person: its outcome
     `erased` (the label `head_clear`), recorded after the purge below it."""
@@ -931,36 +936,41 @@ async def _settle_heads(
 
 
 async def _memories(
-    run: saga.SpeakerRun, ns: str, items: Sequence[tuple[str, dict[str, Any]]]
+    run: saga.SpeakerRun,
+    ns: str,
+    items: Sequence[tuple[str, dict[str, Any]]],
+    recorded: Mapping[str, Mapping[str, Any]],
 ) -> None:
-    """Each memory or shadow row with every version: its head tombstoned and every
-    version redacted, as `speaker.derived` erases one. The versions are read for the
-    page's keys at once, before and after the tombstones."""
+    """Each memory with every version, as `speaker.derived` erases one: its head
+    tombstoned from the memory authority's read (`derived_erasure.tombstone`), then every
+    version redacted. One not recorded yet is recorded `erased` before the writes, and
+    again `already_removed` when it had no live head and no version left to redact; a
+    recorded one keeps its outcome. The versions to redact are read for the page's keys
+    at once, after the tombstones."""
     reason = f"person erasure {run.erasure_id}"
     keys = {key: _mkey(ns, v) for key, v in items}
-    versions = await derived_rows.memory_versions_by_keys(run.org, list(keys.values()))
-    plans: list[tuple[str, Outcome, dict[str, Any]]] = []
-    for key, v in items:
-        texts = versions.get(keys[key], ())
-        outcome: Outcome = "erased" if any(not x.redacted for x in texts) else "already_removed"
-        plans.append((key, outcome, {"kind": v.get("kind"), "label": v["label"]}))
+    values = {
+        key: {"kind": "memory", "label": v["label"], "mkey": list(keys[key][1:])}
+        for key, v in items
+    }
+    new = sorted(key for key in keys if key not in recorded)
+    await run.record([(ITEM, ns, key, dumps({**values[key], "outcome": "erased"})) for key in new])
+    live = {
+        key: await derived_erasure.tombstone(run.org, mkey, trace=reason)
+        for key, mkey in keys.items()
+    }
+    with ch.decision_reads():
+        versions = await derived_rows.memory_versions_by_keys(run.org, list(keys.values()))
+    gone: list[str] = []
+    for key, mkey in sorted(keys.items()):
+        pairs = [(x.memory_id, x.version) for x in versions.get(mkey, ()) if not x.redacted]
+        redacted = await derived_erasure.redact(
+            run.org, pairs, reason=reason, redacted_by=SPEAKER_ERASURE_ACTOR
+        )
+        if key not in recorded and not live[key] and not redacted:
+            gone.append(key)
     await run.record(
-        [
-            (ITEM, ns, key, dumps({**value, "mkey": list(keys[key][1:]), "outcome": o}))
-            for key, o, value in plans
-        ]
-    )
-    erased = [keys[key] for key, o, _v in plans if o == "erased"]
-    for mkey in erased:
-        await derived_erasure.tombstone(run.org, mkey, trace=reason)
-    if not erased:
-        return
-    after = await derived_rows.memory_versions_by_keys(run.org, erased)
-    unredacted = [
-        (x.memory_id, x.version) for mkey in erased for x in after.get(mkey, ()) if not x.redacted
-    ]
-    await derived_erasure.redact(
-        run.org, unredacted, reason=reason, redacted_by=SPEAKER_ERASURE_ACTOR
+        [(ITEM, ns, key, dumps({**values[key], "outcome": "already_removed"})) for key in gone]
     )
 
 
@@ -987,7 +997,6 @@ async def _counts(run: saga.SpeakerRun) -> dict[str, int]:
 COUNT_KEYS: Final = (
     "added_erased_document",
     "added_erased_memory",
-    "added_erased_shadow",
     "added_units_removed",
     "added_head_kept",
 )
@@ -1000,10 +1009,11 @@ COUNT_KEYS: Final = (
 
 async def residue(run: saga.SpeakerRun) -> dict[str, int]:
     """What the recorded outcomes left, per census key `added:<table>`: an erased
-    document's rows (`deleted_residue`), an erased memory's versions holding text and a
-    live head, the versions below a head the step kept (a repository's document, its head
-    clear or not, and the person's item), and the person's units still in an item whose
-    units it removed. A held document waits for its hold and is left out."""
+    document's rows (`deleted_residue`), the versions holding text and the live head of a
+    memory erased or found already removed, the versions below a head the step kept (a
+    repository's document, its head clear or not, and the person's item), and the
+    person's units still in an item whose units it removed. A held document waits for its
+    hold and is left out."""
     out: dict[str, int] = defaultdict(int)
     async for rows in _items(run):
         erased: dict[str, dict[str, str]] = defaultdict(dict)
@@ -1013,7 +1023,7 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
         for ns, key, v in rows:
             outcome, label = v.get("outcome"), v.get("label")
             if v.get("kind") != "document":
-                if outcome == "erased":
+                if outcome in _ERASED:
                     memories.append(_mkey(ns, v))
             elif outcome in ("head_kept", "units_removed") or label == "head_clear":
                 below[ns].append(key)
@@ -1036,13 +1046,11 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
 
 async def _memories_left(org: str, keys: Sequence[MemoryKey]) -> int:
     """The versions of the erased memories at `keys` still holding text, and each key's
-    head that is no tombstone, read for every key at once."""
+    head that is no tombstone, in one statement for every key."""
     if not keys:
         return 0
     left = await derived_rows.memory_left_by_keys(org, keys)
-    versions = await derived_rows.memory_versions_by_keys(org, keys)
-    heads = sum(1 for k in keys if (vs := versions.get(k)) and not vs[-1].tombstoned)
-    return sum(left.values()) + heads
+    return sum(m.versions + int(m.live_head) for m in left.values())
 
 
 async def _units_left(run: saga.SpeakerRun, ns: str, uris: Sequence[str]) -> int:
@@ -1071,7 +1079,7 @@ async def status_fields(org: str, erasure_id: str, counts: Mapping[str, int]) ->
     reads (ADDED_LISTED at most), a held one with the outcome its hold's release applied
     once it ran; and the rows erased by kind, a released one counted when its release
     erased it."""
-    erased = {k: int(counts.get(f"added_erased_{k}", 0)) for k in ("document", "memory", "shadow")}
+    erased = {k: int(counts.get(f"added_erased_{k}", 0)) for k in ("document", "memory")}
     rows: list[dict[str, Any]] = []
     total = 0
     readable: dict[str, bool] = {}
@@ -1135,23 +1143,18 @@ async def release(
     recorded its release (`released`): a repository's document purged below its head,
     any other one erased with every version, its removal naming its source. ReleaseLeft
     for those still held or left by the purge."""
-    held = await legal_holds.held_set(org, namespace)
-    found = (
-        await legal_holds.held_documents(org, namespace, list(docs_), held=held)
-        if not held.empty()
-        else {}
-    )
-    left = {u for u, ids in found.items() if ids}
+    held, on_hold = await legal_holds.held_now(org, namespace, docs_)
+    left = set(on_hold)
     free = sorted(u for u in docs_ if u not in left)
     values = {
         k: json.loads(v or "{}")
         for k, v in (await speaker_items.values(org, erasure_id, ITEM, namespace, free)).items()
     }
-    below = [u for u in free if values.get(u, {}).get("released") == "head_kept"]
-    erase = [u for u in free if u not in set(below)]
+    below = {u for u in free if values.get(u, {}).get("released") == "head_kept"}
+    erase = [u for u in free if u not in below]
     try:
         await _erase(org, namespace, erase, erasure_id, held)
-        heads = await docs.version_heads(org, namespace, below)
+        heads = await docs.version_heads(org, namespace, sorted(below))
         res = await docs.purge_older_versions(
             org, namespace, heads, pass_id=erasure_id, actor=SPEAKER_ERASURE_ACTOR
         )
@@ -1180,7 +1183,6 @@ __all__ = [
     "Resolver",
     "added_part",
     "carried",
-    "check_entries",
     "check_reach",
     "copy_rows",
     "entry_parts",

@@ -897,10 +897,10 @@ const OUTCOME_WORDS: Record<AddedOutcome["outcome"], string> = {
 };
 
 /** A speaker erasure's rows added from the identifier search: how many it kept, those
- *  erased by kind, each one you read with its outcome and a repository document's
- *  follow-up, and the namespaces reached only for them. `onAgain` previews the erasure's
- *  namespaces again, carrying its added rows and their leave-outs. Nothing from a server a
- *  release behind, or an erasure with none. */
+ *  erased by kind, each one you read with its outcome, the source that holds a synced one
+ *  upstream and a repository document's follow-up, and the namespaces reached only for
+ *  them. `onAgain` previews the erasure's namespaces again, carrying its added rows and
+ *  their leave-outs. Nothing from a server a release behind, or an erasure with none. */
 function AddedCounts({ status, onAgain }: { status: ErasureStatus; onAgain?: () => void }) {
   const total = status.added_rows_total ?? 0;
   if (total === 0) return null;
@@ -928,6 +928,7 @@ function AddedCounts({ status, onAgain }: { status: ErasureStatus; onAgain?: () 
                   {r.namespace}/{r.key}
                 </span>{" "}
                 · {OUTCOME_WORDS[r.outcome] ?? r.outcome}
+                {r.source && ` · held upstream by ${r.source}`}
                 {r.follow_up && <p className="text-xs text-text-muted">{r.follow_up}</p>}
               </li>
             ))}

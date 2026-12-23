@@ -189,14 +189,25 @@ search() {
 
 `;
 
+/** A control or format character: a chat member sets their own display name, and such a
+ *  character in a copied script would act on the terminal or hide what the script says. */
+const UNPRINTABLE = /[\p{Cc}\p{Cf}]/u;
+
 /** The identifier search as a POSIX shell script for a preview's `search_forms`: per form
  *  and per namespace the caller lists (`namespace.list`, or for a caller that may not list
  *  the org the namespaces it holds a role in), every page of `knowledge.grep` (any case,
  *  1,000 lines a call, following `next_cursor`) and of `memory.list` over every agent, user
  *  and session (`offset` advanced by `rows_read` until `truncated` is false), each answer
- *  appended to rows.json. A form and a cursor are sent as JSON. */
+ *  appended to rows.json. A form and a cursor are sent as JSON; a form that holds a control
+ *  or format character is left out. */
 export function searchCommands(forms: string[]): string {
-  return SEARCH_SCRIPT + forms.map((f) => `search ${quoted(f)}\n`).join("");
+  return (
+    SEARCH_SCRIPT +
+    forms
+      .filter((f) => !UNPRINTABLE.test(f))
+      .map((f) => `search ${quoted(f)}\n`)
+      .join("")
+  );
 }
 
 /** The pages that add `rows` again: documents by namespace, memory ids with theirs. */

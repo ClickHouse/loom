@@ -266,7 +266,8 @@ async def test_a_receipt_reads_the_namespaces_past_its_scope_through_the_readers
 
     monkeypatch.setattr(handlers, "org_wide_view", view)
     out = ErasureStatusOutput(found=True, erasure_id=sw.ERASURE_ID)
-    await handlers._set_outside_fields(out, reader, row, [REPO, "vault"], counts)
+    shown = await handlers._reader_shows(reader, ORG, True)
+    handlers._set_outside_fields(out, row, [REPO, "vault"], shown, counts)
     assert out.reached_namespaces == [NS, REPO]
     assert (out.outside_left, out.outside_line) == (3, OUTSIDE_LINE)
 
@@ -275,6 +276,7 @@ async def test_a_receipt_reads_the_namespaces_past_its_scope_through_the_readers
 
     monkeypatch.setattr(handlers, "org_wide_view", unread)
     with degradations.scoped():
-        await handlers._set_outside_fields(out, reader, row, [REPO], counts)
+        shown = await handlers._reader_shows(reader, ORG, True)
+        handlers._set_outside_fields(out, row, [REPO], shown, counts)
         assert any("reached_namespaces_unread" in d for d in degradations.current())
     assert out.reached_namespaces == [NS]

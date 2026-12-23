@@ -54,7 +54,7 @@ class _Release:
             return HeldSet({}, {u: ("H-1",) for u in still_held})
 
         async def held_documents(org: str, ns: str, uris: list[str], *, held: HeldSet) -> Any:
-            return {u: ["H-1"] if u in still_held else [] for u in uris}
+            return {u: ("H-1",) for u in uris if u in still_held}
 
         async def items(org: str, erasure_id: str, kind: str, ns: str, keys: Any) -> Any:
             assert (erasure_id, kind) == (ERASURE, speaker_added.ITEM)
@@ -197,22 +197,26 @@ async def test_the_receipt_names_the_added_namespaces_only_as_the_readers_view_s
     async def view(auth: Any, org: str) -> OrgWideView:
         return OrgWideView(frozenset({"vault"}), None)
 
+    out = ErasureStatusOutput(found=True, erasure_id=ERASURE)
+
+    async def added(auth: AuthInfo | None) -> list[str] | None:
+        names = handlers._added_namespaces(row)
+        shown = await handlers._reader_shows(auth, ORG, bool(names))
+        await handlers._set_added_fields(out, row, names, shown, {})
+        return out.added_namespaces
+
     monkeypatch.setattr(speaker_added, "status_fields", status_fields)
     monkeypatch.setattr(handlers, "org_wide_view", view)
-    out = ErasureStatusOutput(found=True, erasure_id=ERASURE)
-    await handlers._set_added_fields(out, reader, row, {})
-    assert out.added_namespaces == ["ops"]
-    await handlers._set_added_fields(out, None, row, {})
-    assert out.added_namespaces == ["ops", "vault"]
+    assert await added(reader) == ["ops"]
+    assert await added(None) == ["ops", "vault"]
 
     async def unread(auth: Any, org: str) -> OrgWideView:
         raise RuntimeError("grant map unread")
 
     monkeypatch.setattr(handlers, "org_wide_view", unread)
     with degradations.scoped():
-        await handlers._set_added_fields(out, reader, row, {})
+        assert await added(reader) == []
         assert any("reached_namespaces_unread" in d for d in degradations.current())
-    assert out.added_namespaces == []
 
 
 # ---------------------------------------------------------------- Preview again

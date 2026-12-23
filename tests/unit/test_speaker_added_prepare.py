@@ -45,7 +45,7 @@ from tests.unit.speaker_world import DEMO, EMAIL, NS, ORG, PREVIEW_ID, SHIP, Wor
 ROOT = Path(__file__).resolve().parents[2]
 PLANNING = "zoom://acme/meetings/planning"
 SHEET = "drive://acme/sheet"
-FORMS = keep_out.form_sha256(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
+FORMS = keep_out.form_kinds(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
 LINE = f"owner: {EMAIL}"
 
 

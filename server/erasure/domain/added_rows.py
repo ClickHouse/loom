@@ -5,7 +5,7 @@ preview cannot find through recorded speakers or provenance. Pure: no I/O.
 
 A row is never taken from the search's file as it reads: the preview re-reads its current
 text and keeps the lines that write one of the person's forms, as the keep-out content
-test reads them (`keep_out.form_hits`), so a forged or stale line in the file changes
+test reads them (`keep_out.form_hashes`), so a forged or stale line in the file changes
 nothing. Each kept row gets one label, the first rule of `label_for` that holds, and the
 same fixed words on the dashboard, the CLI and `loom call`.
 """
@@ -13,11 +13,11 @@ same fixed words on the dashboard, the CLI and `loom call`.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from server.erasure.domain.keep_out import FormKind, form_hits
+from server.erasure.domain.keep_out import FormKind, form_hashes
 from server.erasure.domain.person_hash import key_prefix
 
 ADDED_PAGE_KEYS: Final = 500  # not a setting: the keys of one kind one page of a call names
@@ -28,7 +28,7 @@ LINE_CHARS: Final = 500  # not a setting: the characters of a listed line, as a 
 # The part of `preview_sha256` that covers the added rows; no namespace name holds a `+`.
 ADDED_PART: Final = "+added"
 
-AddedKind = Literal["document", "memory", "shadow"]
+AddedKind = Literal["document", "memory"]
 Label = Literal[
     "covered_by_selection",
     "matched_item",
@@ -82,8 +82,8 @@ UNRECORDED_WORDS: Final[Mapping[Unrecorded, str]] = {
 
 
 def words_of(label: Label, kind: AddedKind, *, synced: bool) -> str:
-    """The fixed words of a row's label: an erased memory or shadow row is erased with
-    every version, and a synced document so erased is also kept out of later syncs."""
+    """The fixed words of a row's label: an erased memory is erased with every version,
+    and a synced document so erased is also kept out of later syncs."""
     if label != "erased_whole":
         return LABEL_WORDS[label]
     if kind != "document":
@@ -103,16 +103,16 @@ class MatchedLine:
         return self.text if len(self.text) <= LINE_CHARS else f"{self.text[:LINE_CHARS]}…"
 
 
-def matched_lines(org: str, text: str, forms: Collection[str]) -> tuple[MatchedLine, ...]:
+def matched_lines(org: str, text: str, forms: Mapping[str, FormKind]) -> tuple[MatchedLine, ...]:
     """Each line of `text` that writes one of the person's forms (`forms`: their hashes,
-    as `keep_out.form_sha256` stores them), with its number and the kind of the first
-    form found on it, at most MAX_LINES. Case follows the keep-out content test: an email
-    or a mention in any case, a login as written."""
+    as `keep_out.form_kinds` keys them, each with how it writes the person), with its
+    number and the kind of the first form found on it, at most MAX_LINES. Case follows the
+    keep-out content test: an email or a mention in any case, a login as written."""
     if not forms:
         return ()
     out: list[MatchedLine] = []
     for number, line in enumerate(text.splitlines(), start=1):
-        kind = next((k for k, h in form_hits(org, line) if h in forms), None)
+        kind = next((forms[h] for h in form_hashes(org, line) if h in forms), None)
         if kind is not None:
             out.append(MatchedLine(number, line, kind))
             if len(out) == MAX_LINES:

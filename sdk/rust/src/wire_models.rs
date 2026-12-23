@@ -38712,8 +38712,6 @@ pub enum SpeakerAddedRowKind {
     Document,
     #[serde(rename = "memory")]
     Memory,
-    #[serde(rename = "shadow")]
-    Shadow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -176,15 +177,23 @@ search() {
 """
 
 
+def _printable(form: str) -> bool:
+    """Whether `form` holds no control or format character: a chat member sets their own
+    display name, and such a character in a printed script would act on the terminal or
+    hide what the script says instead of being shown."""
+    return not any(unicodedata.category(c) in ("Cc", "Cf") for c in form)
+
+
 def search_commands(forms: Sequence[str]) -> str:
     """The identifier search as a POSIX shell script for a preview's `search_forms`: per
     form and per namespace the caller lists (`namespace.list`, or for a caller that may
     not list the org the namespaces it holds a role in), every page of `knowledge.grep`
     (any case, 1,000 lines a call, following `next_cursor`) and of `memory.list` over
     every agent, user and session (`offset` advanced by `rows_read` until `truncated` is
-    false), each answer appended to rows.json. A form and a cursor are sent as JSON. The
+    false), each answer appended to rows.json. A form and a cursor are sent as JSON. A
+    form that holds a control or format character is left out (`_printable`). The
     dashboard's Copy search commands gives the same bytes."""
-    return _SEARCH_SCRIPT + "".join(f"search {_quoted(f)}\n" for f in forms)
+    return _SEARCH_SCRIPT + "".join(f"search {_quoted(f)}\n" for f in forms if _printable(f))
 
 
 def _added(values: Sequence[str], more: Sequence[str]) -> list[str]:

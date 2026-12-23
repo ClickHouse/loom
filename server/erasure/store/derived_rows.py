@@ -427,26 +427,38 @@ async def memory_left(
     return int((row or {}).get("n") or 0)
 
 
+# `memory_left` for many keys at once, with whether each key's newest version is still no
+# tombstone: the census of the memories an erasure erased, one statement for every key.
 _MEMORY_LEFT_BY_KEYS = """
-    SELECT @KEYS, count() AS n FROM (
-        SELECT @KEYS, memory_id, version FROM (
-            SELECT @KEYS, memory_id, version, redacted_at, value FROM loom.memory_versions
-            WHERE @AT
+    SELECT @KEYS, countIf(held) AS n, NOT argMax(tombstoned, version) AS live FROM (
+        SELECT @KEYS, memory_id, version,
+               max(redacted_at IS NULL AND value != '') AS held,
+               max(tombstoned_at IS NOT NULL OR status = 'tombstoned') AS tombstoned
+        FROM (
+            SELECT @KEYS, memory_id, version, redacted_at, value, tombstoned_at, status
+            FROM loom.memory_versions WHERE @AT
             UNION ALL
-            SELECT @KEYS, memory_id, version, redacted_at, value FROM loom.memory WHERE @AT
+            SELECT @KEYS, memory_id, version, redacted_at, value, tombstoned_at, status
+            FROM loom.memory WHERE @AT
         )
         GROUP BY @KEYS, memory_id, version
-        HAVING max(redacted_at IS NULL AND value != '') = 1
     )
     GROUP BY @KEYS
 """.replace("@KEYS", _KEY_COLUMNS).replace("@AT", _AT_KEYS)
 
 
+@dataclass(frozen=True, slots=True)
+class MemoryLeft:
+    versions: int  # versions still holding their text unredacted
+    live_head: bool  # the newest version is no tombstone
+
+
 async def memory_left_by_keys(
     org: str, keys: Sequence[MemoryKey], *, ch: _CHClient | None = None
-) -> dict[MemoryKey, int]:
-    """`memory_left` of each of `keys`, every version, read together: key -> how many
-    versions still hold their text unredacted; a key with none is absent."""
+) -> dict[MemoryKey, MemoryLeft]:
+    """What each erased memory at `keys` still holds, read together with sequential
+    consistency: key -> its versions holding text and whether its head is live; a key
+    with no version is absent."""
     if not keys:
         return {}
     with sequential_reads():
@@ -463,7 +475,7 @@ async def memory_left_by_keys(
             str(r["user_id"]),
             str(r["session_id"]),
             str(r["memory_key"]),
-        ): int(r["n"])
+        ): MemoryLeft(versions=int(r["n"]), live_head=bool(r["live"]))
         for r in rows
     }
 
@@ -474,6 +486,7 @@ __all__ = [
     "DocumentLink",
     "MemoryEdge",
     "MemoryHead",
+    "MemoryLeft",
     "MemoryVersion",
     "Version",
     "document_key",

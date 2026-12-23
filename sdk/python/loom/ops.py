@@ -17188,7 +17188,7 @@ class SpeakerAddedRow(TypedDict, total=False):
 
     namespace: Required[str]
     key: Required[str]
-    kind: Required[Literal["document", "memory", "shadow"]]
+    kind: Required[Literal["document", "memory"]]
     label: Required[
         Literal[
             "covered_by_selection",
