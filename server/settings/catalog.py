@@ -2020,7 +2020,8 @@ class CodeSettings(BaseModel):
     # Rewrite consumers' tsconfig `paths` from workspace `exports` before
     # indexing an unbuilt checkout; off for a built checkout.
     code_scip_ts_paths: bool = True
-    # Node heap size (MiB) given to scip-typescript.
+    # Node heap size (MiB) given to scip-typescript, capped at three quarters of
+    # code_sandbox_memory_mb, which bounds each process's data memory.
     code_scip_ts_node_heap_mb: int = 8192
     # Python compiler-tier deltas: scip-python over an entry with
     # `scip_producer` "python", over the files the window touched (a first run
@@ -2032,8 +2033,10 @@ class CodeSettings(BaseModel):
     code_scip_python_path: str = "scip-python"
     # Seconds the Python delta harness may run before it is killed.
     code_scip_py_delta_timeout_seconds: int = 3600
-    # Node heap size (MiB) given to scip-python; Pyright dies silently at 8 GB.
-    code_scip_py_heap_mb: int = 16384
+    # Node heap size (MiB) given to scip-python, capped at three quarters of
+    # code_sandbox_memory_mb, which bounds each process's data memory. A tree whose index
+    # needs more fails with node's "JavaScript heap out of memory": raise both.
+    code_scip_py_heap_mb: int = 12288
     # Go compiler-tier deltas: scip-go per touched module of an entry with
     # `scip_producer` "go". Needs the Go toolchain and scip-go
     # (`go install github.com/scip-code/scip-go/cmd/scip-go@v0.2.7`, the image's version).

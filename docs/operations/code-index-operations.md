@@ -858,6 +858,21 @@ index does.
 An upload from the JVM harness run elsewhere moves the Java, Kotlin and Scala tier too, and yields
 to the worker where the worker runs ([JVM tier](#jvm-tier)).
 
+| Setting                          | Default | What it does                                                                           |
+| -------------------------------- | ------- | -------------------------------------------------------------------------------------- |
+| `LOOM_CODE_SCIP_PY_HEAP_MB`      | 12288   | scip-python's node heap, capped at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`     |
+| `LOOM_CODE_SCIP_TS_NODE_HEAP_MB` | 8192    | scip-typescript's node heap, capped at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` |
+
+`LOOM_CODE_SANDBOX_MEMORY_MB` (16384) is the data limit of each process in the
+[repository-job sandbox](#repository-job-sandbox). A heap at that limit is never reached:
+the kernel refuses node's memory first, and node aborts with `std::bad_alloc`, which names
+neither setting. So the worker passes at most three quarters of the limit, leaving the rest
+for what node allocates beside its heap, and logs the cap once at info. A tree whose Python
+index needs more than the heap fails with node's `JavaScript heap out of memory`. The
+harness then ends its output with `>> scip-python ran out of memory: heap <n> MiB`, which
+the tier's record shows as the line that says why, and the record's fix is to raise both
+settings.
+
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
 root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`, `setup.py` or
@@ -1471,8 +1486,8 @@ a one-file window. The smoke writes the Gradle build's wrapper from the distribu
 downloads and checks against its published SHA-256.
 
 Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped at three
-quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged at info), except Maven's own
-JVM in a root whose nearest `.mvn/jvm.config` sets `-Xmx`, Gradle's build JVM in a root
+quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged once at info), except Maven's
+own JVM in a root whose nearest `.mvn/jvm.config` sets `-Xmx`, Gradle's build JVM in a root
 whose `org.gradle.jvmargs` sets it, and sbt's in a root whose `.jvmopts` sets `-Xmx` or
 whose `.sbtopts` sets `-J-Xmx`, which keep the repository's. Up to three JVMs run at once
 (Maven's, the javac it forks and scip-java's; under Gradle its client, its build JVM,

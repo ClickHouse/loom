@@ -2187,7 +2187,8 @@ settings:
   # unbuilt checkout; off for a built checkout. [restart]
   # code_scip_ts_paths: true
 
-  # Node heap size (MiB) given to scip-typescript. [restart]
+  # Node heap size (MiB) given to scip-typescript, capped at three quarters of
+  # code_sandbox_memory_mb, which bounds each process's data memory. [restart]
   # code_scip_ts_node_heap_mb: 8192
 
   # Python compiler-tier deltas: scip-python over an entry with `scip_producer`
@@ -2204,8 +2205,10 @@ settings:
   # Seconds the Python delta harness may run before it is killed. [restart]
   # code_scip_py_delta_timeout_seconds: 3600
 
-  # Node heap size (MiB) given to scip-python; Pyright dies silently at 8 GB. [restart]
-  # code_scip_py_heap_mb: 16384
+  # Node heap size (MiB) given to scip-python, capped at three quarters of
+  # code_sandbox_memory_mb, which bounds each process's data memory. A tree whose index
+  # needs more fails with node's "JavaScript heap out of memory": raise both. [restart]
+  # code_scip_py_heap_mb: 12288
 
   # Go compiler-tier deltas: scip-go per touched module of an entry with `scip_producer`
   # "go". Needs the Go toolchain and scip-go (`go install

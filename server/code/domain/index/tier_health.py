@@ -230,6 +230,10 @@ def redact(text: str) -> str:
 # ssh's refusal, which names the methods it offered: (publickey), (password,...)
 _SSH_REFUSED = re.compile(r"permission denied \([a-z-]+(?:,[a-z-]+)*\)", re.IGNORECASE)
 
+# The Python harness's last line when scip-python ran out of memory: node's own message
+# sits above a native stack trace longer than the record keeps.
+PY_OUT_OF_MEMORY = ">> scip-python ran out of memory"
+
 # What a refusal that holds a run says of it (`refusal_held`): the words a held run's
 # record is fixed by when it does not carry the refusal's own words.
 REFUSAL_HELD = "held until its inputs change"
@@ -796,6 +800,13 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "names (often index.lock): let it finish, or delete the lock once no git "
             "process runs there. Start no shell or agent session inside a checkout under "
             "the code repos root: a `git status` there takes the same lock."
+        )
+    if kind == "harness" and PY_OUT_OF_MEMORY in text:
+        return (
+            "scip-python ran out of memory indexing the tree. The operator raises "
+            "LOOM_CODE_SCIP_PY_HEAP_MB, its node heap, with LOOM_CODE_SANDBOX_MEMORY_MB, the "
+            "data limit of each process in the repository sandbox: the tier holds the heap "
+            "to three quarters of that limit. The tier retries every pass."
         )
     if kind == "harness":
         return "The indexer failed: the error holds the tail of its output."

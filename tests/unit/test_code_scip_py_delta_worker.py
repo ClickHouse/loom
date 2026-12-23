@@ -7,6 +7,7 @@ step: scip-python reads the tree)."""
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from server.code.app.index import compiler_tier
 from server.code.workers import scip_py_delta as w
 from tests.unit.code_fixtures import repo_config
 
@@ -312,7 +314,7 @@ def test_harness_env_and_registry(monkeypatch, tmp_path: Path):
     assert env["SCIP_PYTHON"].endswith("/bin/scip-python") and env["PATH"].startswith(
         str(tmp_path / "bin")
     )
-    assert env["DELTA_OUT"].endswith("delta.json") and env["SCIP_PYTHON_HEAP_MB"] == "16384"
+    assert env["DELTA_OUT"].endswith("delta.json") and env["SCIP_PYTHON_HEAP_MB"] == "12288"
     assert w.WATERMARK == "scip_commit_py" and w.PRODUCER == "python"
     from server.code.workers.scip_apply import watermark_key_for
 
@@ -329,3 +331,37 @@ def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path
     env = w._harness_env(tmp_path / "delta.json", _Cfg())
     assert env["PIP_TOKEN"] == "t0k" and "OTHER_TOKEN" not in env
     assert "PIP_TOKEN" not in w._harness_env(tmp_path / "delta.json", _Cfg(source="registry"))
+
+
+@pytest.mark.parametrize(
+    ("heap", "sandbox", "job"),
+    [(16384, 16384, "12288"), (12288, 16384, "12288"), (8192, 16384, "8192"), (8192, 8192, "6144")],
+)
+def test_the_heap_is_held_under_the_sandboxs_data_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    heap: int,
+    sandbox: int,
+    job: str,
+) -> None:
+    """A heap at each process's data limit is never reached: the kernel refuses node's
+    memory first and it aborts with std::bad_alloc, naming no setting. So the job gets at
+    most three quarters of the limit, logged once for the same values however many passes
+    read it."""
+    monkeypatch.setattr(w.settings, "code_scip_python_path", str(tmp_path / "scip-python"))
+    monkeypatch.setattr(w.settings, "code_scip_py_heap_mb", heap)
+    monkeypatch.setattr(w.settings, "code_sandbox_memory_mb", sandbox)
+    compiler_tier._log_heap_cap.cache_clear()
+    with caplog.at_level(logging.INFO, logger=compiler_tier.logger.name):
+        envs = [w._harness_env(tmp_path / "delta.json", _Cfg()) for _ in range(2)]
+    assert [env["SCIP_PYTHON_HEAP_MB"] for env in envs] == [job, job]
+    capped = [r.getMessage() for r in caplog.records if "heap capped" in r.getMessage()]
+    assert capped == (
+        [
+            f"LOOM_CODE_SCIP_PY_HEAP_MB={heap}: heap capped at {job} MiB, three quarters of "
+            "LOOM_CODE_SANDBOX_MEMORY_MB"
+        ]
+        if int(job) < heap
+        else []
+    )

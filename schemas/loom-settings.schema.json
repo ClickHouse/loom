@@ -2437,9 +2437,9 @@
           "description": "Seconds the Python delta harness may run before it is killed."
         },
         "code_scip_py_heap_mb": {
-          "default": 16384,
+          "default": 12288,
           "type": "integer",
-          "description": "Node heap size (MiB) given to scip-python; Pyright dies silently at 8 GB."
+          "description": "Node heap size (MiB) given to scip-python, capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. A tree whose index needs more fails with node's \"JavaScript heap out of memory\": raise both."
         },
         "code_scip_python_path": {
           "default": "scip-python",
@@ -2469,7 +2469,7 @@
         "code_scip_ts_node_heap_mb": {
           "default": 8192,
           "type": "integer",
-          "description": "Node heap size (MiB) given to scip-typescript."
+          "description": "Node heap size (MiB) given to scip-typescript, capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory."
         },
         "code_scip_ts_paths": {
           "default": true,

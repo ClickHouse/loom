@@ -385,3 +385,15 @@ async def test_a_pass_that_reindexed_every_member_retires_gone_documents(
         "org", "code-ts", {"scip_stale:typescript:packages/lib/src/b.ts": "b" * 40}
     )
     repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40)
+
+
+@pytest.mark.parametrize(
+    ("heap", "sandbox", "job"),
+    [(16384, 16384, "12288"), (12288, 16384, "12288"), (8192, 16384, "8192")],
+)
+def test_the_node_heap_is_held_under_the_sandboxs_data_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, heap: int, sandbox: int, job: str
+) -> None:
+    monkeypatch.setattr(w.settings, "code_scip_ts_node_heap_mb", heap)
+    monkeypatch.setattr(w.settings, "code_sandbox_memory_mb", sandbox)
+    assert w._harness_env(tmp_path / "delta.json", (), True, _Cfg())["NODE_HEAP_MB"] == job

@@ -13,6 +13,7 @@ conversion run in subprocesses; the tiers consume the JSON delta.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -793,6 +794,31 @@ def resolve_binary(configured: str) -> Path:
         if found:
             return Path(found).absolute()
     return Path(configured).absolute()
+
+
+def capped_heap_mb(heap_mb: int, setting: str) -> int:
+    """An indexer's heap (`heap_mb`, read from `setting`), at most three quarters of
+    LOOM_CODE_SANDBOX_MEMORY_MB, the data limit of each process of a repository job. A
+    heap at that limit is never reached: the kernel refuses the runtime's memory first
+    and it aborts without naming either setting (node with std::bad_alloc). The quarter
+    left is for what the runtime allocates beside its heap."""
+    cap = settings.code_sandbox_memory_mb * 3 // 4
+    if heap_mb <= cap:
+        return heap_mb
+    _log_heap_cap(setting, heap_mb, cap)
+    return cap
+
+
+@functools.cache
+def _log_heap_cap(setting: str, heap_mb: int, cap: int) -> None:
+    """Once per process for the same values, a few read from settings: every pass of
+    every entry reads the heap."""
+    logger.info(
+        "%s=%d: heap capped at %d MiB, three quarters of LOOM_CODE_SANDBOX_MEMORY_MB",
+        setting,
+        heap_mb,
+        cap,
+    )
 
 
 # The ref a checkout's fetched target lands on. A fetch negotiates from the

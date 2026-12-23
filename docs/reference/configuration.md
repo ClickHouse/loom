@@ -44,6 +44,7 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 
 | Release | Variable | Was | Is | Why |
 | --- | --- | --- | --- | --- |
+| 1.5.0 | `LOOM_CODE_SCIP_PY_HEAP_MB` | `16384` | `12288` | The Python tier's heap is held to three quarters of code_sandbox_memory_mb (16384): a heap at the limit was never reached, since the kernel refused node's memory first and scip-python aborted with std::bad_alloc, naming neither setting. |
 | 1.5.0 | `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `604800` | `21600` | A mirrored source assigned to a worker trusts a copy's access list for at most 6 hours unless the cap is raised, so a permission removed upstream stops admitting a reader within hours. A source stored with a longer bound is read at the cap and keeps its own value, which applies again once the cap is raised above it. A sync interval above 3 hours needs the cap raised to at least twice the interval, or every bound is refused. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `262144` | `1048576` | Parallel legs under the broker's per-leg deadline read up to 1 MiB from each provider response, room for the larger hit count. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS` | `10` | `100` | Parallel legs under the broker's per-leg deadline return more hits in the same time; a request still asks fewer with top_k. |
@@ -596,12 +597,12 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SCIP_TYPESCRIPT_PATH` | `str` | `'scip-typescript'` |  | The scip-typescript binary: a name looked up on PATH, or a path. |
 | `LOOM_CODE_SCIP_TS_DELTA_TIMEOUT_SECONDS` | `int` | `3600` |  | Seconds the TypeScript delta harness may run before it is killed. |
 | `LOOM_CODE_SCIP_TS_PATHS` | `bool` | `True` |  | Rewrite consumers' tsconfig `paths` from workspace `exports` before indexing an unbuilt checkout; off for a built checkout. |
-| `LOOM_CODE_SCIP_TS_NODE_HEAP_MB` | `int` | `8192` |  | Node heap size (MiB) given to scip-typescript. |
+| `LOOM_CODE_SCIP_TS_NODE_HEAP_MB` | `int` | `8192` |  | Node heap size (MiB) given to scip-typescript, capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. |
 | `LOOM_CODE_SCIP_PY_DELTA_ENABLED` | `bool` | `True` |  | Python compiler-tier deltas: scip-python over an entry with `scip_producer` "python", over the files the window touched (a first run indexes the tree). Needs node and scip-python. |
 | `LOOM_CODE_SCIP_PY_DELTA_INTERVAL_SECONDS` | `int` | `600` |  | Seconds between Python delta passes. |
 | `LOOM_CODE_SCIP_PYTHON_PATH` | `str` | `'scip-python'` |  | The scip-python binary: a name looked up on PATH, or a path. |
 | `LOOM_CODE_SCIP_PY_DELTA_TIMEOUT_SECONDS` | `int` | `3600` |  | Seconds the Python delta harness may run before it is killed. |
-| `LOOM_CODE_SCIP_PY_HEAP_MB` | `int` | `16384` |  | Node heap size (MiB) given to scip-python; Pyright dies silently at 8 GB. |
+| `LOOM_CODE_SCIP_PY_HEAP_MB` | `int` | `12288` |  | Node heap size (MiB) given to scip-python, capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. A tree whose index needs more fails with node's "JavaScript heap out of memory": raise both. |
 | `LOOM_CODE_SCIP_GO_DELTA_ENABLED` | `bool` | `True` |  | Go compiler-tier deltas: scip-go per touched module of an entry with `scip_producer` "go". Needs the Go toolchain and scip-go (`go install github.com/scip-code/scip-go/cmd/scip-go@v0.2.7`, the image's version). |
 | `LOOM_CODE_SCIP_GO_DELTA_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between Go delta passes. |
 | `LOOM_CODE_SCIP_GO_PATH` | `str` | `'scip-go'` |  | The scip-go binary, looked up on PATH or in `code_scip_go_bin_dir`. |
