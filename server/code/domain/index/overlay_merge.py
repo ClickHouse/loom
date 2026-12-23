@@ -578,10 +578,10 @@ class _Merge:
     def _keep_imports(self, group: _Group) -> None:
         """Place the rows the compiler writes where a function imports what it calls. Such a
         row stands for no parser row, names a definition of a module and comes before those of
-        the calls, so the first ones go to the imports. With fewer imports than rows, those of
-        the parser's target go first: one of two imports of the name can be gone. When the
-        parser binds the name to another definition only, the import has changed and no row is
-        placed."""
+        the calls, so the first ones go to the imports. With fewer imports than targets, the
+        rows of the parser's target go first: one of two imports of the name can be gone. When
+        the parser binds the name to another definition only, the import has changed and no row
+        is placed."""
         if group.kind != "calls":
             return
         around, caller = self.now.function_at, group.caller
@@ -590,7 +590,7 @@ class _Merge:
         if not lines or (sure and not any(c.calls(t) for c in group.calls for t in sure)):
             return
         rows = [c for c in group.calls if not c.by_parser and all(map(_of_module, c.callees))]
-        if len(rows) > len(lines):
+        if len({t for c in rows for t in c.callees}) > len(lines):
             rows = [c for c in rows if any(map(c.calls, sure))] or rows
         for call, line in zip(rows, lines, strict=False):
             self._found(group, call, line)

@@ -611,24 +611,43 @@ def test_the_compiler_row_of_an_import_in_a_function_stays_while_it_imports_the_
     ]
 
 
+def test_the_compiler_row_of_a_default_import_by_an_expression_stays_with_it() -> None:
+    row = ("web.app::run", "web.load::load")
+    head = 'async function run() {\n  const load = (await import("./load")).default;\n'
+    was = f"{head}  load();\n}}\n"
+
+    def changes(now: str, parser: list[_Row]) -> list[tuple[str, str, int, int]]:
+        return _changes(_merge("web/app.ts", was, now, parser, [(*row, 2)]))
+
+    imported, called = ("moved", row[1], 2, 3), ("moved", row[1], 3, 4)
+    assert changes(f"\n{was}", [(*row, 3)]) == [imported, called]
+    assert changes(f"\n{was}", []) == [imported]
+    assert changes(f"{head}}}\n", [(*row, 3)]) == [("removed", row[1], 3, 3)]
+
+
 def test_the_row_of_one_of_two_imports_of_a_name_leaves_with_its_import() -> None:
     run, fast, slow = "pkg.app::run", "pkg.fast::load", "pkg.slow::load"
     table = {"load": [(f"id:{name}", name, "function") for name in (fast, slow)]}
-    was = (
-        "def run():\n    try:\n        from pkg.fast import load\n    except ImportError:\n"
-        "        from pkg.slow import load\n    return load()\n"
+    imports = (
+        "    try:\n        from pkg.fast import load\n    except ImportError:\n"
+        "        from pkg.slow import load\n"
     )
+    was = f"def run():\n{imports}    load(xs[0])\n"
+    compiler = [(run, fast, 3), (run, slow, 5), (run, slow, 6)]
 
-    def changes(now: str) -> list[tuple[str, str, int, int]]:
-        compiler = [(run, fast, 3), (run, slow, 5), (run, slow, 6)]
+    def changes(was: str, now: str, compiler: list[_Row]) -> list[tuple[str, str, int, int]]:
         return _changes(_merge("pkg/app.py", was, now, [(run, slow, 6)], compiler, table=table))
 
-    assert changes(f"# a note\n{was}") == [
+    # a function passed as a value has a row of the compiler alone, as an import has
+    passed = f"{was}    return map(load, xs)\n"
+    assert changes(passed, f"# a note\n{passed}", [*compiler, (run, slow, 7)]) == [
         ("moved", fast, 3, 4),
         ("moved", slow, 5, 6),
         ("moved", slow, 6, 7),
+        ("moved", slow, 7, 8),
     ]
-    assert changes("def run():\n    from pkg.slow import load\n    return load()\n") == [
+    one = was.replace(imports, "    from pkg.slow import load\n")
+    assert changes(was, one, compiler) == [
         ("moved", slow, 5, 2),
         ("removed", fast, 3, 3),
         ("moved", slow, 6, 3),

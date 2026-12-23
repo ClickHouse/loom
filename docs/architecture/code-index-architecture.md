@@ -635,15 +635,19 @@ In Python, TypeScript and JavaScript the compiler tier also has a row where a fu
 what it calls (`const { load } = await import("./api")`). Before these steps that row is placed
 at the import, unless the parser binds the name to another definition there: the import changed.
 When a function imports one name from two modules and the pull request removes one of the
-imports, the row of the parser's target stays.
+imports, the row of the parser's target stays. The row of the other can then move to a line
+that passes the function as a value.
 
-Steps 3 and 4 also look for the names that the file's imports give the callee. A row found
-keeps the target the index gave it, at its new line; one not found is removed. A function that
-moved or was renamed keeps its calls. An `overrides` row moves with its method, whose text does
-not name the base. A Go type does not name an interface that it satisfies, so that `inherits`
-row stays too; the row of a type that it embeds is removed with the embedding. A parsed edge
-that answers to no row is new, unless it is below 0.8 and the index declined that call: it
-stays a candidate site.
+Steps 3 and 4 also look for the names that the file's imports give the callee. They do not find
+a default export that an expression binds to another name
+(`const run = (await import("./load")).default`), so its rows are removed.
+
+A row found keeps the target the index gave it, at its new line; one not found is removed. A
+function that moved or was renamed keeps its calls. An `overrides` row moves with its method,
+whose text does not name the base. A Go type does not name an interface that it satisfies, so
+that `inherits` row stays too; the row of a type that it embeds is removed with the embedding. A
+parsed edge that answers to no row is new, unless it is below 0.8 and the index declined that
+call: it stays a candidate site.
 
 The declined calls of a replaced file are those of its new text, in the counts as in the
 candidate sites. The compiler tier never read that text, so a starting point of the walk in

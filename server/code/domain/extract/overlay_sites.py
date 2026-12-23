@@ -65,9 +65,6 @@ _IN_CODE, _IN_STRING, _IN_PROSE, _IN_IMPORT = range(4)
 _PARTS = re.compile(rb"\x00+|\x01+|\x02+|\x03+")
 # The languages whose compiler-tier indexer writes a `calls` row where a function imports one
 _IMPORT_ROWS = ("python", *_SCRIPTS)
-# The nodes of an import that name a whole module: Python's `import a.b`, and the variable and
-# the path of a script's `const x = await import("./y")`
-_OF_MODULE = frozenset({"import_statement", "identifier", "string"})
 
 
 def lists_calls(lang: str) -> bool:
@@ -179,7 +176,7 @@ def sent_text(pf: ParsedFile) -> SentText:
     source = _script_of(pf)
     parts = bytearray(len(source))
     aliases: dict[str, tuple[str, ...]] = {}
-    imports: set[int] = set()  # the ids of the nodes that import without a statement
+    by_value: dict[int, int] = {}  # node id -> its part, of the imports by an expression
 
     def mark(node: Any, part: int) -> None:
         size = node.end_byte - node.start_byte
@@ -190,15 +187,18 @@ def sent_text(pf: ParsedFile) -> SentText:
         node, in_string = stack.pop()
         renamed: list[tuple[str, str]] = []
         if node.type == "variable_declarator":
-            nodes, renamed = _imported_by_value(node, source)
-            imports.update(n.id for n in nodes)
-        part = _IN_IMPORT if node.id in imports or _exports_from(node) else _part_of(node.type)
+            found, renamed = _imported_by_value(node, source)
+            by_value.update(found)
+        part = _IN_IMPORT if _exports_from(node) else _part_of(node.type)
+        part = by_value.get(node.id, part)
         if part or in_string:  # what a string interpolates is code
             mark(node, part)
         if part == _IN_IMPORT:
             renamed = _ALIAS.findall(node_text(node, source))
-            # `from a.load import parse` imports no `load`
-            module = node if node.type in _OF_MODULE else node.child_by_field_name("module_name")
+            # `from a.load import parse` and `import a.load` import no `load`. A script's
+            # `import_statement` writes names too, but is in no function, so it has no row
+            whole = node.type == "import_statement"
+            module = node if whole else node.child_by_field_name("module_name")
             if module is not None:
                 mark(module, _IN_PROSE)
         elif part != _IN_PROSE:
@@ -252,11 +252,13 @@ def _exports_from(node: Any) -> bool:
     return node.type == "export_statement" and node.child_by_field_name("source") is not None
 
 
-def _imported_by_value(declarator: Any, source: bytes) -> tuple[list[Any], list[tuple[str, str]]]:
+def _imported_by_value(
+    declarator: Any, source: bytes
+) -> tuple[dict[int, int], list[tuple[str, str]]]:
     """What a script's declarator imports by its value, as `const { x: y } = require("./x")`
-    and `const y = (await import("./x")).x as Y` do; nothing for any other value. The nodes
-    that write the names and the module, since the rest is code (`import(ENTRY)`), and what it
-    renames: (the name in its module, the name in this file)."""
+    and `const y = (await import("./x")).x as Y` do; nothing for any other value. The parts of
+    the nodes, by id, that write a name or the module, since the rest is code
+    (`import(ENTRY)`), and what it renames: (the name in its module, the name in this file)."""
     value, members = declarator.child_by_field_name("value"), []
     while value is not None and value.type in _AROUND_MODULE:
         if (member := value.child_by_field_name("property")) is not None:
@@ -264,13 +266,17 @@ def _imported_by_value(declarator: Any, source: bytes) -> tuple[list[Any], list[
         value = value.named_child(0)
     called = value.child_by_field_name("function") if value is not None else None
     if called is None or node_text(called, source) not in ("require", "import"):
-        return [], []
+        return {}, []
     name, given = declarator.child_by_field_name("name"), value.child_by_field_name("arguments")
     if name.type == "object_pattern":
         renamed = _PAIR.findall(node_text(name, source))
     else:
         renamed = [(node_text(m, source), node_text(name, source)) for m in members[:1]]
-    return [name, *members, *(a for a in given.named_children if a.type == "string")], renamed
+    parts = {n.id: _IN_IMPORT for n in (name, *members)}
+    parts.update((a.id, _IN_PROSE) for a in given.named_children if a.type == "string")
+    if name.type == "identifier" and not members:
+        parts[name.id] = _IN_PROSE  # the variable is the whole module
+    return parts, renamed
 
 
 def lane_names(pf: ParsedFile, lane_sites: Iterable[Any]) -> set[str]:
