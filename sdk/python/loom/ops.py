@@ -3270,7 +3270,7 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         250,
-        False,
+        True,
         False,
         replays=False,
     ),

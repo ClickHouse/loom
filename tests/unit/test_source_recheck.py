@@ -783,6 +783,12 @@ def _org_wide(mirror: _Mirror) -> None:
     mirror.lists[_uri(2)] = AccessList(domains=("example.com",))
 
 
+async def _no_statement(*_: Any, **__: Any) -> tuple[str, dict[str, Any]]:
+    """`source_search._statement`, which a `_Stream` ignores. Async as the real one is:
+    a stand-in that answers a tuple fails the leg's await, and the plan with it."""
+    return "", {}
+
+
 def test_search_asks_with_its_stream_closed_about_the_copies_it_shows(
     mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -792,7 +798,7 @@ def test_search_asks_with_its_stream_closed_about_the_copies_it_shows(
     upstream.answers[_uri(1)] = FreshUnavailable(reason="rate_limited")
     stream = _Stream([_candidate(1), _candidate(2), _candidate(3)])
     monkeypatch.setattr(source_search.store, "candidates", stream)
-    monkeypatch.setattr(source_search, "_statement", lambda *_, **__: ("", {}))
+    monkeypatch.setattr(source_search, "_statement", _no_statement)
     query: Any = SimpleNamespace(namespaces=(NS,), after=None)
 
     async def run() -> list[str]:
@@ -822,7 +828,7 @@ def _searched(monkeypatch: pytest.MonkeyPatch, *uris: str) -> tuple[list[str], d
     its order, from one plan in one request, and what the request counted withheld."""
     stream = _Stream([{**_candidate(1), "source_uri": uri} for uri in uris])
     monkeypatch.setattr(source_search.store, "candidates", stream)
-    monkeypatch.setattr(source_search, "_statement", lambda *_, **__: ("", {}))
+    monkeypatch.setattr(source_search, "_statement", _no_statement)
     query: Any = SimpleNamespace(namespaces=(NS,), after=None)
 
     async def run() -> list[str]:

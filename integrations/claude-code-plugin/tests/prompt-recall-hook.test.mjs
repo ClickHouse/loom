@@ -6,15 +6,19 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { MEMORY_SECTIONS, RECALL_SECTIONS } from "../lib/prompt-recall.mjs";
+import { writeRunBegun } from "../lib/run-hook.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
+import { shown } from "../lib/shown-records.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withTmpdir } from "./host-env.mjs";
+import { lateLauncher } from "./late-launcher.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-prompt-recall.mjs", import.meta.url));
 const SUBAGENT_HOOK = fileURLToPath(new URL("../hooks/loom-subagent-recall.mjs", import.meta.url));
@@ -31,11 +35,12 @@ async function fixture(t, response, mode = "first", switches = {}) {
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
-    req.on("end", () => {
+    req.on("end", async () => {
       const parsed = JSON.parse(body);
       requests.push({ url: req.url, body: parsed, headers: req.headers });
+      const answer = typeof response === "function" ? await response(req.url, parsed) : response;
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(typeof response === "function" ? response(req.url, parsed) : response));
+      res.end(JSON.stringify(answer));
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -71,6 +76,9 @@ async function fixture(t, response, mode = "first", switches = {}) {
   const run = (prompt) => start(HOOK, "UserPromptSubmit", { prompt });
   return { requests, run, start, tmp, url: env.LOOM_BASE_URL };
 }
+
+/** The records the session's `agentId` was shown, from the state in `tmp`. */
+const shownIn = (tmp, agentId) => withTmpdir(tmp, () => shown("session", agentId));
 
 for (const [name, response] of [
   ["an abstaining answer", { blocks: [], section_meta: { memories: { abstain: true } } }],
@@ -431,11 +439,7 @@ test("a record linked to a file of the checkout is one line at the prompt, and a
   assert.ok(context.includes(`\n${POINTER}\n</loom-recalled-data`), context);
   assert.doesNotMatch(context, /dropped the last row/);
   // The key is in the session.
-  const seen = fs.readdirSync(tmp).filter((name) => /prompt-recall-(?!first)/.test(name));
-  assert.deepEqual(
-    seen.map((name) => JSON.parse(fs.readFileSync(path.join(tmp, name), "utf8"))),
-    [["memory:n/k"]],
-  );
+  assert.deepEqual(shownIn(tmp), ["memory:n/k"]);
   // The read of that file asks memory.for_file in the scope the pack listed the place for: the session's
   // namespace and the place's code namespace.
   const read = { tool_name: "Read", tool_input: { file_path: path.join(tmp, "src/loader.py") } };
@@ -838,4 +842,69 @@ test("a subagent start that names no agent holds nothing for the main thread", a
     tool_response: { type: "text" },
   };
   assert.match(recalled(await start(FILE_HOOK, "PostToolUse", read)), /- k: `load_rows` dropped the last row/);
+});
+
+const subagentStart = (start, transcript_path, agent) =>
+  start(SUBAGENT_HOOK, "SubagentStart", { transcript_path, agent_type: "general-purpose", ...agent });
+
+test("a compaction lets a record come again", async (t) => {
+  const { run, start, tmp } = await fixture(t, PACK, "on");
+  assert.match(recalled(await run("why did this test fail?")), /use the unit suite/);
+  assert.deepEqual(await run("which test should I run?"), SILENT);
+  assert.deepEqual(await start(FILE_HOOK, "PreCompact", { trigger: "auto" }), SILENT);
+  assert.deepEqual(shownIn(tmp), []);
+  assert.match(recalled(await run("which test should I run?")), /use the unit suite/);
+});
+
+test("the pack request names the session's run", async (t) => {
+  const { requests, run, start, tmp } = await fixture(t, PACK, "on");
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find where the canary phrase is kept")]);
+  const ask = async () => {
+    await run("why did this test fail?");
+    await subagentStart(start, transcript_path, { agent_id: "a1" });
+  };
+  await ask();
+  // The id run.begin answered with replaces the session's own.
+  writeRunBegun("session", "cc-answered", { tmp });
+  await ask();
+  await start(HOOK, "UserPromptSubmit", { prompt: "why did this test fail?", session_id: "" });
+  assert.deepEqual(
+    requests.map((r) => [r.url, r.headers["x-loom-run-id"]]),
+    ["cc-session", "cc-session", "cc-answered", "cc-answered", undefined].map((id) => ["/v1/context.pack", id]),
+  );
+});
+
+test("a subagent's records are not the main thread's", async (t) => {
+  const { run, start, tmp } = await fixture(t, PACK, "on");
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find where the canary phrase is kept")]);
+  const started = (agent) => subagentStart(start, transcript_path, agent);
+  // One that names no id is shown the record, and the list is no one's.
+  assert.match(recalled(await started({})), /use the unit suite/);
+  assert.deepEqual(shownIn(tmp), []);
+  assert.match(recalled(await started({ agent_id: "a1" })), /use the unit suite/);
+  assert.match(recalled(await run("why did this test fail?")), /use the unit suite/);
+  assert.deepEqual([shownIn(tmp), shownIn(tmp, "a1"), shownIn(tmp, "a2")], [["memory:n/k"], ["memory:n/k"], []]);
+  // The main thread's list is not read for a start without an id, and its own is for "a1".
+  assert.match(recalled(await started({})), /use the unit suite/);
+  assert.deepEqual(await started({ agent_id: "a1" }), SILENT);
+});
+
+test("an answer after the launcher's stop is not a shown record", async (t) => {
+  let answered = 0;
+  const { run, start, tmp } = await fixture(
+    t,
+    async () => {
+      if (!answered) await sleep(400);
+      answered += 1;
+      return PACK;
+    },
+    "on",
+  );
+  const payload = { cwd: tmp, session_id: "session", prompt: "why did this test fail?" };
+  const { out, err } = await start(lateLauncher(tmp, HOOK, payload), "", {});
+  assert.equal(out, "[null]");
+  assert.match(err, /no answer within 50 ms/);
+  assert.equal(answered, 1, "the pack came while the hook still ran");
+  assert.deepEqual(shownIn(tmp), []);
+  assert.match(recalled(await run("which test should I run?")), /use the unit suite/);
 });

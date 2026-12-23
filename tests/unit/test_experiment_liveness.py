@@ -648,6 +648,9 @@ def test_memory_set_hears_its_row_once_it_landed(
     async def fetch(inp: Any) -> tuple[None, Any]:
         return None, planned
 
+    async def unguarded(*_a: Any) -> tuple[bool, None]:
+        return False, None
+
     async def expiry(*_a: Any, **_k: Any) -> None:
         return None
 
@@ -665,7 +668,7 @@ def test_memory_set_hears_its_row_once_it_landed(
     monkeypatch.setattr(write, "get_client", lambda: None)
     monkeypatch.setattr(write, "_set_resolve_type", resolve)
     monkeypatch.setattr(write, "_set_fetch_existing", fetch)
-    monkeypatch.setattr(write, "_guard_existing_row", lambda *_a: (False, None))
+    monkeypatch.setattr(write, "_guard_existing_row", unguarded)
     monkeypatch.setattr(write, "_set_expiry", expiry)
     monkeypatch.setattr(write, "_review_outcome", review)
     monkeypatch.setattr(write, "_set_decided", decided)

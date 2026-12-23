@@ -38,7 +38,7 @@ from server.memory.app.projections import (
     entity_triple_row,
     triple_row_link,
 )
-from server.memory.domain.entity_blocking import MAX_CLEN
+from server.memory.domain.entity_blocking import MAX_FILED_CHARS
 from server.memory.domain.entity_identity import NAMESPACE_LOOM, Facts, MapRow, gate_reason
 from server.memory.domain.entity_redecide import (
     ACTOR,
@@ -709,14 +709,14 @@ class _Pass:
             if not page:
                 return
             rows = page[: fitting(self.cursor, [(r.mention,) for r in page])]
-            # A head longer than MAX_CLEN is filed under no key, so no variant joins it;
-            # its compact form can also be wider than one bound parameter.
+            # A head longer than MAX_FILED_CHARS has no key, so it joins no variant, and its
+            # compact form could be wider than one bound parameter.
             keys = sorted(
                 {
                     compact_canonical(r.mention)
                     for r in rows
                     if r.mention == r.canonical
-                    and len(r.mention) <= MAX_CLEN
+                    and len(r.mention) <= MAX_FILED_CHARS
                     and not identifier_kind(r.mention)
                 }
                 - {""}
