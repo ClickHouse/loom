@@ -249,10 +249,10 @@ async def test_the_teams_paging_and_totals_do_not_move(team: _Team) -> None:
     ):
         then = await team.ok("ann", op, **asked, known_as_of=datetime.now(UTC).isoformat())
         assert "private" not in json.dumps(then), op
-    # An unchanged poll of the team still carries them.
+    # A poll with the version read before the note was saved is unchanged and carries it.
     known = {"known_version": before["namespace_version"]}
     polled = await team.ok("ann", "memory.list", **ask, **known)
-    assert polled["unchanged"] is True and polled["private_total"] == 1
+    assert polled["unchanged"] is True and {k: polled[k] for k in notes} == notes
     # A note the team was given is no deleted note.
     await team.ok("ann", "memory.move_to_team", memory_key=KEY)
     await _in_process.drain()

@@ -1315,8 +1315,9 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
     # answer is `unchanged: true` with no rows, no total and no today-count
-    # — a poll that learns "nothing moved" costs one small read. Omit it
-    # (agents, first loads) for the full answer.
+    # — a poll that learns "nothing moved" costs one small read. A first page
+    # still carries the caller's private notes, which the version leaves out.
+    # Omit it (agents, first loads) for the full answer.
     # A decimal STRING on the wire: the version is a nanosecond timestamp
     # above 2^53, which a JavaScript client rounds when it is a number.
     known_version: int | str | None = None
@@ -1476,7 +1477,9 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # rows were read.
     namespace_version: str = ""
     # True when `known_version` matched: entries, total and today were not
-    # read and are their defaults.
+    # read and are their defaults, but a first page still carries the private
+    # notes below. A client reads those on every poll: a saved note does not
+    # move `namespace_version`.
     unchanged: bool = False
     # When a `prefix` listing is empty, how many rows under
     # the prefix it left out as `duplicate`/`superseded`, and the flag that
@@ -1498,10 +1501,10 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # caller's own notes below, not read in time or with no room in the reply. Left out when
     # the answer is whole.
     degraded: list[str] = Field(default_factory=list)
-    # On a first page, the caller's own private notes about this namespace that pass the
-    # list's filters (its `agent` aside), in the list's own order and at most 50, each with
-    # `private: true`. They are in no count above. Left out, as the two fields below are,
-    # for a caller who has none.
+    # On a first page, an `unchanged` one included, the caller's own private notes about
+    # this namespace that pass the list's filters (its `agent` aside), in the list's own
+    # order and at most 50, each with `private: true`. They are in no count above. Left out,
+    # as the two fields below are, for a caller who has none.
     private_entries: list[_MemoryListEntry] = Field(default_factory=list, exclude_if=operator.not_)
     # How many of those notes there are; the one private field of a `count_only` answer.
     private_total: int = Field(default=0, exclude_if=operator.not_)

@@ -1120,8 +1120,11 @@ The links are read where the code is:
   list, an `unchanged` answer and `procedure.list` read no link.
 - The first page of a `memory.list` also carries the caller's own
   [private notes](../architecture/security.md#private-notes) about the namespace, in
-  `private_entries` apart from `entries`. When they could not be read in time, or the reply
-  has no room for them, `degraded` names `private_notes_unread`.
+  `private_entries` apart from `entries`. An `unchanged` answer carries them too: it says
+  only that the namespace's own memories did not change, and a saved note does not move
+  `namespace_version`, so a client that polls with `known_version` reads `private_entries`,
+  `private_total` and `private_namespace` on every answer. When the notes could not be read
+  in time, or the reply has no room for them, `degraded` names `private_notes_unread`.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a
