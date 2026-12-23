@@ -663,7 +663,7 @@ BRANCH_FROM: dict[str, str] = {
     "server/identity/app/directory.py::in_use": (
         "server/erasure/app/ledger_reads.py::pg_answered_tables"
     ),
-    "server/cli/restore_carry.py::export": "server/cli/restore_carry.py::_under_postgres",
+    "server/cli/restore_carry.py::export": "server/cli/restore_carry.py::_reconciled",
 }
 
 KINDS = ("orgs", "patch", "skip", "pg", "copy", "ch_only", "gauge", "builder", "mention")
