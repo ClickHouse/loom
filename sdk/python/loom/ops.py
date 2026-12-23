@@ -8429,7 +8429,14 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
-    "audit.list": {"document": "", "document_day": "", "document_source": "", "reply_offset": ""},
+    "audit.list": {
+        "document": "",
+        "document_day": "",
+        "document_source": "",
+        "term_kind": "",
+        "term_name": "",
+        "reply_offset": "",
+    },
     "code.bisect_candidates": {"page": "", "audience": "audience"},
     "code.context_pack": {"page": "", "reply_offset": "", "audience": "audience"},
     "code.review_brief": {"order": "", "reply_offset": "", "audience": "audience"},
@@ -10025,6 +10032,8 @@ class AuditListInput(TypedDict, total=False):
     document: NotRequired[Optional[str]]
     document_source: NotRequired[Optional[str]]
     document_day: NotRequired[Optional[str]]
+    term_kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
+    term_name: NotRequired[Optional[str]]
 
 
 class AuditListBody(TypedDict, total=False):
@@ -10044,6 +10053,8 @@ class AuditListBody(TypedDict, total=False):
     document: NotRequired[Optional[str]]
     document_source: NotRequired[Optional[str]]
     document_day: NotRequired[Optional[str]]
+    term_kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
+    term_name: NotRequired[Optional[str]]
 
 
 class AuditListOutput(TypedDict, total=False):

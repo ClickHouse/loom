@@ -17226,7 +17226,7 @@
     "audit": {
      "prog": "loom audit",
      "usage": null,
-     "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, or when the server refused the call or does not check documents yet.\n",
+     "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, or when the server refused the call or does not check documents yet.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -17282,7 +17282,7 @@
         "document": {
          "prog": "loom audit document",
          "usage": null,
-         "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, or when the server refused the call or does not check documents yet.\n",
+         "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, or when the server refused the call or does not check documents yet.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -17448,16 +17448,222 @@
            "metavar": null
           }
          ]
+        },
+        "term": {
+         "prog": "loom audit term",
+         "usage": null,
+         "description": "`loom audit term`: the history of one team vocabulary term, from the audit log.\n\n  loom audit term entity_type/customer --namespace billing\n  loom audit term customer --namespace billing\n  loom audit term 'entity_type/Sales Order' --scope org\n\nTakes the term as KIND/NAME (KIND is entity_type, relation_verb or attribute; split at\nthe first `/`, so the name may hold one) or as NAME --kind KIND, which name the same\nterm, or as a NAME alone. In a namespace the name takes its kind and stored spelling from\nthe namespace's terms, as `loom ontology show` reads them; a name with a kind that no term\nhas is matched as written. Prints one line per change, newest first: when, who, the event\nand what it did (\"Retired customer (entity type)\"). `--scope org` reads every namespace of\nthe org you can read, and adds a NAMESPACE column; there no terms are read, so the name\nneeds a kind and is matched as written.\n\nExit 0 when a row was found; 1 when none was (\"No audit events for customer\", and in a\nnamespace when the term was last updated and by whom); 2 on a usage error, a NAME without\na kind that no term has, or when the server refused the call or cannot filter by term yet.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "name"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "kind",
+            "namespace",
+            "scope",
+            "limit",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "namespace",
+            "scope"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "name",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the term, as KIND/NAME or NAME",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--kind"
+           ],
+           "dest": "kind",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "entity_type",
+            "relation_verb",
+            "attribute"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the term's kind as KIND prints it: entity_type, relation_verb or attribute",
+           "metavar": "KIND"
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the namespace (default: the session's)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: every namespace of the org you can read",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--limit"
+           ],
+           "dest": "limit",
+           "action": "_StoreAction",
+           "default": 100,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_audit_terms:_positive",
+           "required": false,
+           "help": "at most N rows (default 100)",
+           "metavar": "N"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the matching audit rows",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
-        "document": "loom audit document"
+        "document": "loom audit document",
+        "term": "loom audit term"
        },
        "choices_help": [
         {
          "dest": "document",
          "help": "whether and why one document was deleted",
          "metavar": "document"
+        },
+        {
+         "dest": "term",
+         "help": "the history of one team vocabulary term",
+         "metavar": "term"
         }
        ]
       }
@@ -76020,7 +76226,7 @@
     },
     {
      "dest": "audit",
-     "help": "Check whether and why one document was deleted (`loom audit --help`).",
+     "help": "Check whether and why one document was deleted, and print a team vocabulary term's history (`loom audit --help`).",
      "metavar": "audit"
     },
     {

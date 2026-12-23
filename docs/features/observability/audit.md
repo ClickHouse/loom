@@ -393,9 +393,16 @@ that `code.repos` lists to the caller and counts the others in `hidden_branches`
 | `event_type` | exact match                                                          |
 | `actor`      | 1 to 20 exact actors; a row of any of them matches                   |
 | `since`      | rows with `ts >= since`                                              |
+| `term_kind`  | only the saves and confirmations of terms of this kind               |
+| `term_name`  | with `term_kind`, only those of the term with this exact name        |
 | `limit`      | 1–500, default 50                                                    |
 | `cursor`     | `next_cursor` from the previous page; pass the filters again with it |
 | `fields`     | project the output rows to these fields                              |
+
+`term_kind` and `term_name` read
+[a team vocabulary term's history](../team-vocabulary.md#a-terms-history). The table lists
+the common filters; the [reference](../../reference/operations/audit.md#auditlist) lists
+every field, the `document` ones included.
 
 `actor` narrows the rows the caller already reads and widens nothing: with it, naming a
 namespace you cannot read still returns an empty page. A principal has two spellings

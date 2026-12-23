@@ -15790,6 +15790,24 @@ in ClickHouse as before.
      checks that every view and the variant carry the term; the mixed-version gate does
      not check this rule.
 
+691. **`audit.list` reads one team vocabulary term's history** (no migration):
+     `term_kind`, and `term_name` with it, keep only the rows of the audited ontology ops
+     (`namespace.register_ontology`, `namespace.confirm_ontology`) about terms of that
+     kind and name. N-1 does not know the fields: it serves the page unfiltered and names
+     them in `ignored_args`. No client presents that page as a term's history:
+     `audit.list` is in `APPLIED_FIELDS`, so the Python and TypeScript SDKs raise
+     `NotAppliedError` on it, `loom audit term` then prints "This server can't list a
+     term's history yet." and exits 2, and the dashboard's Audit log says the server
+     ignored the term filter and that the list shows every event, not only the term's;
+     its line above Load more names no term. Both builds write the term's `kind` and
+     `name` in the subject, so N's filter finds the rows N-1 wrote. N's register subject
+     adds `rejected` to its `before` and `after`, which N-1 never reads; on a row without
+     it both histories word a retire from pending as a rejection. Nothing else is
+     stored, so a rollback needs no step. `tests/unit/test_cli_audit_terms.py`,
+     `tests/unit/test_ontology_audit_fixtures.py` and
+     `frontend/src/views/admin/Audit.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -655,6 +655,8 @@ type AuditListInput struct {
 	Document        Optional[string]   `json:"document,omitempty"`
 	DocumentSource  Optional[string]   `json:"document_source,omitempty"`
 	DocumentDay     Optional[string]   `json:"document_day,omitempty"`
+	TermKind        Optional[string]   `json:"term_kind,omitempty"`
+	TermName        Optional[string]   `json:"term_name,omitempty"`
 }
 
 // AuditListOutput is the response from audit.list.

@@ -413,11 +413,11 @@ describe("the object a page shows is in its URL", () => {
 
   // Fails when the Audit log does not own the keys: boot would drop the filters a reload or
   // a copied link names, and the page would open on seven days of every actor.
-  it("the Audit log owns ?period=, ?actor= and ?event=: boot keeps them, and no other view carries them", () => {
-    setLocation("/admin/activity?period=30&actor=alice&event=memory.set&run=r");
+  it("the Audit log owns ?period=, ?actor=, ?event= and ?term=: boot keeps them, and no other view carries them", () => {
+    setLocation("/admin/activity?period=30&actor=alice&event=memory.set&term=entity_type%2Fcustomer&run=r");
     useStore.getState().bootView("admin:activity");
     expect(window.location.pathname + window.location.search).toBe(
-      "/admin/activity?namespace=team&period=30&actor=alice&event=memory.set",
+      "/admin/activity?namespace=team&period=30&actor=alice&event=memory.set&term=entity_type%2Fcustomer",
     );
     expect(navigationHref("runs")).toBe("/runs?namespace=team");
   });
