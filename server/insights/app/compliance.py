@@ -26,7 +26,7 @@ from server.auth import machines
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.core import audit_keys, leases
-from server.core.ch import get_client, set_query_tag
+from server.core.ch import get_client, set_query_tag, stops_when_cut
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.errors import (
     BackendUnavailableError,
@@ -144,10 +144,12 @@ async def plan_window(auth: AuthInfo | None, input: ComplianceExportInput, windo
         ) from e
     sections = files_of(input.sections, input.read_rows)
     # Each estimate is its own count over the window: run side by side, and the first
-    # section that cannot be read cancels the others.
+    # section that cannot be read cancels the others. Sent read-only, so a count that is
+    # cancelled, by that or by a cut of the request, stops in ClickHouse too.
     try:
-        async with asyncio.TaskGroup() as counts:
-            sizes = [counts.create_task(_estimate(s, input.org, window)) for s in sections]
+        with stops_when_cut():
+            async with asyncio.TaskGroup() as counts:
+                sizes = [counts.create_task(_estimate(s, input.org, window)) for s in sections]
     except* BackendUnavailableError as refused:
         unread = refused.exceptions[0]
         raise unread from unread.__cause__  # the section's refusal, caused by its read
@@ -331,28 +333,22 @@ class Opened:
 
 async def open_section(section: str, plan: Plan) -> Opened:
     """The section's first page, read before anything is streamed (empty when the window
-    holds none)."""
+    holds none). Read-only, so a cut of the steps before the stream stops it in ClickHouse
+    too."""
     pages = READERS[section].pages(plan.org, plan.window)
     try:
-        first = await anext(pages)
+        with stops_when_cut():
+            first = await anext(pages)
     except StopAsyncIteration:
         return Opened([], None)
     return Opened(first, pages)
 
 
-def _iso_default(value: Any) -> str:
-    if isinstance(value, datetime):
-        return iso_utc_ms(value)
-    raise TypeError(f"{type(value).__name__} is not JSON")
-
-
 def json_line(row: Mapping[str, Any]) -> bytes:
-    """One row as its file holds it: sorted keys, no spaces, UTF-8, a newline."""
+    """One row as its file holds it: sorted keys, no spaces, UTF-8, a newline. Every reader
+    yields JSON values (`model_dump(mode="json")`, JSONEachRow): any other raises."""
     return (
-        json.dumps(
-            row, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=_iso_default
-        )
-        + "\n"
+        json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
     ).encode()
 
 

@@ -1,6 +1,8 @@
 // The evidence pack's window and sizes, as `loom compliance export` reads them: a start day
 // is its 00:00 UTC, and an end day is covered whole, so the window ends at the next day's
 // 00:00 UTC (the end is excluded).
+import { SECTIONS, type ComplianceExportInput } from "../api/compliance";
+
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DAY_MS = 86_400_000;
 const UNITS = ["KiB", "MiB", "GiB", "TiB"] as const;
@@ -31,9 +33,19 @@ export function defaultDays(now: Date = new Date()): { from: string; to: string 
   return { from: utcDay(new Date(now.getTime() - 29 * DAY_MS)), to: utcDay(now) };
 }
 
-/** The command that writes the same pack from a terminal. */
-export function cliCommand(from: string, to: string): string {
-  return `loom compliance export --from ${from} --to ${to}`;
+/** `value` as one shell word: quoted unless it holds only characters no shell reads. */
+function shellWord(value: string): string {
+  return /^[\w.@:+-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+/** The command that writes the same pack from a terminal: the org and the window's days,
+ *  the sections when some are left out, and the read rows when the plan adds them. */
+export function cliCommand(from: string, to: string, body: ComplianceExportInput): string {
+  const args = [`--org ${shellWord(body.org)}`, `--from ${from}`, `--to ${to}`];
+  const sections = body.sections ?? SECTIONS;
+  if (sections.length < SECTIONS.length) args.push(`--sections ${sections.join(",")}`);
+  if (body.read_rows) args.push("--read-rows");
+  return `loom compliance export ${args.join(" ")}`;
 }
 
 /** '812 KiB', '1.4 GiB': binary units, one decimal from MiB up, as the server says sizes. */

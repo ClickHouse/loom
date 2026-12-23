@@ -4,7 +4,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { compliancePack, compliancePlan, type ComplianceExportOutput } from "../../api/compliance";
+import {
+  compliancePack,
+  compliancePlan,
+  type ComplianceExportInput,
+  type ComplianceExportOutput,
+} from "../../api/compliance";
 import { ApiError } from "../../lib/errors";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
 import { openFileSink, SinkTooLarge, type FileSink } from "../../lib/fileSink";
@@ -21,10 +26,10 @@ vi.mock("../../lib/fileSink", async (importOriginal) => ({
   openFileSink: vi.fn(),
 }));
 
-const plan = (body: Record<string, unknown>): ComplianceExportOutput => ({
+const plan = (body: ComplianceExportInput): ComplianceExportOutput => ({
   org: "acme",
-  since: String(body.since),
-  until: String(body.until),
+  since: body.since,
+  until: body.until,
   role: "org_admin",
   scope: "caller_reach",
   scope_statement: "This pack holds what an org admin's own reads return for the window.",
@@ -112,7 +117,7 @@ describe("Evidence pack: Check", () => {
     });
     const estimate = await screen.findByRole("region", { name: "Estimate" });
     expect(estimate).toHaveTextContent("From 1 Jan 2026 00:00 UTC to 1 Feb 2026 00:00 UTC, the end excluded.");
-    expect(estimate).toHaveTextContent("reads_summary: about 2.0 MiB");
+    expect(estimate).toHaveTextContent("Read receipts, summarized by day: about 2.0 MiB");
     expect(estimate).toHaveTextContent("of at most 2.0 GiB");
     expect(exportButton()).toBeEnabled();
   });
@@ -197,7 +202,7 @@ describe("Evidence pack: Check", () => {
     render(<AuditEvidencePack org="acme" />);
     await check();
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("audit: about 3.0 GiB");
+    expect(alert).toHaveTextContent("Audit log: about 3.0 GiB");
     expect(alert).not.toHaveTextContent(String(3 * 1024 ** 3));
   });
 });
@@ -258,7 +263,7 @@ describe("Evidence pack: Export", () => {
     // Without a save picker the buffer stops at its limit; the server is still sending.
     const { sink, aborted } = recordingSink();
     sink.write = async () => {
-      throw new SinkTooLarge("loom compliance export --from 2026-01-01 --to 2026-01-31");
+      throw new SinkTooLarge("loom compliance export --org acme --from 2026-01-01 --to 2026-01-31");
     };
     vi.mocked(openFileSink).mockResolvedValueOnce(sink);
     let signal: AbortSignal | undefined;
@@ -278,7 +283,7 @@ describe("Evidence pack: Export", () => {
     await screen.findByRole("region", { name: "Estimate" });
     await userEvent.click(exportButton());
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "run loom compliance export --from 2026-01-01 --to 2026-01-31",
+      "run loom compliance export --org acme --from 2026-01-01 --to 2026-01-31",
     );
     expect(signal?.aborted).toBe(true);
     expect(aborted()).toBe(true);
@@ -294,10 +299,37 @@ describe("Evidence pack: Export", () => {
     await screen.findByRole("region", { name: "Estimate" });
     await userEvent.click(exportButton());
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      `${NOT_OPENED} Choose another file, or run loom compliance export --from 2026-01-01 --to 2026-01-31`,
+      `${NOT_OPENED} Choose another file, or run loom compliance export --org acme --from 2026-01-01 --to 2026-01-31`,
     );
     expect(compliancePack).not.toHaveBeenCalled();
     expect(exportButton()).toBeEnabled();
+  });
+
+  it("names the org, the sections left out and the read rows in the CLI command", async () => {
+    // A platform admin exporting another org: the command must not fall back to the token's org.
+    vi.mocked(openFileSink).mockRejectedValueOnce(new DOMException("locked", "NoModificationAllowedError"));
+    vi.mocked(compliancePlan).mockImplementationOnce(async (input) => ({
+      ...plan({ ...input }),
+      org: "globex",
+      sections: [
+        { section: "audit", bytes: 4096 },
+        { section: "reads", bytes: 8192 },
+      ],
+    }));
+    render(<AuditEvidencePack org="globex" />);
+    setDay("From", "2026-01-01");
+    setDay("To", "2026-01-31");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Read receipts, summarized by day" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Erasures" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Include read-audit rows" }));
+    await check();
+    const estimate = await screen.findByRole("region", { name: "Estimate" });
+    expect(estimate).toHaveTextContent("Audit log: about 4 KiB");
+    expect(estimate).toHaveTextContent("Read receipts, one per line: about 8 KiB");
+    await userEvent.click(exportButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "run loom compliance export --org globex --from 2026-01-01 --to 2026-01-31 --sections audit --read-rows",
+    );
   });
 
   it("keeps the window fixed while a download runs", async () => {

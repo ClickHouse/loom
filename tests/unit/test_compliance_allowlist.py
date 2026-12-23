@@ -15,9 +15,11 @@ from typing import Any
 import pytest
 
 from server.erasure.api.erasure import ErasureStatusOutput
-from server.insights.api.models_audit import AuditListOutput, AuditListRow
+from server.insights.api.models_audit import AuditListRow
 from server.insights.api.models_reads import ReceiptRow
+from server.insights.app import audit as audit_app
 from server.insights.app import compliance_sections as sections
+from server.insights.store.audit import AuditRow
 from tests.unit._audit_key_fake import fake_audit_key
 from tests.unit._evidence_pack import capture, pack_bytes, plan_of
 
@@ -78,33 +80,92 @@ def test_a_nested_row_keeps_its_own_allowlist_and_a_count_map_its_counts() -> No
     }
 
 
-async def test_the_audit_reader_writes_allowlisted_fields_only(monkeypatch) -> None:
-    row = {
-        "ts": datetime(2026, 1, 2, tzinfo=UTC),
-        "event_type": "memory.set",
-        "org": "acme",
-        "namespace": "team",
-        "actor": "human:ana@example.com",
-        "subject": '{"key":"k1"}',
-        "request_id": "r1",
-        "row_hash": "ab" * 32,
-    }
-    seen: list[Any] = []
-
-    async def audit_list(input: Any) -> AuditListOutput:
-        seen.append(input)
-        return AuditListOutput(
-            rows=[AuditListRow.model_validate(row)], next_cursor=None, document_sha256s=["x"]
-        )
-
-    monkeypatch.setattr(sections, "handle_audit_list", audit_list)
-    pages = [page async for page in sections.READERS["audit"].pages("acme", WINDOW)]
-    assert [set(r) for p in pages for r in p] == [set(row) - {"row_hash"}]
-    assert (seen[0].since, seen[0].until, seen[0].namespace) == (
-        WINDOW.since,
-        WINDOW.until,
-        None,
+def _audit_row(ts: datetime, request_id: str) -> AuditRow:
+    return AuditRow(
+        ts=ts,
+        event_type="memory.set",
+        org="acme",
+        namespace="team",
+        actor="human:ana@example.com",
+        subject='{"key":"k1"}',
+        request_id=request_id,
+        row_hash="ab" * 32,
     )
+
+
+async def test_the_audit_reader_reads_each_month_newest_first_under_one_scope(
+    monkeypatch,
+) -> None:
+    """`audit.list`'s org-wide pages, a calendar month at a time, newest month first: each
+    statement bounded to its month, a month's next page read after its keyset, the scope
+    resolved once, and every row allowlisted."""
+    stored = [
+        _audit_row(datetime(2026, 3, 5, tzinfo=UTC), "r-mar-2"),
+        _audit_row(datetime(2026, 3, 2, tzinfo=UTC), "r-mar-1"),
+        _audit_row(datetime(2026, 1, 20, tzinfo=UTC), "r-jan"),
+    ]
+    scope = (" AND namespace IN {ns:Array(String)}", {"ns": ["team"]})
+    scopes: list[str] = []
+    reads: list[tuple[datetime, datetime, Any]] = []
+
+    async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]]:
+        scopes.append(org)
+        return scope
+
+    async def list_page(org: str, **kw: Any) -> list[AuditRow]:
+        assert (kw["scope_where"], kw["scope_params"]) == scope
+        since, until, before = kw["since"], kw["until"], kw.get("before")
+        reads.append((since, until, before))
+        kept = [
+            r
+            for r in stored
+            if since <= r.ts < until and (before is None or (r.ts, r.request_id) < before[:2])
+        ]
+        return kept[: kw["limit"]]
+
+    async def nothing_named(org: str, events: Any, **_: Any) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(sections, "org_wide_scope", org_wide_scope)
+    monkeypatch.setattr(sections, "AUDIT_PAGE", 1)
+    monkeypatch.setattr(audit_app.audit_repo, "list_page", list_page)
+    monkeypatch.setattr(audit_app, "readable_sources", nothing_named)
+    monkeypatch.setattr(audit_app, "listed_namespaces", nothing_named)
+    window = sections.Window(datetime(2026, 1, 15, tzinfo=UTC), datetime(2026, 3, 10, tzinfo=UTC))
+    pages = [page async for page in sections.READERS["audit"].pages("acme", window)]
+    assert [[r["request_id"] for r in p] for p in pages] == [
+        ["r-mar-2"],
+        ["r-mar-1"],
+        [],
+        ["r-jan"],
+    ]
+    assert all(set(r) == sections.ALLOWLIST["audit"] for p in pages for r in p)
+    assert scopes == ["acme"]
+    mar, feb, jan = (
+        (datetime(2026, 3, 1, tzinfo=UTC), window.until),
+        (datetime(2026, 2, 1, tzinfo=UTC), datetime(2026, 3, 1, tzinfo=UTC)),
+        (window.since, datetime(2026, 2, 1, tzinfo=UTC)),
+    )
+    assert reads == [
+        (*mar, None),
+        (*mar, (stored[0].ts, "r-mar-2", None)),
+        (*feb, None),
+        (*jan, None),
+    ]
+
+
+async def test_the_audit_reader_reads_nothing_for_a_caller_who_reads_no_namespace(
+    monkeypatch,
+) -> None:
+    async def org_wide_scope(org: str) -> None:
+        return None
+
+    async def list_page(org: str, **kw: Any) -> list[AuditRow]:
+        raise AssertionError("no statement for a caller who reads none of the org")
+
+    monkeypatch.setattr(sections, "org_wide_scope", org_wide_scope)
+    monkeypatch.setattr(audit_app.audit_repo, "list_page", list_page)
+    assert [p async for p in sections.READERS["audit"].pages("acme", WINDOW)] == [[]]
 
 
 async def test_the_erasure_reader_keeps_the_window_and_allowlisted_fields(monkeypatch) -> None:

@@ -35,7 +35,8 @@ export interface ComplianceExportOutput {
   estimated_bytes: number;
   max_bytes: number;
   key_id: string;
-  stream: { path: string; body: Record<string, unknown> };
+  /** The route that streams the pack, and the input to post it: `until` clamped to the plan's. */
+  stream: { path: string; body: ComplianceExportInput };
 }
 
 /** POST /v1/compliance.export: the pack's plan; writes nothing. */

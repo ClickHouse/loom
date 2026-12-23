@@ -123,8 +123,14 @@ async def test_two_exports_of_the_same_rows_are_the_same_bytes(monkeypatch):
 
 
 def test_a_line_is_sorted_compact_json() -> None:
-    row = {"b": 1, "a": "é", "t": datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)}
+    row = {"b": 1, "a": "é", "t": "2026-01-02T03:04:05.678Z"}
     assert pack.json_line(row) == '{"a":"é","b":1,"t":"2026-01-02T03:04:05.678Z"}\n'.encode()
+
+
+def test_a_value_that_is_no_json_fails_loudly() -> None:
+    # Every reader hands on JSON values; a datetime would be a reader's bug, not a line.
+    with pytest.raises(TypeError):
+        pack.json_line({"t": datetime(2026, 1, 2, tzinfo=UTC)})
 
 
 async def test_a_read_that_fails_on_a_later_page_leaves_no_manifest(monkeypatch, tmp_path):

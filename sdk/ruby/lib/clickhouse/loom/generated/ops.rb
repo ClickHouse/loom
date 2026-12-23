@@ -1639,7 +1639,7 @@ module ClickHouse
       # The `compliance.*` operations.
       class ComplianceOps < OpGroup
         # `compliance.export` (org_admin, Idempotency-Key, no replay, experimental).
-        # Plans one org's evidence pack for a window and answers the plan: per-section size
+        # Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it.
         # Required: org, since, until.
         def export(body = nil, request_options: nil, **fields)
           call_op("compliance.export", body, fields, request_options)

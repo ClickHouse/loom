@@ -15726,7 +15726,7 @@ class AttributionPreview(TypedDict, total=False):
 
 
 class ComplianceExportInput(TypedDict, total=False):
-    "Plans one org's evidence pack for a window and answers the plan: per-section size"
+    "Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it."
 
     org: Required[str]
     since: Required[str]  # date-time as ISO-8601 text
@@ -15736,7 +15736,7 @@ class ComplianceExportInput(TypedDict, total=False):
 
 
 class ComplianceExportBody(TypedDict, total=False):
-    "Plans one org's evidence pack for a window and answers the plan: per-section size"
+    "Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it."
 
     org: NotRequired[str]
     since: Required[str]  # date-time as ISO-8601 text

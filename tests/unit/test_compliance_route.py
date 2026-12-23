@@ -3,8 +3,9 @@ export holds it, given back on every refusal, and neither read nor told to a cal
 org refuses or to a fleet short of the export table), the probe of every section before
 the first byte, the lease renewed once the steps before the stream are done, a pack sent
 whole counted `ok` once with the bytes sent, a client that leaves mid-stream recorded as
-`client_gone`, and the org's exports left `running` by a stopped process written `failed`
-with a version above their own."""
+`client_gone`, a stream cancelled as `cancelled` and one that fails on an error of its own
+as `stream_failed`, and the org's exports left `running` by a stopped process written
+`failed` with a version above their own."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import asyncio
 import contextlib
 import time
 from collections.abc import AsyncIterator, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -348,6 +350,78 @@ async def test_a_client_that_leaves_mid_stream_leaves_the_export_failed(monkeypa
     assert world.metrics == ["failed"]
     # The body stopped inside a file was closed first, so the zip closed whole.
     assert response.hold.sink._zip.fp is None
+
+
+async def _a_request() -> dict[str, Any]:
+    return {"type": "http.request", "body": b"", "more_body": False}
+
+
+async def _a_client_that_never_drains(message: dict[str, Any]) -> None:
+    if message["type"] == "http.response.body":
+        await asyncio.Event().wait()
+
+
+def _failed_as(world: World) -> tuple[str, str]:
+    """The failed row's reason and the `compliance.export_failed` row's."""
+    assert [e for e, _ in world.got.audit] == ["compliance.export", "compliance.export_failed"]
+    assert world.metrics == ["failed"]
+    return world.got.rows[-1]["error"], world.got.audit[1][1]["reason"]
+
+
+async def test_a_client_that_leaves_on_an_older_asgi_server_leaves_client_gone(
+    monkeypatch,
+) -> None:
+    """An ASGI server before spec 2.4 tells a disconnect through `receive`: the response
+    then cancels its body and returns, with no error."""
+    world = World(monkeypatch, ["audit"])
+    response = await world.post()
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.disconnect"}
+
+    await response(
+        {"type": "http", "asgi": {"spec_version": "2.3"}}, receive, _a_client_that_never_drains
+    )
+    assert _failed_as(world) == ("client_gone", "client_gone")
+    assert world.lease is not None and world.lease.released
+
+
+async def test_a_stream_cancelled_mid_body_is_recorded_cancelled(monkeypatch) -> None:
+    """A server that shuts down cancels the response: the trail says `cancelled`, never a
+    client that left."""
+    world = World(monkeypatch, ["audit"])
+    response = await world.post()
+    body_sent = asyncio.Event()
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.body":
+            body_sent.set()
+            await asyncio.Event().wait()  # a slow client: the chunk never drains
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+    sending = asyncio.create_task(response(scope, _a_request, send))
+    await body_sent.wait()
+    sending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sending
+    assert _failed_as(world) == ("cancelled", "cancelled")
+
+
+async def test_a_stream_that_fails_on_its_own_error_is_recorded_stream_failed(
+    monkeypatch,
+) -> None:
+    """A row that is no JSON raises in the body, an error neither a read nor the client:
+    the trail names it as the stream's own failure."""
+    world = World(monkeypatch, ["audit"])
+    world.readers["audit"] = Reader([[{"ts": datetime(2026, 1, 2, tzinfo=UTC)}]])
+    response = await world.post()
+
+    async def send(message: dict[str, Any]) -> None:
+        return None
+
+    with pytest.raises(TypeError):
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, _a_request, send)
+    assert _failed_as(world) == ("stream_failed", "stream_failed")
 
 
 async def test_an_abandoned_running_export_is_written_failed_above_its_version() -> None:

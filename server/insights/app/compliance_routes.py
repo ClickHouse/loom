@@ -28,6 +28,7 @@ from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response, StreamingResponse
+from starlette.requests import ClientDisconnect
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
@@ -105,13 +106,21 @@ class _Hold:
 
     async def fail(self, error: BaseException | None) -> None:
         """Record a pack that did not reach its end: the row `failed` with the reason, the
-        `compliance.export_failed` audit row and the metric."""
+        `compliance.export_failed` audit row and the metric. A response that returned
+        without its end (`None`, an ASGI server that cancels the body when its client
+        leaves) or whose send failed is a client that left; a cancel of the request, such
+        as a server shutting down, `cancelled`."""
         if isinstance(error, pack.PackAborted):
             reason: str = error.reason
         elif isinstance(error, leases.LeaseLost):
             reason = "lease_lost"
-        else:
+        elif isinstance(error, asyncio.CancelledError):
+            reason = "cancelled"
+        elif error is None or isinstance(error, ClientDisconnect | OSError):
             reason = "client_gone"
+        else:
+            reason = "stream_failed"
+            log.error("compliance pack %s: the stream failed", self.export_id, exc_info=error)
         await self.abandon(reason)
         self.record("failed")
 

@@ -99,7 +99,8 @@ Each export writes a `compliance.export` audit row when it starts and a
 `compliance.exported` row naming the manifest's SHA-256 and the pack's size before
 `manifest.json`, `manifest.sig` and the zip's central directory are sent. A pack whose
 stream stopped before that row, for a failed read, the size limit, a lost lease, a client
-that left or an audit row that could not be written, holds no signature and never
+that left (`client_gone`), the server stopping (`cancelled`), an error of the stream's own
+(`stream_failed`) or an audit row that could not be written, holds no signature and never
 verifies, even with its central directory rebuilt from the entries it holds; its export
 row is `failed` and a `compliance.export_failed` audit row names the reason. An export
 refused once its row is written ends the same way: its `compliance.export` audit row

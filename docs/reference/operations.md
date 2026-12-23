@@ -303,7 +303,7 @@ Fields for every `compliance` op: [operations/compliance.md](operations/complian
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`compliance.export`](operations/compliance.md#complianceexport) | Plans one org's evidence pack for a window and answers the plan: per-section size estimates, the role's fixed sentence and the stream route (POST /v1/compliance/pack) that writes the zip; this op… | org_admin | idempotent, no replay | hidden |  |
+| [`compliance.export`](operations/compliance.md#complianceexport) | Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it. | org_admin | idempotent, no replay | hidden |  |
 
 ### conflicts
 

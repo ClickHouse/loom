@@ -18,10 +18,11 @@ PACK_PATH = "/v1/compliance/pack"
 
 
 class ComplianceExportInput(ClosedModel):
-    """Plans one org's evidence pack for a window and answers the plan: per-section size
-    estimates, the role's fixed sentence and the stream route (POST /v1/compliance/pack)
-    that writes the zip; this op writes no file. The pack holds what the caller's own reads
-    return. Platform admin for any org, org admin for its own; not on MCP."""
+    """Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it.
+
+    The plan holds the window as covered, each file's size estimate, the role's fixed
+    sentence and the body to post to the stream route. The pack holds what the caller's own
+    reads return. Platform admin for any org, org admin for its own; not on MCP."""
 
     org: str = Field(..., min_length=1, max_length=128)
     since: AwareDatetime = Field(..., description="Window start, inclusive.")

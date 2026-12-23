@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `compliance.export`
 
-Plans one org's evidence pack for a window and answers the plan: per-section size estimates, the role's fixed sentence and the stream route (POST /v1/compliance/pack) that writes the zip; this op…
+Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it.
 
 `POST /v1/compliance.export` · not served over MCP · role `org_admin` · idempotent, no replay · experimental
 

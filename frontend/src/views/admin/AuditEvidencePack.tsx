@@ -36,11 +36,18 @@ export const ESTIMATING = "Estimating…";
 export const INCOMPLETE = "The export stopped before it finished; the file is incomplete and will not verify.";
 export const NOT_OPENED = "This browser couldn't open that file to write the pack.";
 const BAD_WINDOW = "Choose a start day on or before the end day.";
-const SECTION_LABELS: Record<Section, string> = {
+// Each file of a pack under the words the form names it by: a section's checkbox, or the
+// read rows' switch.
+const FILE_LABELS: Record<Section | "reads", string> = {
   audit: "Audit log",
   reads_summary: "Read receipts, summarized by day",
+  reads: "Read receipts, one per line",
   erasures: "Erasures",
 };
+
+function fileLabel(name: string): string {
+  return Object.hasOwn(FILE_LABELS, name) ? FILE_LABELS[name as keyof typeof FILE_LABELS] : name;
+}
 
 type Check =
   | { state: "idle" }
@@ -128,7 +135,7 @@ export function AuditEvidencePack({ org }: { org: string }) {
 
   const runExport = async (plan: ComplianceExportOutput) => {
     const filename = packFilename(plan.org, plan.since, plan.until);
-    const command = cliCommand(days.from, days.to);
+    const command = cliCommand(days.from, days.to, plan.stream.body);
     let sink: FileSink | null;
     try {
       sink = await openFileSink(filename, { cliCommand: command, type: "application/zip" });
@@ -198,7 +205,7 @@ export function AuditEvidencePack({ org }: { org: string }) {
         {SECTIONS.map((s) => (
           <Checkbox
             key={s}
-            label={SECTION_LABELS[s]}
+            label={FILE_LABELS[s]}
             checked={sections.includes(s)}
             disabled={busy}
             onCheckedChange={(c) => {
@@ -262,7 +269,7 @@ export function AuditEvidencePack({ org }: { org: string }) {
                 <ul className="m-0 pl-4">
                   {sizesOf(check.error).map(([s, n]) => (
                     <li key={s}>
-                      {s}: about {readableBytes(n)}
+                      {fileLabel(s)}: about {readableBytes(n)}
                     </li>
                   ))}
                 </ul>
@@ -282,7 +289,7 @@ export function AuditEvidencePack({ org }: { org: string }) {
           <ul className="m-0 pl-4">
             {plan.sections.map((s) => (
               <li key={s.section}>
-                {s.section}: about {readableBytes(s.bytes)}
+                {fileLabel(s.section)}: about {readableBytes(s.bytes)}
               </li>
             ))}
           </ul>

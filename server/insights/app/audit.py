@@ -4,6 +4,7 @@ audit trace other domains read (`audit_rows_for_request`)."""
 from __future__ import annotations
 
 import base64
+from collections.abc import AsyncGenerator
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -210,6 +211,62 @@ async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     return where, params
 
 
+async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
+    """`page` as `audit.list` answers the caller: a copy's source name, and a copy rule
+    run's source counts, go only to a caller who reads that source, and a repository group
+    edit's members, or a trunk access change's branches, only to one `code.repos` lists
+    them to."""
+    events = [(r.event_type, r.subject) for r in page]
+    readable = await readable_sources(org, events, op="audit.list")
+    listed = await listed_namespaces(org, events)
+    return [
+        AuditListRow(
+            **{
+                **r.model_dump(),
+                "subject": caller_audit_subject(
+                    r.event_type, r.subject, readable_sources=readable, listed_namespaces=listed
+                ),
+            }
+        )
+        for r in page
+    ]
+
+
+async def org_wide_pages(
+    org: str,
+    scope: tuple[str, dict[str, Any]],
+    *,
+    since: datetime,
+    until: datetime,
+    limit: int,
+) -> AsyncGenerator[list[AuditListRow], None]:
+    """The pages an `audit.list` that names no namespace answers over [since, until),
+    newest first, under `scope` (`org_wide_scope`, resolved once by the caller): each page
+    read after the last one's keyset, and never ended inside one write, as the op pages.
+    A page reads every row of the window older than its keyset to find its newest
+    `limit`, since the table is not sorted by time: a window of n rows costs about
+    n**2 / (2 * limit) rows read."""
+    where, params = scope
+    read_page = partial(
+        audit_repo.list_page,
+        org,
+        scope_where=where,
+        scope_params=params,
+        since=since,
+        until=until,
+        limit=limit + 1,  # +1 to detect "more"
+        ch=get_client(),
+    )
+    before: tuple[datetime, str, str | None] | None = None
+    while True:
+        page = await read_page(before=before)
+        page, has_more = await _finish_the_write(page, limit, partial(read_page, before=before))
+        yield await _caller_rows(org, page)
+        if not has_more:
+            return
+        before = (page[-1].ts, page[-1].request_id, None)
+
+
 async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     checked = await _document_check(input)
     ch = get_client()
@@ -270,24 +327,9 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     page = await read_page(before=before)
     # The page's last write is read again under the same cursor.
     page, has_more = await _finish_the_write(page, input.limit, partial(read_page, before=before))
-    # A copy's source name, and a copy rule run's source counts, go only to a caller who
-    # reads that source, and a repository group edit's members, or a trunk access change's
-    # branches, only to one `code.repos` lists them to. Decided before the field
-    # projection, so a call that asks for `subject` alone gets the same.
-    events = [(r.event_type, r.subject) for r in page]
-    readable = await readable_sources(input.org, events, op="audit.list")
-    listed = await listed_namespaces(input.org, events)
-    rows = [
-        AuditListRow(
-            **{
-                **r.model_dump(),
-                "subject": caller_audit_subject(
-                    r.event_type, r.subject, readable_sources=readable, listed_namespaces=listed
-                ),
-            }
-        )
-        for r in page
-    ]
+    # Decided before the field projection, so a call that asks for `subject` alone gets the
+    # same.
+    rows = await _caller_rows(input.org, page)
     next_cursor = _encode_cursor(page[-1].ts, page[-1].request_id) if rows and has_more else None
     project_rows(rows, AuditListRow, input.fields, always=frozenset({"ts"}))
     return AuditListOutput(rows=rows, next_cursor=next_cursor, document_sha256s=matched)

@@ -19,16 +19,18 @@ from typing import Any, Final, Protocol
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc
 from server.erasure.app import as_caller as erasures
-from server.insights.api.models_audit import AuditListInput
 from server.insights.api.models_reads import ReceiptRow
-from server.insights.app.audit import handle_audit_list, org_wide_scope
+from server.insights.app.audit import org_wide_pages, org_wide_scope
 from server.insights.app.reads import reads_scope, receipt_row, whole_second
 from server.insights.domain.compliance import ROW_BYTES, Window
 from server.insights.store import compliance as store
 from server.insights.store import receipts
 from server.insights.store.receipts import ReadsScope
 
-PAGE = 500  # not a setting: rows per read, the most audit.list and erasure.list page
+PAGE = 500  # not a setting: rows per receipt or erasure read, the most an erasure.list page
+# not a setting: rows per audit statement. A page reads its month's rows older than its
+# keyset, so a month of m rows costs about m**2 / (2 * AUDIT_PAGE) rows read.
+AUDIT_PAGE = 5_000
 STATUS_READS = 4  # not a setting: erasure.status reads of one page in flight at once
 
 # The receipt fields a pack leaves out: a content hash and the digest of the op's input.
@@ -107,7 +109,9 @@ class SectionReader(Protocol):
 
 class _Audit:
     """`audit.list` over the window with no namespace named: the org-wide view of every
-    namespace the caller reads, newest first."""
+    namespace the caller reads, newest first. Read a calendar month at a time: a month is
+    the table's partition, so a page re-reads only its own month's older rows, never the
+    window's."""
 
     name = "audit"
 
@@ -119,20 +123,13 @@ class _Audit:
         return await store.audit_estimate(org, where, params, window, row_bytes=ROW_BYTES["audit"])
 
     async def pages(self, org: str, window: Window) -> AsyncGenerator[list[dict[str, Any]], None]:
-        cursor: str | None = None
-        while True:
-            sent = {
-                "org": org,
-                "since": window.since,
-                "until": window.until,
-                "limit": PAGE,
-                "cursor": cursor,
-            }
-            out = await handle_audit_list(AuditListInput.model_validate(sent))
-            yield [project("audit", r.model_dump(mode="json")) for r in out.rows]
-            cursor = out.next_cursor
-            if cursor is None:
-                return
+        scope = await org_wide_scope(org)
+        if scope is None:
+            yield []
+            return
+        for lo, hi in reversed(receipts.months(window.since, window.until)):
+            async for page in org_wide_pages(org, scope, since=lo, until=hi, limit=AUDIT_PAGE):
+                yield [project("audit", r.model_dump(mode="json")) for r in page]
 
 
 async def _reads_scope(org: str) -> ReadsScope | None:
