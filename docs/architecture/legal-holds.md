@@ -193,7 +193,12 @@ today's statement where none is active:
 - The old-tombstone purge keeps the parses, anchors and open marks of a held deleted
   document. `loom.document_mark_events` still leaves by its partition TTL, which a hold
   can't stop; it holds no document text.
-- The original-blob GC skips a namespace with an active hold. Once older rows merge away,
+- The original-blob GC skips a namespace with an active hold. It reads the holds for each
+  page of namespaces it walks, one keyed read an org of the page, and again next to each
+  delete of a namespace's originals, one keyed read, each after one registry read when a
+  name is a mirror's: a namespace with a hold at that read deletes nothing more in the
+  pass, and one with no candidate to delete costs no read of its own. Once older rows
+  merge away,
   nothing says which document an older original belonged to, so the whole namespace
   waits; this costs storage only. A user's erasure does not wait with it: it erases the
   user's own originals of the namespace that no stored version of a held document names
@@ -496,6 +501,10 @@ none: it keeps the time of its text and has a later first commit. Such a documen
 after its hold is released, until an erasure requested after the release reaches it.
 Another writer's head that names the user since before is recorded whenever its text
 was written, and the release leg stands `<erased>` in for the name and leaves the text.
+Another writer's head that does not name the user is recorded, whatever its times, where
+ClickHouse stores a row of the user's at its address, or Postgres a delivery not yet
+settled that the user wrote or that names the user: the release erases the user's
+rows there and leaves the head.
 The cases with no row are for addresses the restored ClickHouse does not list. A
 document it lists is recorded whatever its head's times, and the release then erases at
 that address what the release of the scope erases there, a text written after the
@@ -589,10 +598,13 @@ the held scope. It is marked as one by address (`DocFilter.by_address`).
 
 **Originals.** A user's erasure keeps an original, with the record of who uploaded it,
 while a held document names it, whoever wrote the document: at a head committed in
-Postgres and not yet published, or, for a held document whose held head ClickHouse
-stores, in any stored version, the head or an older version whose row is still stored.
-For a document held only through a head committed in Postgres and not yet published,
-those are the originals that head names. It erases every other original of the user's
+Postgres and not yet published, or in any version ClickHouse stores at the held
+document's address, the head or an older version whose row is still stored, whether
+ClickHouse stores the held head or the document is held only through a head committed
+in Postgres and not yet published. At the address of a held head not yet published it
+also keeps an original that a delivery not yet settled there names, any writer's: a
+version committed in Postgres that ClickHouse does not store yet. It erases
+every other original of the user's
 own in a held namespace as it does anywhere else, bytes, catalog row and upload record:
 an original of a document no hold covers, replaced or not, and one no stored version
 names. It reads them from the user's upload records and the stored versions of the
@@ -602,7 +614,9 @@ while the rows that name them are stored. A page of erasable documents then carr
 the originals its documents name, only erasable ones, and leaves out the address of a
 held document whose head is committed in Postgres and not yet published: for a
 namespace's scope every such head, for a user's scope one the user wrote or that names
-the user. A kept original has no wait row of its own: the held document's row stands for
+the user, and any other writer's at whose address ClickHouse stores a row of the user's,
+or Postgres a delivery not yet settled that the user wrote or that names the user.
+A kept original has no wait row of its own: the held document's row stands for
 it, and the release leg erases it with the document where the held document holds a row
 of the user's and a version stored at the release names the original. The release leg
 reads the held heads of the namespace not yet published before the stored versions: an
@@ -611,7 +625,12 @@ address waits as one held again. A record of bytes another document still names,
 bytes only another writer's held document names, or of an older version whose row merged
 away while the hold was active, stays until the original is swept or the user's erasure
 runs again. The census counts a user's upload records in a held namespace but those of
-the kept originals, so a record the step left fails the erasure.
+the kept originals, so a record the step left fails the erasure. Its counts of the
+document tables leave out the documents ClickHouse lists as held: while a document is
+held only through a head not yet published, the census counts the rows of the scope that
+ClickHouse stores at its address, so the erasure fails, and its next run verifies it once
+the head's delivery has landed. With no such row the erasure completes, with the wait
+row of each such document of its scope.
 
 Under the Postgres authority the records are rows of `loom.document_uploaders`, counted
 by the same rule. Beside a hold `pg_document_catalog.delete` first erases whole, as
@@ -630,7 +649,10 @@ A replay after a ClickHouse restore deletes no original's object, so a held docu
 original stays as the bucket holds it.
 
 The step and the census read the kept originals with one statement
-(`originals_sql(held=True, stored=True)`). Under the Postgres authority each statement
+(`originals_sql(held=True, stored=True)`), and the versions stored at the addresses of
+the held heads not yet published with one more read, after a Postgres read of the
+deliveries not yet settled at those addresses (`_stored_at`). Under the Postgres
+authority each statement
 on the user's upload records binds a list of its own:
 
 | Statement                                           | Binds                                                                             | Takes or counts                                                                          |
@@ -654,9 +676,13 @@ with no upload record in a held namespace the census sends no read of the kept o
 for the Postgres count. The ClickHouse count of `loom.blob_uploads` leaves out the
 records of the same kept originals: those the stored versions name by that statement,
 and those the held heads not yet published name by a list the census reads from Postgres
-before its counts and binds whole (`bind_held`). A
+before its counts and binds whole (`bind_held`). That list also holds the originals
+the versions stored at those heads' addresses name, and those the deliveries not yet
+settled there name. A
 namespace's erasure keeps every original of a held namespace but those an erasable head
-names and no held head does.
+names and no held head does. It also keeps an original that the head ClickHouse stores
+at the address of a held head not yet published names, or that a delivery not yet
+settled there names, whether or not an erasable head names the same bytes.
 
 Under the Postgres authority its `pg_document_catalog.delete` then deletes, in a held
 namespace, the catalog row of each original whose bytes are gone and that no held head

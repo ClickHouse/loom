@@ -6862,7 +6862,7 @@ CREATE TABLE IF NOT EXISTS loom.read_receipts
     INDEX audience_lc_bloom_idx arrayMap(a -> lowerUTF8(a), audience) TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX bot_bloom_idx bot TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX source_id_bloom_idx source_id TYPE bloom_filter(0.01) GRANULARITY 1,
-    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')
+    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)

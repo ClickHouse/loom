@@ -667,14 +667,14 @@ def bot_from(
                 require_audience=require_audience,
                 delegation=delegation,
                 redirect_uris=tuple(uris),
-                reads_as=tuple(_labels_checked(reads_as or [])),
+                reads_as=tuple(labels_checked(reads_as or [])),
                 audience_groups=tuple(groups),
             )
         ),
     }
 
 
-def _labels_checked(labels: list[str]) -> list[str]:
+def labels_checked(labels: list[str]) -> list[str]:
     """The bot's identity labels as given, when each is one (`principals.READS_AS_LABEL`)
     and named once, at most `principals.READS_AS_MAX_LABELS`; ValueError otherwise."""
     if len(labels) > READS_AS_MAX_LABELS:

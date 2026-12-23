@@ -44,7 +44,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from server.auth import machines, pg_alias_rows
+from server.auth import aliases, machines, pg_alias_rows
 from server.auth.oauth_store import token_id
 from server.core import boot_copies, leases, mode_steps, pg
 from server.core.ch import decision_reads, get_client, own_write_reads, sequential_reads
@@ -415,7 +415,8 @@ def _next(row: AliasRow | None, **change: Any) -> dict[str, Any]:
 
 async def write(rows: Sequence[AliasRow]) -> None:
     """Store `rows`, committed before this returns: every read that names a person by an
-    alias reads the rows uncached, so the next one finds the change."""
+    alias reads the rows uncached, so the next one finds the change, and a cache keyed by
+    the org's alias generation (`aliases.generation`) misses in this process."""
     if not rows:
         return
     values = [asdict(r) for r in rows]
@@ -424,6 +425,8 @@ async def write(rows: Sequence[AliasRow]) -> None:
             await pg_alias_rows.upsert(conn, values)
     else:
         await get_client().insert(TABLE, values, settings=committed_insert_settings())
+    for org in {r.org for r in rows}:
+        aliases.invalidate_org(org)
 
 
 def _row_of(stored: Sequence[AliasRow], person: str, address: str) -> AliasRow | None:

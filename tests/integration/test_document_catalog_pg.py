@@ -574,36 +574,39 @@ async def test_a_users_read_of_the_held_heads_not_yet_published_answers_every_wr
     """The read of the held heads a delivery still owes answers, for a user, each such head
     of any writer with its original, and says which are the user's: those they wrote and
     those that name them. With no user every head is the scope's. A head whose delivery
-    settled is published, and is not among them."""
+    settled is published, and is not among them. It also says which are another writer's
+    that name nobody of the user's: the third and the fourth head for the user, and none
+    with no user. And at which a delivery not yet settled is the user's, one the user
+    wrote or that names the user: the head the user wrote, the head that names the user,
+    whose own delivery carries the name, and the fourth, where an older delivery names
+    the user and the head's commit set that name to another person; none with no user."""
     org = unique_org("catalog-pg")
     heads = {
         "doc://written.md": ("ana", {}, False),
         "doc://named.md": ("bo", {"protected_by": "human:Ana"}, False),
         "doc://theirs.md": ("bo", {}, False),
+        "doc://renamed.md": ("bo", {"protected_by": "human:Cy"}, False),
         "doc://settled.md": ("bo", {}, True),
     }
+    delivery = (
+        "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, "
+        "user_id, row, targets, lease_until, settled) "
+        "VALUES ($1, $2, $3, $4, $5, $6::jsonb, 1, now(), $7)"
+    )
     for uri, (writer, people, settled) in heads.items():
         row = {"tags": [], "blob_path": hashlib.sha256(uri.encode()).hexdigest(), **people}
         await pg.execute(
             "INSERT INTO loom.knowledge_heads (org, namespace, source_uri, version, revision, "
-            "deleted, user_id, row) VALUES ($1, $2, $3, 1, 1, false, $4, $5::jsonb)",
+            "deleted, user_id, row) VALUES ($1, $2, $3, 2, 2, false, $4, $5::jsonb)",
             org,
             NS,
             uri,
             writer,
             row,
         )
-        await pg.execute(
-            "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, "
-            "user_id, row, targets, lease_until, settled) "
-            "VALUES ($1, $2, $3, 1, $4, $5::jsonb, 1, now(), $6)",
-            org,
-            NS,
-            uri,
-            writer,
-            row,
-            settled,
-        )
+        await pg.execute(delivery, org, NS, uri, 2, writer, row, settled)
+    named_before = {"tags": [], "blob_path": "", "protected_by": "human:Ana"}
+    await pg.execute(delivery, org, NS, "doc://renamed.md", 1, "bo", named_before, False)
     owed = sorted(uri for uri, (_, _, settled) in heads.items() if not settled)
 
     of_user = await steps_pg.held_unpublished_heads(
@@ -613,12 +616,91 @@ async def test_a_users_read_of_the_held_heads_not_yet_published_answers_every_wr
         "doc://written.md": True,
         "doc://named.md": True,
         "doc://theirs.md": False,
+        "doc://renamed.md": False,
     }
     assert {r["source_uri"]: r["blob_path"] for r in of_user} == {
         uri: hashlib.sha256(uri.encode()).hexdigest() for uri in owed
     }
+    assert {r["source_uri"]: r["theirs"] for r in of_user} == {
+        "doc://written.md": False,
+        "doc://named.md": False,
+        "doc://theirs.md": True,
+        "doc://renamed.md": True,
+    }
+    assert {r["source_uri"]: r["users_delivery"] for r in of_user} == {
+        "doc://written.md": True,
+        "doc://named.md": True,
+        "doc://theirs.md": False,
+        "doc://renamed.md": True,
+    }
     of_scope = await steps_pg.held_unpublished_heads(org, [NS], [], sorted(heads), [])
     assert {r["source_uri"]: r.get("mine") for r in of_scope} == dict.fromkeys(owed, True)
+    assert {r["source_uri"]: r["theirs"] for r in of_scope} == dict.fromkeys(owed, False)
+    assert {r["source_uri"]: r["users_delivery"] for r in of_scope} == dict.fromkeys(owed, False)
+
+
+async def test_a_users_delivery_not_yet_settled_at_another_writers_held_head_holds_the_document(
+    ch: Any,
+) -> None:
+    """Two commits at one address with no publication between them: a user's, then
+    another writer's under a held source, which names nobody. ClickHouse stores no row
+    at the address and Postgres holds both deliveries, not yet settled. The read of the
+    held heads not yet published says a delivery there is the user's, and not a third
+    user's; the head is a held document of the user's scope and of no third user's; the
+    original the user's delivery names, which the user's upload record names too, is
+    kept, among the held uploads and not among the erasable originals; and the user's
+    Postgres step, under the filter that leaves the held documents out, keeps both
+    deliveries and the head."""
+    from server.erasure.store import mutations, steps_held
+    from server.knowledge.store import pg_documents
+
+    org, uri = unique_org("catalog-pg"), "doc://made-up/one"
+    original = await blobs.put(org, NS, b"the first version", uploader="u1", ch=ch)
+
+    def version(number: int, writer: str, tags: list[str]) -> dict[str, Any]:
+        row = {"org": org, "namespace": NS, "source_uri": uri, "doc_id": f"{number:032d}"}
+        return {**row, "version": number, "revision": number, "user_id": writer, "tags": tags}
+
+    first = {**version(1, "u1", []), "blob_path": original}
+    await pg_documents.commit([first], over={}, targets={uri: 1})
+    await pg_documents.commit([version(2, "u2", ["source:plans"])], over={uri: 1}, targets={uri: 1})
+    now, by = datetime.now(UTC).replace(tzinfo=None), "human:u2@example.com"
+    hold = {"org": org, "namespace": NS, "hold_no": 1, "state": "active", "reason": "M"}
+    hold |= {"targets": [("source", "plans", "")], "placed_by": by, "placed_at": now}
+    hold |= {"updated_by": by, "updated_at": now, "version": 1}
+    await ch.insert("loom.legal_holds", [hold], settings={"async_insert": 0})
+
+    async def stored(table: str) -> list[tuple[int, str]]:
+        rows = await pg.fetch(
+            f"SELECT version, user_id FROM loom.{table} WHERE org = $1 ORDER BY version", org
+        )
+        return [(r["version"], r["user_id"]) for r in rows]
+
+    async def held_for(user: str) -> tuple[list[dict[str, Any]], Any]:
+        heads = await steps_pg.held_unpublished_heads(
+            org, [NS], ["source:plans"], [], [], spellings=[user]
+        )
+        scope = await steps_held.held_scope(
+            org, "user_id", user, user_id=user, spellings=[user], ch=ch
+        )
+        return [
+            {k: r[k] for k in ("source_uri", "mine", "theirs", "users_delivery")} for r in heads
+        ], scope
+
+    assert await stored("knowledge_deliveries") == [(1, "u1"), (2, "u2")]
+    head = {"source_uri": uri, "mine": False, "theirs": True}
+    heads, held = await held_for("u1")
+    assert heads == [{**head, "users_delivery": True}]
+    assert held.docs == ((NS, uri, "plans"),)
+    assert (held.held_uploads, held.erasable_blobs) == (((NS, original),), ())
+    heads, of_another = await held_for("u3")
+    assert heads == [{**head, "users_delivery": False}]
+    assert of_another.docs == ()
+
+    with mutations.doc_filter_scope(steps_held.exclusion(held)):
+        await steps_pg.delete_pg_knowledge_by_user(org, "u1")
+    assert await stored("knowledge_deliveries") == [(1, "u1"), (2, "u2")]
+    assert await stored("knowledge_heads") == [(2, "u2")]
 
 
 async def test_the_postgres_delete_of_rows_naming_a_deleted_object_deletes_only_those(

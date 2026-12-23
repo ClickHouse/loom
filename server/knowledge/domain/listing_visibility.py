@@ -15,9 +15,21 @@ from typing import Any, Final
 from server.knowledge.domain.catalog_card import Visibility
 
 # Not a setting: what a namespace admin whom a private channel's copies do not admit is
-# shown of it, enough to confirm a waiting channel; no count and no reading position.
+# shown of it, and an admin of a channel a propose item offered, enough to confirm a
+# waiting or offered channel and add the app; no count and no reading position.
 NAME_ONLY_FIELDS: Final = frozenset(
-    {"id", "name", "status", "follow", "pending_since", "confirmed_at", "listing_state"}
+    {
+        "id",
+        "name",
+        "status",
+        "follow",
+        "pending_since",
+        "confirmed_at",
+        "listing_state",
+        "origin",
+        "proposed_since",
+        "hint",
+    }
 )
 # What the same admin is shown of the channel item that names it.
 _ITEM_NAME_ONLY: Final = frozenset({"type", "id"})

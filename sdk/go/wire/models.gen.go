@@ -12480,6 +12480,9 @@ type KnowledgeSourceChannel struct {
 	FollowedSince   *string         `json:"followed_since,omitempty"`
 	PendingSince    *string         `json:"pending_since,omitempty"`
 	ConfirmedAt     *string         `json:"confirmed_at,omitempty"`
+	Origin          *string         `json:"origin,omitempty"`
+	ProposedSince   *string         `json:"proposed_since,omitempty"`
+	Hint            *string         `json:"hint,omitempty"`
 	Documents       Optional[int64] `json:"documents,omitempty"`
 	ListingState    *string         `json:"listing_state,omitempty"`
 	ACLState        *string         `json:"acl_state,omitempty"`
@@ -12601,6 +12604,7 @@ type KnowledgeSourceEntry struct {
 	ReadFloorDays           Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice                  *string                              `json:"notice,omitempty"`
 	Follow                  Optional[KnowledgeSourceFollow]      `json:"follow,omitempty"`
+	Propose                 Optional[KnowledgeSourcePropose]     `json:"propose,omitempty"`
 	OnHold                  Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds                 Optional[[]string]                   `json:"hold_ids,omitempty"`
 	DocumentsOnHold         Optional[int64]                      `json:"documents_on_hold,omitempty"`
@@ -12774,6 +12778,8 @@ type KnowledgeSourceInspectOutput struct {
 	MineDecisions           *bool                                `json:"mine_decisions,omitempty"`
 	DiscoverOrgWide         *bool                                `json:"discover_org_wide,omitempty"`
 	ReadsAs                 Optional[map[string][]string]        `json:"reads_as,omitempty"`
+	ReadsAsPerson           Optional[[]string]                   `json:"reads_as_person,omitempty"`
+	ReadsAsUnchecked        Optional[[]string]                   `json:"reads_as_unchecked,omitempty"`
 	Repo                    *string                              `json:"repo,omitempty"`
 	KindOptions             Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
 	AuthorTagTypes          Optional[[]string]                   `json:"author_tag_types,omitempty"`
@@ -12787,6 +12793,7 @@ type KnowledgeSourceInspectOutput struct {
 	ReadFloorDays           Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice                  *string                              `json:"notice,omitempty"`
 	Follow                  Optional[KnowledgeSourceFollow]      `json:"follow,omitempty"`
+	Propose                 Optional[KnowledgeSourcePropose]     `json:"propose,omitempty"`
 	OnHold                  Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds                 Optional[[]string]                   `json:"hold_ids,omitempty"`
 	DocumentsOnHold         Optional[int64]                      `json:"documents_on_hold,omitempty"`
@@ -12951,6 +12958,18 @@ type KnowledgeSourceProbe struct {
 	MissingScope *string                      `json:"missing_scope,omitempty"`
 	Users        Optional[int64]              `json:"users,omitempty"`
 	Repositories *[]KnowledgeSourceRepository `json:"repositories,omitempty"`
+}
+
+// KnowledgeSourcePropose is a model used by Loom operations.
+type KnowledgeSourcePropose struct {
+	Include       *[]string `json:"include,omitempty"`
+	Exclude       *[]string `json:"exclude,omitempty"`
+	ListedAt      *string   `json:"listed_at,omitempty"`
+	Read          *string   `json:"read,omitempty"`
+	Proposed      *int64    `json:"proposed,omitempty"`
+	Awaiting      *int64    `json:"awaiting,omitempty"`
+	AwaitingPlace *int64    `json:"awaiting_place,omitempty"`
+	SkippedCount  *int64    `json:"skipped_count,omitempty"`
 }
 
 // KnowledgeSourcePushConfigureInput is the request to knowledge.source.push_configure.
@@ -13306,6 +13325,8 @@ type KnowledgeSourceUpdateInput struct {
 	ExcludeAuthors       Optional[[]string]                    `json:"exclude_authors,omitempty"`
 	DiscoverOrgWide      Optional[bool]                        `json:"discover_org_wide,omitempty"`
 	ReadsAs              Optional[map[string][]string]         `json:"reads_as,omitempty"`
+	DryRun               *bool                                 `json:"dry_run,omitempty"`
+	PreviewSHA256        *string                               `json:"preview_sha256,omitempty"`
 	IncludePerItem       json.RawMessage                       `json:"include_per_item,omitempty"`
 }
 
@@ -13324,6 +13345,7 @@ type KnowledgeSourceUpdateOutput struct {
 	Added            *[]map[string]json.RawMessage        `json:"added,omitempty"`
 	Removed          *[]map[string]json.RawMessage        `json:"removed,omitempty"`
 	Confirmed        *[]string                            `json:"confirmed,omitempty"`
+	ProposedChannels *[]string                            `json:"proposed_channels,omitempty"`
 	Repo             *string                              `json:"repo,omitempty"`
 	KindOptions      Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
 	AuthorTagTypes   Optional[[]string]                   `json:"author_tag_types,omitempty"`
@@ -13341,6 +13363,8 @@ type KnowledgeSourceUpdateOutput struct {
 	Contract         Optional[ContractView]               `json:"contract,omitempty"`
 	ReadsAs          Optional[map[string][]string]        `json:"reads_as,omitempty"`
 	LabelsWithoutBot Optional[[]string]                   `json:"labels_without_bot,omitempty"`
+	ReadsAsPreview   Optional[[]ReadsAsLabel]             `json:"reads_as_preview,omitempty"`
+	PreviewSHA256    *string                              `json:"preview_sha256,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.
@@ -22804,6 +22828,19 @@ type Ratio struct {
 
 // ReaderPolicy is a model used by Loom operations.
 type ReaderPolicy = string
+
+// ReadsAsLabel is a model used by Loom operations.
+type ReadsAsLabel struct {
+	Label   string          `json:"label"`
+	Targets []ReadsAsTarget `json:"targets"`
+}
+
+// ReadsAsTarget is a model used by Loom operations.
+type ReadsAsTarget struct {
+	Target  string           `json:"target"`
+	Items   *int64           `json:"items"`
+	Refused Optional[string] `json:"refused,omitempty"`
+}
 
 // ReasonCount is a model used by Loom operations.
 type ReasonCount struct {

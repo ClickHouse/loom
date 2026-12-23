@@ -3099,6 +3099,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("terms", "contract"),
             ("deletion_lag_action", "contract"),
             ("reads_as", "reads_as"),
+            ("dry_run", ""),
             ("audience", "audience"),
         ],
     ),
@@ -65176,6 +65177,12 @@ pub struct KnowledgeSourceChannel {
     pub pending_since: String,
     #[serde(default = "default_knowledge_source_channel_confirmed_at")]
     pub confirmed_at: String,
+    #[serde(default = "default_knowledge_source_channel_origin")]
+    pub origin: String,
+    #[serde(default = "default_knowledge_source_channel_proposed_since")]
+    pub proposed_since: String,
+    #[serde(default = "default_knowledge_source_channel_hint")]
+    pub hint: String,
     #[serde(default = "default_knowledge_source_channel_documents")]
     pub documents: Option<Integer>,
     #[serde(default = "default_knowledge_source_channel_listing_state")]
@@ -67297,6 +67304,27 @@ pub struct KnowledgeSourceFollow {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourcePropose {
+    #[serde(default = "default_knowledge_source_propose_include")]
+    pub include: Vec<String>,
+    #[serde(default = "default_knowledge_source_propose_exclude")]
+    pub exclude: Vec<String>,
+    #[serde(default = "default_knowledge_source_propose_listed_at")]
+    pub listed_at: String,
+    #[serde(default = "default_knowledge_source_propose_read")]
+    pub read: String,
+    #[serde(default = "default_knowledge_source_propose_proposed")]
+    pub proposed: Integer,
+    #[serde(default = "default_knowledge_source_propose_awaiting")]
+    pub awaiting: Integer,
+    #[serde(default = "default_knowledge_source_propose_awaiting_place")]
+    pub awaiting_place: Integer,
+    #[serde(default = "default_knowledge_source_propose_skipped_count")]
+    pub skipped_count: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RetirementCount {
     pub mechanism: String,
     pub cause: String,
@@ -67533,6 +67561,10 @@ pub struct KnowledgeSourceInspectOutput {
     pub discover_org_wide: bool,
     #[serde(default = "default_knowledge_source_inspect_output_reads_as")]
     pub reads_as: Option<std::collections::HashMap<String, Vec<String>>>,
+    #[serde(default = "default_knowledge_source_inspect_output_reads_as_person")]
+    pub reads_as_person: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_inspect_output_reads_as_unchecked")]
+    pub reads_as_unchecked: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_inspect_output_repo")]
     pub repo: String,
     #[serde(default = "default_knowledge_source_inspect_output_kind_options")]
@@ -67559,6 +67591,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub notice: String,
     #[serde(default = "default_knowledge_source_inspect_output_follow")]
     pub follow: Option<KnowledgeSourceFollow>,
+    #[serde(default = "default_knowledge_source_inspect_output_propose")]
+    pub propose: Option<KnowledgeSourcePropose>,
     #[serde(default = "default_knowledge_source_inspect_output_on_hold")]
     pub on_hold: Option<bool>,
     #[serde(default = "default_knowledge_source_inspect_output_hold_ids")]
@@ -67847,6 +67881,8 @@ pub struct KnowledgeSourceEntry {
     pub notice: String,
     #[serde(default = "default_knowledge_source_entry_follow")]
     pub follow: Option<KnowledgeSourceFollow>,
+    #[serde(default = "default_knowledge_source_entry_propose")]
+    pub propose: Option<KnowledgeSourcePropose>,
     #[serde(default = "default_knowledge_source_entry_on_hold")]
     pub on_hold: Option<bool>,
     #[serde(default = "default_knowledge_source_entry_hold_ids")]
@@ -69693,6 +69729,32 @@ impl KnowledgeSourceSyncNowInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ReadsAsTargetRefused {
+    #[serde(rename = "reads_as_person")]
+    ReadsAsPerson,
+    #[serde(rename = "unchecked")]
+    Unchecked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReadsAsTarget {
+    pub target: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub items: Option<Integer>,
+    #[serde(default = "default_reads_as_target_refused")]
+    pub refused: Option<ReadsAsTargetRefused>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReadsAsLabel {
+    pub label: String,
+    pub targets: Vec<ReadsAsTarget>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceUpdateOutput {
@@ -69713,6 +69775,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub removed: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_source_update_output_confirmed")]
     pub confirmed: Vec<String>,
+    #[serde(default = "default_knowledge_source_update_output_proposed_channels")]
+    pub proposed_channels: Vec<String>,
     #[serde(default = "default_knowledge_source_update_output_repo")]
     pub repo: String,
     #[serde(default = "default_knowledge_source_update_output_kind_options")]
@@ -69747,6 +69811,10 @@ pub struct KnowledgeSourceUpdateOutput {
     pub reads_as: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_knowledge_source_update_output_labels_without_bot")]
     pub labels_without_bot: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_update_output_reads_as_preview")]
+    pub reads_as_preview: Option<Vec<ReadsAsLabel>>,
+    #[serde(default = "default_knowledge_source_update_output_preview_sha256")]
+    pub preview_sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70549,6 +70617,18 @@ pub struct KnowledgeSourceUpdateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -70597,6 +70677,8 @@ impl KnowledgeSourceUpdateInput {
             exclude_authors: None,
             discover_org_wide: None,
             reads_as: None,
+            dry_run: None,
+            preview_sha256: None,
             include_per_item: None,
         }
     }
@@ -70909,6 +70991,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn reads_as_null(mut self) -> Self {
         self.reads_as = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -150439,6 +150529,15 @@ fn default_knowledge_source_channel_pending_since() -> String {
 fn default_knowledge_source_channel_confirmed_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_channel_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_proposed_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_hint() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_channel_documents() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -151120,6 +151219,12 @@ fn default_knowledge_source_inspect_output_reads_as(
 ) -> Option<std::collections::HashMap<String, Vec<String>>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_reads_as_person() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_reads_as_unchecked() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_repo() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -151247,6 +151352,33 @@ fn default_knowledge_source_follow_overlap() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_follow() -> Option<KnowledgeSourceFollow> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_propose_include() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_propose_exclude() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_propose_listed_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_propose_read() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_propose_proposed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_propose_awaiting() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_propose_awaiting_place() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_propose_skipped_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_propose() -> Option<KnowledgeSourcePropose> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_on_hold() -> Option<bool> {
@@ -151550,6 +151682,9 @@ fn default_knowledge_source_entry_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_follow() -> Option<KnowledgeSourceFollow> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_propose() -> Option<KnowledgeSourcePropose> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_on_hold() -> Option<bool> {
@@ -151986,6 +152121,9 @@ fn default_knowledge_source_update_output_removed() -> Vec<std::collections::Has
 fn default_knowledge_source_update_output_confirmed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_update_output_proposed_channels() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_source_update_output_repo() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -152037,6 +152175,15 @@ fn default_knowledge_source_update_output_reads_as(
 }
 fn default_knowledge_source_update_output_labels_without_bot() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_reads_as_target_refused() -> Option<ReadsAsTargetRefused> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_reads_as_preview() -> Option<Vec<ReadsAsLabel>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_worker_claim_output_retry_after_s() -> Integer {
     serde_json::from_str("0").expect("schema default")

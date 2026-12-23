@@ -12023,6 +12023,9 @@ export interface KnowledgeSourceChannel {
   followed_since?: string;
   pending_since?: string;
   confirmed_at?: string;
+  origin?: string;
+  proposed_since?: string;
+  hint?: string;
   documents?: number | null;
   listing_state?: string;
   acl_state?: string;
@@ -12589,6 +12592,17 @@ export interface KnowledgeSourceFollow {
   overlap?: string[];
 }
 
+export interface KnowledgeSourcePropose {
+  include?: string[];
+  exclude?: string[];
+  listed_at?: string;
+  read?: string;
+  proposed?: number;
+  awaiting?: number;
+  awaiting_place?: number;
+  skipped_count?: number;
+}
+
 export interface SourceRetirements {
   days: number;
   counts?: RetirementCount[];
@@ -12724,6 +12738,8 @@ export interface KnowledgeSourceInspectOutput {
   mine_decisions?: boolean;
   discover_org_wide?: boolean;
   reads_as?: Record<string, string[]> | null;
+  reads_as_person?: string[] | null;
+  reads_as_unchecked?: string[] | null;
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -12740,6 +12756,8 @@ export interface KnowledgeSourceInspectOutput {
   notice?: string;
   /** Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. */
   follow?: KnowledgeSourceFollow | null;
+  /** Slack only, to a caller shown the items: the propose item's patterns, its last listing and, to an admin, its offers counted; null without a propose item. */
+  propose?: KnowledgeSourcePropose | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
@@ -12859,6 +12877,8 @@ export interface KnowledgeSourceEntry {
   notice?: string;
   /** Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. */
   follow?: KnowledgeSourceFollow | null;
+  /** Slack only, to a caller shown the items: the propose item's patterns, its last listing and, to an admin, its offers counted; null without a propose item. */
+  propose?: KnowledgeSourcePropose | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
@@ -13507,7 +13527,22 @@ export interface KnowledgeSourceUpdateInput {
   discover_org_wide?: boolean | null;
   /** Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name */
   reads_as?: Record<string, string[]> | null;
+  /** With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping, and write nothing. */
+  dry_run?: boolean;
+  /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. */
+  preview_sha256?: string;
   include_per_item?: boolean | "own" | null;
+}
+
+export interface ReadsAsLabel {
+  label: string;
+  targets: ReadsAsTarget[];
+}
+
+export interface ReadsAsTarget {
+  target: string;
+  items: number | null;
+  refused?: "reads_as_person" | "unchecked" | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -13520,6 +13555,7 @@ export interface KnowledgeSourceUpdateOutput {
   added?: Array<Record<string, unknown>>;
   removed?: Array<Record<string, unknown>>;
   confirmed?: string[];
+  proposed_channels?: string[];
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -13544,10 +13580,14 @@ export interface KnowledgeSourceUpdateOutput {
   card?: SourceCardSummary | null;
   /** The source's contract after the call; null when the call set no contract field. */
   contract?: ContractView | null;
-  /** The source's reads_as mapping as stored after a call that sent it; null for any other call. */
+  /** The source's reads_as mapping as stored after a call that sent it, or as a dry run would store it; null for any other call. */
   reads_as?: Record<string, string[]> | null;
   /** The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. */
   labels_without_bot?: string[] | null;
+  /** A reads_as dry run: each label's targets with the source's copies whose access list names each (null when its mirror is too large to count); a user target that  */
+  reads_as_preview?: ReadsAsLabel[] | null;
+  /** A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. It covers the source and the mapping, never the counts. */
+  preview_sha256?: string;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
@@ -27576,7 +27616,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"qualify": "", "profile_digest": ""} },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "audience": "audience"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "dry_run": "", "audience": "audience"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },

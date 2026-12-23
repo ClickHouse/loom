@@ -121,7 +121,13 @@ class ValidationError(LoomServerError):
     A source's declared rate sent beside another change answers `reason` `rate_alone`,
     and one the source does not take (a crawl source's, a method class its client never
     sends) `rate_budget`; `discover_org_wide` sent beside another change answers
-    `discovery_alone`.
+    `discovery_alone`; `reads_as` beside another change than its `dry_run` or
+    `preview_sha256` answers `reads_as_alone`, and `dry_run` or `preview_sha256` without
+    `reads_as` `nothing_to_preview`. `knowledge.source.update` answers it with `reason`
+    `reads_as_person` and `targets` for a `reads_as` mapping that adds a person, a
+    `user:` target the source did not map that is an account's verified email or login
+    handle or a verified alias of one: map a service identity, a shared identity or a
+    group, and read as a person through their consented delegation; nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -910,9 +916,10 @@ class PreconditionFailedError(LoomServerError):
     10,000, `audit_reads_required` other than `off`): set or reset it once the rollout
     ends.
     A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
-    `namespace`) answers it with `reason: "preview_required"` when sent without the
-    `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
-    no longer matches what the change does now: show the new dry run and confirm its hash.
+    `namespace`, `knowledge.source.update` with a `reads_as` mapping that adds a target)
+    answers it with `reason: "preview_required"` when sent without the `preview_sha256` of
+    its dry run, and with `reason: "preview_changed"` when that hash no longer matches what
+    the change does now: show the new dry run and confirm its hash.
     `code.repo.set_access` turning a restricted branch's `inherits_trunk_access` on, sent
     without a `preview_sha256`, answers its dry run instead, and with one that no longer
     matches the trunk's grants answers it with `reason: "preview_changed"`.

@@ -692,10 +692,12 @@ _PERSON_FIELD_INSTEAD = {
     "secret_allow_patterns": _SECRET_POLICY,
     "exclude_authors": _EXCLUDE_AUTHORS,
     "reads_as": (
-        "A namespace admin maps a bot's identity labels to source principals with `loom call "
-        "knowledge.source.update org=<org> namespace=<ns> name=<source> "
-        'reads_as:=\'{"<label>": ["group:<name>"]}\'` on their own sign-in (the SDK '
-        f"CLI). Tell the user which labels and principals to map. {_NO_WORKAROUND}"
+        "A namespace admin maps a bot's identity labels to source principals on their own "
+        "sign-in with the SDK CLI: `loom call knowledge.source.update org=<org> "
+        'namespace=<ns> name=<source> reads_as:=\'{"<label>": ["group:<name>"]}\' '
+        "dry_run:=true` answers in reads_as_preview the items each target admits, then the "
+        "same call with `preview_sha256=<hash>` in place of `dry_run:=true` stores it. Tell "
+        f"the user which labels and principals to map. {_NO_WORKAROUND}"
     ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
