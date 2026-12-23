@@ -29,7 +29,13 @@ from server.memory.app import write as write_mod
 from server.memory.app.provenance import label_actor
 from server.memory.store import usage as usage_store
 from server.memory.store import usage_credit
-from server.memory.store.usage import HARM_EVENT, LIKELY_USED_EVENT, MISLED_EVENT, USED_EVENT
+from server.memory.store.usage import (
+    EVIDENCE_EVENT,
+    HARM_EVENT,
+    LIKELY_USED_EVENT,
+    MISLED_EVENT,
+    USED_EVENT,
+)
 from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
@@ -76,8 +82,8 @@ def _events_due(run: ReportRun, kind: str, counted: set[str]) -> list[tuple[str,
     one a failed run put on its use."""
     if kind == USED_EVENT:
         due = [] if USED_EVENT in counted else [(USED_EVENT, run.weight)]
-        if run.outcome != "none" and counted.isdisjoint(("evidence", HARM_EVENT)):
-            due.append(("evidence" if run.outcome == "positive" else HARM_EVENT, run.weight))
+        if run.outcome != "none" and counted.isdisjoint((EVIDENCE_EVENT, HARM_EVENT)):
+            due.append((EVIDENCE_EVENT if run.outcome == "positive" else HARM_EVENT, run.weight))
         return due
     if kind in counted:
         return []
@@ -90,8 +96,8 @@ async def record_report(
     used: Iterable[str],
     misled: Iterable[str],
     likely_used: Iterable[str],
-    room: int | None = None,
-    ch: Any = None,
+    room: int,
+    ch: Any,
 ) -> ReportCounts:
     """Label the memories a run's report names, each once a run, with the run and the
     caller's principal, so `run.retract_credit` can cancel the labels. A memory used gets
@@ -127,7 +133,7 @@ async def record_report(
         memory_id = str(row["memory_id"])
         counted = before.get(memory_id, set())
         kind = next(k for k in usage_credit.REPORT_KINDS if k == named or k in counted)
-        if kind == USED_EVENT and room is not None and len(keys[kind]) >= room:
+        if kind == USED_EVENT and len(keys[kind]) >= room:
             continue
         keys[kind].append(key)
         # A label the run already has is stronger than this report's: it stands alone.
@@ -156,7 +162,7 @@ async def record_report(
         likely_keys=keys[LIKELY_USED_EVENT],
         id_rows=credited,
         used=written[USED_EVENT],
-        evidence=written["evidence"],
+        evidence=written[EVIDENCE_EVENT],
         harm=written[HARM_EVENT],
         misled=written[MISLED_EVENT],
         likely_used=written[LIKELY_USED_EVENT],
@@ -265,11 +271,11 @@ async def retract_credit(
         return len({str(g["mid"]) for g in groups if g["event_type"] == kind and g["net"] > 0})
 
     return CreditRetraction(
-        used=memories("used"),
-        evidence=memories("evidence"),
-        harm=memories("harm"),
-        misled=memories("misled"),
-        likely_used=memories("likely_used"),
+        used=memories(USED_EVENT),
+        evidence=memories(EVIDENCE_EVENT),
+        harm=memories(HARM_EVENT),
+        misled=memories(MISLED_EVENT),
+        likely_used=memories(LIKELY_USED_EVENT),
         events_written=0 if dry_run else len(rows),
         more=more,
     )

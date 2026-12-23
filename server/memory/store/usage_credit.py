@@ -27,6 +27,7 @@ from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store.usage import (
+    EVIDENCE_EVENT,
     HARM_EVENT,
     LABEL_COLUMNS,
     LABEL_KEPT,
@@ -45,7 +46,7 @@ TABLE = "loom.memory_usage_events"
 # are the server's, not a label the caller posted.
 RETRACTABLE_EVENT_TYPES: tuple[str, ...] = (
     USED_EVENT,
-    "evidence",
+    EVIDENCE_EVENT,
     HARM_EVENT,
     MISLED_EVENT,
     LIKELY_USED_EVENT,

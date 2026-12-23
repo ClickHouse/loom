@@ -69,7 +69,7 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 | `model` | `str` | `''` | The model the agent runs on; stored as given, empty when not given. |
 | `consumer` | `str` | `''` | The calling integration's tag, recorded on the ledger row. |
 | `role` | `str` | `''` | The agent's role in a multi-agent run — planner, executor, critic, or the team's own word. |
-| `metadata` | `dict[str, Any]` | *(computed)* | Free-form key/values stored on the run, except `session_run`, `closed_by` and `closes`, which only the server writes (one sent is dropped); `role`, when set, is added to it. |
+| `metadata` | `dict[str, Any]` | *(computed)* | Free-form key/values stored on the run, except `session_run`, `begun_over_mcp`, `closed_by`, `closes`, `memories_misled` and `memories_likely_used`, which only the server writes (one sent is dropped); `role`, when set, is added to it. |
 | `budget_usd` | `float` | `0.0` | Model spend in USD the run may reach; needs a session_id (0 = none, kept on a re-sent begin of the same run_id). |
 | `budget_seconds` | `int` | `0` | Seconds the run may take (0 = none, kept on a re-sent begin of the same run_id). |
 | `requirements` | `list[Requirement]` | *(computed)* | What the run must achieve, at most 20 `{id, text}` items with ids unique in the run (a repeated id is refused, 422). |
@@ -157,7 +157,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 | `outcome` | `Literal['', 'positive', 'negative', 'none']` | `''` | Outcome applied to memories_used. "" derives from status: completed → positive, failed → negative, cancelled → none. |
 | `weight` | `int` | `1` | Event count each usage, evidence or harm event for `memories_used` carries (1–100). |
 | `duration_ms` | `int` | `0` | Wall-clock override; 0 = computed from started_at. |
-| `metadata` | `dict[str, Any]` | *(computed)* | Key/values merged into the run's stored metadata; keys given here win, except the server's own `session_run`, `closed_by`, `closes`, `memories_misled`, `memories_likely_used`, `retain` and `store_writes`. |
+| `metadata` | `dict[str, Any]` | *(computed)* | Key/values merged into the run's stored metadata; keys given here win, except the server's own `session_run`, `begun_over_mcp`, `closed_by`, `closes`, `memories_misled`, `memories_likely_used`, `retain` and `store_writes`. |
 | `reflection` | `RunReflection \| None` | `None` | Optional process learning, written as a `reflection` memory (see RunReflection). |
 | `retain` | `Literal['', 'keep', 'demote', 'expire']` | `''` | What happens to the rows this run wrote. '' = the server default (settings.memory_run_complete_retain, `keep`), or on a close after the client's own the mode its last close applied, which is not applied again. |
 | `summary` | `RunSummary \| None` | `None` | What the run did and dropped, stored on the run. |

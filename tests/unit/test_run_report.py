@@ -336,6 +336,30 @@ def test_only_an_mcp_call_on_a_plugins_run_is_a_report(
     assert (ch.row["status"] == "completed") is ends
 
 
+@pytest.mark.parametrize(("transport", "ends"), [("mcp", True), ("http", False)])
+def test_a_run_begun_over_mcp_is_its_agents_to_close_whatever_environment_it_says(
+    ledger, transport: str, ends: bool
+) -> None:
+    """In a connection with no session run the begin's transport alone tells an agent's run
+    from a hook's. Only the server says it, and a cut of the metadata keeps it."""
+    ch = ledger()
+    begin = RunBeginInput(
+        org="o",
+        namespace="n",
+        agent="claude",
+        run_id="r1",
+        goal="fix CI",
+        environment="claude-code",
+        metadata={"begun_over_mcp": not ends, "notes": "x" * h._METADATA_LIMIT},
+    )
+    with invocation.bind({"transport": transport}):
+        asyncio.run(h.handle_run_begin(begin))
+    assert ch.metadata["_truncated"] is True and ch.metadata.get("begun_over_mcp", False) is ends
+    _complete("mcp", final_response="Done.", memories_used=["a"])
+    closed = ("completed", "Done.") if ends else ("active", "")
+    assert (ch.row["status"], ch.row["final_response"]) == closed
+
+
 def test_a_resumed_run_keeps_its_report_and_counts_none_of_it_again(ledger) -> None:
     ch = ledger()
     report = {"memories_used": ["a"], "memories_misled": ["b"], "memories_likely_used": ["c"]}

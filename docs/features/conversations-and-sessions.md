@@ -524,7 +524,7 @@ alone after it.
 **A run's summary.** A save that names a `run_id` adds the done items and dead ends it
 added to the brief to that run's change summary, unless `run.complete` sent the summary
 ([change summary and requirements](runs.md#change-summary-and-requirements)); an agent's
-report on a run its coding plugin ends [stores none](runs.md#one-close-a-run). Over MCP
+report on a run it does not end [stores none](runs.md#one-close-a-run). Over MCP
 the session's own run is never stamped into a save, so a save that names no run fills
 none.
 

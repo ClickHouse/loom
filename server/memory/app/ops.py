@@ -51,6 +51,7 @@ from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import kind_heads
 from server.memory.store.rows import identity_key
 from server.memory.store.usage import (
+    EVIDENCE_EVENT,
     HARM_EVENT,
     MISLED_EVENT,
     USED_EVENT,
@@ -126,7 +127,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
             # `used` = relied on (search-side reinforcement); `evidence` = positive
             # outcome (promote gate + reinforcement).
             if input.outcome == "positive":
-                await label("evidence", weight)
+                await label(EVIDENCE_EVENT, weight)
             if input.outcome == "used" or current_consumer() == UI_CONSUMER:
                 await label(USED_EVENT, weight)
         except Exception:  # noqa: BLE001 — a failed usage write reports recorded=False

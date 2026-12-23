@@ -6,7 +6,8 @@ the claimed one, is filed under the claimed run, and a write the session run was
 into carries it instead; another caller type keeps the session run. A call that takes its claim begins no session
 run. The check runs once the call is admitted and its answer is kept for the caller's MCP
 session, but for a negative one a decision checks again. A `run.complete` that names no run
-takes the claim unchecked, before validation, and its handler answers for it. Handlers, the
+takes the claim unchecked, before validation, and its handler answers for it, which leaves
+the run open. Handlers, the
 run read and `run.begin` are stubbed; no ClickHouse."""
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from server.tasks.domain.session_runs import is_reserved_run_id
 from server.transport import gates, mcp_call, mcp_op, mcp_runs
 from server.transport.mcp_schemas import shaped_input_schema
 from tests.unit.mcp_probe import serve_probe
+from tests.unit.test_run_report import _complete, _Ledger
 
 DEFAULTS = {"org": "acme", "namespace": "home", "agent": "claude-code"}
 CLAIM = "cc-1"
@@ -504,6 +506,45 @@ def test_a_claim_the_ledger_does_not_hold_is_not_found(
     answer, _ = report(handled=h.handle_run_complete)
     assert answer["isError"] is True
     assert answer["structuredContent"]["code"] == NotFoundError.code
+
+
+def test_a_report_through_the_claim_leaves_the_run_to_the_application_that_began_it(
+    report, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An SDK's `run_scope` begins its run over HTTP with no plugin's `environment` and claims
+    it on its agent's connection: the model's call must not decide how the scope ended."""
+    from server.memory import store as memory_repo
+    from server.tasks.app import run as h
+
+    ch = _Ledger(environment="")
+    ch.install(monkeypatch, "server.tasks.app.run")
+    monkeypatch.setattr(memory_repo, "record_usage_event", ch.record)
+
+    def model_says(**run: str) -> str:
+        answer, _ = report(claim="r1", handled=h.handle_run_complete, memories_used=["a"], **run)
+        return answer["structuredContent"]["status"]
+
+    assert model_says() == ch.row["status"] == "active"
+    end = _complete(status="failed", memories_used=["a", "b"])
+    assert (end.status, end.already_closed, ch.row["status"]) == ("failed", False, "failed")
+    # `a` was judged by the model's report, `b` by the scope's close.
+    assert ch.counts() == [
+        ("a", "used", 1),
+        ("a", "evidence", 1),
+        ("b", "used", 1),
+        ("b", "harm", 1),
+    ]
+
+
+def test_a_call_that_names_the_claimed_run_closes_it(
+    report, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.tasks.app import run as h
+
+    ch = _Ledger(environment="")
+    ch.install(monkeypatch, "server.tasks.app.run")
+    answer, _ = report(claim="r1", run_id="r1", handled=h.handle_run_complete)
+    assert answer["structuredContent"]["status"] == ch.row["status"] == "completed"
 
 
 def test_the_listed_schema_lets_a_report_leave_the_run_out() -> None:

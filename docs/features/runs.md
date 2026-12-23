@@ -65,16 +65,18 @@ recorded on a `run.begin` over MCP ([MCP sessions](#mcp-sessions)). One a client
 is dropped. A stored value is read by its form (`mcp-` and 40 hexadecimal digits), which
 does not prove that the server wrote it: a build that does not reserve the key stores a
 client's value there ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
-The server also writes `role` (from `run.begin`), `recalled_keys` (from `run.complete`),
-`retain` (on every close: the mode that close applied, which
-[rows written later take](#what-happens-to-the-rows-a-run-wrote)),
-`closed_by` (on a close the server makes itself; every close drops the stored one,
-and one a client sends is dropped) and `closes` (on a close after the client's own: how
-many times the client has closed the run; one a client sends is dropped),
-`memories_misled` and `memories_likely_used` (the lists a run row answers as `misled` and
-`likely_used`, left out of its `metadata`; one a client sends is dropped),
-and on a session's own run `implicit`, `transport` and `subject`, so a client's value
-under one of those names can be replaced.
+The server also writes `begun_over_mcp` (`true` when the run's last `run.begin` came over
+MCP with a coding plugin's `environment`, so the agent [closes it](#one-close-a-run), not
+the plugin; one a client sends is dropped), `role`
+(from `run.begin`), `recalled_keys` (from `run.complete`), `retain` (on every close: the
+mode that close applied, which [rows written later
+take](#what-happens-to-the-rows-a-run-wrote)), `closed_by` (on a close the server makes
+itself; every close drops the stored one, and one a client sends is dropped) and `closes`
+(on a close after the client's own: how many times the client has closed the run; one a
+client sends is dropped), `memories_misled` and `memories_likely_used` (the lists a run
+row answers as `misled` and `likely_used`, left out of its `metadata`; one a client sends
+is dropped), and on a session's own run `implicit`, `transport` and `subject`, so a
+client's value under one of those names can be replaced.
 
 A coding-agent plugin's close sends `store_writes`, which store the session saved to:
 `client` (`claude-code` or `codex`), `loom` (the agent's saves to Loom), `native` (its
@@ -96,12 +98,13 @@ counted both.
 Metadata is kept to 8,000 characters in two steps. The last `recalled_keys` are dropped
 first, then the last `memories_likely_used`, then the last `memories_misled`. If the text
 is still over, a marker (`_truncated`, `_bytes`) replaces it, which
-keeps `implicit` and `subject`, `retain` when it holds a mode, `session_run` when it
-has the session-run form, the two lists, cut the same way, and a coding-agent plugin's
-off-the-record mark: `off_record` when it is `true` and `off_record_spans` when it is an
-integer from 0 to 1,000. A key cut from a list keeps its usage events, so a report sent
-again does not count it twice. The marker also keeps what a coding client says of its own
-recall: `plugin_version`, `recall_mode` and `recall_arm` when each holds a value
+keeps `implicit` and `subject`, `retain` when it holds a mode, `session_run` when it has
+the session-run form, `begun_over_mcp` when it is `true`, the two lists, cut the same way,
+and a coding-agent plugin's off-the-record mark: `off_record` when it is `true` and
+`off_record_spans` when it is an integer from 0 to 1,000. A key cut from a list keeps its
+usage events, so a report sent again does not count it twice. The marker also keeps what a
+coding client says of its own recall: `plugin_version`, `recall_mode` and `recall_arm`
+when each holds a value
 [`cost.record_turns`](observability/cost-and-usage.md#the-coding-agents-own-spend) takes,
 `recall_gate` cut to `v`, `since` and the counts under `silent` (at most 16 reasons, each
 an integer from 1 to 100,000), and `subagents` when it is an integer from 0 to 100,000 or
@@ -2094,7 +2097,9 @@ reach. It leaves:
   head's folded counts into its row;
 - a quarantine that negative outcomes triggered;
 - the run row's `memories_used`, `misled` and `likely_used`, and the procedure runs
-  `run.complete` recorded from the first;
+  `run.complete` recorded from the first. A key in one of those lists still counts as reported
+  there, so a later `run.complete` that names it again credits nothing: send the corrected
+  label with `memory.outcome` or `memory.outcome_run`;
 - a label still in another server process's write buffer, which lands within a second, and
   a label posted while the call runs, unless it lands before the call reads; a later call
   cancels either. The process that serves the retraction lands its own buffer first, so
@@ -2206,19 +2211,27 @@ session-end close, which comes after its agent's own `run.complete`, records the
 response, checks and off-the-record mark without judging the run again, and a close sent
 twice credits nothing the second time.
 
-**An agent's report closes nothing.** The Claude Code and Codex plugins begin a session's
-run over HTTP and end it with the session, so a `run.complete` the agent sends over MCP on
-such a run (its `environment` is `claude-code` or `codex`, and no MCP session's run opened
-it) only reports. It credits the memories it names, as its own `status` or `outcome` says
-the work went, adds the keys to the run's lists, and stores its checks, commits and
-reflection. It leaves the run's status as it is, `active` until the plugin ends the run,
-and answers with it. The report's `final_response`, `confidence`, `summary`, `metadata` and
-`retain` are not stored, and it labels no session: those are the hook's close to write. The
-row is written one version above the one read, so a close that lands meanwhile stands,
-without that report's keys if it read the run before them; their usage events stay. An
-agent may report several times, and after the session's end too. What a report adds once
-the plugin has closed the run has no outcome; on a run only the server closed, the report's
-outcome still applies.
+**An agent's report closes nothing.** A `run.complete` over MCP only reports in two cases:
+
+- It names no `run_id` and takes the run its connection's `X-Loom-Run-Id` header claims
+  ([MCP sessions](#mcp-sessions)). Whoever began that run ends it, such as an SDK's
+  `run_scope` around an agent that has Loom's tools, or an orchestrator that set the header
+  for a subagent. A call that names that run in `run_id` closes it, but for a plugin's.
+- The run is a coding plugin's, whether the call names it or not. The Claude Code and Codex
+  plugins begin a session's run over HTTP and end it with the session: its `environment` is
+  `claude-code` or `codex`, and its `metadata` has neither `begun_over_mcp` nor
+  `session_run`, which mark a run the agent opened itself.
+
+A report credits the memories it names, as its own `status` or `outcome` says the work
+went, adds the keys to the run's lists, and stores its checks, commits and reflection. It
+leaves the run's status as it is, `active` until the run is closed, and answers with it.
+The report's `final_response`, `confidence`, `summary`, `metadata` and `retain` are not
+stored, and it labels no session: those are the close's to write. The row is written one
+version above the one read, so a close that lands meanwhile stands, without that report's
+keys if it read the run before them; their usage events stay. An agent may report several
+times, and after the session's end too. What a report adds once the run's client has
+closed it has no outcome; on a run only the server closed, the report's outcome still
+applies.
 
 A run the server closed, which `metadata.closed_by` names (the
 [idle sweep](#a-run-its-client-never-completes), an [MCP session's](#mcp-sessions) end
@@ -2320,10 +2333,12 @@ call never pushes another caller's run out. Any other caller type, such as the
 every call but a decision and the report below.
 
 A `run.complete` over MCP that names no run takes the run the header claims, in a call to
-the connection's default namespace, so an agent reports on the run its plugin began without
-knowing its id. The claim is not checked first: a run that is absent or out of the caller's
-reach answers as not found, as an id the caller sent does. With no header the call is
-refused for its missing `run_id`: it never reports on, or closes, the session's own run.
+the connection's default namespace, so an agent reports on the run its plugin or its
+application began without knowing its id. Such a call [never closes the
+run](#one-close-a-run), whoever began it. The claim is not checked first: a run that is
+absent or out of the caller's reach answers as not found, as an id the caller sent does.
+With no header the call is refused for its missing `run_id`: it never reports on, or
+closes, the session's own run.
 
 A call that takes the claimed run, a decision or a call of an SDK's connection, begins no
 session run: the session's run exists for the calls that fall back to it. A toolset
@@ -2700,7 +2715,7 @@ One row an action, one column a surface. A cell that names no way to take the ac
 | `run.begin`                                                            | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`, `requirements`, and its [live state](#live-state)'s `repo`, `branch`, `head_sha`, `base_commit`, `task_id` and `presence`. Re-sending the same `run_id` replaces the row, keeps the memories the run reported (`memories_used` with their versions, `misled`, `likely_used`) and keeps its `metadata.session_run`, or names the calling MCP session's run when sent from another; a supplied id [the server reserves](#ids-the-server-reserves) gets an id of its own. |
 | [`run.progress`](../reference/operations/run.md#runprogress)           | writer | Report a run's [live state](#live-state): `doing`, `turn_open`, `waiting`, `signal_seq`, `last_action`, `repo`, `branch`, `head_sha`, `base_commit`, `task_id`; its [checks](#checks), `checks`; and its [commits and pull request](#commits-and-pull-requests), `commits` and `pr_number`. Omitted fields keep. Experimental.                                                                                                                                                                                                                                                                                        |
 | [`run.intent`](../reference/operations/run.md#runintent)               | writer | Record what a run is changing (`paths`, `symbols`, `diff`, `source`, `summary`) and answer the other active runs on the same code ([intents and overlaps](#intents-and-overlaps)). Experimental.                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `run.complete`                                                         | writer | Close it: `status`, `memories_used`, `used_versions`, `memories_misled`, `memories_likely_used`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`, `summary`, `checks`, `commits`, `pr_number`. A close after the client's own keeps its status and credit, adds the rest and answers `already_closed`; an agent's call over MCP on a run its coding plugin ends only reports ([one close a run](#one-close-a-run)).                                                                                                                                                                          |
+| `run.complete`                                                         | writer | Close it: `status`, `memories_used`, `used_versions`, `memories_misled`, `memories_likely_used`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`, `summary`, `checks`, `commits`, `pr_number`. A close after the client's own keeps its status and credit, adds the rest and answers `already_closed`; an agent's call over MCP that names no run, or on a run its coding plugin ends, only reports ([one close a run](#one-close-a-run)).                                                                                                                                                   |
 | `run.get`                                                              | viewer | One run with its live derivations, its summary, its requirements with their coverage, its `checks` and `check_runs`, its `code` (commits and pull requests), the decisions recorded under it, its live `state`, whether it is the caller's `own`, its `intents` and whether they expired (`intents_expired`), the `questions` it asked, and on the caller's own run `visible_to` and `cwd`.                                                                                                                                                                                                                           |
 | [`run.active`](../reference/operations/run.md#runactive)               | viewer | The runs of the namespace and of the `namespaces` named, each with its state, reason, checks and open questions, the caller's own first, filtered by `repos`, `states`, `mine`, `actors`, `clients` and `task_id`, with the presence of other namespaces' runs in `repos` and, with `my_repos`, the caller's repositories, and with `with_intents` each run's intents ([active runs](#active-runs)). Experimental.                                                                                                                                                                                                    |
 | `run.list`                                                             | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps active runs, whose lists their close writes, and runs that relied on or wrote a memory or went off the record, `without` the others; filters apply before `limit`).                                                                                                                                                                                                                                                                                                                                   |

@@ -431,8 +431,8 @@ class MemoryOutcomeInput(BaseModel):
     """External outcome signal for a memory row.
 
     Each positive outcome bumps `evidence_count`; a negative records a `harm`
-    event — the caller relied on the row and the work ended badly — which the
-    fold subtracts from the search-side reinforcement at
+    and a `misled` event — the caller relied on the row and the work ended badly.
+    The fold subtracts the `harm` from the search-side reinforcement at
     LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT (default 0: counted, not charged),
     floored at the write-time base, so one bad reference takes back earned
     boost but never unlearns the row.

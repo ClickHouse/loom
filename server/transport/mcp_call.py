@@ -68,7 +68,12 @@ from server.observability.consumer import (
     startup_recall,
 )
 from server.observability.ledger import acting_party, required_call_exit, run_id_of
-from server.observability.run_context import claimed_run, clean_run_id, set_ledger_run
+from server.observability.run_context import (
+    claimed_run,
+    clean_run_id,
+    set_claim_stamped,
+    set_ledger_run,
+)
 from server.operations.base import Operation
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
@@ -518,7 +523,7 @@ async def _call_tool(
 
     client_idem_key = _pop_idempotency_key(op, arguments)
 
-    validated = await _named_input(
+    input_obj = await _named_input(
         req_id,
         op,
         arguments,
@@ -527,9 +532,8 @@ async def _call_tool(
         toolset=toolset,
         include_example=not explicit_identity,
     )
-    if isinstance(validated, dict):
-        return validated  # misspelled-argument refusal, or VALIDATION_FAILED
-    input_obj = validated
+    if isinstance(input_obj, dict):
+        return input_obj  # misspelled-argument refusal, or VALIDATION_FAILED
 
     bound = await _call_reach(req_id, op, input_obj, arguments, auth, request_id)
     if isinstance(bound, dict):
@@ -555,7 +559,8 @@ async def _call_tool(
 
         # The resolved tenant the telemetry and post-handler rows name, as HTTP's
         # identity does after authorization.
-        rl_ns, rl_org = target.register_namespace or "", target.org or ""
+        rl_ns = target.register_namespace or ""
+        rl_org = target.org or ""
 
         call = _AdmittedCall(
             req_id,
@@ -797,12 +802,14 @@ def _stamp_claimed_run(
     X-Loom-Run-Id header claims, before validation, which requires one. With no claim, or
     in a call addressed to another namespace than the connection's, where the claimed run
     is not, validation refuses it. The handler answers a claim it cannot find as it does
-    an id the caller sent, and the replay hash holds it: each run's report is its own."""
+    an id the caller sent, and the replay hash holds it: each run's report is its own. It
+    leaves the run open whoever began it, so the handler is told (`set_claim_stamped`)."""
     if op.name not in _mcp_runs.CLAIM_RUN_OPS or named(str(arguments.get("run_id") or "")):
         return
     claim = claimed_run()
     if claim and defaults and _mcp_runs.addressed_home(arguments, defaults):
         arguments["run_id"] = claim
+        set_claim_stamped(True)
 
 
 async def _input_with_session_run(

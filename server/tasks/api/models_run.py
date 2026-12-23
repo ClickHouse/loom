@@ -353,9 +353,9 @@ class RunBeginInput(BaseModel):
     # reflection written at run.complete carries the tag `role:<role>` so a
     # same-role agent's memory.search(role=...) prefers it.
     role: str = Field(default="", max_length=64)
-    # Free-form key/values stored on the run, except `session_run`, `closed_by` and
-    # `closes`, which only the server writes (one sent is dropped); `role`, when set, is
-    # added to it.
+    # Free-form key/values stored on the run, except `session_run`, `begun_over_mcp`,
+    # `closed_by`, `closes`, `memories_misled` and `memories_likely_used`, which only the
+    # server writes (one sent is dropped); `role`, when set, is added to it.
     # `session_run` names the run of the MCP session the run was opened in, which
     # labels that session's reads.
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -534,9 +534,9 @@ class RunCompleteInput(BaseModel):
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
     # Key/values merged into the run's stored metadata; keys given here win, except the
-    # server's own `session_run`, `closed_by`, `closes`, `memories_misled`,
+    # server's own `session_run`, `begun_over_mcp`, `closed_by`, `closes`, `memories_misled`,
     # `memories_likely_used`, `retain` and `store_writes`. Only the server writes the first
-    # five (one sent is dropped), the close sets `retain` to the retain mode it applied, and
+    # six (one sent is dropped), the close sets `retain` to the retain mode it applied, and
     # it keeps `store_writes` in its shape with the caller as owner (`run_privacy`).
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
@@ -577,8 +577,9 @@ class RunCompleteInput(BaseModel):
 
 class RunCompleteOutput(BaseModel):
     run_id: str
-    # The status the run was closed with. An agent's report on a run its coding plugin
-    # ends (`run.complete` over MCP) closes nothing: the run's own, `active` until then.
+    # The status the run was closed with. An agent's report closes nothing (`run.complete`
+    # over MCP on a run its coding plugin ends, or with no `run_id` on the run its
+    # connection claims): the run's own, `active` until it is closed.
     status: RunStatus
     # Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`.
     duration_ms: int

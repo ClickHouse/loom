@@ -44,7 +44,7 @@ from server.knowledge.app.readable import readable_namespaces
 from server.memory.app import run_feedback, run_retention
 from server.memory.domain.read_receipts import MEMORY
 from server.observability.invocation import call_transport
-from server.observability.run_context import current_session_run, set_ledger_run
+from server.observability.run_context import claim_stamped, current_session_run, set_ledger_run
 from server.operations.read_projection import project_rows
 from server.tasks.api.models_run import (
     MEMORIES_USED_MAX,
@@ -128,8 +128,11 @@ _RECALL_LABELS: Final = {
 # `likely_used`.
 MISLED = "memories_misled"
 LIKELY_USED = "memories_likely_used"
+# The metadata key, true, of a run begun over MCP with a coding plugin's `environment`: its
+# agent opened it and closes it. The plugin's hook begins its run over HTTP.
+BEGUN_OVER_MCP = "begun_over_mcp"
 # What a client's metadata cannot set on a run.
-_SERVER_KEYS = frozenset({SESSION_RUN, CLOSED_BY, CLOSES, MISLED, LIKELY_USED})
+_SERVER_KEYS = frozenset({SESSION_RUN, BEGUN_OVER_MCP, CLOSED_BY, CLOSES, MISLED, LIKELY_USED})
 
 # One idle-sweep pass: how many runs each of its two legs closes at most, how many at
 # once, and how long the pass starts new closes for (the worker's deadline is twice this).
@@ -191,14 +194,14 @@ def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
     is found and closed, `closed_by`, by which a run the server closed takes its client's
     close, `closes` when it holds a count, which the run's page reads, `retain` when it
     holds a mode, the one a close applied and a row a deferred
-    extraction inserts under the run later takes, `session_run` in its session-run form,
-    which ties a run to the reads of the session it was opened in, the keys its client
-    reported as misleading and as likely used, a coding plugin's off-the-record mark
-    (`off_record`, `off_record_spans`), by which run.list never folds the run, and what the
-    plugin says of its own recall: the labels, how often it stayed silent and why
-    (`recall_gate`), and the `subagents` it started, null when it does not know. Every other
-    key goes, `role` and `recalled_keys` included, which the server also reads from the
-    row."""
+    extraction inserts under the run later takes, `session_run` in its session-run form, which
+    ties a run to the reads of the session it was opened in, `begun_over_mcp`, by which its
+    agent's `run.complete` closes it, the keys its client reported as misleading and as likely
+    used, a coding plugin's off-the-record mark (`off_record`, `off_record_spans`), by which
+    run.list never folds the run, and what the plugin says of its own recall: the labels, how
+    often it stayed silent and why (`recall_gate`), and the `subagents` it started, null when it
+    does not know. Every other key goes, `role` and `recalled_keys` included, which the server
+    also reads from the row."""
     kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject", CLOSED_BY) if k in meta}
     if closes := _client_closes(meta):
         kept[CLOSES] = closes
@@ -207,6 +210,8 @@ def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
         kept[RETAIN] = meta[RETAIN]
     if session_run := session_run_of(meta):
         kept[SESSION_RUN] = session_run
+    if meta.get(BEGUN_OVER_MCP) is True:
+        kept[BEGUN_OVER_MCP] = True
     kept.update(_reported_lists(meta))
     # The mark only in the shapes the plugin sends.
     if meta.get("off_record") is True:
@@ -238,11 +243,12 @@ def _client_closes(meta: dict[str, Any]) -> int:
 
 
 def _begin_metadata(input: RunBeginInput, prior: RunLedgerRow) -> dict[str, Any]:
-    """The metadata a begin stores: the client's, with its role, the session run and the
-    keys the run's row holds as reported. A key only the server writes is dropped from the
-    client's: `session_run` is the run of the MCP session the call came in, else the one
-    the run's row already names (a begin re-sent outside the session keeps it).
-    Store-write counts are a close's (`run_privacy`): a begin's are dropped."""
+    """The metadata a begin stores: the client's, with its role, the session run, the mark of
+    an agent's own run (`BEGUN_OVER_MCP`) and the keys the run's row holds as reported. A key
+    only the server writes is dropped from the client's: `session_run` is the run of the MCP
+    session the call came in, else the one the run's row already names (a begin re-sent outside
+    the session keeps it). Store-write counts are a close's (`run_privacy`): a begin's are
+    dropped."""
     metadata = {
         k: v for k, v in input.metadata.items() if k not in _SERVER_KEYS and k != STORE_WRITES
     }
@@ -252,6 +258,8 @@ def _begin_metadata(input: RunBeginInput, prior: RunLedgerRow) -> dict[str, Any]
     session_run = current_session_run() or session_run_of(stored)
     if session_run:
         metadata[SESSION_RUN] = session_run
+    if call_transport() == "mcp" and input.environment in PLUGIN_HOOK_CLIENTS:
+        metadata[BEGUN_OVER_MCP] = True
     return metadata | _reported_lists(stored)
 
 
@@ -878,13 +886,16 @@ async def _credit_used(
 
 
 def _is_report(run: RunLedgerRow) -> bool:
-    """Whether a `run.complete` on `run` is its agent's report: one over MCP on a run a
-    coding plugin's hook began and will end with the session."""
-    return (
-        call_transport() == "mcp"
-        and run.get("environment") in PLUGIN_HOOK_CLIENTS
-        and not session_run_of(_parse_metadata(run.get("metadata")))
-    )
+    """Whether a `run.complete` on `run` is an agent's report, which closes nothing: one
+    that named no run and was given the one its connection claims, whoever began that run,
+    or one over MCP on a run a coding plugin's hook began and will end with the session."""
+    if claim_stamped():
+        return True
+    if call_transport() != "mcp" or run.get("environment") not in PLUGIN_HOOK_CLIENTS:
+        return False
+    # A row an earlier build began has no `begun_over_mcp`: its session run says it.
+    metadata = _parse_metadata(run.get("metadata"))
+    return not (metadata.get(BEGUN_OVER_MCP) or session_run_of(metadata))
 
 
 async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
@@ -1078,7 +1089,7 @@ async def _take_report(
 async def _add_report(
     ch: Any, input: RunCompleteInput, existing: RunLedgerRow, *, version: int
 ) -> RunCompleteOutput:
-    """Take an agent's report on a run its plugin ends (`_is_report`): what it names is
+    """Take an agent's report on a run it does not end (`_is_report`): what it names is
     credited and joins the run's row, whose every other column stays, the texts and the
     `retain` sent with the report left out. The row is written at `version`, one above the
     one read, never at the clock, so a close that landed meanwhile stands."""

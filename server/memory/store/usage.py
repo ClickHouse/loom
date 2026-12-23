@@ -61,6 +61,7 @@ def usage_window_params(now: datetime | None = None) -> dict[str, datetime]:
 # agent the wrong way) always comes with a `harm`; `likely_used` is a client's guess
 # from the session. Neither of the two enters the totals or the ranking.
 USED_EVENT = "used"
+EVIDENCE_EVENT = "evidence"
 USED_CITED_EVENT = "used_cited"
 ACTED_EVENT = "acted"
 HARM_EVENT = "harm"
@@ -460,23 +461,22 @@ async def newest_key_ids(
 async def live_memories_by_key(
     ch: _CHClient | None, org: str, namespace: str, keys: list[str], *, scope: ReadFilters
 ) -> list[dict[str, Any]]:
-    """One row per live memory_key of `keys` inside `scope`: its newest memory_id
-    (as `memory_id`), memory_type, agent, user_id and session_id. A key is shared
-    by every session's copy of the fact, and a run's credit is one use. Only rows the
-    request's label condition admits take credit."""
+    """One row per live memory_key of `keys` inside `scope`, all of it from the key's newest
+    copy: memory_id, memory_type, agent, user_id and session_id. A key is shared by every
+    session's copy of the fact, and a run's credit is one use. Only rows the request's label
+    condition admits take credit."""
     params: dict[str, Any] = {"org": org, "keys": keys}
     in_scope = scope_and(scope, params)
     names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
-        SELECT argMax(toString(memory_id), updated_at) AS mid, memory_key,
-               any(memory_type) AS memory_type, any(agent) AS agent,
-               any(user_id) AS user_id, any(session_id) AS session_id
+        SELECT toString(memory_id) AS mid, memory_key, memory_type, agent, user_id, session_id
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
-        GROUP BY memory_key
+        ORDER BY updated_at DESC
+        LIMIT 1 BY memory_key
         """,
         params,
         "keys",

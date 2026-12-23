@@ -977,9 +977,9 @@ def test_listing_budget_chars_over_four():
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
     # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
-    # run.complete's `memories_misled`, and its text on what a call does where the plugin
-    # ends the run (62 tokens): an agent says which memory sent it the wrong way, and one in
-    # a plugin's session must know it reports rather than closes.
+    # run.complete's `memories_misled`, and its text on the calls that only report (64
+    # tokens): an agent says which memory sent it the wrong way, and one whose run its
+    # plugin or application ends must know it reports rather than closes.
     assert _tok({"tools": _listing("atomic", False)}) <= 5_925
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.

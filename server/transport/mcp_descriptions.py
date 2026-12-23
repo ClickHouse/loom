@@ -1292,9 +1292,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "run.complete": (
         "Close the run when the task ends; a later call keeps that close's status "
-        "and adds the keys it did not name. In Claude Code and Codex the plugin ends "
-        "the run, so a call only reports: it adds keys and a reflection, and the run "
-        "stays open. Leave out run_id when your connection carries it. "
+        "and adds the keys it did not name. Leave out run_id when your connection "
+        "carries the run: the call then only reports, adding keys and a reflection, "
+        "and whoever began the run ends it. In Claude Code and Codex the plugin does, "
+        "so a call on its run only reports. "
         "Give the terminal status (completed / failed / cancelled), a "
         "one-paragraph final_response, your confidence, and in memories_used "
         "the memory_keys you ACTUALLY relied on (a subset of what you "
@@ -3020,9 +3021,9 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "your answer relied on (used_versions: their versions) — and memories_misled, the "
         "keys that sent you the wrong way. This is the credit signal "
         "that trains loom's ranking.\n"
-        "WHEN: Once, when the task ends, success or failure. In Claude Code and Codex the "
-        "plugin ends the run and a call only adds keys. Omit run_id when your connection "
-        "carries it."
+        "WHEN: Once, when the task ends, success or failure. Omit run_id when your "
+        "connection carries the run: the call then only adds keys, as on the run the "
+        "Claude Code or Codex plugin ends."
     ),
 }
 

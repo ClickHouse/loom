@@ -18,8 +18,9 @@ from server.core import lease_writes, leases, rmt_carry
 from server.core.ch import sequential_reads_active
 from server.erasure.store import steps_ledgers
 from server.erasure.store.predicates import LABEL_ACTOR, label_actors
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import run_feedback
-from server.memory.store import usage_credit
+from server.memory.store import usage, usage_credit
 from server.memory.workers import usage_fold
 from tests.unit.claims_fake import FakeLockTable
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration, view
@@ -185,6 +186,28 @@ async def test_a_run_reports_what_still_counts_and_a_retraction_takes_it_back(
     assert (done.used, done.harm, done.misled, done.likely_used) == (2, 1, 1, 1)
     assert await reported(M1, M2) == {M1: {"harm"}}, "bob's label still counts"
     assert await _totals(kept) == {M1: (1, 1, 1, 4), M2: (0, 0, 0, 0)}
+
+
+async def test_a_reported_key_answers_with_one_copys_id_type_and_identity(kept: KeptCH) -> None:
+    """Two agents' live copies of one key: the newest in scope answers with all its own
+    columns, so a procedure run is recorded under the identity whose memory took the
+    credit. A scope of one user reads only that user's copy."""
+    kept.create(ddl("memory"))
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, updated_at) VALUES "
+        f"('o', 'n', 'a-old', 'amy', 's1', 'k1', '{M1}', 'semantic', 'v', 1, '{WRITTEN}'), "
+        f"('o', 'n', 'b-new', 'ben', 's2', 'k1', '{M2}', 'procedural', 'v', 1, '{STARTED}')"
+    )
+
+    async def copies(scope: ReadFilters) -> list[tuple[str, ...]]:
+        rows = await usage.live_memories_by_key(kept, "o", "n", ["k1", "gone"], scope=scope)
+        columns = ("memory_id", "memory_type", "agent", "user_id", "session_id")
+        return [tuple(r[c] for c in columns) for r in rows]
+
+    assert await copies(WHOLE_NAMESPACE) == [(M2, "procedural", "b-new", "ben", "s2")]
+    amy = ReadFilters(scope="own_user", user_id="amy", session_id=None)
+    assert await copies(amy) == [(M1, "semantic", "a-old", "amy", "s1")]
 
 
 async def test_an_admin_cancels_every_principals_labels_on_the_run(kept: KeptCH) -> None:
