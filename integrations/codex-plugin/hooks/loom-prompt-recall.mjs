@@ -55,6 +55,8 @@
 //   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left
 //                                      out, and the first is cut to the cap, at a sentence,
 //                                      when none fits
+//   LOOM_PROMPT_RECALL_FORMAT=full     whole records | pointers: one line for each record, its
+//                                      labels and first sentence, 700 characters in all
 
 import fs from "node:fs";
 import path from "node:path";
@@ -129,7 +131,7 @@ const ENABLED = planeEnabled("memory") && MODE !== "off";
 const VOCABULARY = planeEnabled("memory") && vocabularyMode() !== "off";
 // loom-file-context's own switch: off, no read of a file adds a record.
 const FILE_HOOK = envSwitch("LOOM_FILE_CONTEXT", true);
-const { minConf: MIN_CONF, topK: TOP_K, budget: BUDGET, maxChars: MAX_CHARS } = recallSettings();
+const { minConf: MIN_CONF, topK: TOP_K, budget: BUDGET, maxChars: MAX_CHARS, format: FORMAT } = recallSettings();
 
 // The most prompts of a session that ask for past-session turns.
 const HISTORY_PASSES = 3;
@@ -154,7 +156,7 @@ function checkoutFile(root, rel) {
 /** `defer` for renderRecall: for each record of the pack that the file hook
  *  adds at a read of its file, that file, so the prompt gets its key and the
  *  file and not the whole record on likeness alone (leftToFileHook). None
- *  where no file hook follows, for a prompt that asks memory, and outside a
+ *  where no file hook follows, in pointers, for a prompt that asks memory, and outside a
  *  checkout of a repository this Loom indexes: memory.for_file follows a
  *  record's links only into the code namespace of the repository its request
  *  names, the checkout's own (the shared repository entry's primary
@@ -163,7 +165,8 @@ function checkoutFile(root, rel) {
  *  asked only when the pack lists a place in code. */
 function fileHookDefers(res, prompt, cwd, scope, asksMemory) {
   const places = res.section_meta?.memories?.code_places;
-  if (!FILE_HOOK || asksMemory || !scope.repo || !places || !Object.keys(places).length) return undefined;
+  if (!FILE_HOOK || FORMAT === "pointers" || asksMemory || !scope.repo) return undefined;
+  if (!places || !Object.keys(places).length) return undefined;
   const root = gitToplevel(cwd);
   const entry = root ? readCache(root) : null;
   const sameOrg = !entry?.org || entry.org === scope.org;
@@ -349,6 +352,7 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
     holds: (commit) => held.has(commit),
     defer: fileHookDefers(res, prompt, cwd, scope, asksMemory),
     accepted,
+    format: FORMAT,
   });
   const cites = after.filter((cite) => !before.includes(cite));
   return { res, refused, topic, cites, whole, text, silent: text ? "" : "nothing_new" };

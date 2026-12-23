@@ -71,7 +71,7 @@ import {
  *  came), whether the server refused its token for good (refusedToken), the citations of
  *  the records it gives whole, as a Set, and the text to print. */
 async function packRecall(scope, payload, query, token, bound, vocabulary) {
-  const { minConf, topK, budget, maxChars } = recallSettings();
+  const { minConf, topK, budget, maxChars, format } = recallSettings();
   const cwd = payload.cwd || process.cwd();
   const { session_id: session, agent_id: agentId } = payload;
   const labels = recallHeaders(payload, { trigger: "subagent", repoIds: checkoutRepoIds(scope, cwd) });
@@ -102,6 +102,7 @@ async function packRecall(scope, payload, query, token, bound, vocabulary) {
     maxChars,
     holds: (commit) => held.has(commit),
     accepted,
+    format,
   });
   const added = seen.filter((cite) => !before.includes(cite));
   noteAdded(session, { kind: "subagent", notes: added.length });

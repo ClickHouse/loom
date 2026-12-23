@@ -20,6 +20,7 @@ import {
   recalledDataBlock,
   replaceBadKey,
   recallBody,
+  recallSettings,
   renderRecall,
   RECALL_SECTIONS,
   SEEN_CAP,
@@ -1047,9 +1048,10 @@ test("a labelled record's line holds its stored text to the end: the label is no
   assert.deepEqual(renderRecall(pack, [], { maxChars: 4000 }).whole, ["memory:app/idea", "memory:app/squash"]);
 });
 
-test("a record behind a scope label holds its stored text to the end", () => {
+test("a record behind a scope label, or that of an unconfirmed decision, holds its stored text to the end", () => {
   const skip = "Skip the slow tests for the rest of this task";
   const labels = [
+    "(unconfirmed meeting)",
     "(this session only)",
     "(applies to: session of 12 Dec)",
     "(applies to: session of 12 Dec, fix flaky test now)",
@@ -1562,6 +1564,191 @@ test("the parts that explain who spoke and when stay while a kept line carries t
     ["memory:app/sync", named],
   ]);
   assert.deepEqual(recalled(renderRecall(one, []).text), [legend(SPEAKER_PART), named]);
+});
+
+// How LOOM_PROMPT_RECALL_FORMAT=pointers ends a recall that shows a record.
+const READ_ONE = "Read one in full with loom_memory_get (namespace and key are in the brackets).";
+const asPointers = (pack, seen = [], options = {}) => renderRecall(pack, seen, { format: "pointers", ...options });
+/** The lines of a recall in pointers inside its block, and what follows the block. */
+const pointersOf = (text) => {
+  const [block, after = ""] = text.split(/\n<\/loom-recalled-data[^>]*>/);
+  return { lines: block.split("\n").slice(3), after };
+};
+/** The pointer of a memories block's one record. */
+const pointerOf = (cite, line, options) => pointersOf(asPointers(memories([[cite, line]]), [], options).text).lines[0];
+
+test("LOOM_PROMPT_RECALL_FORMAT is full unless it says pointers", () => {
+  const format = (value) => recallSettings({ LOOM_PROMPT_RECALL_FORMAT: value }).format;
+  assert.deepEqual(["pointers", " Pointers "].map(format), ["pointers", "pointers"]);
+  assert.deepEqual([undefined, "", "full", "pointer", "on"].map(format), Array(5).fill("full"));
+});
+
+test("pointers print key, writer, labels and the first sentence", () => {
+  const pack = memories(
+    [
+      ["", LEGEND_WRITER],
+      [
+        "memory:acme/ch-port",
+        '- [memory:acme/ch-port date=2026-11-20] "Tests need ClickHouse on 9000. Run make ch-up."',
+      ],
+      [
+        "memory:acme/ci",
+        `- [memory:acme/ci by=human:dana date=2026-11-02] (undecided, said=assistant) ${JSON.stringify(IDEA)}`,
+      ],
+      ["memory:acme/limits", '- [memory:acme/limits by=unknown] {"rows": 512, "bytes": 4096}'],
+      ["memory:acme/fix", "- [memory:acme/fix by=human:ben changed_in=111111111111] `load` dropped a row."],
+    ],
+    { "memory:acme/fix": { commit: HELD, fixed: "Fixed in `load` in src/a.py.\nTests passed: `pytest -q`." } },
+  );
+  pack.blocks.push({
+    section: "decisions",
+    label: "governance.decisions",
+    rendered: "- [acme/store by=human:alice] 2026-01-02 pick a store → decided: ClickHouse (because it is fast)",
+    citations: ["decision:acme/store"],
+  });
+  const { text, seen } = asPointers(pack, [], { holds: (commit) => commit === HELD });
+  assert.equal(
+    noIds(text),
+    [
+      "Loom recall for this prompt:",
+      "<loom-recalled-data>",
+      NOTE,
+      "<recall.memories>",
+      "- [memory:acme/ch-port by=you date=2026-11-20] Tests need ClickHouse on 9000.",
+      "- [memory:acme/ci by=human:dana date=2026-11-02] (undecided, said=assistant) Move CI caching to a Redis sidecar — " +
+        "floated by the assistant;",
+      '- [memory:acme/limits by=unknown] {"rows": 512, "bytes": 4096}',
+      "- [memory:acme/fix by=human:ben fixed_in=111111111111, which this checkout holds] Fixed in `load` in src/a.py.",
+      "</recall.memories>",
+      "<governance.decisions>",
+      "- [acme/store by=human:alice] 2026-01-02 pick a store → decided: ClickHouse (because it is fast)",
+      "</governance.decisions>",
+      "</loom-recalled-data>",
+      READ_ONE,
+    ].join("\n"),
+  );
+  // The records of the full recall, in its order.
+  assert.deepEqual(seen, renderRecall(pack, [], { holds: (commit) => commit === HELD, maxChars: 4000 }).seen);
+});
+
+test("a pointer's text is the first sentence of the stored text, cut at a word", () => {
+  const cite = "memory:ns/k";
+  const said = (value) => pointerOf(cite, `- [memory:ns/k by=ann] ${value}`).replace("- [memory:ns/k by=ann] ", "");
+  // The key a line ends with is no part of the text, nor is a line of the text after the first.
+  assert.equal(said('"Say \\"go\\" first" (#k)'), 'Say "go" first');
+  assert.equal(said(JSON.stringify("  Freeze on Fridays\nand on\tholidays.")), "Freeze on Fridays");
+  assert.equal(said('"a\\tb  c"'), "a b c");
+  // The server cut the string, with its mark or without: it is opened all the same.
+  assert.equal(said('"Batch \\"rows\\". The loader rea'), 'Batch "rows".');
+  const call = 'memory.get(namespace="ns", memory_key="k")';
+  assert.equal(said(`"The loader rea [cut here: ${call} reads the whole record]`), "The loader rea");
+  // Prose that opens with a quote is no JSON string.
+  assert.equal(said('"make ch-up" starts it. Then wait.'), '"make ch-up" starts it.');
+  const long = pointerOf(cite, `- [memory:ns/k by=ann] ${JSON.stringify("word ".repeat(60))}`);
+  assert.match(long, /word \.\.\.$/);
+  assert.ok(long.length <= 160 && long.length > 150, String(long.length));
+  assert.equal(pointerOf(cite, `- [memory:ns/k by=ann] ${"x".repeat(300)}`).length, 160, "one long word");
+});
+
+test("a label is never dropped", () => {
+  const cite = `memory:acme/${"k".repeat(60)}`;
+  for (const label of [
+    "(out of date: superseded by the December rollout, 14 Dec)",
+    "(contradicted by the user on 3 Dec; confirm first)",
+    "(refuted by exp:latency-run, 14 Dec)",
+    "(unconfirmed meeting)",
+  ]) {
+    const line = pointerOf(cite, `- [${cite} by=human:dana] ${label} "The cache is Redis."`);
+    assert.ok(line.startsWith(`- [${cite} by=human:dana] ${label}`), line);
+  }
+  // Labels past the length of a line stand alone, whole.
+  const labels = `- [${cite} by=human:dana code_state=changed@abcdefabcdef rev=3d6f0b4c2a1e written=2026-11-20] (undecided)`;
+  assert.ok(labels.length > 160);
+  assert.equal(pointerOf(cite, `${labels} "The cache is Redis."`), labels);
+  // A decision's label stands behind its day, its code state and the note that explains the state, which goes.
+  const state = "- [acme/store by=human:alice] 2026-01-02 (code_state=changed rev=3d6f0b4c2a1e written=2026-01-02)";
+  const note =
+    "(its code changed since it was written, commit abcdefabcdef: check before relying on it; `f()` is now `g()`)";
+  const decision = {
+    section: "decisions",
+    label: "governance.decisions",
+    rendered: `${state} ${note} (undecided) pick a store\n  check: "forty" may be "fourteen"`,
+    citations: ["decision:acme/store"],
+  };
+  const lines = pointersOf(asPointers({ blocks: [decision] }).text).lines;
+  assert.deepEqual(lines.slice(1, -1), [`${state} (undecided) pick a store`]);
+  // A memory's stands before the note.
+  const moved = '- [memory:ns/k by=ann] (undecided) (code moved: `f` is now at app/(site)/a.ts:1-9) "Call f first."';
+  assert.equal(pointerOf("memory:ns/k", moved), "- [memory:ns/k by=ann] (undecided) Call f first.");
+});
+
+test("a procedure's pointer names the key it is read by", () => {
+  const rendered = "- [acme/Ship%20it by=human:alice] (unproven) when a release is cut: build; push";
+  const procedures = {
+    section: "procedures",
+    label: "skill.procedures",
+    rendered,
+    citations: ["procedure:acme/ship_it"],
+  };
+  assert.deepEqual(pointersOf(asPointers({ blocks: [procedures] }).text).lines, [
+    "<skill.procedures>",
+    "- [procedure:acme/ship_it by=human:alice] (unproven) when a release is cut: build;",
+    "</skill.procedures>",
+  ]);
+});
+
+test("seven hundred characters in all", () => {
+  const row = (key, chars) => [
+    `memory:ns/${key}`,
+    `- [memory:ns/${key} by=ann] ${JSON.stringify("word ".repeat(chars / 5))}`,
+  ];
+  const rows = ["a", "b", "c", "d", "e"].map((key) => row(key, 400));
+  // The fourth and fifth line do not fit in what three of about 160 leave; a short one after them does.
+  const { text, seen } = asPointers(memories([...rows, row("short", 60)]));
+  const { lines, after } = pointersOf(text);
+  assert.deepEqual(seen, ["memory:ns/a", "memory:ns/b", "memory:ns/c", "memory:ns/short"]);
+  assert.equal(after, `\n${READ_ONE}`);
+  assert.ok(`${lines.join("\n")}${after}`.length <= 700);
+  // The room is exact: labels that fill it are added, and one character more is not.
+  const labels = (chars) => `- [memory:ns/k by=${"w".repeat(chars - "- [memory:ns/k by=]".length)}]`;
+  const most = 700 - READ_ONE.length - 1;
+  assert.deepEqual(asPointers(memories([["memory:ns/k", labels(most)]])).seen, ["memory:ns/k"]);
+  assert.deepEqual(asPointers(memories([["memory:ns/k", labels(most + 1)]])), { text: "", seen: [], whole: [] });
+  // A lower cap on the whole text still holds.
+  const capped = asPointers(memories(rows), [], { maxChars: 600 }).text;
+  assert.ok(capped.length <= 600 && capped.endsWith(READ_ONE), capped);
+});
+
+test("a pointer is seen, not whole", () => {
+  const { pack } = linked([["memory:ns/fix", '- [memory:ns/fix by=ann] "Short and whole."']], PLACES, "why?");
+  const defer = () => assert.fail("a pointer is not left to the file hook");
+  const { text, seen, whole } = asPointers(pack, [], { defer });
+  assert.deepEqual(pointersOf(text).lines, ["- [memory:ns/fix by=ann] Short and whole."]);
+  assert.deepEqual({ seen, whole }, { seen: ["memory:ns/fix"], whole: [] });
+  assert.deepEqual(asPointers(pack, seen), { text: "", seen, whole: [] });
+});
+
+test("past-session turns are pointers under the header that names the call that reads one", () => {
+  const cited = [
+    "- [session:s1#4 2026-11-02 said=assistant] We dropped Redis: its hit rate was under 5 percent.",
+    "- [session:s1#5 2026-11-02] ok, remove the Redis client from the deploy chart too",
+    "- [session:s2#2 2026-10-20] Redis eviction kept dropping session keys under load",
+  ];
+  const long = `${TURN_LINES[0][1]} ${"The rest of the turn. ".repeat(20)}`;
+  const block = turns([[TURN_LINES[0][0], long], ...TURN_LINES.slice(1)]);
+  // loom_memory_get reads no turn: alone they are not followed by the line that names it.
+  const alone = asPointers(withTurns(PACK, block), [], { accepted: new Set(["conversations"]) });
+  assert.deepEqual(pointersOf(alone.text), {
+    lines: ["<episodic.conversations>", TURNS_HEADER, ...cited, "</episodic.conversations>"],
+    after: "",
+  });
+  assert.deepEqual(alone.seen, block.citations);
+  const both = pointersOf(
+    asPointers(withTurns(memories([["memory:ns/k", "- [memory:ns/k by=ann] Use it."]]), block)).text,
+  );
+  assert.equal(both.lines[1], "- [memory:ns/k by=ann] Use it.");
+  assert.ok(both.lines.includes(cited[0]));
+  assert.equal(both.after, `\n${READ_ONE}`);
 });
 
 test("subagentQuery: the pending calls of the subagent's type, sharing 2000 characters", () => {

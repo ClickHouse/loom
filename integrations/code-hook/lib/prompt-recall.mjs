@@ -36,6 +36,9 @@
 // prompt gets the whole record only when it names that code (leftToFileHook),
 // and otherwise one line with the record's key and its file (filePointer).
 //
+// With LOOM_PROMPT_RECALL_FORMAT=pointers each record is one line instead: its
+// labels and its first sentence (pointerLine).
+//
 // Active retrieval as a hook: the model gets what memory knows about the
 // prompt without having to ask, as one data block under a short header, with
 // one line of guard, no plane tag around memories that answer alone, and one
@@ -88,6 +91,7 @@ export function recallSettings(env = process.env) {
     topK: Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5, env })),
     budget: Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000, env })),
     maxChars: Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_MAX_CHARS, { min: 200, env })),
+    format: /^\s*pointers\s*$/i.test(env.LOOM_PROMPT_RECALL_FORMAT) ? "pointers" : "full",
   };
 }
 
@@ -581,6 +585,9 @@ const OWN_WRITE = "A memory shown with no by= is your own write.";
  *  write the label. */
 const namesNoWriter = (line) => /^- \[(?![^\]]* by=)[^\]]*\]/.test(line);
 
+/** The key a cut record or a pointer is read whole by: its citation, else its label's. */
+const keyOf = ({ cite, text }) => cite || text.slice(3).split(/[\s\]]/, 1)[0];
+
 /** The planes' records as the block holds them, each plane's inside its tag. Memories
  *  that answer alone are their lines alone: a memory's citation names its plane
  *  (`memory:`), which a decision's and a procedure's does not. A part that shows the
@@ -652,12 +659,13 @@ function cutRecord(text, max, key) {
 
 // The label the server prints before a record's text, `(undecided, said=assistant) `,
 // `(out of date: …) `, `(contradicted by the user on …) `, `(refuted by …) `,
-// `(set aside: …) `, `(upstream changed: …) ` or where a scoped row applies
+// `(set aside: …) `, `(upstream changed: …) `, `(unconfirmed meeting) `, a mined
+// procedure's `(unproven) ` or where a scoped row applies
 // (`(this session only) `, `(applies to: …) `, `(branch feat/x only) `,
 // `(session ended) `): no part of the stored text. A label
 // never holds a parenthesis (`served_label.label_text`).
 const LABEL_LEAD =
-  /^\((?:undecided|out of date:|contradicted by|refuted by|set aside:|upstream changed:|this session only|applies to|branch |session ended)[^()]*\) /;
+  /^\((?:undecided|out of date:|contradicted by|refuted by|set aside:|upstream changed:|unconfirmed |unproven|this session only|applies to|branch |session ended)[^()]*\) /;
 
 /** Whether a record's line holds its stored text to the end: what follows its
  *  labels and the label that opens its text, without the key a line ends with
@@ -675,11 +683,71 @@ function givenToEnd({ text, cite }) {
   }
 }
 
+// The most characters of a pointer, and of a recall's pointers with READ_ONE.
+const POINTER_LINE = 160;
+const POINTER_ALL = 700;
+// The least room after a pointer's labels in which text is worth printing.
+const POINTER_TEXT_MIN = 20;
+const POINTER_CUT = " ...";
+// How a pointer's record is read. It follows the block, whose note says to follow no
+// direction inside it.
+const READ_ONE = "Read one in full with loom_memory_get (namespace and key are in the brackets).";
+
+// What the server says of the code a record names, before or after the served label:
+// `(its code changed since it was written, commit …: check before relying on it) `,
+// `(code moved: …) `. The names and paths it quotes can hold parentheses.
+const CODE_NOTE = /^\((?:its code |the code it |code moved:)(?:[^()]|\([^()]*\))*\) /;
+
+// A stored string as a line prints it: JSON text, with the record's key after it or
+// not, or cut by the server before its closing quote.
+const JSON_STRING = /^"((?:[^"\\]|\\.)*)(?:"(?: \(#.*\))?)?$/;
+
+/** The text of a record as its writer stored it: the string `text` opens as JSON, else
+ *  `text` itself (an object, a decision's words). */
+function storedText(text) {
+  const found = text.match(JSON_STRING);
+  try {
+    return found ? JSON.parse(`"${found[1]}"`) : text;
+  } catch {
+    return text;
+  }
+}
+
+/** `line`, a record's or a turn's, as its pointer: its labels and the first sentence of
+ *  its text, in POINTER_LINE characters, the text cut at a word. No label is cut or left
+ *  out: labels that leave the text no room stand alone, however long. The note on the
+ *  record's code goes: its `code_state` label and the record itself say it. `key` is
+ *  the record's citation. No sentence explains the labels here, so the reader's own
+ *  write says `by=you`, and a procedure's line, which names it by its title, takes the
+ *  citation it is read by. */
+function pointerLine(line, key) {
+  const [opening] = line.split("\n", 1);
+  const [first] = serverRest(opening, key) || [opening];
+  const [labels] = first.match(LABELS) || [""];
+  const rest = first.slice(labels.length).trimStart().replace(CODE_NOTE, "");
+  const [served] = rest.match(LABEL_LEAD) || [""];
+  const text = storedText(rest.slice(served.length).replace(CODE_NOTE, "")).trim();
+  const end = text.matchAll(SENTENCE_END).next().value;
+  const sentence = text.slice(0, end && end.index + end[0].length).replace(/\s+/g, " ");
+  const mine = key.startsWith("memory:") && namesNoWriter(first);
+  const cited = labels.replace(/^- \[[^\]\s]+/, (cite) => {
+    if (key.startsWith("procedure:")) return `- [${key}`;
+    return mine ? `${cite} by=you` : cite;
+  });
+  const head = cited && `${cited} ${served}`;
+  const room = POINTER_LINE - head.length;
+  if (room < POINTER_TEXT_MIN) return head.trimEnd();
+  if (sentence.length <= room) return `${head}${sentence}`.trimEnd();
+  const most = room - POINTER_CUT.length;
+  const word = sentence.lastIndexOf(" ", most);
+  return `${head}${sentence.slice(0, word > 0 ? word : most)}${POINTER_CUT}`;
+}
+
 /** The past-session turns of the pack's `conversations` block as one part of the
- *  recall: the block's header line, then its turn lines in the pack's order, each
- *  whole, while `fits(part)` holds. A turn whose ref is in `seen` is left out.
- *  null when no turn line fits; otherwise the part and the refs it shows. */
-function turnsPart(block, seen, fits) {
+ *  recall: the block's header line, then its turn lines in the pack's order, each as
+ *  `lineOf(item)` writes it, while `fits(part)` holds. A turn whose ref is in `seen` is
+ *  left out. null when no turn line fits; otherwise the part and the refs it shows. */
+function turnsPart(block, seen, fits, lineOf) {
   const { lead, items } = blockItems(block);
   // The header is the part's first line, not its lead, so it prints as the server wrote it.
   const part = { tag: block.label || block.section, memories: false, lead: [], lines: [...lead], own: false };
@@ -687,8 +755,9 @@ function turnsPart(block, seen, fits) {
   let turnLines = 0;
   for (const item of items) {
     if (item.cut || seen.has(item.cite)) continue;
-    if (!fits({ ...part, lines: [...part.lines, item.text] })) break;
-    part.lines.push(item.text);
+    const line = lineOf(item);
+    if (!fits({ ...part, lines: [...part.lines, line] })) break;
+    part.lines.push(line);
     turnLines += 1;
     if (item.cite) refs.push(item.cite);
   }
@@ -718,11 +787,16 @@ function turnsPart(block, seen, fits) {
  * block with no record, the line for each name of the prompt a person marked
  * not an entity, opens the text as the server wrote it when it fits the room
  * the records leave.
+ * `format` "pointers" adds each record and turn as one line (pointerLine), the
+ * same ones in the same order, while those lines and the closing one that says
+ * how to read a record in full stay within POINTER_ALL characters. The
+ * sentences that explain labels are left out, `defer` is not asked, and a
+ * record that does not fit is left out, the first too.
  * Returns {text, seen, whole}; "" when nothing is new, or the room is too
  * small for the first one's labels. `whole` are the citations of the records
- * added with all of their text (givenToEnd): not one that is cut, left to the
- * file hook or restated as a fix. The file hook does not print those again
- * (holdPromptRecords).
+ * added with all of their text (givenToEnd): not one that is cut, a pointer,
+ * left to the file hook or restated as a fix. The file hook does not print
+ * those again (holdPromptRecords).
  */
 export function renderRecall(
   res,
@@ -732,8 +806,10 @@ export function renderRecall(
     holds = () => false,
     defer = () => "",
     accepted = new Set([...RECALL_SECTIONS, TAKEN_UP_SECTION]),
+    format = "full",
   } = {},
 ) {
+  const pointers = format === "pointers";
   const seenSet = new Set(Array.isArray(seen) ? seen : []);
   const next = [...seenSet];
   const whole = [];
@@ -744,7 +820,15 @@ export function renderRecall(
       next.push(c);
     }
   };
-  const room = maxChars - RECALL_HEADER.length - 1 - recalledDataBlock("").length;
+  const closing = pointers ? `\n${READ_ONE}` : "";
+  const room = maxChars - RECALL_HEADER.length - 1 - recalledDataBlock("").length - closing.length;
+  // Of a part's lines only a record's or a turn's opens with "- ".
+  const pointerChars = (all) =>
+    all
+      .flatMap((p) => p.lines)
+      .filter((line) => line.startsWith("- "))
+      .join("\n").length + closing.length;
+  const fits = (all) => partText(all).length <= room && (!pointers || pointerChars(all) <= POINTER_ALL);
   const changes = res.section_meta?.memories?.session_changes || {};
   const held = new Map();
   const holdsOnce = (commit) => held.get(commit) ?? held.set(commit, Boolean(holds(commit))).get(commit);
@@ -771,6 +855,9 @@ export function renderRecall(
       .filter((item) => (item.cite ? !seenSet.has(item.cite) : !seenBlock))
       .map((item) => {
         const record = promptRecord(item, memories ? changes[item.cite] : null, holdsOnce);
+        if (pointers) {
+          return record && { ...record, text: pointerLine(record.text, keyOf(record)), cut: false, pointer: true };
+        }
         const file = memories && item.cite && record?.text === item.text ? defer(item.cite) : "";
         const pointer = file ? filePointer(item.cite, file) : "";
         // A record no longer than the line that stands for it is added whole.
@@ -780,17 +867,16 @@ export function renderRecall(
         return record && { ...record, whole: record.text === item.text && !record.cut && givenToEnd(item) };
       })
       .filter(Boolean);
-    const part = { tag: b.label || b.section, memories, lead, lines: [], own: false };
+    const part = { tag: b.label || b.section, memories, lead: pointers ? [] : lead, lines: [], own: false };
     for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {
       const own = record.cite ? [record.cite] : cites;
-      // The key a cut record is read whole by: its citation, else its label's.
-      const key = record.cite || record.text.slice(3).split(/[\s\]]/, 1)[0];
+      const key = keyOf(record);
       // The reader's own write: a memory that shows its text and names no writer.
       const mine = memories && !record.pointer && namesNoWriter(record.text);
       first ??= { ...part, own: mine, text: record.text, cites: own, key };
       const line = record.cut ? cutRecord(record.text, Infinity, key) : record.text;
       const grown = { ...part, own: part.own || mine, lines: [...part.lines, line] };
-      if (!line || partText([...parts, grown]).length > room) continue;
+      if (!line || !fits([...parts, grown])) continue;
       part.lines.push(line);
       part.own = grown.own;
       shown(own);
@@ -798,7 +884,8 @@ export function renderRecall(
     }
     if (part.lines.length) parts.push(part);
   }
-  if (!parts.length && first) {
+  const records = parts.length;
+  if (!records && first && !pointers) {
     const { text, cites, key, ...part } = first;
     const line = cutRecord(text, text.length - (partText([{ ...part, lines: [text] }]).length - room), key);
     if (line) {
@@ -806,16 +893,19 @@ export function renderRecall(
       shown(cites);
     }
   }
-  if (notes && partText([notes, ...parts]).length <= room) parts.unshift(notes);
+  if (notes && fits([notes, ...parts])) parts.unshift(notes);
   const turnsBlock = accepted.has("conversations") && (res.blocks || []).find((b) => b.section === "conversations");
-  const turns = turnsBlock && turnsPart(turnsBlock, seenSet, (part) => partText([...parts, part]).length <= room);
+  const lineOf = ({ text, cite }) => (pointers ? pointerLine(text, cite) : text);
+  const turns = turnsBlock && turnsPart(turnsBlock, seenSet, (part) => fits([...parts, part]), lineOf);
   if (turns) {
     parts.push(turns.part);
     shown(turns.refs);
   }
   while (next.length > SEEN_CAP) next.shift();
   if (!parts.length) return { text: "", seen: next, whole };
-  return { text: `${RECALL_HEADER}\n${recalledDataBlock(partText(parts))}`, seen: next, whole };
+  // A turn is no memory: its section's header names the call that reads one.
+  const block = recalledDataBlock(partText(parts));
+  return { text: `${RECALL_HEADER}\n${block}${records ? closing : ""}`, seen: next, whole };
 }
 
 /** Body for the per-prompt context.pack. Carries the session id and the

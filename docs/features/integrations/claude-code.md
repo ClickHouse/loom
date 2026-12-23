@@ -2089,6 +2089,19 @@ pauses.
 Recall this session: 3 notes added, 4 prompts silent (3 not confident, 1 during a pause), paused 11:20 to 11:30 (server did not answer).
 ```
 
+**A recalled record can be one line.** `LOOM_PROMPT_RECALL_FORMAT=pointers` gives a prompt
+and a subagent's start the same records as one line each, of at most 160 characters, 700 in
+all: the key, the writer (`by=you` for your own), the labels and the first sentence. Labels
+such as `out of date` and `contradicted` are never cut, so a line with many is longer. Claude
+reads a record in full with `loom_memory_get`, so the format needs a toolset that lists
+that tool, as the default `coding` does. A read of the file a record is about still adds
+it, and the session's start does not change. Under `full`, the default, records come whole.
+
+```text
+- [memory:acme/ch-port by=you date=2026-11-20] Integration tests need ClickHouse on 9000: run make ch-up first.
+Read one in full with loom_memory_get (namespace and key are in the brackets).
+```
+
 `prompt_pack` has three values:
 
 - **At `auto`, the default, a prompt goes only to the index of the checkout's own
@@ -2478,6 +2491,7 @@ Beyond the off switches in the table:
 | `LOOM_PROMPT_RECALL_MAX_CHARS`         | `1600`                    | cap on the injected recall; a record that does not fit is left out, the first is cut when none fits                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `LOOM_PROMPT_CONTEXT`                  | `on`                      | `off`: nothing is added to a prompt or a subagent's start, neither code pointers nor a bug report's test cost, command conventions and command cost lines nor recall nor team vocabulary (the `prompt_context` option)                                                                                                                                                                                                                                                                                                                                                |
 | `LOOM_PROMPT_RECALL`                   | `first`                   | the prompt recall and a subagent's recall at its start: `first`, `topic`, `on` or `off` (the `prompt_recall` option)                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `LOOM_PROMPT_RECALL_FORMAT`            | `full`                    | `pointers`: one line for each record a prompt or a subagent recalls, its key, writer, labels and first sentence; needs `loom_memory_get` in the session's toolset ([what a prompt gets](#what-a-prompt-gets)); any other value is `full`                                                                                                                                                                                                                                                                                                                              |
 | `LOOM_NO_RECALL_AGENTS`                | empty                     | subagent types that get no memory, separated by commas, or `all`; `none` clears the option for one session (the `no_recall_agents` option; [what a prompt gets](#what-a-prompt-gets))                                                                                                                                                                                                                                                                                                                                                                                 |
 | `LOOM_RECALL_HOLDOUT`                  | `0`                       | percent of sessions, 0 to 100, whose hooks add no recalled memory and still report ([compare sessions with and without recalled memory](#compare-sessions-with-and-without-recalled-memory))                                                                                                                                                                                                                                                                                                                                                                          |
 | `LOOM_VOCABULARY`                      | `on`                      | `off`: no team vocabulary in the primer, after a prompt, at a subagent's start or at a file read (the `vocabulary` option; [what a prompt gets](#what-a-prompt-gets))                                                                                                                                                                                                                                                                                                                                                                                                 |
