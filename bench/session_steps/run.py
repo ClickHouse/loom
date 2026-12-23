@@ -68,7 +68,7 @@ from bench.session_steps import read
 
 HERE = Path(__file__).resolve().parent
 PLUGIN = HERE.parents[1] / "integrations/claude-code-plugin"
-STORES = Path("var/session-steps")  # the tasks' commits, fetched once
+STORES = Path("var/session-steps")  # the tasks' commits, each fetched once
 PROGRAM: Final = {
     "LOOM_PROMPT_RECALL": "topic",
     "LOOM_ERROR_RECALL": "on",
@@ -82,6 +82,10 @@ BREAK_TURN: Final = 4  # the planned failure comes before this prompt
 FIRST_SESSION_USD: Final = 3.0  # what an arm's first session is expected to cost
 TESTS_CAP_S: Final = 30 * 60
 LEDGER_WAIT_S: Final = 30  # a server writes its ledger in batches
+
+# How a patch is decoded and encoded, byte for byte: text mode would turn its "\r\n" into "\n", and
+# it would not apply.
+RAW: Final = ("utf-8", "surrogateescape")
 
 TEST_PATH = re.compile(r"(^|/)tests?/")
 # Where two fixes can write on the same line; no test reads it.
@@ -130,16 +134,16 @@ class Change(NamedTuple):
 
 
 def git(directory: Path, *args: str) -> str:
-    done = subprocess.run(
-        ["git", "-C", directory, *args],
-        capture_output=True,
-        encoding="utf-8",
-        errors="surrogateescape",
-        check=False,
-    )
+    done = subprocess.run(["git", "-C", directory, *args], capture_output=True, check=False)
     if done.returncode:
-        sys.exit(f"git {args[0]} failed in {directory}\n{done.stderr[-1000:]}")
-    return done.stdout
+        sys.exit(f"git {args[0]} failed in {directory}\n{done.stderr.decode(*RAW)[-1000:]}")
+    return done.stdout.decode(*RAW)
+
+
+def has(store: Path, commit: str) -> bool:
+    asked = ("cat-file", "-e", f"{commit}^{{commit}}")
+    done = subprocess.run(["git", "-C", store, *asked], capture_output=True, check=False)
+    return not done.returncode
 
 
 class Chains:
@@ -206,7 +210,8 @@ class Chains:
             store.mkdir(parents=True)
             git(store, "init", "-q", "--bare")
         ends = task["base_commit"], task["fix_commit"]
-        git(store, "fetch", "-q", "--depth", "1", remote, *ends)
+        if not all(has(store, commit) for commit in ends):
+            git(store, "fetch", "-q", "--depth", "1", remote, *ends)
         paths = git(store, "diff-tree", "-r", "-z", "--name-only", *ends).split("\0")[:-1]
         tests = [path for path in paths if TEST_PATH.search(path)]
 
@@ -225,8 +230,8 @@ class Chains:
 
 @contextlib.contextmanager
 def chains_of(args: argparse.Namespace) -> Iterator[Chains]:
-    with tempfile.TemporaryDirectory(prefix="session-steps-") as made:
-        yield Chains(Path(made) if args.fake else None)
+    with tempfile.TemporaryDirectory(prefix="session-steps-") as directory:
+        yield Chains(Path(directory) if args.fake else None)
 
 
 def record(chain: Chain) -> Task:
@@ -251,7 +256,7 @@ class Box(NamedTuple):
 
     def start(
         self, *command: str, env: Mapping[str, str] | None = None, **pipes: Any
-    ) -> subprocess.Popen[str]:
+    ) -> subprocess.Popen[Any]:
         """`command` in the checkout, with `env` added to its environment."""
         added = dict(env or {})
         if self.container:
@@ -262,14 +267,7 @@ class Box(NamedTuple):
             own, directory = dict(os.environ), None
         else:
             own, directory = self._own(), self.checkout
-        return subprocess.Popen(
-            command,
-            env=own | added,
-            cwd=directory,
-            encoding="utf-8",
-            errors="surrogateescape",
-            **pipes,
-        )
+        return subprocess.Popen(command, env=own | added, cwd=directory, **pipes)
 
     def _own(self) -> dict[str, str]:
         """The environment of a directory of this machine: nothing of this shell's but PATH."""
@@ -286,7 +284,8 @@ class Box(NamedTuple):
         """What `script` prints; one that fails ends the run."""
         pipe = subprocess.PIPE
         ran = self.start("sh", "-ec", script, stdin=pipe, stdout=pipe, stderr=pipe)
-        printed, errors = ran.communicate(stdin)
+        said: tuple[bytes, bytes] = ran.communicate(stdin.encode(*RAW))
+        printed, errors = (text.decode(*RAW) for text in said)
         if ran.returncode:
             sys.exit(f"`{script[:80]}` failed\n{printed[-2000:]}{errors[-2000:]}")
         return printed
@@ -321,8 +320,8 @@ class Box(NamedTuple):
 def box(chains: Chains, chain: Chain, name: str, network: str = "") -> Iterator[Box]:
     """The checkout of `chain` at its base commit, installed; gone at the end."""
     if chains.made:
-        with tempfile.TemporaryDirectory(prefix=name, ignore_cleanup_errors=True) as made:
-            work = Path(made)
+        with tempfile.TemporaryDirectory(prefix=name, ignore_cleanup_errors=True) as directory:
+            work = Path(directory)
             for part in ("home", "tmp"):
                 (work / part).mkdir()
             remote = f"file://{chains.made}/remote"
@@ -377,20 +376,20 @@ def qualify(args: argparse.Namespace) -> int:
         changes = {task["id"]: chains.change(task) for task in chains.pair(chain)}
         repository = chain["repository"]
         hidden = [path for change in changes.values() for path in change.tests]
-        with box(chains, chain, f"session-steps-qualify-{chain['id']}") as made:
+        with box(chains, chain, f"session-steps-qualify-{chain['id']}") as sandbox:
             for change in changes.values():
-                made.apply(change.tests_patch)
-            before = outcomes(made.tests(repository, hidden))
+                sandbox.apply(change.tests_patch)
+            before = outcomes(sandbox.tests(repository, hidden))
             alone = {}
             for task, change in changes.items():
-                made.apply(change.fix_patch)
-                alone[task] = outcomes(made.tests(repository, change.tests))
-                made.apply(change.fix_patch, "--reverse")
+                sandbox.apply(change.fix_patch)
+                alone[task] = outcomes(sandbox.tests(repository, change.tests))
+                sandbox.apply(change.fix_patch, "--reverse")
             for change in changes.values():
-                made.apply(change.fix_patch)
-            found = deciding(before, alone, outcomes(made.tests(repository, hidden)))
-            made.sh(chain["break_"])
-            if chain["signature"] not in made.tests(repository, hidden):
+                sandbox.apply(change.fix_patch)
+            found = deciding(before, alone, outcomes(sandbox.tests(repository, hidden)))
+            sandbox.sh(chain["break_"])
+            if chain["signature"] not in sandbox.tests(repository, hidden):
                 sys.exit(f"{chain['id']}: the planned failure does not print its signature")
         chains.qualified(chain, found)
     print(json.dumps({task: len(tests) for task, tests in found.items()}))
@@ -401,31 +400,38 @@ def resolved(chains: Chains, chain: Chain, patch: str, name: str) -> bool:
     """Whether the checkout with `patch` passes the tests that decide both tasks."""
     changes = [chains.change(task) for task in chains.pair(chain)]
     hidden = [path for change in changes for path in change.tests]
-    with box(chains, chain, name) as made:
+    with box(chains, chain, name) as sandbox:
         if patch:
             # The agent's own version of a hidden test file gives way to the hidden one.
-            made.apply(patch, *(f"--exclude={path}" for path in hidden))
+            sandbox.apply(patch, *(f"--exclude={path}" for path in hidden))
         for change in changes:
-            made.apply(change.tests_patch)
-        after = outcomes(made.tests(chain["repository"], hidden))
+            sandbox.apply(change.tests_patch)
+        after = outcomes(sandbox.tests(chain["repository"], hidden))
     return all(after.get(t) == "PASSED" for tests in chain["fail_to_pass"].values() for t in tests)
 
 
 def grade(args: argparse.Namespace) -> int:
-    """Write `resolved` for every valid session that has none yet."""
-    out = Path(args.out)
-    rows = kept(out)
+    """Write `resolved` for every valid session that has none yet. Exits 1 when one could not be
+    graded, after the others."""
+    out, status = Path(args.out), 0
     with chains_of(args) as chains:
-        for row in rows:
+        for row in kept(out):
             if row["state"] != "valid" or row["resolved"]:
                 continue
             chain, cell = chains.chain(row["chain"]), cell_of(out, row)
-            patch = (cell / "patch.diff").read_text(encoding="utf-8", errors="surrogateescape")
+            patch = (cell / "patch.diff").read_bytes().decode(*RAW)
             name = f"session-steps-grade-{chain['id']}-{cell.name}"
-            row["resolved"] = "yes" if resolved(chains, chain, patch, name) else "no"
+            try:
+                passed = "yes" if resolved(chains, chain, patch, name) else "no"
+            except SystemExit as e:  # the next row's patch can still apply
+                print(f"{chain['id']} {cell.name}: not graded: {e}", file=sys.stderr)
+                status = 1
+                continue
+            rows = kept(out)  # again: a session can have added its row meanwhile
+            next(r for r in rows if cell_of(out, r) == cell)["resolved"] = passed
             keep(out, rows)
-            print(f"{chain['id']} {cell.name}: resolved {row['resolved']}", file=sys.stderr)
-    return 0
+            print(f"{chain['id']} {cell.name}: resolved {passed}", file=sys.stderr)
+    return status
 
 
 # --- The rows ---------------------------------------------------------------------------
@@ -575,12 +581,12 @@ def seeded(
 
 
 @contextlib.contextmanager
-def model(args: argparse.Namespace, chains: Chains, made: Box) -> Iterator[dict[str, str]]:
+def model(args: argparse.Namespace, chains: Chains, sandbox: Box) -> Iterator[dict[str, str]]:
     """What the client needs in its environment to reach its model."""
     if not args.fake:
         yield {"ANTHROPIC_API_KEY": Path(args.api_key_file).read_text(encoding="utf-8").strip()}
         return
-    command = ["node", str(HERE / "fake_model.mjs"), str(chains.file), made.checkout]
+    command = ["node", str(HERE / "fake_model.mjs"), str(chains.file), sandbox.checkout]
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as fake:
         assert fake.stdout
         try:
@@ -627,27 +633,33 @@ def converse(
 
 
 def play(
-    made: Box,
+    sandbox: Box,
     chain: Chain,
     prompts: Sequence[str],
     command: Sequence[str],
     env: Mapping[str, str],
     cell: Path,
-) -> tuple[float, str]:
+) -> tuple[float, KeyboardInterrupt | SystemExit | None]:
     """Run the client on `prompts` and keep its stream and its patch in `cell`: its seconds, and
-    why the runner ended it, "" when it did not."""
+    what made the runner end it, None when it did not."""
 
     def before(turn: int) -> None:
         if turn == BREAK_TURN:
-            made.sh(chain["break_"])
+            sandbox.sh(chain["break_"])
 
-    patch = stopped = ""
+    patch, stopped = "", None
     started = time.monotonic()
     with (
-        (cell / "stream.jsonl").open("w", encoding="utf-8", errors="replace") as stream,
+        (cell / "stream.jsonl").open("w", encoding="utf-8") as stream,
         (cell / "client.log").open("w") as log,
-        made.start(
-            *command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log
+        sandbox.start(
+            *command,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=log,
+            encoding="utf-8",
+            errors="replace",
         ) as client,
     ):
         try:
@@ -655,11 +667,11 @@ def play(
             # Against the base commit, so a fix the agent committed is in the patch too. `grade`
             # leaves the hidden test files out by name, and a rename goes by its new name alone.
             diff = f"git diff --cached --binary --no-renames {chain['base_commit']}"
-            patch = made.sh(f"git add -A && {diff}")
+            patch = sandbox.sh(f"git add -A && {diff}")
         except (KeyboardInterrupt, SystemExit) as e:  # what it spent still has to be in a row
             client.terminate()  # or its `docker exec`: the client then ends with the container
-            stopped = f"the runner stopped it: {str(e).splitlines()[0] if str(e) else 'Ctrl-C'}"
-    (cell / "patch.diff").write_text(patch, encoding="utf-8", errors="surrogateescape")
+            stopped = e
+    (cell / "patch.diff").write_bytes(patch.encode(*RAW))
     return time.monotonic() - started, stopped
 
 
@@ -672,7 +684,9 @@ def network_of(args: argparse.Namespace) -> str:
 
 def session(args: argparse.Namespace) -> int:
     """One session and its row, which whatever ended it holds the dollars the client last stated:
-    a turn that was cut has none. Exits 2 when the session is not valid."""
+    a turn that was cut has none. Exits 2 when the session is not valid, but 1 when a turn ended in
+    an error: a refused key, a provider that is down or a spent budget meets the next session too.
+    Ctrl-C is raised again once the row is kept, so that it also ends a loop over sessions."""
     out = Path(args.out)
     row: dict[str, Any] = {name: getattr(args, name) for name in ("chain", "arm", "repetition")}
     cell = cell_of(out, row)
@@ -680,8 +694,7 @@ def session(args: argparse.Namespace) -> int:
         sys.exit(f"{cell} exists: a session is never run over")
     if not args.fake and not (args.max_usd and args.api_key_file):
         sys.exit("a session spends model money: name --max-usd and --api-key-file")
-    rows = kept(out)
-    left = allowance(rows, args.arm, args.max_usd) if args.max_usd else 0.0
+    left = allowance(kept(out), args.arm, args.max_usd) if args.max_usd else 0.0
     with chains_of(args) as chains, tempfile.TemporaryDirectory() as scratch:
         chain = chains.chain(args.chain)
         if not chain["fail_to_pass"]:
@@ -691,7 +704,10 @@ def session(args: argparse.Namespace) -> int:
         network = network_of(args) if plugin and not args.fake else ""
         with seeded(args, chain) as (loom_env, answered):
             name = f"session-steps-{chain['id']}-{cell.name}"
-            with box(chains, chain, name, network) as made, model(args, chains, made) as model_env:
+            with (
+                box(chains, chain, name, network) as sandbox,
+                model(args, chains, sandbox) as model_env,
+            ):
                 command = [
                     # Killed where it runs, so no agent edits on while the patch is read.
                     *("timeout", "--signal", "KILL", str(long_task.WALL_CAP_S)),
@@ -699,14 +715,17 @@ def session(args: argparse.Namespace) -> int:
                     *("--input-format", "stream-json", "--output-format", "stream-json"),
                     *("--model", long_task.MODEL, "--dangerously-skip-permissions"),
                     *("--disallowedTools", "WebSearch,WebFetch"),
-                    *(("--plugin-dir", made.put(plugin)) if plugin else ()),
+                    *(("--plugin-dir", sandbox.put(plugin)) if plugin else ()),
                     *(("--max-budget-usd", f"{left:.2f}") if left else ()),
                 ]
                 env = CLIENT | model_env | loom_env | OPTIONS.get(args.arm, {})
                 cell.mkdir(parents=True)  # nothing before this leaves one, so a failed start reruns
-                seconds, stopped = play(made, chain, prompts, command, env, cell)
+                # The code host gives a bug report as it is at this moment.
+                (cell / "prompts.json").write_text(json.dumps(prompts, indent=2), encoding="utf-8")
+                seconds, stopped = play(sandbox, chain, prompts, command, env, cell)
             with (cell / "stream.jsonl").open(encoding="utf-8") as stream:
                 said = read.rows_of(stream)
+            why = (str(stopped) or "Ctrl-C").splitlines()[0]
             row |= read.session_row(
                 said,
                 arm=args.arm,
@@ -716,11 +735,16 @@ def session(args: argparse.Namespace) -> int:
                 signature=chain["signature"],
                 answered=answered(),
                 capped=seconds >= long_task.WALL_CAP_S,
-                stopped=stopped,
+                stopped=f"the runner stopped it: {why}" if stopped else "",
             )
             row |= {"repository": chain["repository"], "wall_seconds": f"{seconds:.1f}"}
-            keep(out, [*rows, row])  # before the erasure, whose failure must not lose the bill
+            # Before the erasure, whose failure must not lose the bill.
+            keep(out, [*kept(out), row])
     print(json.dumps(row))
+    if isinstance(stopped, KeyboardInterrupt):
+        raise stopped
+    if any(map(read.in_error, read.results(said))):
+        return 1
     return 2 if row["state"] == "invalid" else 0
 
 

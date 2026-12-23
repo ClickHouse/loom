@@ -924,7 +924,8 @@ says: the client lists the plugin at its version, every hook that ran exited 0, 
 started a hook, and the server answered the first `context.pack`. In `none` no plugin and no
 server of Loom is listed. In `irrelevant` every recalled text has the length of the real one and
 no note is in what the hooks printed. A session with more results than prompts, one whose client
-ended inside a turn and one that the budget cut are invalid too. A session over the time limit is
+ended inside a turn, one with a turn that ended in an error (the key was refused, the model
+provider failed) and one that the budget cut are invalid too. A session over the time limit is
 valid and graded as it is; its last turn has no bill, and `out_of_time` counts such sessions.
 
 **Set aside.** The agent can read a note itself, by one of Loom's tools. In `irrelevant` that

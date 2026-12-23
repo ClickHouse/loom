@@ -49,6 +49,12 @@ def results(rows: Iterable[Row]) -> list[Row]:
     return [row for row in rows if row.get("type") == "result"]
 
 
+def in_error(result: Row) -> bool:
+    """Whether the turn ended in an error. The client gives a refused key and a failed provider the
+    subtype `success`."""
+    return bool(result.get("is_error")) or result.get("subtype") != "success"
+
+
 def bill(rows: Iterable[Row]) -> float:
     """A session's dollars. Each `result`, an error's too, states the running total of the whole
     call, subagents included: the last one above 0 is the bill, and their sum is not."""
@@ -136,8 +142,9 @@ def read_by_tool(rows: Sequence[Row], memories: Collection[Memory]) -> set[str]:
 
 
 def fix_before_edit(rows: Sequence[Row], signature: str, fix: Memory) -> str:
-    """Whether the stored `fix` reached the agent between the first command that failed with
-    `signature` and its next edit: "yes" or "no", and "" when no command failed so."""
+    """Whether the stored `fix` reached the agent, by a hook or by its own call of a Loom tool,
+    between the first command that failed with `signature` and its next edit: "yes" or "no", and ""
+    when no command failed so."""
     failed = False
     reads = loom_calls(rows)  # the note about the failure holds its signature too
     for row in rows:
@@ -148,10 +155,11 @@ def fix_before_edit(rows: Sequence[Row], signature: str, fix: Memory) -> str:
                 return "yes"
         elif failed and any(b["name"] in EDITS for b in blocks(row, "tool_use")):
             return "no"
-        failed |= any(
-            signature in str(b.get("content")) and b["tool_use_id"] not in reads
-            for b in blocks(row, "tool_result")
-        )
+        for answer in blocks(row, "tool_result"):
+            if answer["tool_use_id"] not in reads:
+                failed |= signature in str(answer.get("content"))
+            elif failed and shown(json.dumps(answer, ensure_ascii=False), [fix]):
+                return "yes"
     return "no" if failed else ""
 
 
@@ -171,9 +179,13 @@ def judged(
     ended = len(results(rows))
     problems = [stopped] if stopped else []
     problems += not_set_up(rows, version=version, turns=min(ended, turns), answered=answered)
-    if any(row.get("subtype") == "error_max_budget_usd" for row in results(rows)):
-        # How far it came says how much the sessions before it had spent.
-        problems.append("--max-usd ran out in the session")
+    for turn, row in enumerate(results(rows), 1):
+        if row.get("subtype") == "error_max_budget_usd":
+            # How far it came says how much the sessions before it had spent.
+            problems.append("--max-usd ran out in the session")
+        elif in_error(row):
+            said = str(row.get("result") or row.get("subtype"))[:200]
+            problems.append(f"turn {turn} ended in an error: {said}")
     if ended > turns:
         problems.append(f"{ended} results for {turns} prompts")
     elif ended < turns and not capped:

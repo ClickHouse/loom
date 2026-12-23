@@ -1,6 +1,7 @@
 """The five-turn session benchmark reads a client's stream the way its report needs: the bill, the
 proof that a session was set up as its arm says, and the tests that decide a chain."""
 
+import argparse
 import io
 import json
 import os
@@ -100,6 +101,11 @@ def test_an_error_result_still_costs() -> None:
     )
     assert (cut["dollars"], cut["state"]) == (0.5, "invalid")
     assert "--max-usd" in cut["reason"]
+    # So the client reports a refused key and a provider that failed.
+    refused = _result(0.1) | {"is_error": True, "result": "Invalid API key"}
+    row = _row([*_session()[:-1], refused])
+    assert (row["dollars"], row["state"]) == (0.1, "invalid")
+    assert row["reason"] == "turn 2 ended in an error: Invalid API key"
 
 
 def test_a_cap_stops_the_next_session() -> None:
@@ -132,14 +138,91 @@ def test_a_patch_that_renames_a_hidden_test_file_is_graded(tmp_path: Path) -> No
     chains = run.Chains(tmp_path)
     (chain,) = chains.listed
     agent = 'git mv tests/test_total.py tests/test_sum.py; echo \'{"type": "result"}\''
-    with run.box(chains, chain, "session") as made:
+    with run.box(chains, chain, "session") as sandbox:
         for task in chains.pair(chain):
-            made.apply(chains.change(task).fix_patch)
-        assert run.play(made, chain, ["fix"], ["sh", "-c", agent], {}, tmp_path)[1] == ""
+            sandbox.apply(chains.change(task).fix_patch)
+        assert run.play(sandbox, chain, ["fix"], ["sh", "-c", agent], {}, tmp_path)[1] is None
     patch = (tmp_path / "patch.diff").read_text(encoding="utf-8")
     assert "tests/test_sum.py" in patch
     assert run.resolved(chains, chain, patch, "grade")
     assert not run.resolved(chains, chain, "", "grade")
+
+
+def test_a_patch_keeps_its_carriage_returns(tmp_path: Path) -> None:
+    chains = run.Chains(tmp_path)
+    (chain,) = chains.listed
+    remote = tmp_path / "remote"
+    (remote / "prices.csv").write_bytes(b"book,price\r\natlas,500\r\nnovel,700\r\n")
+    run.git(remote, "add", "-A")
+    who = ("-c", "user.name=bench", "-c", "user.email=bench@loom.local")
+    run.git(remote, *who, "-c", "commit.gpgsign=false", "commit", "-qm", "prices")
+    chain["base_commit"] = run.git(remote, "rev-parse", "HEAD").strip()
+    agent = 'sed -i s/500/550/ prices.csv; echo \'{"type": "result"}\''
+    with run.box(chains, chain, "session") as sandbox:
+        run.play(sandbox, chain, ["fix"], ["sh", "-c", agent], {}, tmp_path)
+    patch = (tmp_path / "patch.diff").read_bytes()
+    assert b"+atlas,550\r\n" in patch
+    with run.box(chains, chain, "grade") as sandbox:
+        sandbox.apply(patch.decode(*run.RAW))
+        edited = Path(sandbox.checkout, "prices.csv").read_bytes()
+    assert edited == b"book,price\r\natlas,550\r\nnovel,700\r\n"
+
+
+def test_the_commits_of_a_task_are_fetched_once(tmp_path: Path) -> None:
+    chains = run.Chains(tmp_path)
+    task = chains.pair(chains.listed[0])[0]
+    change = chains.change(task)
+    (tmp_path / "remote").rename(tmp_path / "offline")
+    assert chains.change(task) == change
+
+
+def test_grading_goes_on_after_a_patch_that_does_not_apply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rows = [_kept(arm, "shop-1-2", 1, resolved="") for arm in ("none", "today", "program")]
+    for row in rows:
+        run.cell_of(tmp_path, row).mkdir(parents=True)
+        (run.cell_of(tmp_path, row) / "patch.diff").touch()
+    run.keep(tmp_path, rows[:2])
+
+    def resolved(_chains: Any, _chain: Any, _patch: str, name: str) -> bool:
+        if "none" in name:
+            sys.exit("`git apply -` failed")
+        run.keep(tmp_path, [*run.kept(tmp_path), rows[2]])  # a session ends while this one grades
+        return True
+
+    monkeypatch.setattr(run, "resolved", resolved)
+    assert run.grade(argparse.Namespace(out=str(tmp_path), fake=True)) == 1
+    found = [(row["arm"], row["resolved"]) for row in run.kept(tmp_path)]
+    assert found == [("none", ""), ("today", "yes"), ("program", "")]
+
+
+@pytest.mark.parametrize("ends", ["Ctrl-C", "a refused key"])
+def test_a_session_that_ends_the_loop_keeps_its_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ends: str
+) -> None:
+    shutil.which("node") or pytest.skip("needs node")
+
+    def converse(_client: Any, _prompts: Any, stream: io.TextIOBase, _before: Any) -> None:
+        run.keep(tmp_path, [_kept("today", "a", 1)])  # what `grade` writes meanwhile
+        if ends == "Ctrl-C":
+            raise KeyboardInterrupt
+        stream.write(json.dumps(_result(0) | {"is_error": True, "result": ends}) + "\n")
+
+    monkeypatch.setattr(run, "converse", converse)
+    command = "run.py session --fake --chain shop-1-2 --arm none --claude true --out"
+    monkeypatch.setattr(sys, "argv", [*command.split(), str(tmp_path)])
+    if ends == "Ctrl-C":
+        with pytest.raises(KeyboardInterrupt):  # which ends the shell's loop over sessions
+            run.main()
+    else:
+        assert run.main() == 1
+    graded, row = run.kept(tmp_path)
+    assert (graded["resolved"], row["state"]) == ("yes", "invalid")
+    said = "the runner stopped it: " if ends == "Ctrl-C" else "turn 1 ended in an error: "
+    assert row["reason"].startswith(said + ends)
+    prompts = json.loads((run.cell_of(tmp_path, row) / "prompts.json").read_text(encoding="utf-8"))
+    assert len(prompts) == run.TURNS and "leaves out the first book" in prompts[0]
 
 
 def test_irrelevant_text_has_the_same_length() -> None:
@@ -275,6 +358,11 @@ def test_the_fix_counts_when_it_comes_before_the_next_edit() -> None:
     # The note names the failure too: an agent that reads it has met none.
     noted = _call(TOOL), _answer(TOOL, FIX["value"])
     assert _row(_session(*noted, edit))["fix_before_edit"] == ""
+    # One that has met it can look the note up itself.
+    assert _row(_session(*failure, *noted, edit))["fix_before_edit"] == "yes"
+    assert _row(_session(*failure, edit, *noted))["fix_before_edit"] == "no"
+    other = _call(TOOL), _answer(TOOL, OTHER["value"])
+    assert _row(_session(*failure, *other, edit))["fix_before_edit"] == "no"
 
 
 def test_an_agent_that_reads_a_memory_itself_leaves_the_irrelevant_arm() -> None:

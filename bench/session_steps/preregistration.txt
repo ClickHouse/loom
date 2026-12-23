@@ -45,8 +45,9 @@ Comparison
 
 Which sessions count
 - Invalid, counted and not compared: a session that was not set up as its arm says, one in which the
-  client gave more results than prompts or ended inside a turn, one that the runner stopped, and one
-  in which --max-usd ran out. Its dollars count against --max-usd.
+  client gave more results than prompts or ended inside a turn, one in which a turn ended in an error
+  (the key was refused, the model provider failed), one that the runner stopped, and one in which
+  --max-usd ran out. Its dollars count against --max-usd.
 - A session that ended inside a turn counts against --max-usd as at least the mean of its arm's
   sessions that ended all five turns, or 3 dollars before the first: its last turn has no bill.
 - Set aside, counted and not compared: a session of `irrelevant` in which the agent read a seeded
