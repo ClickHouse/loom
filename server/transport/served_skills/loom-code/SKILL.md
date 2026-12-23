@@ -5,20 +5,16 @@ description: "Use before you grep or open Loom-indexed code: how it works, where
 
 # loom-code — the indexed answer before the grep reflex
 
-The thought "let me grep for that" or "let me read a few files" is the cue:
-pick a row below; `loom_code_grep` covers exact literals too. An answer that says the
-repository is not indexed holds for every Loom code tool: work locally.
+The thought "let me grep for that" or "let me read a few files" is the cue: pick a row below.
 
-Loom indexes this codebase (symbols, call graph,
-tests, PR history), served as MCP tools. Choose the operation that answers the question; do not call tools just to
-show use. Static callers and impact can be lower bounds.
+Loom indexes this codebase (symbols, call graph, tests, PR history). Choose the
+operation that answers the question.
 
-If the current prompt already supplied sufficient evidence, use it
-without repeating the lookup. Skip code retrieval for memory-only questions,
-ordinary chat and self-contained tasks. Use memory tools for saved decisions.
-If the needed code tool is deferred, use client tool discovery (ToolSearch in
-Claude Code). A definition does not supply its callers. Retrieve the missing
-evidence, then stop. Quoting an identifier or error in a code question does not
+If the current prompt already supplied sufficient evidence, use it without repeating
+the lookup. Skip code retrieval for memory-only questions, ordinary chat and self-contained
+tasks. Use memory tools for saved decisions. If the needed code tool is deferred, use client
+tool discovery (ToolSearch in Claude Code). A definition does not supply its callers. Retrieve
+the missing evidence, then stop. Quoting an identifier or error in a code question does not
 make it a literal-search request.
 
 ## The tools (MCP names)
@@ -42,15 +38,15 @@ make it a literal-search request.
 | catch me up on an area | `code.catch_up` through `loom_op` (`prefix`, `path` or `symbol`); `remember: true` only if the person asks to mark it read |
 | the person asks to see their runs or the questions waiting for them | no tool: point them to the Runs page of the Loom dashboard, or `loom runs` / `loom questions` in their own terminal |
 
-Pass `namespace` when the session primer names it. The MCP code tools infer
-`org` from the token. Grep UNCOMMITTED or unindexed files; abstention permits local fallback.
+Pass `namespace` when the session primer names it. `org` comes from the token.
+Grep UNCOMMITTED or unindexed files.
 
 ## Reading a result
 
-- `abstain: true` is an answer ("nothing relevant"); do not retry with
-  synonyms more than once — grep instead. `abstain_code` names two other cases.
-  `unknown_namespace`: send one of the names in `did_you_mean`; `repo_not_indexed`:
-  use grep and Read for the rest of the session.
+- `abstain: true` is an answer ("nothing relevant"); do not retry with synonyms more than once —
+  grep instead. On `abstain_code` `unknown_namespace`, send one of the names in `did_you_mean`.
+- An answer that says the repository is not indexed (`repo_not_indexed`) holds for
+  every Loom code tool: use grep and Read for the rest of the session.
 - `as_of` names the indexed commit. Line numbers are that commit's; when your
   checkout is at another commit, report them as the index's.
 - Caller and impact counts are floors: static evidence may miss dynamic calls.
@@ -65,12 +61,12 @@ Pass `namespace` when the session primer names it. The MCP code tools infer
   (pass `run_id`: the id your `run.begin` returned).
 - A Loom overlap warning is advisory. Keep going unless your edit changes the named symbol's
   signature or how this file calls it; then tell your person first, naming the other run only
-  when the warning names it. A warning marked "details hidden" names no run: never guess one.
-- With no person attending (a headless run), make only the change that keeps that signature,
-  and name the overlap in your final summary; ask with `question.ask` only if you cannot.
+  when the warning does. One marked "details hidden" names no run: never guess one.
+- With no person attending (a headless or orchestrated run), make only the change that keeps that
+  signature, and name the overlap in your final summary; ask with `question.ask` only if you cannot.
 - A decision you cannot make alone: when your person is in this conversation, ask them here.
-  Use `question.ask` only when no person is attending (a headless or orchestrated run) or when
-  your person asks you to queue the question, and never answer a question meant for your person.
+  Use `question.ask` only when no person is attending or when your person asks you to queue the
+  question, and never answer a question meant for your person.
 
 ## Stop rules
 

@@ -36,11 +36,16 @@ HEADING_WORDS = 8  # not a setting: a property of the conversion
 # participant (`speaker_ref`), so a real participant of that name is not taken for them.
 OPTED_OUT_LABEL = "Participant"
 
-# A cue's timing line: `[hh:]mm:ss.ttt --> [hh:]mm:ss.ttt`, then cue settings.
-_TIME = r"(?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3}"
+# A cue's timing line: `[hh:]mm:ss.ttt --> [hh:]mm:ss.ttt`, then cue settings. A field may
+# be unpadded, as Microsoft Graph documents a Teams transcript's times (`0:0:5.320`).
+_TIME = r"(?:\d+:)?\d{1,2}:\d{1,2}[.,]\d{1,3}"
 _CUE_TIME = re.compile(rf"^({_TIME})\s+-->\s+({_TIME})")
 # A cue line that names its speaker: `Name: text`.
 _SPEAKER = re.compile(r"^([^:<>]{1,80}):\s+(.*)$")
+# WhisperX's `[SPEAKER_00]: ` label: its diarizer's speaker in brackets. Only that shape
+# loses them: a Zoom participant may be named `[Guest]`, and `speaker_ref` ties a speaker
+# to a participant by the name as written.
+_DIARIZER_LABEL = re.compile(r"\[(SPEAKER_\d+)\]")
 # A WebVTT voice span names its speaker: `<v Name>text`. A class holds no blank,
 # so a run of tabs is not split between the class and the blanks after it.
 _VOICE = re.compile(r"^<v(?:\.[^\s>]*)?\s+([^>]{1,80})>(.*)$")
@@ -89,11 +94,20 @@ def _opens_cue(lines: list[str], i: int) -> bool:
     return bool(following) and lines[i].strip().isdigit()
 
 
+def _prefix_speaker(label: str) -> str:
+    """The speaker a cue's `Name: ` label names: WhisperX's `[SPEAKER_00]` without its
+    brackets, so its `.vtt` names a speaker as its JSON does, else the label."""
+    label = label.strip()
+    diarized = _DIARIZER_LABEL.fullmatch(label)
+    return diarized.group(1) if diarized else label
+
+
 def parse_vtt(text: str) -> list[Entry]:
     """The cues of a WebVTT file, in order. A cue's speaker is its `<v Name>` span,
-    or a leading `Name: ` when most of the file's cues start that way (so a line
-    like `Note: ...` in a file without speakers stays text). A cue whose timing
-    cannot be read is skipped, and so is one with no text."""
+    or a leading `Name: ` (WhisperX's `[SPEAKER_00]: ` without its brackets) when most
+    of the file's cues start that way (so a line like `Note: ...` in a file without
+    speakers stays text). A cue whose timing cannot be read is skipped, and so is one
+    with no text."""
     return vtt_entries(text)[0]
 
 
@@ -131,7 +145,7 @@ def vtt_entries(text: str) -> tuple[list[Entry], int]:
     for start, end, speaker, body in cues:
         named = _SPEAKER.match(body) if use_prefix and not speaker else None
         if named is not None:
-            speaker, body = named.group(1).strip(), named.group(2)
+            speaker, body = _prefix_speaker(named.group(1)), named.group(2)
         entries.append(Entry(start, end, speaker, body))
     return entries, blank
 

@@ -550,7 +550,7 @@ stateDiagram-v2
     active --> superseded: newer write (newest_wins, refines, conflict resolver)
     superseded --> active: memory.restore
     active --> tombstoned: memory.delete, blacklist sweep, expiry
-    tombstoned --> active: memory.restore (automatic delete, no refusal), back at the status before the delete
+    tombstoned --> active: memory.restore (automatic delete or withdrawn version, no refusal), back at the status before the delete
 ```
 
 Every arrow is a new version; the old one stays in `loom.memory_versions`.
@@ -1546,8 +1546,9 @@ namespace owner or operator configured a retention window. One exception: a row 
 derived from a mined decision and written since it was mined is purged with that decision
 when a provider's terms remove the decision's source
 ([terms causes](../architecture/decision-lineage.md#terms-causes)).
-`memory.restore` reverses an automatic tombstone within 14 days when no permanent refusal
-exists.
+`memory.restore` reverses an automatic tombstone, or the tombstone of a version withdrawn
+by `memory.delete_version` with `withdraw_version`, within 14 days when no permanent
+refusal exists.
 [Retention and erasure](../features/memory/retention-and-erasure.md) covers the settings
 and the erasure saga.
 
