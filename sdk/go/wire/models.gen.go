@@ -16762,6 +16762,7 @@ type MemoryGetOutput struct {
 	ResolvedFrom        Optional[string]            `json:"resolved_from,omitempty"`
 	Tags                *[]string                   `json:"tags,omitempty"`
 	Entities            *[]string                   `json:"entities,omitempty"`
+	Files               *[]string                   `json:"files,omitempty"`
 	ContentSHA256       *string                     `json:"content_sha256,omitempty"`
 	CharLimit           Optional[int64]             `json:"char_limit,omitempty"`
 	RecallCount         *int64                      `json:"recall_count,omitempty"`
@@ -19358,6 +19359,7 @@ type ModelMemoryGetOutput struct {
 	ResolvedFrom        Optional[string]            `json:"resolved_from,omitempty"`
 	Tags                *[]string                   `json:"tags,omitempty"`
 	Entities            *[]string                   `json:"entities,omitempty"`
+	Files               *[]string                   `json:"files,omitempty"`
 	ContentSHA256       *string                     `json:"content_sha256,omitempty"`
 	CharLimit           Optional[int64]             `json:"char_limit,omitempty"`
 	RecallCount         *int64                      `json:"recall_count,omitempty"`

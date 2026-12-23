@@ -2,9 +2,11 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   PAUSE_MS,
   answeredCall,
@@ -13,12 +15,16 @@ import {
   noteAdded,
   noteCall,
   noteSilent,
+  noteSubagent,
   recallCounts,
   recallHeaders,
   recallLine,
+  recallRecord,
 } from "../lib/recall-gate.mjs";
 import { appendLog } from "../lib/session-log.mjs";
-import { withTmpdir } from "./host-env.mjs";
+import { sessionStatePath } from "../lib/tmp-state.mjs";
+import { hostEnv, withTmpdir } from "./host-env.mjs";
+import { runSession } from "./mode-session.mjs";
 
 const ON = { off: false, noRecall: null };
 const why = (kind, payload = {}, env = {}, view = ON) => mayRecall({ env, payload, kind, view }).why;
@@ -33,8 +39,13 @@ function inTmp(fn) {
   }
 }
 
-test("a hook asks memory unless the mode, the session, the prompt, the option, the agent or a pause says no, in that order", () => {
-  const env = { LOOM_MODE: "code", LOOM_PROMPT_CONTEXT: "off", LOOM_NO_RECALL_AGENTS: "all" };
+test("a hook asks memory unless the mode, the session, the prompt, the option, the agent, the holdout or a pause says no, in that order", () => {
+  const env = {
+    LOOM_MODE: "code",
+    LOOM_PROMPT_CONTEXT: "off",
+    LOOM_NO_RECALL_AGENTS: "all",
+    LOOM_RECALL_HOLDOUT: "100",
+  };
   const view = { off: true, noRecall: { turn: "p1" } };
   const payload = { session_id: "s", hook_event_name: "SubagentStart", agent_id: "a1", agent_type: "verifier" };
   const ask = (now) => mayRecall({ env, payload, kind: "subagent", view, now });
@@ -47,12 +58,94 @@ test("a hook asks memory unless the mode, the session, the prompt, the option, t
       ["no_recall", () => (view.noRecall = null)],
       ["context_off", () => delete env.LOOM_PROMPT_CONTEXT],
       ["agent", () => delete env.LOOM_NO_RECALL_AGENTS],
+      ["holdout", () => delete env.LOOM_RECALL_HOLDOUT],
     ]) {
       assert.deepEqual(ask(), { ok: false, why: reason });
       clear();
     }
     assert.deepEqual(ask(), { ok: false, why: "paused" });
     assert.deepEqual(ask(Date.now() + PAUSE_MS), { ok: true, why: "" });
+  });
+});
+
+test("a holdout session asks for no memory", async () => {
+  const { ops, requests, outputs } = await runSession({
+    env: { LOOM_RECALL_HOLDOUT: "100", LOOM_SESSION_BRIEF_PRIMER: "on" },
+  });
+  const MEMORY = ["context.pack", "memory.for_file", "memory.user_corrections.list", "session.brief_list"];
+  assert.deepEqual(
+    MEMORY.filter((op) => ops.includes(op)),
+    [],
+  );
+  assert.doesNotMatch(JSON.stringify(outputs), /loom-recalled-data/);
+  // It still reports, and its rows and its run say which arm it was.
+  const first = (op) => JSON.parse(requests.find((r) => r.op === op).raw);
+  assert.equal(first("cost.record_turns").recall_arm, "holdout");
+  assert.equal(first("run.begin").metadata.recall_arm, "holdout");
+  const { recall_gate: gate, subagents } = first("run.complete").metadata;
+  assert.ok(gate.since > 0);
+  assert.deepEqual(
+    [gate, subagents],
+    [{ v: 1, since: gate.since, notes: 0, calls: 0, errors: 0, silent: {}, pauses: [] }, 0],
+  );
+});
+
+const PLUGIN = fileURLToPath(new URL("..", import.meta.url));
+
+/** Run the plugin's hook `script` for the session `s`, its state in `inTmp`'s directory
+ *  and no server to answer it. */
+function runHook(script, args, payload, env = {}) {
+  const { status, stderr } = spawnSync(process.execPath, [path.join(PLUGIN, "hooks", script), ...args], {
+    env: hostEnv({
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      TMPDIR: os.tmpdir(),
+      LOOM_BASE_URL: "http://127.0.0.1:9",
+      LOOM_API_KEY: "t",
+      CLAUDE_PLUGIN_ROOT: PLUGIN,
+      ...env,
+    }),
+    input: JSON.stringify({ session_id: "s", cwd: os.tmpdir(), hook_event_name: args[0], ...payload }),
+    encoding: "utf8",
+  });
+  assert.deepEqual([status, stderr], [0, ""], script);
+}
+
+test("every subagent is counted, whether or not it got memory", () => {
+  const start = (source, ...client) =>
+    runHook("loom-session-start.mjs", ["SessionStart", ...client], { source }, { LOOM_INJECT_CONTEXT: "false" });
+  const subagent = (env) =>
+    runHook("loom-subagent-recall.mjs", ["SubagentStart"], { agent_id: "a1", agent_type: "worker" }, env);
+  const subagents = () => recallRecord("s").subagents;
+  inTmp(() => {
+    start("startup");
+    assert.equal(subagents(), 0);
+    for (const _ of [1, 2]) noteCall("s", { kind: "prompt", answered: false });
+    // The first is kept from memory by the pause alone.
+    for (const env of [
+      {},
+      { LOOM_NO_RECALL_AGENTS: "worker" },
+      { LOOM_RECALL_HOLDOUT: "100" },
+      { LOOM_PROMPT_RECALL: "off" },
+      { LOOM_MODE: "code", CLAUDE_PLUGIN_ROOT: undefined },
+    ]) {
+      subagent(env);
+    }
+    subagent({ LOOM_RUN_LEDGER: "off" }); // no run to say it in
+    assert.deepEqual([subagents(), recallCounts("s").calls], [5, 2]);
+    // The sweep took the log: null, which replaces the number an earlier close sent.
+    fs.rmSync(sessionStatePath("recall-gate", "s", { ext: ".jsonl" }));
+    assert.deepEqual(recallRecord("s"), { subagents: null });
+    start("resume");
+    assert.equal(subagents(), null);
+    noteSubagent("s");
+    assert.equal(subagents(), 1);
+  });
+  // Codex starts no hook for a subagent.
+  inTmp(() => {
+    start("startup", "codex");
+    noteCall("s", { kind: "start", answered: true });
+    assert.equal(subagents(), null);
   });
 });
 
@@ -93,6 +186,24 @@ test("two unanswered calls pause every hook for ten minutes", () => {
       ].map((pause) => pause.map((minute) => minute * MINUTE)),
     );
     assert.deepEqual(mayRecall({ env: {}, payload: { session_id: "other" }, kind: "prompt", view: ON }).why, "");
+  });
+});
+
+test("a close carries the session's totals since the log's first line, and the last pauses", () => {
+  inTmp(() => {
+    logged([1, { e: "start" }], [2, ANSWER], [2, { e: "added", k: "file", n: 3 }], [3, { e: "silent", w: "limit" }]);
+    const gate = { v: 1, since: MINUTE, notes: 3, calls: 1, errors: 0, silent: { limit: 1 }, pauses: [] };
+    assert.deepEqual(recallRecord("s"), { recall_gate: gate, subagents: 0 });
+    // The session went on after that close: the next one holds both parts.
+    logged([4, { e: "subagent" }], [5, { e: "silent", w: "limit" }], [6, MISS]);
+    for (let pause = 1; pause <= 21; pause++) logged([pause * 20, MISS]);
+    const { recall_gate: later, subagents } = recallRecord("s");
+    const { pauses, ...totals } = later;
+    assert.deepEqual(
+      [totals.since, totals.notes, totals.calls, totals.silent, subagents],
+      [MINUTE, 3, 23, { limit: 2 }, 1],
+    );
+    assert.deepEqual([pauses.length, pauses[0][0], pauses.at(-1)[0]], [20, 40 * MINUTE, 420 * MINUTE]);
   });
 });
 

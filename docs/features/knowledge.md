@@ -6205,6 +6205,8 @@ namespace, and reads them there. See [search and ask](./memory/search-and-ask.md
 as its first node (`hop` 0), each item the walk reaches as a node with the hop it was
 first reached at, once however many of its addresses the links name, and each link once
 as an edge, however many rows assert it and from whichever end the walk read it.
+The dashboard's document view reads the same graph, up to two steps out, in its
+**Links** section ([the Documents page](dashboard.md#documents)).
 
 ```bash
 loom call knowledge.get source_uri=<uri> links.relations=fixes links.direction=out
