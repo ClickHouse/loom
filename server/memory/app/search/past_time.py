@@ -339,11 +339,12 @@ def seats(
 def _hit(
     input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow, c: _Fused, seat: Seat
 ) -> _MemorySearchHit:
-    """One hit: every field that describes the version served from its row (`row`), what
-    happened to the key since from `answer`, scored as the place it holds (`seat`). A
-    refused text is a hit with no text. A key only the words leg returned has no vector
-    distance: it carries the distance of no similarity until `_stored_vectors` finds the
-    stored vector of its text."""
+    """One hit: every field that describes the version served from its row (`row`),
+    directly or as the rule judged it (`answer`: `recorded_at`, validity), what happened
+    to the key since from `answer`, its similarity from the fusion (`c`) and its rank
+    score as the place it holds (`seat`). A refused text is a hit with no text. A key only
+    the words leg returned has no vector distance: it carries the distance of no
+    similarity until `_stored_vectors` finds the stored vector of its text."""
     decision = answer.decision
     by_vector = c.distance is not None
     distance = float(c.distance) if c.distance is not None else 1.0

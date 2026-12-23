@@ -449,11 +449,10 @@ Each hit carries, beside the fields of a hit of today's search:
 | `valid_from`, `valid_to`, `valid_basis`, `status_dated` | When the content holds and whether its writer stated it, as on a read by key.                                                                                                                                                                             |
 | `withheld`                                              | `refused` on a hit whose text a later deletion withholds; its `content_excerpt` is empty.                                                                                                                                                                 |
 
-Every field that describes the version served (its text, `memory_type`, `status`,
-`source_class`, tags, `version`, `recorded_at`, `actor` and validity) comes from the
-version row, never from today's row; `since` and `superseded_at` say what happened to the
-key afterwards, and a measured similarity is that of today's stored vector of a text
-unchanged since (`todays` names `vectors`).
+Every field of a hit comes from the version row, never from today's row, but these: a
+measured `similarity` and `distance` are those of today's stored vector of a text
+unchanged since (`todays` names `vectors`), `rank_score` is the fusion's, and `since` and
+`superseded_at` say what happened to the key afterwards.
 
 The answer's `coverage` has the shape described above, and three things are particular
 to a search:
