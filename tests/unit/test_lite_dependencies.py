@@ -22,8 +22,6 @@ from server.core import paths
 from tests.unit.workflow_expressions import expression_value
 
 LITE = paths.REPO_ROOT / "lite"
-# What the source build of Pillow compiles against (docs/development/local-development.md).
-HEADERS = {"libjpeg-dev", "zlib1g-dev"}
 
 
 @pytest.fixture
@@ -85,20 +83,23 @@ def test_pillow_source_is_scoped_to_the_local_embedder() -> None:
 def test_a_job_that_installs_the_local_embedder_installs_pillows_headers_first() -> None:
     """The lock builds Pillow from source for this extra: on a runner without the JPEG and
     zlib headers the install fails before a test runs."""
+    # The Debian packages the build compiles against (docs/development/local-development.md).
+    headers = {"libjpeg-dev", "zlib1g-dev"}
+    # The extra as an option of `uv sync`, among all of them, and in a requirement's brackets.
+    extra = re.compile(r"--extra[ =]local-embedder|--all-extras|\[[^]\n]*local-embedder[^]\n]*\]")
     installing, unprepared = [], []
     for workflow in sorted((paths.REPO_ROOT / ".github/workflows").glob("*.yml")):
         for name, job in yaml.safe_load(workflow.read_text())["jobs"].items():
-            script = "\n".join(step.get("run", "") for step in job.get("steps", []))
-            extra = re.search(r"--extra[ =]local-embedder|--all-extras", script)
-            if extra is None:
+            script = "\n".join(_runs(job))
+            install = extra.search(script)
+            if install is None:
                 continue
             installing.append(f"{workflow.name}: {name}")
             # What the job runs before the install of the extra, in the same step too.
-            before = script[: extra.start()]
-            if "apt-get install" not in before or not HEADERS <= set(before.split()):
+            before = script[: install.start()]
+            if "apt-get install" not in before or not headers <= set(before.split()):
                 unprepared.append(f"{workflow.name}: {name}")
-    # A rule that reads no job holds nothing: another spelling of the extra is added above.
-    assert installing
+    assert installing, "no job is read: add the spelling a job installs the extra with"
     assert unprepared == []
 
 
@@ -170,7 +171,7 @@ def test_manual_lite_integration_only_needs_the_engine(
 
 
 def _runs(job: dict[str, Any]) -> list[str]:
-    return [str(s.get("run", "")) for s in job["steps"]]
+    return [str(s.get("run", "")) for s in job.get("steps", [])]
 
 
 def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships() -> None:

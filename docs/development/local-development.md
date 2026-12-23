@@ -11,8 +11,8 @@ This page sets up a checkout for working on Loom's code. To evaluate Loom withou
   `xcode-select --install` on macOS. A plain `pip install -e .` needs neither.
 - **JPEG and zlib headers** for `uv sync --locked --extra local-embedder`.
   Use this command for the local embedder while its Pillow release is unavailable
-  on PyPI. The lockfile builds Pillow from source. Install `libjpeg-dev zlib1g-dev`
-  on Debian/Ubuntu or `jpeg-turbo` with Homebrew on macOS.
+  on PyPI. The lockfile builds Pillow from source, with the C compiler above. Install
+  `libjpeg-dev zlib1g-dev` on Debian/Ubuntu or `jpeg-turbo` with Homebrew on macOS.
 - **Docker** with Compose 2.34 or later (the dev compose file pulls ClickHouse daily),
   for ClickHouse and the stacks.
 - **Node 22** (the version CI uses) for the dashboard and the TypeScript SDK; building the SDK
