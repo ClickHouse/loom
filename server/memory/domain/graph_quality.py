@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import cache
@@ -910,6 +910,15 @@ def order_ended_before_dated(triples: list[dict[str, object]], ended: Collection
             t["seen_at"] = min(others) - timedelta(microseconds=len(triples) - i)
 
 
+# An open row of one value: its start, when it was seen, and its stored relation.
+_Row = tuple[datetime | None, datetime | None, str]
+
+
+def as_stated(verb: str) -> str:
+    """A stored relation as it is: the `same_verb` of a caller with no relation map."""
+    return verb
+
+
 def triple_interval_repairs(
     *,
     existing: list[dict[str, object]],
@@ -921,6 +930,7 @@ def triple_interval_repairs(
     declared: Mapping[str, str] | None = None,
     later_batch_objects: Collection[str] = (),
     new_seen_at: datetime | None = None,
+    same_verb: Callable[[str], str] = as_stated,
 ) -> list[IntervalRepair]:
     """Return deterministic triple closures for contradictory single-valued facts.
 
@@ -940,6 +950,10 @@ def triple_interval_repairs(
     * `later_batch_objects` — objects that a LATER triple in the same write
       asserts for this subject + relation. Those rows are skipped here (the
       later write's own repair closes this one).
+    * `same_verb` — the form a stored relation is written under now
+      (`RelationMap.fold_for_write`): a row whose relation folds as the new one's is
+      the same relation, so a value stored under an alias's form closes too. Each
+      repair names the closed row's own stored relation, one per start and form.
 
     `superseded_at` is the TRANSACTION-TIME moment the
     contradiction was written; it is stamped onto each repair's `invalid_at`
@@ -958,13 +972,14 @@ def triple_interval_repairs(
     # Plain MergeTree keeps one open row per observation, and an edge is keyed by its
     # row's start: collect each open value's (valid_from, seen_at) rows. The new
     # value's rows are the new one plus its open stored rows.
-    ours: list[tuple[datetime | None, datetime | None]] = [(new_valid_at, new_seen_at)]
-    observed: dict[str, list[tuple[datetime | None, datetime | None]]] = {}
+    ours: list[_Row] = [(new_valid_at, new_seen_at, relation)]
+    observed: dict[str, list[_Row]] = {}
+    verb = same_verb(relation)
     for row in existing:
         old_subject = canonical_entity_text(str(row.get("subject") or ""))
         old_relation = canonical_relation(str(row.get("relation") or "")).verb
         old_object = canonical_entity_text(str(row.get("object") or ""))
-        if old_subject != subject or old_relation != relation:
+        if old_subject != subject or same_verb(old_relation) != verb:
             continue
         if old_object in skip or isinstance(row.get("valid_to"), datetime):
             continue
@@ -972,16 +987,17 @@ def triple_interval_repairs(
         found = (
             start if isinstance(start, datetime) else None,
             seen if isinstance(seen, datetime) else None,
+            old_relation,
         )
         if old_object == obj:
             ours.append(found)
         else:
             observed.setdefault(old_object, []).append(found)
     # Value against value: each is judged at its newest row.
-    new_key = max(observation_key(start, seen, obj) for start, seen in ours)
+    new_key = max(observation_key(start, seen, obj) for start, seen, _ in ours)
     repairs: list[IntervalRepair] = []
     for old_object, rows in observed.items():
-        old_key = max(observation_key(start, seen, old_object) for start, seen in rows)
+        old_key = max(observation_key(start, seen, old_object) for start, seen, _ in rows)
         # The older value closes when the newer value's earliest row newer than it
         # starts. The value being written may be the older one.
         older, newer = (old_object, rows, old_key), (obj, ours, new_key)
@@ -993,11 +1009,11 @@ def triple_interval_repairs(
             (r for r in closer_rows if observation_key(r[0], r[1], closer) > closed_key),
             key=_start,
         )
-        for valid_from in dict.fromkeys(start for start, _ in closed_rows):
+        for valid_from, form in dict.fromkeys((start, form) for start, _, form in closed_rows):
             repairs.append(
                 IntervalRepair(
                     subject=subject,
-                    relation=relation,
+                    relation=form,
                     old_object=closed,
                     new_object=closer,
                     valid_to=_start(winner),
@@ -1010,7 +1026,7 @@ def triple_interval_repairs(
     return repairs
 
 
-def _start(row: tuple[datetime | None, datetime | None]) -> datetime:
+def _start(row: _Row) -> datetime:
     # Stored columns are whole seconds; only `seen_at` keeps microseconds.
     return row[0] or _second(row[1])
 

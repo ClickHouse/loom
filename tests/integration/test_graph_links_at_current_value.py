@@ -227,6 +227,43 @@ async def test_a_triple_the_winner_still_says_is_linked_to_the_winner(ch, org) -
     assert await _open_facts(ch, org, want) == want
 
 
+async def test_a_clause_stated_with_an_alias_keeps_the_fact_its_verb_stores(
+    ch, org, monkeypatch
+) -> None:
+    # Fails when the follow reads the winner's text for the stored form's words alone:
+    # with `client_of` an alias of `customer_of`, the fact is stored as `custom_of`, and
+    # "custom" is no word of the clause the winner keeps.
+    from server.auth import machines
+    from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
+    from server.identity.app.namespace_ontology import handle_namespace_register_ontology
+
+    async def fleet_at(_ch: Any, _migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    _sign_in(org)
+    try:
+        await handle_namespace_register_ontology(
+            NamespaceRegisterOntologyInput(
+                org=org,
+                namespace=NS,
+                kind="relation_verb",
+                name="customer_of",
+                aliases=["client_of"],
+            )
+        )
+    finally:
+        set_current_auth(None)
+    client, paris = ("acme", "client_of", "bob"), ("acme", "based_in", "paris")
+    was = "Acme is a client of Bob. Acme is based in Paris"
+    loser = await _stated(ch, org, "s1", was, client, also=(paris,))
+    said = "Acme is a client of Bob. Acme is based in Rome"
+    winner = await _stated(ch, org, "s2", said, ("acme", "based_in", "rome"))
+    await _follow_retirement(ch, org, loser, winner)
+    want = {("custom_of", "bob"), ("base_in", "rome")}
+    assert await _open_facts(ch, org, want) == want
+
+
 async def test_a_follow_that_keeps_nothing_links_nothing_to_the_winner(ch, org) -> None:
     # Fails when a winner gets a link to a triple of the loser's that it does not keep.
     paris = await _stated(ch, org, "s1", "My favourite city is Paris")

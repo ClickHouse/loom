@@ -176,6 +176,28 @@ def derivations(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
     namespace_classification.reset()
 
 
+async def test_a_block_keeps_the_org_of_an_entry_skipped_for_a_credential(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `operator_orgs()` inside a block leaves out the org of an entry the
+    block's derivation skipped for a credential, on the call that derives or on one that
+    reads what the block holds: a cell's fingerprint taken inside a block would differ
+    from the one taken outside it."""
+    remote = "https://ci-login:EXAMPLE-NOT-A-SECRET@git.example/acme/q.git"
+    skipped = _entry("q", "code-q", "acme/q", "main", git_remote=remote)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([*ENTRIES, skipped]))
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
+    assert repos.operator_orgs() == {"o", "p", "q"}
+    with repos.derived_once():  # the orgs are asked for first: that call derives
+        assert repos.operator_orgs() == {"o", "p", "q"}
+        assert repos.operator_orgs() == {"o", "p", "q"}
+    with repos.derived_once():  # the entries are asked for first
+        assert "q" not in {c.org for c in repos._operator_entries()}
+        assert repos.operator_orgs() == {"o", "p", "q"}
+    assert derivations == [3]
+
+
 def _member() -> Any:
     """A person of org `o` whose token names only a memory namespace of their own."""
     return principal(

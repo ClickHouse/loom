@@ -191,6 +191,10 @@ async def test_without_a_token_only_the_prompt_the_resource_and_the_tool_render_
 
 
 USER_PREDICATE = "AND (user_id = {uid:String} OR user_id = '-')"
+# The default namespace as the render's label scope binds it: its name alone in the key
+# subquery (`label_scope.key_sql`), and the whole condition after the merge
+# (`label_scope.namespaces_sql`).
+SCOPE_PARAMS = {"lk_n": ["ns"], "ls_t0": "ns"}
 
 
 def _selects_naming_the_user(sql: str) -> list[bool]:
@@ -224,7 +228,7 @@ async def test_a_pinned_tokens_render_names_its_user_and_runs_as_the_token(
     auth = CALLERS[caller][0]
     assert await mcp_primer._profile_section(auth, DEFAULTS) == ""  # the client answers no row
     (sent,) = recording.calls
-    assert sent.params == {"org": "o", "ns": "ns", "uid": "user-a"}
+    assert sent.params == {"org": "o", "uid": "user-a", **SCOPE_PARAMS}
     assert _selects_naming_the_user(sent.sql) == [True, True]
     (bound,) = ran_as
     assert bound is auth
@@ -248,7 +252,7 @@ async def test_a_read_of_the_whole_namespace_carries_no_user(
 ) -> None:
     await mcp_primer._profile_section(auth, DEFAULTS)
     (sent,) = recording.calls
-    assert sent.params == {"org": "o", "ns": "ns"}
+    assert sent.params == {"org": "o", **SCOPE_PARAMS}
     assert _selects_naming_the_user(sent.sql) == [False, False]
     (bound,) = ran_as
     assert bound is auth

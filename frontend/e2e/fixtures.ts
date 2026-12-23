@@ -709,6 +709,8 @@ const CODE_REPOS_ALWAYS = [
   "inheritance_blocked_by",
   "may_turn_on_inheritance",
   "trunk_namespace",
+  "audience_grants",
+  "audience_grants_source",
 ];
 
 export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {

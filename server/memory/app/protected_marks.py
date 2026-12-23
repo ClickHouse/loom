@@ -1,5 +1,5 @@
-"""The mark of a served memory that only a person may change, and the counts of those
-memories in a namespace that its administrator is answered."""
+"""The mark of a served memory that only a person may change, and how many memories of a
+namespace the protection covers, on or off, which its administrator is answered."""
 
 from __future__ import annotations
 

@@ -298,12 +298,13 @@ LONG_PORT = "https://git.example:" + "1" * 4301 + "/acme/api.git"
 
 # Network remotes `code.repo.add` does not take. One has a port written with a digit
 # outside ASCII, one a port of 4,301 digits, and two read as the name of an entry added
-# by path. The last fifteen hold user info: three `https://` URLs the parser also
-# refuses, for a query, for their path or for such a name, nine whose user info holds,
-# written or percent-encoded, a character no job starts for (a `/`, an `@`, a second
-# `@`, a space, a `?`, a `#`, a square bracket, a backslash, a control character), two
-# whose scheme is written in upper case or stands after white space, and an SSH URL
-# with a password.
+# by path. The last eighteen hold user info: three `https://` URLs the parser refuses
+# for a user name, or a user name and a token, alone (the user name of the third holds a
+# percent-encoded percent sign before `2F`), three it also refuses for a query, for
+# their path or for the name of an entry added by path, nine whose user info holds,
+# written or percent-encoded, a `/`, an `@`, a second `@`, a space, a `?`, a `#`, a
+# square bracket, a backslash or a control character, two whose scheme is written in
+# upper case or stands after white space, and an SSH URL with a password.
 NOT_TAKEN = [
     "ssh://v1.made-up%2Fteam@git.example/acme/api.git",
     "ssh://[git.example]@v1.made-up:2222/acme/api.git",
@@ -316,6 +317,9 @@ NOT_TAKEN = [
     pytest.param(LONG_PORT, id="a port of 4,301 digits"),
     "https://local/0123456789/api.git",
     "git@local:0123456789/api.git",
+    "https://ci@git.example/acme/api.git",
+    "https://ci:made-up@git.example:8443/acme/api.git",
+    "https://ci%252Fteam@git.example/acme/api.git",
     "https://ci@git.example/acme/api.git?ref=main",
     "https://ci@git.example/acme/[team]/api.git",
     "https://ci@local/0123456789/api.git",
@@ -331,15 +335,6 @@ NOT_TAKEN = [
     "HTTPS://ci@git.example/acme/api.git",
     " https://ci@git.example/acme/api.git",
     "ssh://git:made-up@git.example/acme/api.git",
-]
-# `https://` URLs `code.repo.add` refuses for their user info alone, which an operator's
-# entry may hold: a job starts for each. The user name of the last holds a
-# percent-encoded percent sign before `2F`: decoded once it holds a percent sign and no
-# `/`.
-USER_INFO = [
-    "https://ci@git.example/acme/api.git",
-    "https://ci:made-up@git.example:8443/acme/api.git",
-    "https://ci%252Fteam@git.example/acme/api.git",
 ]
 # Network remotes that hold a character that does not print: a tab, DEL and another
 # control character, a character that renders as nothing, a separator other than the
@@ -429,18 +424,6 @@ async def test_a_job_starts_for_a_network_remote_of_printing_characters(
     is handed another text than the entry's own: a remote is refused for a character
     that does not print, not for every white space character or every character outside
     ASCII."""
-    await _git_job(remote)
-    assert [argv[-1] for argv in spawned] == [remote]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("remote", USER_INFO)
-async def test_a_job_starts_for_an_https_remote_refused_for_its_user_info_alone(
-    remote: str, spawned: list[list[str]]
-) -> None:
-    """Fails when no job starts for an `https://` URL that `code.repo.add` refuses for a
-    user name, or a user name and a token, alone, or when git is handed another text
-    than the entry's own."""
     await _git_job(remote)
     assert [argv[-1] for argv in spawned] == [remote]
 

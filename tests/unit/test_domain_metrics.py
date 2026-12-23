@@ -886,6 +886,29 @@ def test_revalidation_recording_never_raises(monkeypatch) -> None:
     m.record_revalidation("notion", {"checked": 1})
 
 
+def test_ontology_notes_count_by_reason_and_folds_by_nothing(monkeypatch) -> None:
+    notes, folds = _Recorder(), _Recorder()
+    monkeypatch.setattr(m, "_ontology_notes", notes)
+    monkeypatch.setattr(m, "_ontology_fold", folds)
+    m.record_ontology_notes("alias", 2)
+    m.record_ontology_notes("unregistered", 0)
+    m.record_ontology_fold(3)
+    m.record_ontology_fold(0)
+    assert notes.calls == [(2, {"reason": "alias"})]
+    assert folds.calls == [(3, {})]
+
+
+def test_ontology_write_recording_never_raises(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_ontology_notes", Broken())
+    monkeypatch.setattr(m, "_ontology_fold", Broken())
+    m.record_ontology_notes("alias")
+    m.record_ontology_fold(1)
+
+
 def test_source_qualification_counts_by_stage_word_and_outcome_only(monkeypatch) -> None:
     counter = _Recorder()
     monkeypatch.setattr(m, "_source_qualification", counter)

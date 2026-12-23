@@ -435,8 +435,9 @@ def scope_settings(
 
 
 def _setting(name: str) -> str:
-    # toString: a statement can set the setting to a number or an array, and a
-    # type error raised inside the policy would quote it, key included.
+    # toString: a statement can set the setting to a number or an array, which then
+    # reads nothing, as a changed scope does, rather than raise an error inside the
+    # policy that quotes it.
     return f"toString(getSetting('{name}'))"
 
 
@@ -657,9 +658,10 @@ def entity_sql(
     (`granted` and `roles` are what it holds now) is revoked, and then the
     event views are written, and then the allowlist is granted, since a table's revoke
     also takes the column grants under it. The profile's pins come after every
-    policy and before every grant, so a new pin is in force before the grant it
-    guards. A private table keeps a policy that reads nothing. The stamp comes
-    last, so a write cut short is written again by the next boot.
+    policy, so a pin this build drops holds until no older policy is left, and
+    before every grant, so a new pin is in force before the grant it guards. A
+    private table keeps a policy that reads nothing. The stamp comes last, so a
+    write cut short is written again by the next boot.
     The main profile inherits the operator's profile `inherit` ('' for none) first,
     so Loom's pins and caps win over it. `db` is already quoted."""
     user = f"`{ANALYST_USER}`"

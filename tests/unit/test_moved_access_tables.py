@@ -92,6 +92,7 @@ GOVERNANCE_SITES = {
     "server/cli/journal_replay.py::groups_of": _REMOVALS,
     "server/cli/journal_replay.py::unreplayed": _REMOVALS,
     "server/core/backup_groups.py::group_of": "mention: the backup groups' table lists",
+    "server/core/governance_journal.py::refuse_keyed_apart": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), by which it refuses a head keyed apart under Postgres",
     "server/core/governance_replay.py::_field_updates": _RULES,
     "server/core/governance_replay.py::_new_row": _RULES,
     "server/core/governance_replay.py::head_store": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), where a replay finds the table's head",
@@ -461,7 +462,7 @@ GROUP_SITES = {
     # unset): under Postgres `stored_rows` refuses a group, whose governed write passes the
     # head's row as its stored row, and a replay skips or lists a group's record
     # (`governance_replay.head_store`, `governance_replay.pg_unwritable`).
-    "server/core/governance_journal.py::stored_rows": "ch_only: refused under Postgres, where scim_groups._write passes the head's row (pg_groups.group) and a replay skips or lists a group's record (head_store, pg_unwritable)",
+    "server/core/governance_journal.py::stored_rows": "ch_only: refused under Postgres (refuse_keyed_apart), where scim_groups._write passes the head's row (pg_groups.group) and a replay skips or lists a group's record (head_store, pg_unwritable)",
     "server/core/governance_replay.py::pg_update": "mention: the table's key in the governance inventory, write_pg never updating a group's head (pg_unwritable)",
     "server/auth/sharing.py::_load_groups": "ch_only: _member_groups, _live_groups and pg_groups.listed read the head under Postgres",
     "server/auth/sharing.py::group_names": "ch_only: the head under Postgres",
@@ -500,7 +501,7 @@ MEMBERS = "loom.principal_group_members"
 MEMBER_SITES = {
     "server/cli/cell_scan.py::pg_classified": "mention: the Postgres tables a cell scan classifies",
     "server/core/governance_journal.py::_pg_targets": "mention: the Postgres heads the governance guard checks",
-    "server/core/governance_journal.py::stored_rows": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), by which it refuses a head keyed apart under Postgres",
+    "server/core/governance_journal.py::refuse_keyed_apart": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), by which it refuses a head keyed apart under Postgres",
     "server/core/governance_replay.py::head_store": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), where a replay finds the table's head",
     "server/core/pg_groups.py::_copy_group": "copy: the boot copy",
     "server/core/pg_groups.py::group": "pg: the head's own statements",
