@@ -36,7 +36,7 @@ _OWNED_PG = (
 # A person's agents each hold their own row of a key, so a key has a few heads.
 _HEADS_SQL = """
 SELECT toString(memory_id) AS memory_id, memory_key, agent, user_id, session_id, version, tags,
-       content_sha256, expires_at, tombstoned_at, expire_reason, duplicate_of
+       content_sha256, status, expires_at, tombstoned_at, expire_reason, duplicate_of
 FROM loom.memory FINAL
 WHERE org = {org:String} AND /*label*/ AND memory_key IN {keys:Array(String)}
   AND user_id = {none:String} AND session_id = {none:String}

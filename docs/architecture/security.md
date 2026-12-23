@@ -1883,10 +1883,10 @@ and the organisation's admins. The team's namespace never holds it
 (`server/memory/app/private_notes.py`).
 
 - **Every private save is refused.** `PRIVATE_NOTES_MIGRATION` names the migration by which
-  every live server is known to keep a private note private, and is None: `memory.set` with
-  `private: true` answers 503 `OVERLOADED`, `reason: "rollout_incomplete"`. A build without
-  the field would save the text in the team's namespace. The rest of this section is what a
-  server does once the number is set.
+  every live server is known to keep a private note private, and is None: `memory.set` or
+  `memory.pin` with `private: true` answers 503 `OVERLOADED`, `reason: "rollout_incomplete"`.
+  A build without the field would save the text in the team's namespace. The rest of this
+  section is what a server does once the number is set.
 - **Addressed before the gate.** `private_notes.address` runs in both transports before
   validation and authorization and rewrites the call: `namespace` becomes the person's own,
   `user_id` and `session_id` become `-`. Authorization, the read scope, policy, quotas,
@@ -1904,20 +1904,24 @@ and the organisation's admins. The team's namespace never holds it
   rewrite and rename. A copy to another namespace has none. It is part of the memory's
   [scope](memory-architecture.md#scoped-memories). A consolidation leaves the note out,
   since a merged row would hold the tags of two teams.
-- **What the team can see.** A team reads its namespace's call ledger and audit log. The rows
-  of a private save, of its refusal and of a move are filed in the person's own namespace, or
-  under `-` while that is not known (`request_work.file_in`). A conversation the team's
-  namespace records still holds what the person typed, which the answer says
-  (`recorded_conversation_note`).
+- **What the team can see.** A team reads its namespace's call ledger, audit log and policy
+  decisions. The rows of a private save, of its refusal and of a move are filed in the
+  person's own namespace, or under `-` while that is not known (`request_work.file_in`). So
+  are the decision of a history rule of the team that judges the move and the
+  `namespace.restricted_access` row of a restricted team, which names the team in
+  `restricted`. A move that lands leaves one audit row in the team, which names the team's
+  memory. A conversation the team's namespace records still holds what the person typed,
+  which the answer says (`recorded_conversation_note`).
 - **The move.** `memory.move_to_team` needs the writer role in both namespaces. The team's
   row, with the note's author and dates, and the note's tombstone go in one insert over the
   rows they were built from, so a failure leaves both namespaces as they were. The team's
   blacklist, review rule, pins and conflict check judge the text as they judge a
-  `memory.set`. A key the team holds with another text, or with the same text for
-  [another repository](memory-architecture.md#scoped-memories), answers 409 `KEY_TAKEN` with
-  both texts, the team's withheld when it is of high sensitivity. A missing note and a caller
-  whose private notes are not read (a service account, a read narrowed to an audience) answer
-  the same 404.
+  `memory.set`. A key the team holds with another text, with the same text for
+  [another repository](memory-architecture.md#scoped-memories), or in a row no read serves (a
+  proposal, a redirect) answers 409 `KEY_TAKEN` with both texts, the team's withheld when it
+  is of high sensitivity. A superseded or rejected row holds no key. The key a note had
+  before a rename, a missing note and a caller whose private notes are not read (a service
+  account, a read narrowed to an audience) answer the same 404.
 
 ### Who decides a proposal
 

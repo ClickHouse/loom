@@ -60,16 +60,17 @@ def test_every_refusal_starts_and_ends_as_ruled(why: str) -> None:
     assert said.endswith("Do not save it to the team instead; tell the user.")
 
 
+@pytest.mark.parametrize("op", ["memory.set", "memory.pin"])
 @pytest.mark.parametrize("namespace", [None, "", "-", 7, "@me"])
 def test_a_save_that_names_no_team_is_not_addressed(
-    monkeypatch: pytest.MonkeyPatch, namespace: Any
+    monkeypatch: pytest.MonkeyPatch, namespace: Any, op: str
 ) -> None:
     """Its arguments stay as sent, for validation to refuse, and its rows name no namespace."""
     monkeypatch.setattr(private_notes, "PERSONAL_ALIAS", "@me")
     sent = {"org": ORG, "namespace": namespace, "private": "true"}
     arguments = dict(sent)
     request_work.begin()
-    asyncio.run(private_notes.address("memory.set", arguments, None))
+    asyncio.run(private_notes.address(op, arguments, None))
     assert private_notes.addressed() is None and arguments == sent
     assert request_work.filed_in() == (ORG, "-")
 

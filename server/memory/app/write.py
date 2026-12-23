@@ -937,10 +937,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
     _cfg_task, head, holder = await _set_fetch_existing(input, ch)
     existing = head if head is not None and head.tombstoned_at is None else None
-    if existing is not None and (team := private_notes.private_to(existing)):
-        # The version keeps the note's tag (`carry_state`), which is part of its scope.
-        tags = dict.fromkeys([*input.tags, private_notes.tag(team)])
-        input = input.model_copy(update={"tags": list(tags)})
+    if existing is not None and private_notes.private_to(existing):
+        # Judged with the tags the version stores: a note's team is part of its scope.
+        input = input.model_copy(update={"tags": carry_state(input.tags, existing.tags)})
     if existing is None and not input.dry_run:
         # A new live head: refused at the org's limit before anything is embedded.
         await org_quota.refuse(input.org, org_quota.MEMORIES, 1)

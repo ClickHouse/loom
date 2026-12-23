@@ -347,11 +347,11 @@ class KeyInUseError(LoomServerError):
 
 
 class KeyTakenError(LoomServerError):
-    """409 — `memory.move_to_team` found another text under the note's key in the team
-    namespace, or the same text stored for another repository, and moved nothing. `private`
-    and `team` hold both, each with its `key` and `value`, and `team` its `memory_id`; the
-    team's `value` is null for a high-sensitivity memory. Move the note under another key
-    with `new_key`, or change the team's memory."""
+    """409 — `memory.move_to_team` moved nothing: the team holds another text under the key,
+    or the same text for another repository or in a row no read serves (a proposal, a
+    redirect). `private` and `team` hold both, each with its `key` and `value`, and `team` its
+    `memory_id`; the team's `value` is null for a high-sensitivity memory. Move the note under
+    another key with `new_key`, or change the team's memory."""
 
     code = "KEY_TAKEN"
     status_code = 409

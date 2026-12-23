@@ -22,10 +22,13 @@ import server.memory.store as memory_repo
 from server.auth.jwt import mint_token
 from server.core import pg
 from server.core.ch import get_client
+from server.identity.app import policy_gate
 from server.memory.app import move_to_team, pg_admission, private_notes
-from server.memory.store import MemoryRow, pg_memory
+from server.memory.store import MemoryRow, build_memory_version_row, pg_memory
+from server.memory.store.rows import version_over
 from server.observability import audit, budgets, events_stream
 from server.observability.events import get_emitter
+from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._resources import past_admission_contention, seed_namespaces, unique_org
 
@@ -51,6 +54,10 @@ class _Team:
                 roles=["admin"],
                 namespaces=[TEAM],
                 is_service_account=False,
+            ),
+            # A restricted team opens to a token that names it.
+            "ann-named": mint(
+                org=self.org, subject=ANN, namespaces=[TEAM, HOME], is_service_account=False
             ),
             # Ann's personal token, created for the team's namespace alone.
             "tool": mint_token(
@@ -123,6 +130,12 @@ class _Team:
             [at], ch=get_client(), sequential=True, include_tombstoned=True
         )
         return rows[at]
+
+    async def turn(self, namespace: str, key: str, status: str, *, agent: str = "b") -> None:
+        """Put the memory in `status`, as a resolver or a reviewer does."""
+        head = await self.head(namespace, key, agent=agent)
+        row = build_memory_version_row(head, version=version_over(head), status=status)
+        await memory_repo.insert_versions_over_heads([row], [head], ch=get_client())
 
     async def held(self, namespace: str = TEAM) -> dict[str, int]:
         """How many rows each table holds for `namespace`, once every write has landed."""
@@ -209,6 +222,10 @@ async def test_no_ledger_or_audit_row_in_the_team(
     await team.refused("bot", "memory.set", 403, "PRIVATE_UNAVAILABLE", **_note())
     await team.refused("ann", "memory.move_to_team", 404, "RESOURCE_NOT_FOUND", memory_key="none")
     await team.refused("bot", "memory.move_to_team", 404, "RESOURCE_NOT_FOUND", memory_key=KEY)
+    # A misspelled argument, refused before any gate reads the call.
+    await team.refused("ann", "memory.set", 422, "UNKNOWN_ARGUMENT", **_note(tag=["a"]))
+    moving = {"memory_key": KEY, "newkey": "k"}
+    await team.refused("ann", "memory.move_to_team", 422, "UNKNOWN_ARGUMENT", **moving)
     asked = {**_note(), "namespace": TEAM}
     (refused, moved) = await team.mcp(
         ("memory.set", asked),
@@ -225,14 +242,72 @@ async def test_no_ledger_or_audit_row_in_the_team(
         params={"org": team.org},
     )
     assert [(r["operation"], r["namespace"], r["n"]) for r in ledger] == [
-        ("memory.move_to_team", "-", 2),
+        ("memory.move_to_team", "-", 3),
         ("memory.move_to_team", HOME, 1),
-        ("memory.set", "-", 2),
+        ("memory.set", "-", 3),
         ("memory.set", HOME, 1),
     ]
     # A move that lands names the team, which holds its memory and not the call's budget row.
     await team.ok("ann", "memory.move_to_team", memory_key=KEY)
     assert (await team.held()).get("events") == before.get("events")
+
+
+async def test_a_refused_move_shows_in_no_ledger_of_a_guarded_team(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A team that is restricted and has a history rule for the move: the rule's decision and
+    the access are filed apart, and the access row names the team."""
+    monkeypatch.setattr(settings, "policy_mode", "shadow")
+    await team.ok("bob", "grants.create", subject=ANN, role="writer")
+    await team.ok("bob", "namespace.register", owner_email="", classification="restricted")
+    read = {"op": "formerly", "within": "1h", "operation": ["memory.get"]}
+    rule = {"policy_id": "read-first", "effect": "require", "condition": read}
+    await team.ok("bob", "policy.set", **rule, actions=["memory.move_to_team"])
+    before = await team.held()
+    missing = ("memory.move_to_team", 404, "RESOURCE_NOT_FOUND")
+    await team.refused("ann-named", *missing, memory_key=KEY)
+    await policy_gate.drain()
+    assert await team.held() == before
+    rows = await get_client().query_all(
+        "SELECT 'decision' AS kind, namespace, '' AS subject FROM loom.policy_decisions"
+        " WHERE org = {org:String} UNION ALL SELECT 'access', namespace, toString(subject)"
+        " FROM loom.audit_log WHERE org = {org:String} AND namespace != {ns:String}"
+        " AND event_type = 'namespace.restricted_access'",
+        params={"org": team.org, "ns": TEAM},
+    )
+    assert sorted((r["kind"], r["namespace"]) for r in rows) == [("access", "-"), ("decision", "-")]
+    assert any(TEAM in r["subject"] for r in rows)
+
+
+async def test_a_private_pin_is_a_pinned_note(team: _Team, monkeypatch: pytest.MonkeyPatch) -> None:
+    """memory.pin takes memory.set's input, so its private save goes where a set's does."""
+    before = await team.held()
+    out = await team.ok("ann", "memory.pin", **_note())
+    assert (out["namespace"], out["private_to"], out["pinned"]) == (HOME, TEAM, True)
+    assert (await team.head(HOME)).pinned
+    monkeypatch.setattr(private_notes, "PRIVATE_NOTES_MIGRATION", None)
+    refused = await team.refused("ann", "memory.pin", 503, "OVERLOADED", **_note())
+    assert refused["reason"] == "rollout_incomplete"
+    assert await team.held() == before
+
+
+async def test_one_idempotency_key_is_one_teams_note(team: _Team) -> None:
+    """The save is addressed before its body is hashed, and the hash holds the team."""
+
+    async def send(namespace: str) -> httpx.Response:
+        return await team.http.post(
+            "/v1/memory.set",
+            json={"org": team.org, **_note(), "namespace": namespace},
+            headers={"Authorization": f"Bearer {team.tokens['ann']}", "Idempotency-Key": "k-1"},
+            timeout=60,
+        )
+
+    first = await send(TEAM)
+    assert first.status_code == 200, first.text[:500]
+    await _in_process.drain()
+    assert (await send(TEAM)).json()["version"] == first.json()["version"]
+    other = await send("audit")
+    assert (other.status_code, other.json()["detail"]["code"]) == (409, "IDEMPOTENT_CONFLICT")
 
 
 async def test_a_token_that_does_not_reach_the_home_saves_nothing(team: _Team) -> None:
@@ -318,6 +393,18 @@ async def test_a_renamed_note_keeps_its_team_and_a_copy_has_no_tag(team: _Team) 
     assert (await team.head("elsewhere", "renamed", agent="-")).tags == []
 
 
+async def test_a_rename_onto_a_note_keeps_what_the_renamed_memory_is(team: _Team) -> None:
+    """A plain memory stays plain and another team's note stays that team's, on the key of a
+    note about this team."""
+    at = {"namespace": HOME, "agent": "helper"}
+    await team.ok("ann", "memory.set", **_note(private=False, memory_key="plain", namespace=HOME))
+    await team.note(memory_key="other", value="Deploy on Mondays", namespace="audit")
+    for key, tags in (("plain", []), ("other", ["private-to:audit"])):
+        await team.note(memory_key=f"onto-{key}", value=f"The {key} staging rule")
+        await team.ok("ann", "memory.move", **at, from_key=key, to_key=f"onto-{key}")
+        assert (await team.head(HOME, f"onto-{key}")).tags == tags
+
+
 async def test_a_note_for_this_session_is_kept_to_it(team: _Team) -> None:
     out = await team.note(only_for="session", session_id="S-1", user_id="ann")
     row = await team.head(HOME)
@@ -393,6 +480,67 @@ async def test_a_move_sent_again_answers_the_first(team: _Team) -> None:
     await team.refused("ann", "memory.move_to_team", 404, "RESOURCE_NOT_FOUND", memory_key=KEY)
 
 
+async def test_a_renamed_note_moves_by_its_new_key(team: _Team) -> None:
+    """The redirect at the old key holds the text the note had when it was renamed."""
+    await team.note()
+    at = {"namespace": HOME, "agent": "helper"}
+    await team.ok("ann", "memory.move", **at, from_key=KEY, to_key="renamed")
+    await team.note(memory_key="renamed", value="Tabs")
+    before = await team.held()
+    await team.refused("ann", "memory.move_to_team", 404, "RESOURCE_NOT_FOUND", memory_key=KEY)
+    assert await team.held() == before
+    await team.ok("ann", "memory.move_to_team", memory_key="renamed")
+    assert (await team.head(TEAM, "renamed")).value == "Tabs"
+
+
+async def test_a_note_restored_and_moved_to_another_key_is_another_memory(team: _Team) -> None:
+    await team.note()
+    await team.ok("ann", "memory.move_to_team", memory_key=KEY, new_key="first")
+    await team.ok("ann", "memory.restore", namespace=HOME, agent="helper", memory_key=KEY)
+    await team.note(value="Deploy on Mondays")
+    await team.ok("ann", "memory.move_to_team", memory_key=KEY, new_key="second")
+    first, second = await team.head(TEAM, "first"), await team.head(TEAM, "second")
+    assert (first.value, second.value) == (TEXT, "Deploy on Mondays")
+    assert first.memory_id != second.memory_id
+
+
+async def test_a_failed_conflict_mark_leaves_the_rest_of_the_move_done(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move sent again finds the note retired and finishes nothing, so the steps after the
+    insert do not depend on each other."""
+
+    async def fails(*_: Any) -> None:
+        raise RuntimeError("no peers read")
+
+    await team.note()
+    monkeypatch.setattr(move_to_team, "land_verdict", fails)
+    r = await team.post("ann", "memory.move_to_team", memory_key=KEY)
+    assert r.status_code == 500
+    assert "audit_log" in await team.held()
+    live = await get_client().query_all(
+        "SELECT namespace FROM loom.memory_embeddings FINAL WHERE org = {org:String}"
+        " AND tombstoned_at IS NULL",
+        params={"org": team.org},
+    )
+    assert [r["namespace"] for r in live] == [TEAM]
+
+
+async def test_a_long_note_is_found_by_its_end_after_the_move(team: _Team) -> None:
+    tail = "The zebra gateway needs a quokka certificate."
+    await team.note(value="\n".join([*(f"Step {i}: check host {i}." for i in range(400)), tail]))
+    await team.ok("ann", "memory.move_to_team", memory_key=KEY)
+    await team.held()
+    held = await get_client().query_all(
+        "SELECT namespace FROM loom.memory_chunks FINAL WHERE org = {org:String}"
+        " AND tombstoned_at IS NULL AND content LIKE '%quokka certificate%'",
+        params={"org": team.org},
+    )
+    assert [r["namespace"] for r in held] == [TEAM]
+    found = await team.ok("bob", "memory.search", query="zebra gateway quokka certificate")
+    assert [h["memory_key"] for h in found["results"]] == [KEY]
+
+
 async def test_a_text_the_team_already_holds_retires_the_note(team: _Team) -> None:
     await team.ok("bob", "memory.set", **_note(private=False, agent="b"))
     await team.note()
@@ -417,6 +565,27 @@ async def test_a_text_the_team_holds_for_another_repository_stands_for_no_note(
     row, theirs = await team.head(TEAM, "here"), await team.head(TEAM, agent="b")
     assert (row.status, theirs.status) == ("active", "active")
     assert row.tags == ["repo:bbbbbbbbbb"]
+
+
+async def test_a_row_the_team_is_not_served_stands_for_no_note(team: _Team) -> None:
+    """The note's text in a superseded row beside another live text, and in a proposal, keep
+    the note; a rejected row alone holds no key."""
+    await team.note()
+    await team.ok("bob", "memory.set", **_note(private=False, agent="b"))
+    await team.turn(TEAM, KEY, "superseded")
+    await team.ok("bob", "memory.set", **_note(private=False, value="Tabs", agent="c"))
+    taken = await team.refused("ann", "memory.move_to_team", 409, "KEY_TAKEN", memory_key=KEY)
+    assert taken["team"]["value"] == "Tabs"
+    waiting = {"memory_key": KEY, "new_key": "waiting"}
+    await team.ok("bob", "memory.set", **_note(private=False, memory_key="waiting", agent="b"))
+    await team.turn(TEAM, "waiting", "proposed")
+    await team.refused("ann", "memory.move_to_team", 409, "KEY_TAKEN", **waiting)
+    assert (await team.head(HOME)).tombstoned_at is None
+    await team.turn(TEAM, "waiting", "rejected")
+    assert not (await team.ok("ann", "memory.move_to_team", **waiting))["already_there"]
+    # Superseded since, it is not what the note became.
+    await team.turn(TEAM, "waiting", "superseded", agent="helper")
+    await team.refused("ann", "memory.move_to_team", 404, "RESOURCE_NOT_FOUND", **waiting)
 
 
 async def test_a_refused_move_changes_nothing(team: _Team) -> None:

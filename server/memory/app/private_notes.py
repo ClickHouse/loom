@@ -44,6 +44,8 @@ from server.memory.store.rows import row_field
 from server.settings import settings
 
 MOVE_TO_TEAM: Final = "memory.move_to_team"
+# The ops whose `private: true` saves a private note: both take memory.set's input.
+_SAVES: Final = frozenset({"memory.set", "memory.pin"})
 
 # The migration whose number says that every live server knows private notes. A server that
 # does not would save one in the team's namespace, so None, no such migration, refuses all.
@@ -195,21 +197,36 @@ def _asks_private(arguments: dict[str, Any]) -> bool | None:
         return None
 
 
-async def address(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None) -> None:
-    """Address a `memory.set` with `private: true` to the person's own namespace, in place,
-    before any gate reads it. Its rows are filed there from here on, or in no namespace
-    while none is known: the team reads its own ledger. A move to the team is filed in none
-    until its handler knows the home. What it leaves alone, validation, the gate or the
-    handler refuses."""
+def file_apart(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None) -> bool:
+    """File the rows of a private save and of a move to the team in no namespace, until
+    `address` or the move's handler knows the person's own: the team reads its own ledger.
+    Whether the call asks for a private save. It forgets the call addressed before this one.
+
+    HTTP runs it before its checks of the body, whose refusals leave a row too."""
     _ADDRESSED.set(None)
-    private = op_name == "memory.set" and _asks_private(arguments)
+    private = op_name in _SAVES and _asks_private(arguments)
     if private is False and op_name != MOVE_TO_TEAM:
+        return False
+    request_work.file_in(_acting_org(arguments, auth), SENTINEL)
+    return bool(private)
+
+
+def _acting_org(arguments: dict[str, Any], auth: AuthInfo | None) -> str:
+    sent = arguments.get("org")
+    named_org = present(sent) if isinstance(sent, str) else None
+    return org_or_sentinel(named_org or (auth.org if auth else ""))
+
+
+async def address(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None) -> None:
+    """Address a save with `private: true` to the person's own namespace, in place, before
+    any gate reads it. Its rows are filed there from here on (`file_apart` before that).
+    What it leaves alone, validation, the gate or the handler refuses."""
+    if not file_apart(op_name, arguments, auth):
         return
-    org = org_or_sentinel(present(arguments.get("org")) or (auth.org if auth else ""))
-    request_work.file_in(org, SENTINEL)
+    org = _acting_org(arguments, auth)
     named_team = arguments.get("namespace")
     team = present(named_team) if isinstance(named_team, str) else None
-    if not private or org == SENTINEL or team is None or team == PERSONAL_ALIAS:
+    if org == SENTINEL or team is None or team == PERSONAL_ALIAS:
         return
     if not await ready():
         raise OverloadedError(refusal("rollout"), retry_after_s=30, reason="rollout_incomplete")

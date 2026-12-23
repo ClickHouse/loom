@@ -675,7 +675,7 @@ module ClickHouse
       CODE = "KEY_IN_USE"
     end
 
-    # `KEY_TAKEN`: HTTP 409. 409 — `memory.move_to_team` found another text under the note's key in the team namespace, or the same text stored for another repository, and moved nothing.
+    # `KEY_TAKEN`: HTTP 409. 409 — `memory.move_to_team` moved nothing: the team holds another text under the key, or the same text for another repository or in a row no read serves (a proposal, a redirect).
     class KeyTaken < Error
       CODE = "KEY_TAKEN"
     end

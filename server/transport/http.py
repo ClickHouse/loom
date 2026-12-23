@@ -1161,6 +1161,8 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             if token_org:
                 _hold_tenant_slot(op, call, None, slots)
             await gates.session_content(op, auth, body)
+            if isinstance(body, dict):  # before a check of the body leaves a row
+                private_notes.file_apart(op.name, body, auth)
             body = _checked_body(op, request_id, body)
             call.raw_body = raw_body = await gates.with_single_user_identity(op, body, auth)
 
