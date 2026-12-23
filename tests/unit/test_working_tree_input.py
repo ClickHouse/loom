@@ -566,6 +566,22 @@ def test_a_renamed_files_old_path_is_judged_on_the_index_until_its_new_text_is_s
             3,
             True,
         ),
+        (
+            "src/Box.java",
+            "class Box {\n  @Check(with = @With(readAll.class), by = readAll.class)\n"
+            "  int readAll(int limit) {\n    return limit;\n  }\n}\n",
+            "src.Box::Box.readAll",
+            3,
+            False,
+        ),
+        (
+            "src/box.ts",
+            'class Box {\n  @routes.readAll("/x")\n  @Of<readAll>(() => readAll)\n'
+            "  readAll(limit: number) {\n    return limit;\n  }\n}\n",
+            "src.box::Box::readAll",
+            4,
+            False,
+        ),
     ],
     ids=[
         "static",
@@ -576,6 +592,8 @@ def test_a_renamed_files_old_path_is_judged_on_the_index_until_its_new_text_is_s
         "text_block",
         "overload",
         "same_id",
+        "annotation_argument",
+        "decorator_member",
     ],
 )
 def test_a_cited_definition_is_followed_from_the_line_its_index_row_gives(

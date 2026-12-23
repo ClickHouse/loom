@@ -14,6 +14,9 @@ from typing import Any
 from server.code.app.common import record_code_overlay
 from server.code.app.index import pr_overlay as po
 
+# A decorator or an annotation, up to the parenthesis that opens its arguments
+_DECORATOR = r"@[\w$.:]*(?:(?:<[^()\n]*>)?\s*(?P<args>\())?"
+
 
 @dataclass(frozen=True, slots=True)
 class SentFile:
@@ -44,11 +47,18 @@ class SentFile:
     def name_line(self, row: dict[str, Any]) -> int:
         """The first line of the definition `row` whose code holds its name as a whole word,
         which the compiler tier can give as its start; its start when none does. A decorator
-        above it can quote the name (a route) or have it (`@get("/x")` above `get`)."""
+        above it can write the name too (`@routes.get("/x")` above `get`), also in its
+        arguments (`@Build(with = User.Builder.class)` above `User`)."""
         start = int(row["start_line"])
-        lines = self.code[start - 1 : int(row["end_line"])]
-        name = re.compile(rf"(?<![\w$@]){re.escape(row['name'])}(?![\w$])")
-        return next((n for n, text in enumerate(lines, start) if name.search(text)), start)
+        code = "\n".join(self.code[start - 1 : int(row["end_line"])])
+        name = rf"(?<![\w$]){re.escape(row['name'])}(?![\w$])"
+        depth = 0  # of the parentheses a decorator opened: its arguments can nest
+        for m in re.finditer(rf"{_DECORATOR}|[()]|(?P<name>{name})", code):
+            if depth or m["args"]:
+                depth += m[0].endswith("(") - (m[0] == ")")
+            elif m["name"]:
+                return start + code.count("\n", 0, m.start())
+        return start
 
 
 @dataclass(frozen=True, slots=True)
