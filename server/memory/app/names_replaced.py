@@ -38,21 +38,24 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final, NamedTuple
 
+from server.auth.authz import Role
+from server.auth.context import current_auth
 from server.core.ch import plain_reads, set_query_tag, set_quota_key, statement_timeout
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_replaced import NamesReplaced
-from server.memory.app import past_time, upstream
+from server.memory.app import past_time, private_notes, upstream
 from server.memory.app.upstream import Answer, Ask, RowRef
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
-from server.memory.domain.fact_scope import REPO_PREFIX, is_scoped, same_repository
+from server.memory.domain.fact_scope import REPO_PREFIX, is_scoped, private_to, same_repository
 from server.memory.domain.memory_stage import RULE_TYPES, row_stage, stage_of
 from server.memory.domain.record_kinds import state_value
 from server.memory.domain.replaced_names import (
     NOTE,
     PART,
+    SHORT,
     Name,
     ReplacementChange,
     dropped,
@@ -462,8 +465,13 @@ def _key_id(row: Successor) -> KeyId:
 
 
 def _decides(memory_type: str, tags: Sequence[str]) -> bool:
-    """Whether a row of this type and tags is a decision for the whole namespace."""
-    return (memory_type in RULE_TYPES or CONSTRAINT_TAG in tags) and not is_scoped(tags)
+    """Whether a row of this type and tags is a decision for the whole namespace: not one kept
+    for a session, a branch or a person, nor a private note about a team."""
+    return (
+        (memory_type in RULE_TYPES or CONSTRAINT_TAG in tags)
+        and not is_scoped(tags)
+        and not private_to(tags)
+    )
 
 
 def _compares(pair: _Pair, old: MemoryRow, new: MemoryRow) -> bool:
@@ -569,30 +577,48 @@ def candidates(row: Noted, held: Listed) -> list[Candidate]:
 
 
 async def marks(
-    org: str, rows: Sequence[Noted], *, scope: ReadFilters, op: str
+    org: str, rows: Sequence[Noted], *, scope: ReadFilters, op: str, short: bool = False
 ) -> dict[RowRef, RowMarks]:
     """The marks of each of `rows`, at most `SHOWN_MAX` a row; a row with none is absent. A
-    decision that dropped several names a row uses marks it once. Never raises: what cannot
-    be read marks nothing and is named in `op`'s `degraded`."""
+    decision that dropped several names a row uses marks it once. `short`, for a row among
+    others: its newest mark alone, in the form its line opens with. A private note is marked
+    by the decisions of the team it is about, never by those of the namespace that holds it.
+    Never raises: what cannot be read marks nothing and is named in `op`'s `degraded`."""
     try:
-        by_namespace: dict[str, list[Noted]] = {}
-        for row in rows:
-            by_namespace.setdefault(row.ref.namespace, []).append(row)
+        judged_by: dict[tuple[str, str], list[Noted]] = {}
+        for row in filter(_can_be_marked, rows):
+            home = row.ref.namespace
+            judged_by.setdefault((home, private_to(row.tags) or home), []).append(row)
         found = await asyncio.gather(
-            *(_namespace_marks(org, ns, held, scope, op) for ns, held in by_namespace.items())
+            *(
+                _page_marks(org, decided_in, page, scope, op)
+                for (_, decided_in), page in judged_by.items()
+            )
         )
-        return {ref: marked for part in found for ref, marked in part.items()}
+        form, shown = (SHORT, 1) if short else (NOTE, SHOWN_MAX)
+        return {
+            ref: RowMarks(
+                tuple(mark(c, form) for c in confirmed[:shown]), max(0, len(confirmed) - shown)
+            )
+            for part in found
+            for ref, confirmed in part.items()
+        }
     except Exception as e:  # noqa: BLE001 — an unread mark is left out, never fails the read
         log.debug("names_replaced: marks not confirmed: %s", type(e).__name__)
         degradations.partial(op, UNREAD, e)
         return {}
 
 
-async def _namespace_marks(
+async def _page_marks(
     org: str, namespace: str, rows: Sequence[Noted], scope: ReadFilters, op: str
-) -> dict[RowRef, RowMarks]:
-    if not any(map(_can_be_marked, rows)):
-        return {}  # no wait for a first list
+) -> dict[RowRef, list[Candidate]]:
+    """The candidates that mark each of `rows`, all held by one namespace, by the decisions
+    of `namespace`: that one, or the team they are private notes about, which marks nothing
+    for a caller who may not read it."""
+    if rows[0].ref.namespace != namespace and not await private_notes.allowed(
+        current_auth(), Role.VIEWER, org, namespace
+    ):
+        return {}
     held = await listed(org, namespace)
     if held is None or held.unread:
         degradations.partial(op, UNREAD, "the namespace's replaced decisions are not listed yet")
@@ -604,28 +630,46 @@ async def _namespace_marks(
     budget = SLICE_S * settings.latency_budget_multiplier
     with plain_reads(), statement_timeout(budget):
         async with asyncio.timeout(budget):
-            answers, edges, _ = await asyncio.gather(
-                upstream.still_changed(
-                    org,
-                    {_ask(ref, c.replacement) for ref, found in asked.items() for c in found},
-                    scope=scope,
-                ),
-                operator_edges.counted_edges(org, namespace, [ref.memory_key for ref in asked]),
-                _read_uses(org, namespace, held, itertools.chain(*asked.values())),
-            )
+            confirmed, unread = await confirm(org, namespace, asked, held, scope=scope)
+    if unread:
+        degradations.partial(op, UNREAD, "a name or a text was not read")
+    return confirmed
+
+
+async def confirm(
+    org: str,
+    namespace: str,
+    asked: Mapping[RowRef, Sequence[Candidate]],
+    held: Listed,
+    *,
+    scope: ReadFilters,
+) -> tuple[dict[RowRef, list[Candidate]], bool]:
+    """The candidates that mark each row of `asked` (`_confirmed`) by `held`, the list of
+    `namespace`; a row with none is absent. And whether a name or a text was left unread.
+    Reads as its caller reads and raises a failed read."""
+    answers, edges, _ = await asyncio.gather(
+        upstream.still_changed(
+            org,
+            {_ask(ref, c.replacement) for ref, found in asked.items() for c in found},
+            scope=scope,
+        ),
+        # No edge leaves its namespace, so a private note has none to its team's decision.
+        operator_edges.counted_edges(
+            org, namespace, [ref.memory_key for ref in asked if ref.namespace == namespace]
+        ),
+        _read_uses(org, namespace, held, itertools.chain(*asked.values())),
+    )
     linked: dict[str, set[str]] = {}
     for edge in filter(counted, edges):
         linked.setdefault(edge.from_key, set()).add(edge.to_key)
-    out = {}
+    out: dict[RowRef, list[Candidate]] = {}
+    left = False
     for ref, found in asked.items():
         confirmed, unread = _confirmed(ref, found, answers, linked.get(ref.memory_key, set()), held)
-        if unread:
-            degradations.partial(op, UNREAD, "a name or a text was not read")
+        left |= unread
         if confirmed:
-            out[ref] = RowMarks(
-                tuple(map(_mark, confirmed[:SHOWN_MAX])), max(0, len(confirmed) - SHOWN_MAX)
-            )
-    return out
+            out[ref] = confirmed
+    return out, left
 
 
 def _to_confirm(row: Noted, held: Listed) -> list[Candidate]:
@@ -633,7 +677,7 @@ def _to_confirm(row: Noted, held: Listed) -> list[Candidate]:
     `_read_uses` already rules out: a general name is in many memories, and each read of one
     would confirm it for nothing."""
     found = (
-        c for c in candidates(row, held) if (use := _uses_of(held, c.name)) is None or tells(c, use)
+        c for c in candidates(row, held) if (use := uses_of(held, c.name)) is None or tells(c, use)
     )
     return list(itertools.islice(found, CANDIDATES_MAX))
 
@@ -643,13 +687,19 @@ async def _read_uses(org: str, namespace: str, held: Listed, asked: Iterable[Can
     answer: at most `NAMING_MAX` names, newest replacement first. The next read takes the
     names after them."""
     newest_first = sorted(asked, key=lambda c: c.replacement.at, reverse=True)
-    names = dict.fromkeys(c.name for c in newest_first if _uses_of(held, c.name) is None)
+    names = dict.fromkeys(c.name for c in newest_first if uses_of(held, c.name) is None)
+    await asyncio.gather(
+        *(read_use(org, namespace, held, name) for name in itertools.islice(names, NAMING_MAX))
+    )
 
-    async def read(name: Name) -> None:
-        rows, more = await store.rows_naming(org, namespace, name)
-        held.uses[name] = (uses(name, rows, more=more), time.monotonic())
 
-    await asyncio.gather(*map(read, itertools.islice(names, NAMING_MAX)))
+async def read_use(org: str, namespace: str, held: Listed, name: Name) -> list[KeyId]:
+    """Read into `held` how the namespace uses `name`, and answer the live memories that may
+    use it: none of a general name."""
+    rows, more = await store.rows_naming(org, namespace, name)
+    use = uses(name, rows, more=more)
+    held.uses[name] = (use, time.monotonic())
+    return [] if use.general else [row.key for row in rows]
 
 
 def uses(name: Name, rows: Iterable[NamingRow], *, more: bool = False) -> Uses:
@@ -668,7 +718,8 @@ def uses(name: Name, rows: Iterable[NamingRow], *, more: bool = False) -> Uses:
     )
 
 
-def _uses_of(held: Listed, name: Name) -> Uses | None:
+def uses_of(held: Listed, name: Name) -> Uses | None:
+    """What was read of `name` in the last `KEEP_S`, None for nothing."""
     answer = held.uses.get(name)
     return answer[0] if answer and answer[1] > time.monotonic() - KEEP_S else None
 
@@ -679,7 +730,7 @@ def tells(c: Candidate, use: Uses) -> bool:
     confirmed after the replacement, does."""
     return not use.general and not any(
         decided.at > c.replacement.at
-        and decided.key != c.row.ref[1:]
+        and RowRef(c.replacement.decision.namespace, *decided.key) != c.row.ref
         and same_repository(c.row.tags, decided.repos)
         for decided in use.decided
     )
@@ -709,7 +760,7 @@ def _confirmed(
             continue
         if r.decision.memory_key in linked or r.stands.memory_key in linked:
             continue
-        use, answer = _uses_of(held, c.name), answers[ask]
+        use, answer = uses_of(held, c.name), answers[ask]
         if use is not None and not tells(c, use):
             continue
         if answer is not None and not (answer.stood < r.at and _stands(r, answer.change)):
@@ -734,7 +785,8 @@ def _stands(r: Replacement, change: Change | None) -> bool:
     return True
 
 
-def _mark(c: Candidate) -> NamesReplaced:
+def mark(c: Candidate, form: str) -> NamesReplaced:
+    """The candidate as a read serves it, its `text` in `form` (`NOTE` or `SHORT`)."""
     r, name, about = c.replacement, printed(c.shown), printed(c.name.shown)
     return NamesReplaced(
         name=name,
@@ -744,7 +796,7 @@ def _mark(c: Candidate) -> NamesReplaced:
         **r.stands._asdict(),
         memory_id=r.stands_id,
         text=sentence(
-            NOTE,
+            form,
             name=name,
             about=about,
             change=r.change,
@@ -756,16 +808,19 @@ def _mark(c: Candidate) -> NamesReplaced:
     )
 
 
-async def row_marks(org: str, row: MemoryRow, *, op: str) -> RowMarks:
-    """The marks of the one memory a read serves, in the request's scope."""
-    ref = RowRef(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
-    noted = Noted(
-        ref,
+def noted(row: MemoryRow) -> Noted:
+    return Noted(
+        RowRef(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key),
         row.value_text,
         row.memory_type,
         row.tags,
         row_stage(row),
         dated=row.temporal_anchor is not None,
     )
-    found = await marks(org, [noted], scope=request_scope(), op=op)
-    return found.get(ref, RowMarks())
+
+
+async def row_marks(org: str, row: MemoryRow, *, op: str) -> RowMarks:
+    """The marks of the one memory a read serves, in the request's scope."""
+    asked = noted(row)
+    found = await marks(org, [asked], scope=request_scope(), op=op)
+    return found.get(asked.ref, RowMarks())

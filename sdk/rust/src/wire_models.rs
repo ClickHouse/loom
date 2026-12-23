@@ -12227,6 +12227,10 @@ pub enum MemorySearchHitFactScope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySearchHit {
+    #[serde(default = "default_memory_search_hit_names_replaced")]
+    pub names_replaced: Vec<NamesReplaced>,
+    #[serde(default = "default_memory_search_hit_names_replaced_more")]
+    pub names_replaced_more: Integer,
     #[serde(default = "default_memory_search_hit_private")]
     pub private: bool,
     #[serde(default = "default_memory_search_hit_private_to")]
@@ -95122,6 +95126,10 @@ pub enum MemoryForFileHitFactScope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryForFileHit {
+    #[serde(default = "default_memory_for_file_hit_names_replaced")]
+    pub names_replaced: Vec<NamesReplaced>,
+    #[serde(default = "default_memory_for_file_hit_names_replaced_more")]
+    pub names_replaced_more: Integer,
     #[serde(default = "default_memory_for_file_hit_private")]
     pub private: bool,
     #[serde(default = "default_memory_for_file_hit_private_to")]
@@ -120603,6 +120611,8 @@ pub struct WorklistEntry {
     pub dependent_kind: Option<WorklistEntryDependentKind>,
     #[serde(default = "default_worklist_entry_dependent_state")]
     pub dependent_state: Option<WorklistEntryDependentState>,
+    #[serde(default = "default_worklist_entry_replaced")]
+    pub replaced: Option<NamesReplaced>,
     #[serde(default = "default_worklist_entry_open_drafts")]
     pub open_drafts: Option<Vec<OpenDraftOut>>,
 }
@@ -147743,6 +147753,12 @@ fn default_recall_by_agent_last_at() -> Option<String> {
 fn default_memory_search_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_search_hit_names_replaced() -> Vec<NamesReplaced> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_search_hit_names_replaced_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_search_hit_private() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -161032,6 +161048,12 @@ fn default_memory_extraction_status_mine_output_failed() -> Integer {
 fn default_memory_for_file_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_for_file_hit_names_replaced() -> Vec<NamesReplaced> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_for_file_hit_names_replaced_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_for_file_hit_private() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -164560,6 +164582,9 @@ fn default_worklist_entry_dependent_kind() -> Option<WorklistEntryDependentKind>
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worklist_entry_dependent_state() -> Option<WorklistEntryDependentState> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_replaced() -> Option<NamesReplaced> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worklist_entry_open_drafts() -> Option<Vec<OpenDraftOut>> {

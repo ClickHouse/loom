@@ -91,6 +91,7 @@ from server.memory.domain import (
     code_change,
     memory_stage,
     record_kinds,
+    replaced_names,
     served_label,
     session_change,
 )
@@ -1723,7 +1724,8 @@ async def _pack_decisions_from_hits(
         turn = _turn_labels(t, quote)
         if t is not None and t.source_gone:
             turn += served_label.SOURCE_GONE_LABEL
-        labels.append(label + turn)
+        names_lead = replaced_names.lead(h)
+        labels.append(label + names_lead + turn)
         served = served_label.text(
             excerpt,
             stage,
@@ -1741,7 +1743,7 @@ async def _pack_decisions_from_hits(
         # beside it.
         quiet = event or label.startswith(served_label.UPSTREAM_MARK)
         line += (f" {made}" if made else "") + ("" if quiet else code_change.hit_note(h))
-        line += f" {served_label.lead(label)}{scenario}{_record_tail(rec)}"
+        line += f" {served_label.lead(label)}{names_lead}{scenario}{_record_tail(rec)}"
         # A cut of the section or the pack never leaves the line without its check lines
         # (`context_layout.item_safe_cut`).
         checks = check_lines(t.check_flags) if t is not None else []
@@ -1901,6 +1903,7 @@ def _hit_evidence(
         citation=_hit_citation(h, home),
         text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
         served_label=label,
+        names_lead=replaced_names.lead(h),
         source=getattr(h, "source", "fact") or "fact",
         group=group,
         score=score,
@@ -2123,6 +2126,7 @@ async def _pack_memories(st: _PackState) -> None:
     # A row of another repository leaves in each leg's statement, whatever its rank.
     search_input._repo_tags = repo_tags = current_request_repos()
     search_input._private_notes = notes
+    search_input._names_replaced = True
     # The search reads the list this pack resolved: one take-up read a pack. Its wait
     # for the taken-up hits ends while the sections have time left, so a home answer
     # that came in time is this section's whatever a taken-up namespace does.

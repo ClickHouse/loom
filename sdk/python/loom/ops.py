@@ -31345,6 +31345,8 @@ class MemoryAskOutput(TypedDict, total=False):
 
 
 class MemorySearchHit(TypedDict, total=False):
+    names_replaced: NotRequired[list["NamesReplaced"]]
+    names_replaced_more: NotRequired[int]
     private: NotRequired[bool]
     private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
@@ -31426,6 +31428,22 @@ class MemorySearchHit(TypedDict, total=False):
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
     entity_via: NotRequired[Optional[str]]
+
+
+class NamesReplaced(TypedDict, total=False):
+    "One name the memory uses that a decision was about, and that decision was replaced or"
+
+    name: Required[str]
+    about: Required[str]
+    change: Required[str]
+    changed_at: Required[str]  # date-time as ISO-8601 text
+    namespace: Required[str]
+    memory_key: Required[str]
+    memory_id: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    text: Required[str]
 
 
 class UpstreamFlag(TypedDict, total=False):
@@ -31909,22 +31927,6 @@ class KeepCallArguments(TypedDict, total=False):
     relation: Required[Literal["depends_on", "derived_from"]]
     reaffirm: NotRequired[Literal[True]]
     successor_key: NotRequired[Optional[str]]
-
-
-class NamesReplaced(TypedDict, total=False):
-    "One name the memory uses that a decision was about, and that decision was replaced or"
-
-    name: Required[str]
-    about: Required[str]
-    change: Required[str]
-    changed_at: Required[str]  # date-time as ISO-8601 text
-    namespace: Required[str]
-    memory_key: Required[str]
-    memory_id: Required[str]
-    agent: Required[str]
-    user_id: Required[str]
-    session_id: Required[str]
-    text: Required[str]
 
 
 class ReviewEntry(TypedDict, total=False):
@@ -33548,6 +33550,8 @@ class MemoryForFileOutput(TypedDict, total=False):
 
 
 class MemoryForFileHit(TypedDict, total=False):
+    names_replaced: NotRequired[list["NamesReplaced"]]
+    names_replaced_more: NotRequired[int]
     private: NotRequired[bool]
     private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
@@ -40128,6 +40132,7 @@ class WorklistEntry(TypedDict, total=False):
         Optional[Literal["requirement", "hypothesis", "experiment", "decision"]]
     ]
     dependent_state: NotRequired[Optional[Literal["refuted", "set_aside"]]]
+    replaced: NotRequired[Optional["NamesReplaced"]]
     open_drafts: NotRequired[Optional[list["OpenDraftOut"]]]
 
 

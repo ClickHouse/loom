@@ -797,6 +797,20 @@ lists the three newest, and `names_replaced_more` counts the rest of the 20 newe
 Both fields are left out when there is nothing to say, and a read of a `high` memory without
 its value has neither.
 
+**Where it shows.** The hits of `memory.search`, `loom_search` and `memory.for_file` carry the
+newest mark alone in `names_replaced`, with a shorter `text`, and count the others in
+`names_replaced_more`. The lines printed for an agent (`context.pack`, `loom_search`,
+`memory.for_file` and the coding-agent plugins that print them) say it after the label and
+before the memory's own text: "names `REDIS_URL`; a decision about Redis was replaced on 3
+December (acme/decisions/session-store)". In the dashboard, the
+memory's drawer has a line for each mark with a link to the decision. The memories of a
+namespace that carry one are listed by
+[`namespace.worklist`](../namespaces-and-sharing.md#names-of-a-replaced-decision-in-the-worklist),
+`loom worklist --kind names_replaced` and the Review queue. `memory.ask`, a read for a past
+time and the rows a search answers in `taken_up_results` carry none. A
+[private note](../../architecture/security.md#private-notes) is marked by the decisions of the
+team it is about, for its owner alone, and no list names it.
+
 **When.** A decision, a preference or a memory tagged `constraint` that applies to the whole
 namespace got another text, was superseded or was set aside, after the memory was last
 written or confirmed. A memory with a `repo:` tag is marked by the decisions of its own
