@@ -8,9 +8,11 @@ session-scoped and not embedded.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
@@ -55,8 +57,21 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
-from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
-from server.memory.app.code_state import CodeStateOut, read_states, set_states, wants_states
+from server.memory.app import (
+    graph_write_marks,
+    names_replaced,
+    past_time,
+    pg_admission,
+    webhooks,
+)
+from server.memory.app.code_state import (
+    CodeStateOut,
+    read_states,
+    set_dependencies,
+    set_states,
+    wants_dependencies,
+    wants_states,
+)
 from server.memory.app.decision_trust import apply_row_trust, row_trust
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
@@ -67,10 +82,11 @@ from server.memory.app.get_output import (
     row_output,
     verdict_from_status,
 )
+from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
 from server.memory.app.upstream import RowUpstream, upstream_changes
 from server.memory.app.write import handle_memory_set
-from server.memory.domain import fact_scope
+from server.memory.domain import fact_scope, protection
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import delete_version_trace
@@ -83,7 +99,7 @@ from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import key_write_lock, pg_delete_checks
+from server.memory.store import key_write_lock, pg_delete_checks, protection_gate
 from server.memory.store.delete_checks import (
     WITHDRAWAL_MIGRATION,
     checked_state_sha256,
@@ -143,12 +159,16 @@ async def _fetch_relevant_existing_memories(
     *,
     limit: int = 50,
     line: ServeLine | None = None,
+    write_tags: Sequence[str] | None = None,
 ) -> list[dict[str, str]]:
     """Retrieve the `limit` existing memories under `identity` most
     semantically relevant to `msgs`, as extractor cross-session dedup
     context (recency alone loses early sessions in long haystacks). With
     `line`, only the rows that line is served: a session or branch row of
-    another line is no context for this capture.
+    another line is no context for this capture. With `write_tags`, the tags its facts are
+    written with, nor is a row one of their repositories is not served
+    (`fact_scope.covers_repositories`): a fact left out as already known would be served in
+    no session there.
 
     Returns `{memory_key, value, content_sha256, scope}` dicts, `scope` the
     row's `fact_scope.scope_id`. Fail-open: caller wraps in try/except; we
@@ -164,6 +184,12 @@ async def _fetch_relevant_existing_memories(
     top_k = existing_context_limit(msgs, limit)
     if top_k <= 0:
         return []
+    repos = [t for t in write_tags or () if t.startswith(fact_scope.REPO_PREFIX)]
+    if write_tags is not None and not repos:
+        # The bare prefix names no repository: the search keeps only rows with no `repo:`
+        # tag, all that a capture with none is shown.
+        repos = [fact_scope.REPO_PREFIX]
+    nearest = await nearest_existing_rows(identity, query_text, top_k, repo_tags=repos)
     return [
         {
             "memory_key": r.memory_key,
@@ -172,7 +198,8 @@ async def _fetch_relevant_existing_memories(
             "content_sha256": served_content_sha256(r.value),
             "scope": fact_scope.scope_id(r.tags, r.session_id),
         }
-        for r in in_line_rows(await nearest_existing_rows(identity, query_text, top_k), line)
+        for r in in_line_rows(nearest, line)
+        if write_tags is None or fact_scope.covers_repositories(r.tags, write_tags)
     ]
 
 
@@ -183,12 +210,14 @@ async def nearest_existing_rows(
     *,
     query_vec: list[float] | None = None,
     tags: list[str] | None = None,
+    repo_tags: Collection[str] = (),
 ) -> list[Any]:
     """The rows read back for the fact hits of `identity`'s agent and user, in any
     session, nearest `query_text` (`query_vec` when the caller has its vector), nearest
     first: each hit's key as the row a read of it in any session serves, a live row before
-    a retired one. With `tags`, only hits and rows that carry one of them. Never a row that
-    is or reads 'high': the callers show these rows to an LLM provider."""
+    a retired one. With `tags`, only hits and rows that carry one of them; with `repo_tags`,
+    no hit tagged only with other repositories takes a place. Never a row that is or reads
+    'high': the callers show these rows to an LLM provider."""
     import server.memory.store as memory_repo
     from server.memory.app import retrieval as memory_search
 
@@ -207,6 +236,7 @@ async def nearest_existing_rows(
         query_text=query_text,
         search_mode="semantic",
         tags=tags or [],
+        repo_tags=tuple(repo_tags),
         # Only a fact row can be updated or restated. Chunk hits would take about half of
         # the slots and resolve to nothing, and the chunk leg would be a second query on
         # every extraction.
@@ -778,6 +808,25 @@ async def _audit_sensitive_get(input: MemoryGetInput, row: MemoryRow) -> None:
         )
 
 
+_NAMES_FIELDS: Final = frozenset({"names_replaced", "names_replaced_more"})
+
+
+def _serves_names(input: MemoryGetInput) -> bool:
+    return not input.fields or not _NAMES_FIELDS.isdisjoint(input.fields)
+
+
+def _prepare_names(input: MemoryGetInput) -> None:
+    """Have the list of replaced decisions built beside the row's read."""
+    if _serves_names(input):
+        names_replaced.prepare(input.org, input.namespace)
+
+
+async def _names_replaced(input: MemoryGetInput, row: MemoryRow) -> names_replaced.RowMarks:
+    if not _serves_names(input):
+        return names_replaced.RowMarks()
+    return await names_replaced.row_marks(input.org, row, op="memory.get")
+
+
 async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     import server.memory.store as memory_repo
 
@@ -793,6 +842,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         user_id=input.user_id,
         session_id=input.session_id,
     )
+    _prepare_names(input)
     row = await _point_lookup(identity, input, usage=True)
     if row is None:
         return await _get_miss(identity, input.memory_key)
@@ -867,7 +917,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     )
 
     async def code_states() -> dict[str, CodeStateOut]:
-        if not wants_states(input.fields):
+        if not (wants_states(input.fields) or wants_dependencies(input.fields)):
             return {}
         return await read_states("memory.get", input.org, [row], within_s=None)
 
@@ -886,12 +936,20 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             return RowUpstream([], 0)
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
 
-    successors, states, served_events, refs, upstream_read, trust = await asyncio.gather(
+    (
+        successors,
+        states,
+        served_events,
+        refs,
+        (upstream_read, replaced),
+        trust,
+    ) = await asyncio.gather(
         shown_successors(input.org, input.namespace, [row]),
         code_states(),
         events(),
         instruction_refs(),
-        upstream(),
+        # Nested: `gather` is typed for six awaitables at most.
+        asyncio.gather(upstream(), _names_replaced(input, row)),
         row_trust(
             input.org,
             row,
@@ -915,11 +973,16 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         instruction_refs=refs,
         upstream_changes=upstream_read.changes,
         upstream_changes_more=upstream_read.more,
+        names_replaced=list(replaced.marks),
+        names_replaced_more=replaced.more,
         **served,
     )
     set_states([out], states)
+    set_dependencies(out, states)
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
-    await _read_flagged_fields(input, row, sha, out)
+    await asyncio.gather(
+        mark_protected(input.org, [(out, row)]), _read_flagged_fields(input, row, sha, out)
+    )
     return out
 
 
@@ -1101,6 +1164,8 @@ async def handle_memory_delete(
         assert_head_at(existing, expected_version)
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
+    # Before the removal's record: replayed, it would delete a row this call may not.
+    await protection_gate.refuse_early([existing], "delete")
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
@@ -1214,6 +1279,7 @@ async def _delete_version_locked(
         return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
     _lock.assert_unlocked(existing, "delete", op="memory.delete_version")
     assert_own_row(existing, op="memory.delete_version")
+    await protection_gate.refuse_early([existing], "delete")  # as handle_memory_delete does
     version = version_over(existing)
     # The check this delete owes after its tombstone, recorded first: when the check
     # cannot run now, a retry or the delete_version_check worker runs it, so a write it
@@ -2020,11 +2086,13 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
             on_tombstoned=announce_page if subscribed else None,
         )
     locked_skipped = int(counts.pop("locked_skipped", 0) or 0)
+    skipped_protected = int(counts.pop("skipped_protected", 0) or 0)
     return MemoryClearOutput(
         cleared_at=naive_utc_now(),
         rows_affected=counts,
         total=sum(counts.values()),
         locked_skipped=locked_skipped,
+        skipped_protected=skipped_protected,
     )
 
 
@@ -2033,9 +2101,11 @@ def _touch_rows(
     wanted: list[str],
     by_key: dict[str, Any],
     new_expires_at: datetime | None,
+    leaves: Callable[[Any], bool] | None,
 ) -> tuple[list[dict[str, Any]], list[Any], dict[str, int]]:
-    """One version row for each wanted key that has a head: the rows, the head each is
-    built from, in the same order, and the version each key is written at."""
+    """One version row for each wanted key that has a head, less those `leaves` keeps from
+    ending sooner: the rows, the head each is built from, in the same order, and the version
+    each key is written at."""
     import server.memory.store as memory_repo
 
     touch_rows: list[dict[str, Any]] = []
@@ -2046,14 +2116,17 @@ def _touch_rows(
         if existing is None:
             continue
         version = version_over(existing)
-        versions[key] = version
         # Mirror every persisted column; only the touch deltas override.
         overrides: dict[str, Any] = {"version": version, "expires_at": new_expires_at}
         if input.on_expire:
             overrides["on_expire"] = input.on_expire
         if input.expire_reason:
             overrides["expire_reason"] = input.expire_reason[:512]
-        touch_rows.append(memory_repo.build_memory_version_row(existing, **overrides))
+        row = memory_repo.build_memory_version_row(existing, **overrides)
+        if leaves and protection.refused_change(row, existing) and leaves(existing):
+            continue
+        versions[key] = version
+        touch_rows.append(row)
         touched.append(existing)
     return touch_rows, touched, versions
 
@@ -2066,16 +2139,26 @@ async def handle_memory_touch(
     expires_at. Cheaper than a full set, and it leaves entities, conflict
     state and reinforcement untouched. `memory_keys` does the same for many
     keys of one identity in one read, one insert and one batched embedding
-    re-emit.
+    re-emit, and leaves a memory the namespace's protection keeps from ending sooner,
+    which a touch of that one key is refused.
 
     `expected_version`, for a call with one `memory_key`, is the head its caller
     resolved: the touch is written only over that version (409 when the key's live
     head is another or gone, and the insert is exact), so an expiry built from a head
     never lands above a write its caller did not see."""
-    import server.memory.store as memory_repo
-
     if expected_version is not None and input.memory_keys:
         raise ValueError("`expected_version` names the head of one `memory_key`")
+    if input.memory_keys:
+        return await protection_gate.rejudged(functools.partial(_touch, input))
+    return await _touch(input, expected_version=expected_version)
+
+
+async def _touch(
+    input: MemoryTouchInput, *, expected_version: int | None = None
+) -> MemoryTouchOutput:
+    """One pass of `handle_memory_touch`."""
+    import server.memory.store as memory_repo
+
     ch = get_client()
     ident = memory_repo.Identity(
         org=input.org,
@@ -2087,7 +2170,9 @@ async def handle_memory_touch(
     # The caller's user's rows only, as memory.delete reads them: under `*` another user's
     # newer row of a key does not take the new expiry.
     scope = user_scope(input.user_id)
+    leaves = None
     if input.memory_keys:
+        leaves = await protection_gate.skipper(input.org, input.namespace, "expire", ch=ch)
         wanted = list(dict.fromkeys(k for k in input.memory_keys if k))
         rows = (
             await memory_repo.get_many_by_keys(ident, wanted, ch=ch, strong=True, scope=scope)
@@ -2118,7 +2203,7 @@ async def handle_memory_touch(
     if not input.clear_expiry:
         new_expires_at = datetime.now(UTC) + timedelta(seconds=input.ttl_seconds or 0)
     naive_expiry = new_expires_at.replace(tzinfo=None) if new_expires_at else None
-    touch_rows, touched, versions = _touch_rows(input, wanted, by_key, new_expires_at)
+    touch_rows, touched, versions = _touch_rows(input, wanted, by_key, new_expires_at, leaves)
     if touch_rows:
 
         def revived() -> None:
@@ -2192,6 +2277,7 @@ async def handle_memory_touch(
         expires_at=naive_expiry if versions else None,
         results=results,
         touched_count=len(versions),
+        skipped_protected=[k for k in wanted if k in by_key and k not in versions],
     )
 
 
@@ -2361,11 +2447,11 @@ def _not_served() -> MemoryGetByIdOutput:
 
 
 async def handle_memory_get_by_id(
-    input: MemoryGetByIdInput, *, code_states: bool = False
+    input: MemoryGetByIdInput, *, to_reader: bool = False
 ) -> MemoryGetByIdOutput:
     """Resolve an opaque memory_id to the full memory row (latest version,
-    non-tombstoned), with the state of the code it is linked to under `code_states`.
-    Returns found=False if no row matches."""
+    non-tombstoned). `to_reader`: with the state of the code it is linked to and what it
+    names that a replaced decision was about. Returns found=False if no row matches."""
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import namespace_for_id
 
@@ -2423,11 +2509,17 @@ async def handle_memory_get_by_id(
         )
     from server.memory.app.instructions import instruction_refs_of
 
-    refs, upstream_read, trust = await asyncio.gather(
+    async def names() -> names_replaced.RowMarks:
+        if not to_reader or omit_value:  # a mark quotes a name out of the value
+            return names_replaced.RowMarks()
+        return await names_replaced.row_marks(input.org, row, op="memory.get_by_id")
+
+    refs, upstream_read, replaced, trust = await asyncio.gather(
         instruction_refs_of(
             input.org, row.namespace, str(row.memory_id), sha, op="memory.get_by_id"
         ),
         upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
+        names(),
         row_trust(
             input.org, row, with_reviews=input.include_reviews, guidance_op="memory.get_by_id"
         ),
@@ -2439,14 +2531,16 @@ async def handle_memory_get_by_id(
         instruction_refs=refs,
         upstream_changes=upstream_read.changes,
         upstream_changes_more=upstream_read.more,
+        names_replaced=list(replaced.marks),
+        names_replaced_more=replaced.more,
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
-    if code_states:
+    if to_reader:
         set_states([out], await read_states("memory.get_by_id", input.org, [row]))
     return out
 
 
 async def handle_memory_get_by_id_op(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
-    """The memory.get_by_id op: `handle_memory_get_by_id` with the memory's code state.
-    Only the op serves it: a correction and a removal request read the row alone."""
-    return await handle_memory_get_by_id(input, code_states=True)
+    """The memory.get_by_id op: `handle_memory_get_by_id` with what only a reader is served.
+    A correction and a removal request read the row alone."""
+    return await handle_memory_get_by_id(input, to_reader=True)

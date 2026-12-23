@@ -554,10 +554,17 @@ class MemorySearchFields(BaseModel):
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
     _reader_session_id: str | None = None
-    # Internal: the line of work context.pack serves (`serve_line.current_serve_line`). A
-    # taken-up hit off it gives its place to the next one before the cut to
-    # `TAKEN_UP_HITS`. None (every other search) answers every hit, labelled.
+    # Internal: the line of work context.pack serves (`serve_line.current_serve_line`), set
+    # by a pack alone. The undecided hits leave before the verdict, and until then none
+    # takes another hit with it (`memory_stage.may_be_undecided`); a taken-up hit off the
+    # line, or undecided, gives its place to the next one before the cut to
+    # `TAKEN_UP_HITS`; and a computed row or a digest rests on the memories the pack serves
+    # (`pack_rule.rule_of`). None (every other search) answers every hit, labelled.
     _serve_line: ServeLine | None = None
+    # Internal: the `repo:` tags of the checkout an automatic surface serves
+    # (`request_repo.current_request_repos`). A row tagged only with other repositories
+    # leaves in each leg's statement. () (every other search) reads every repository's.
+    _repo_tags: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _tags_every_needs_a_hard_filter(self) -> Self:
@@ -654,6 +661,9 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
         for name in ("upstream_changed", "upstream_change"):
             if getattr(self, name) is None:
                 data.pop(name, None)
+        # Only a row the namespace's protection covers says so.
+        if not self.protected:
+            data.pop("protected", None)
         # Same rule for the reliance counters (`include_usage`).
         for name in _USAGE_FIELDS:
             if getattr(self, name, None) is None:
@@ -944,6 +954,9 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     upstream_changed: bool | None = None
     # The newest such change: the upstream key, the change and when; off the wire otherwise.
     upstream_change: UpstreamFlag | None = None
+    # True where the namespace's `memory_protection` is `people` and a person pinned the
+    # row or verified its current text: only a person may change it. Left out otherwise.
+    protected: bool = False
     # Compact agent-facing provenance so a hit can be cited without search_trace.
     explanation: Annotated[str, CONTENT] = ""
     # Provenance: the `session_id` the memory was written under; "" when the

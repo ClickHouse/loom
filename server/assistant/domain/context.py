@@ -129,7 +129,9 @@ DESCRIPTIONS = {
         "kind, so narrow to its repository with `uri_prefix` `repo-doc:<id>:`."
     ),
     "knowledge.get": (
-        "Read one document by its `source_uri`, with the `revision` a document citation names."
+        "Read one document by its `source_uri`, with the `revision` a document citation "
+        "names; `links` also lists the items linked to it in `graph`, each cited only once "
+        "it is read."
     ),
     "search.query": (
         "Search this namespace's documents and memories in one call; each `knowledge` hit "

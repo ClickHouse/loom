@@ -4,7 +4,8 @@ read with now.
 
 A ref's namespace must still be one the caller reads. A chunk of the namespace's own
 documents is read through the fresh search's statement scope (`search._where`), its filters
-and the copy freshness check included, so a predicate that scope gains holds on a page too.
+and the copy freshness check included, so a predicate that scope gains holds on a page too:
+the link filters are compiled again, `not_linked` over the documents of those chunks alone.
 A chunk of the repository a code scope added is read under that leg's filters, and a
 passage the glossary added, with the copies it lists, under its pass's `match`. A mirrored
 copy is admitted to the reader as a search admits one (`ReadPlan.check`), under the
@@ -57,7 +58,9 @@ from server.knowledge.app import (
 from server.knowledge.app.knowledge_search import (
     SearchRequest,
     _as_search_hits,
+    compile_links,
     dressed_hits,
+    link_filtered,
     query_words,
     scoped_query,
 )
@@ -111,6 +114,11 @@ async def serve_parked_chunks(
     own = [(i, r) for i, r in held if not r.get("stored")]
     repo = [(i, r) for i, r in own if repo_namespace and r["ns"] == repo_namespace]
     searched = [(i, r) for i, r in own if r["ns"] != repo_namespace]
+    if searched and link_filtered(input) and input._links is None:
+        # A page rebuilt from the call's arguments carries the filters uncompiled: this
+        # read's copy compiles them, `not_linked` over the documents of its own refs.
+        input = input.model_copy()
+        await compile_links(input, among={(str(r["ns"]), str(r["uri"])) for _, r in searched})
     reads = [_own_chunks(input, model, [(i, r) for i, r in searched if i not in named])]
     if passed := [(i, r) for i, r in searched if i in named]:
         # The glossary's pass wants any of the names' words, not every word of the query.
@@ -370,6 +378,7 @@ async def written_since(
         words=words,
         tokens=words,
         source_homes=request.sources.homes if request.sources is not None else (),
+        kind_keys=request.kind_keys(),
     )
     ch = get_client()
     where, params = await search._where(query, ch)

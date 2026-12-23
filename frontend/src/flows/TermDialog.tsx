@@ -9,6 +9,7 @@ import {
   SEED_RELATIONS,
   listOntologyNames,
   registerOntologyTerm,
+  termMoved,
   type OntologyEntry,
   type OntologyKind,
   type OntologyRef,
@@ -18,6 +19,7 @@ import {
   type RelationAuthority,
   type RelationFields,
   type TermChanges,
+  type TermMoved,
   type TryTerm,
   type VocabularyDelivery,
 } from "../api/structure";
@@ -38,6 +40,7 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { refParts, refStateLine } from "../views/structure/CodeRefChip";
 import { CodeRefField, type RefRepo, refRepos } from "../views/structure/CodeRefField";
 import { LinePreview, type PreviewAsk, useLinePreview, whyWords } from "../views/structure/LinePreview";
+import { MovedNotice } from "../views/structure/MovedNotice";
 import { NOTE_MAX, NoteCount } from "../views/structure/NoteCount";
 
 const t = docsText;
@@ -329,7 +332,9 @@ function savedWords(name: string, saved: OntologyEntry | null | undefined, cappe
  * a term never accepted, so its refusal shows on Status. Under the fields, the line an agent
  * reads is rendered by the server from the fields of a save that make it, which the server
  * checks as a save's: a refusal shows on its field as a save's does, without moving the
- * focus, and is said once.
+ * focus, and is said once. A save lands only over the term as the dialog opened it: one
+ * someone changed since is refused, and the form stays under a notice of who changed it,
+ * what changed, and the choice to save over it or reload it (`MovedNotice`).
  */
 export function TermDialog({
   scope,
@@ -352,7 +357,8 @@ export function TermDialog({
   onClose: () => void;
   /** The list is read again; `saved` is the term as a save stored it, when it answered one. */
   onSaved: (saved?: OntologyEntry | null) => void;
-  /** Opens the term a new name already belongs to, in place of this dialog. */
+  /** Opens the term a new name already belongs to, or this term as read again after a
+   *  change, in place of this dialog. */
   onOpenOther: (other: OntologyEntry) => void;
   onCloseAutoFocus?: (e: Event) => void;
 }) {
@@ -378,6 +384,12 @@ export function TermDialog({
   const [repos, setRepos] = useState<RefRepo[]>([]);
   const [refused, setRefused] = useState<Refused>({});
   const [busy, setBusy] = useState(false);
+  // The digest a save sends: the term's as listed, `absent` for a new term; Save mine over
+  // it takes the one the term holds now.
+  const sha = useRef(entry ? entry.sha256 : "absent");
+  // A save refused because the term changed after the dialog opened, and the term as read
+  // again: undefined while that read runs, null when it failed.
+  const [moved, setMoved] = useState<{ by: TermMoved; now: OntologyEntry | null | undefined } | null>(null);
   const hidden = entry?.code_refs_hidden ?? 0;
   // The stored refs as the last check followed them, by id form: a ref left as stored shows its own.
   const [followedRefs] = useState(() => new Map((entry?.refs ?? []).map((r) => [r.declared, r])));
@@ -599,19 +611,38 @@ export function TermDialog({
     setRefused(r);
   };
 
+  /** Shows who changed the term, and reads it as it is now for Before / Now. */
+  const readMoved = (by: TermMoved) => {
+    const termName = creating ? name : loaded.name;
+    setMoved({ by, now: undefined });
+    listOntologyNames(scope, [termName])
+      .then((found) => found.find((x) => x.kind === kind && x.name === termName) ?? null)
+      .catch(() => null)
+      .then((now) => {
+        if (mounted.current) setMoved((m) => m && { ...m, now });
+      });
+  };
   const save = async (sent: TermChanges) => {
     setBusy(true);
     setRefused({});
-    const term = { ...loaded, kind, name: creating ? name : loaded.name };
+    setMoved(null);
+    const term = { ...loaded, kind, name: creating ? name : loaded.name, sha256: sha.current };
     try {
       const answer = await registerOntologyTerm(scope, term, sent);
       if (!mounted.current) return;
-      toast(savedWords(term.name, answer.entry, pastCap(term, entries, delivery)), "ok");
+      // A server a release behind saves without comparing the digest, so the save may have
+      // landed over a change made after the dialog opened: the person is told.
+      if (answer.ignored_args?.includes("if_match_sha256")) toast(t("ui.structure.saved_unchecked"), "info");
+      // The term already stood so, as after the retry of a save that landed.
+      else if (answer.written === false) toast(t("ui.structure.unchanged", { name: term.name }), "info");
+      else toast(savedWords(term.name, answer.entry, pastCap(term, entries, delivery)), "ok");
       onSaved(answer.entry);
       onClose();
     } catch (e) {
       if (!mounted.current) return;
-      if (e instanceof NotAppliedError) {
+      const by = termMoved(e);
+      if (by) readMoved(by);
+      else if (e instanceof NotAppliedError) {
         // The rest was stored: the list shows it, and the dialog stays for another try.
         if (creating) setOwnKey(termKey(term));
         onSaved();
@@ -1082,6 +1113,21 @@ export function TermDialog({
               t("ui.structure.preview.checked", { field: checkedField.label, words: checkedField.words })}
           </span>
           <LinePreview state={preview} name={name} kind={kind} fix={fixField?.toLowerCase() ?? null} />
+          {moved && (
+            <MovedNotice
+              name={creating ? name : loaded.name}
+              moved={moved.by}
+              opened={entry}
+              now={moved.now}
+              status={statusWord}
+              busy={busy}
+              onSaveMine={() => {
+                sha.current = moved.by.sha256;
+                submit();
+              }}
+              onReload={() => (moved.now ? onOpenOther(moved.now) : readMoved(moved.by))}
+            />
+          )}
           {refused.line && <Alert role="alert" state="danger" text={refused.line} />}
         </div>
         <ModalFooter>

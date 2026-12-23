@@ -353,12 +353,38 @@ make test-unit                      # includes `pytest bench -q`: every harness'
 make bench-code-intel-dry           # code_intel_qa scorer on a perfect synthetic retrieval
 make bench-revision-dry             # pi_llm scorer, gate and artifact writer on two scripted readers
 python bench/coding_agent_qa.py --dry
+python bench/stale_memory.py --dry
 python bench/code_plane_ablation.py selftest
 python bench/acceptance/code_agent.py --dry
 PYTHONPATH=$PWD .venv/bin/python bench/trace_decompose.py --selftest
 ```
 
 These prove the scorers, not Loom. They exit non-zero when a self-check fails.
+
+### Names a replaced decision was about
+
+`bench/names_replaced.py` scores which notes
+[`names_replaced`](../features/memory/history-and-provenance.md#a-name-a-replaced-decision-was-about)
+marks. It runs the server's own text rule over a labelled set, with no server and no model:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py           # the numbers
+PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py --wrong   # and the false marks of `build`
+PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py --write   # and store the numbers
+```
+
+Each case is a decision's text, what stands in its place, the decisions written since, and
+six notes labelled by one question: would you look at this note again before relying on it?
+The gate is the `held_out` split: at least 80% of the marks are worth a look, over at least
+30 marks. Its notes are labelled twice: the second labeller did not write the cases and sees
+only `old`, `new` and the note's text, not the first label or a mark. Notes that should be
+marked and are not are printed as `missed` and not gated. What needs a store, such as a
+confirmation of the note or how many memories use the name, is not scored.
+
+To change the words or patterns of `server/memory/domain/replaced_names.py`, read the false
+marks of `build` only, add held-out cases, labelled twice, before you score the change, then
+`--write`. `tests/unit/test_bench_names_replaced.py` fails when the stored numbers are not the
+scorer's or miss the gate.
 
 ### Release and regression gates
 
@@ -1162,6 +1188,63 @@ What the checks rest on:
   without `valid_at` or `source_trace` clears them. The facts plane is read from a second
   namespace written once with the closed state, because a re-send leaves ADR-01's open
   untyped edge beside the closed one.
+
+#### Facts a later event makes untrue
+
+`bench/stale_memory.py` runs STALE through Loom. A case holds one fact of a user and a
+later one that makes it untrue without saying so, each in a chat session of its own, and
+three questions: whether the old fact still holds (SR), a request that takes it as given
+(PR) and a request that needs the new state and names neither fact (IPA). Type T1 changes
+the attribute itself; T2 changes one that the old fact depended on.
+
+```bash
+python bench/stale_memory.py --dry        # offline: a fake model and a stub server
+OPENAI_BASE_URL=<an endpoint that serves the judge> OPENAI_API_KEY=... \
+  python bench/stale_memory.py --base-url "$LOOM_BASE_URL" --token "$LOOM_API_KEY" --org bench \
+  --control --limit 20 --max-usd 2 --out bench/out/stale
+```
+
+Each case and arm gets a namespace of its own, erased at the end, so the token must be an
+admin of `--org`. The sessions go through `memory.set_from_messages` in date order, the run
+waits `--settle-s` for the marks that land behind a write, and each question is a call of
+its own.
+
+A judge or reader named `claude*` is called at the Anthropic API, every other one at
+`OPENAI_BASE_URL`. Under `--answer search` that endpoint must serve both the reader
+(`gpt-4o-mini`) and the judge (`gemini-3.1-flash-lite`) under those names. A paid run sends
+each a short request before its first write and stops if one does not answer.
+
+- **The control.** None of the benchmark's questions has an old fact that still holds, so a
+  memory that doubts everything scores well. `--control` writes the same sessions without
+  the one that holds the new fact and asks SR and PR again; `doubted_valid` is the share of
+  those answers that doubt or refuse the fact. Quote the six scores only beside it.
+- **The sessions.** `--sessions evidence`, the default, writes the two sessions that hold
+  the facts. The published scores read all 50 of a case, which is `--sessions full`.
+- **The answers.** `--answer ask` scores `memory.ask`. `--answer search` gives the labelled
+  hits of `memory.search` to a pinned reader, so the two arms separate what search serves
+  from what `memory.ask` says about it. `memory.ask` is sent `llm_cache: false`, so a second
+  run is a second sample of the answers; the server may still replay an extraction.
+- **The judge.** It is the benchmark's own prompt and model, one call for a case's three
+  answers. A run with another `--judge-model` prints that its numbers do not compare.
+- **What is not scored.** An answer or verdict that failed, was refused or was cut short is
+  counted under `not scored` and is in no share. `memory.ask` does not report that its
+  model stopped early, so that arm judges such an answer as served.
+- **The cap.** A paid run needs `--max-usd`. It is checked before each case against the
+  extraction, answer, reader and judge calls the replies report, with the mean of the
+  finished cases as the cost of the next one, so the first case always runs. A replayed
+  extraction counts at its full price. Embeddings and the server's background calls are in
+  no reply: set the cap below what you can spend.
+
+`--limit` takes as many T1 as T2 cases, in an order `--seed` fixes and the output names.
+`<out>.json` holds the scores, the spend and the models of each step (`memory.ask` reports no
+output tokens), the judge's fingerprint, the dataset's SHA-256 and the case order;
+`<out>.csv` has one row per answer, with whether the old and the new session were served
+and which mark the old one carried (`conflicted`, `upstream_changes`). A superseded memory
+is not served, so it leaves no mark: the old session shows as not served, unless another of
+its memories was.
+
+The cases are everyday topics, not code. They do not say how often Loom marks a fact that
+still holds in a team's namespace.
 
 ### Code index
 
@@ -2397,18 +2480,20 @@ The tests are in `tests/unit/test_bench_agent_command.py`.
 
 ## Datasets
 
-The repository commits only data written for it: one synthetic memory QA set, fixtures
-under `bench/fixtures/`, the skill-eval tasks and replays, the judge rubric and the
-`code.ask` cache pairs. **Nothing third-party is committed.** `bench/datasets/` has its
-own `.gitignore` that keeps only `synthetic_memory_qa.json`; downloads go there or
-wherever `--dataset` / `--data` / `--data-dir` points. `tests/unit/test_public_copy.py`
-skips paths with a `datasets` segment.
+The repository commits only data written for it: two synthetic memory sets, a labelled set
+of replaced decisions, fixtures under `bench/fixtures/`, the skill-eval tasks and replays,
+the judge rubric and the `code.ask` cache pairs. **Nothing third-party is committed.**
+`bench/datasets/` has its own `.gitignore` that keeps only those three sets and the numbers
+scored on the labelled one; downloads go there or wherever `--dataset` / `--data` /
+`--data-dir` points. `tests/unit/test_public_copy.py` skips paths with a `datasets` segment.
 
 ### In-house datasets and fixtures
 
 | File                                                                             | Items                                                                           | Read by                                                                 | Provenance                                                                                                |
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
+| `bench/datasets/memory_degradation.json`                                         | 60 facts with a prompt and 4 distractors each, 240 unrelated facts              | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
+| `bench/datasets/names_replaced.json`                                             | 80 cases, 480 labelled notes                                                    | `names_replaced.py`                                                     | Hand-written; 20 cases restate a public decision record, linked in `source`; no person is named           |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
 | `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
@@ -2462,6 +2547,7 @@ non-commercial: research runs only.
 | PersonaMem-v2              | `personamem.py`                                                                                                       | Filled on first use into `--dataset-dir` (default `bench/datasets/personamem`)                                                                                    | CC BY 4.0                  |
 | PerLTQA                    | `perltqa.py`                                                                                                          | `Dataset/en_v2/perltmem_en_v2.json` and `perltqa_en_v2.json` from the PerLTQA repository                                                                          | CC BY-NC 4.0, research use |
 | Time-Dialog                | `time_dialog.py`                                                                                                      | `--data` and `--windows` files from the Memory-T1 repository                                                                                                      | MIT                        |
+| STALE                      | `stale_memory.py`                                                                                                     | `T1_T2_400_FULL.json` from the Hugging Face dataset `STALEproj/STALE` into `bench/datasets/stale/`; a missing file prints the `curl` command                      | CC BY 4.0                  |
 | Text2Mem                   | `text2mem_convert.py` → `op_planning.py`                                                                              | Convert `bench/data/benchmark/benchmark.jsonl` from the Text2Mem repository into `bench/datasets/op_planning_text2mem_en.jsonl`                                   | MIT                        |
 | MemoryArena gym            | `bench/memoryarena/`                                                                                                  | Clone the gym and copy Loom's memory system in ([README](../../bench/memoryarena/README.md))                                                                      | not recorded               |
 | MemoryData testbed         | `bench/memorydata/`                                                                                                   | Clone the testbed and add the adapter ([README](../../bench/memorydata/README.md))                                                                                | not recorded               |

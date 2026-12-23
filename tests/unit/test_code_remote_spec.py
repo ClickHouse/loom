@@ -1489,7 +1489,7 @@ def test_an_entry_is_named_through_the_one_function_of_its_remote_and_its_name()
     reference a request, a document, a command, a checkout or a benchmark seed names is
     reduced by `identity_parts` and hashed by `reference_tag`. The count is every call
     site: a new one is a new reader of an entry's id, and is added here."""
-    assert _entry_loads(SERVER.parent) == (15, [])
+    assert _entry_loads(SERVER.parent) == (16, [])
 
 
 # A module of a source tree and the lines of it the walk names; none for a module that

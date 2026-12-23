@@ -36,7 +36,7 @@ from server.memory.api.models_bulk import (
     _RefusedFact,
     refused_facts,
 )
-from server.memory.app import user_corrections
+from server.memory.app import user_corrections, write_notes
 from server.memory.app.agent_rules import request_rule_agent
 from server.memory.app.bulk_set import (
     detect_updates_override,
@@ -325,7 +325,7 @@ async def _set_record_from_messages(
             )
         ],
     )
-    bulk_input._states_scope = True
+    bulk_input._states_scope = bulk_input._extracted = True
     from server.memory.app.pipeline import drop_deleted_values
 
     identity = input.model_dump(include={"org", "namespace", "agent", "user_id", "session_id"})
@@ -385,6 +385,7 @@ async def _set_record_from_messages(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
         proposed=list(getattr(bulk_out, "proposed", None) or []),
+        skipped_protected=list(getattr(bulk_out, "skipped_protected", None) or []),
         tokens_in=llm.tokens_in,
         tokens_out=llm.tokens_out,
         llm_provider=llm.provider,
@@ -444,50 +445,6 @@ def _pipeline_steps(input: MemorySetFromMessagesInput) -> list[Any]:
             steps = DEFAULT_PIPELINE
 
     return steps
-
-
-async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> list[str]:
-    """Ontology warnings: each entity type the model gave and relation verb outside the
-    namespace's accepted ontology yields one soft warning (an unaccepted type is not
-    stored). A verb is compared and named in the form triples store it, against the
-    stored form of each accepted verb's name and alias, as declared cardinality and a
-    closure read the registry. Cold (no ontology) namespaces return empty."""
-    ontology_warnings: list[str] = []
-    try:
-        from server.identity.app.namespace_ontology import load_namespace_ontology
-        from server.memory.domain.graph_quality import lemma_relation
-
-        ont = await load_namespace_ontology(input.org, input.namespace)
-        if ont.get("entity_type") or ont.get("relation_verb"):
-            accepted_types = {n.lower() for n in ont.get("entity_type", [])}
-            accepted_verbs = set(ont.get("relation_verb", []))
-            seen_type_warnings: set[str] = set()
-            seen_verb_warnings: set[str] = set()
-            for fact in state.extracted_facts or []:
-                for t_lc in (fact.get("entity_types") or {}).values():
-                    if (
-                        accepted_types
-                        and t_lc not in accepted_types
-                        and t_lc not in seen_type_warnings
-                    ):
-                        seen_type_warnings.add(t_lc)
-                        ontology_warnings.append(f"entity_type:{t_lc} not in accepted ontology")
-                for triple in fact.get("relations") or []:
-                    if not isinstance(triple, (list, tuple)) or len(triple) < 3:
-                        continue
-                    stored = lemma_relation(str(triple[1]))
-                    if (
-                        stored
-                        and accepted_verbs
-                        and stored not in accepted_verbs
-                        and stored not in seen_verb_warnings
-                    ):
-                        seen_verb_warnings.add(stored)
-                        ontology_warnings.append(f"relation_verb:{stored} not in accepted ontology")
-    except Exception as e:  # noqa: BLE001 — warnings are advisory
-        _degradations.partial("memory.set_from_messages", "ontology_warnings_dropped", e)
-        log.warning("ontology-warning check failed (non-fatal): %s", e)
-    return ontology_warnings
 
 
 async def _project_extraction(
@@ -863,8 +820,6 @@ async def _set_from_messages(
     belief_source_links = await _project_extraction(input, msgs, state, evidence_ids)
     _ing_clock.mark("projections")
 
-    ontology_warnings = await _ontology_warnings(input, state)
-    _ing_clock.mark("ontology")
     _ing_clock.finish()
 
     _account_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs))
@@ -880,6 +835,8 @@ async def _set_from_messages(
         foresight=int(getattr(state, "foresight", 0) or 0),
         forgotten=int(getattr(state, "forgotten", 0) or 0),
         forgotten_keys=list(getattr(state, "forgotten_keys", []) or []),
+        # Once a key: a forget request names one the batch then writes a replacement under.
+        skipped_protected=list(dict.fromkeys(state.skipped_protected)),
         forget_requests=int(getattr(state, "forget_requests", 0) or 0),
         about_other=int(getattr(state, "about_other", 0) or 0),
         premise_facts=int(getattr(state, "premise_facts", 0) or 0),
@@ -887,7 +844,8 @@ async def _set_from_messages(
         adopted=state.adopted,
         segmenter=str(getattr(state, "segmenter", "") or "whole"),
         cached_tokens_in=int(getattr(state, "cached_tokens_in", 0) or 0),
-        ontology_warnings=ontology_warnings,
+        ontology_notes=write_notes.wire(state.ontology_notes),
+        ontology_warnings=write_notes.warning_texts(state.ontology_notes),
         evidence_ids=evidence_ids,
         belief_source_links=belief_source_links,
         pipeline_errors=list(state.errors),

@@ -39,7 +39,7 @@ import functools
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import Any
 
@@ -412,6 +412,8 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "limit",
         "offset",
         "page_offset",
+        "reply_offset",
+        "reply_item_offset",
         "top_k",
         "top_k_ceiling",
         "token_budget",
@@ -1156,8 +1158,9 @@ def _read_outcome_columns(result: dict[str, Any]) -> dict[str, str]:
     land as `success = 1`, so the ledger alone cannot show misses. `out_found` (true/false) rides a
     single-row read; `out_found_n` / `out_missing_n` ride a bulk read, so a
     found rate per operation per agent is one aggregate over the ledger;
-    `out_section_hits` rides a sectioned search, and `out_hits` an assistant op's
-    found list (`_hits_column`). Counts only — the keys themselves stay in the response."""
+    `out_section_hits` rides a sectioned search, `out_hits` an assistant op's found list
+    (`_hits_column`), and `out_served_n` how many items the reply carried, abstained or
+    not (`_served_column`). Counts only — the keys themselves stay in the response."""
     out: dict[str, str] = {}
     found = result.get("found")
     if isinstance(found, bool):
@@ -1356,22 +1359,230 @@ def _pack_size_columns(result: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+def _list_count(
+    op_name: str,
+    fields: tuple[str, ...] | None,
+    result: dict[str, Any],
+    carried: Mapping[str, tuple[int, int, int]] | None = None,
+    finds: Mapping[tuple[str, str], Callable[[dict[str, Any]], bool]] | None = None,
+) -> int | None:
+    """The finds of `op_name`'s lists of `result` at `fields`, summed (`_found_rows` under
+    `finds`, else `HIT_FINDS`), of each list the items `carried` names for it (`_held`);
+    None for no fields, or an answer that holds none of those lists."""
+    if not fields:
+        return None
+    lists = [_held(result, f, carried or {}) for f in fields]
+    if not any(found is not None for found in lists):
+        return None
+    return sum(
+        _found_rows(op_name, f, found, HIT_FINDS if finds is None else finds)
+        for f, found in zip(fields, lists, strict=True)
+        if found is not None
+    )
+
+
+def _held(
+    result: dict[str, Any], path: str, carried: Mapping[str, tuple[int, int, int]]
+) -> list[Any] | None:
+    """The list at the dotted `path` of `result` as the reply carried it: the answer's items
+    from `first` to `end` where `carried` names (first, end, held) for `path`, the reply of
+    a cut, of a continued page or of an MCP `code.search`'s places carrying less of it
+    (`request_work.reply_carried`), else all of it; None where `result` holds no list."""
+    rows = _at(result, path)
+    if not isinstance(rows, list):
+        return None
+    span = carried.get(path)
+    return rows if span is None else rows[span[0] : span[1]]
+
+
 def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     """`out_hits`: how many rows an assistant op's call found, the summed length of the
     output lists `ASSISTANT_FOUND_FIELD` names for it ("0" on an abstention). The
     assistant's support label uses it; other ops' rows carry none."""
-    fields = ASSISTANT_FOUND_FIELD.get(op_name)
-    if not fields:
+    hits = _list_count(op_name, ASSISTANT_FOUND_FIELD.get(op_name), result)
+    if hits is None:
         return {}
-    lists = [_at(result, f) for f in fields]
-    if not any(isinstance(found, list) for found in lists):
-        return {}
-    hits = sum(
-        _found_rows(f, found)
-        for f, found in zip(fields, lists, strict=True)
-        if isinstance(found, list)
-    )
     return {RESULT_PREFIX + "hits": "0" if result.get("abstain") is True else str(hits)}
+
+
+# The lists of each read's answer whose items `out_served_n` counts (`_list_count`).
+SERVED_LISTS: dict[str, tuple[str, ...]] = {
+    **ASSISTANT_FOUND_FIELD,
+    "memory.search": ("results", "taken_up_results"),
+    "knowledge.search": ("results", "live.results"),
+    "knowledge.get": ("items",),
+    "namespace.worklist": ("items", "entries"),
+    "namespace.taxonomy": ("tags", "entities"),
+    # A summary answers counts: its row records none.
+    "namespace.summary": (),
+    "search.query": (
+        "memory.results",
+        "memory.taken_up_results",
+        "knowledge.results",
+        "conversations.results",
+        "profile.results",
+        "tracker.results",
+        "tracker.closest",
+        "tracker.nearest",
+        "catalog.results",
+        "live.results",
+        "live.op_results",
+    ),
+}
+
+_TABLE_FORM = "the table form the transport renders in place of `results`, from the same hits"
+_APPLIED = "the request options served otherwise than sent"
+_SKIPPED = "the parts of the read that did not run, each with why"
+_COUNTS = "counts by a property, not the rows they count"
+_IDENTITY = "the names the namespace's identity widened or hides"
+_NAMED = "named by the one document a single read serves, not served"
+_OF_THE_HITS = "of the hits in `results`, not hits"
+_DEGRADED = "what the answer fell back on or left out"
+# The lists of a memory search's and of a knowledge search's answer beside their hits,
+# which a sectioned search's memory and knowledge sections hold too.
+_MEMORY_SEARCH_NOTES = {
+    "namespaces_searched": "the namespaces the search read",
+    "namespaces_skipped": "the namespaces the search left unread",
+    "degraded": _DEGRADED,
+    "identity": _IDENTITY,
+}
+_KNOWLEDGE_SEARCH_NOTES = {
+    "columns": _TABLE_FORM,
+    "rows": _TABLE_FORM,
+    "applied": _APPLIED,
+    "namespaces_skipped": "the namespaces the search left unread",
+    "vector_methods": "the methods that ranked the vector leg",
+    "lexical_methods": "the methods that ranked the lexical leg",
+    "vector_index_skipped": "the namespaces whose vector index the search did not use",
+    "tie_shortlisted_legs": "the legs whose ties the vector read broke",
+}
+
+# The lists of those answers that hold no item `out_served_n` counts, each with why. Every
+# list of a counted op's answer, and of each section a counted list is in, is in
+# `SERVED_LISTS` or here (tests/unit/test_ledger_served_items.py).
+UNSERVED_LISTS: dict[str, dict[str, str]] = {
+    "memory.search": _MEMORY_SEARCH_NOTES,
+    "memory.list": {"degraded": _DEGRADED},
+    "memory.ask": {
+        "memory_keys": "the keys " + _OF_THE_HITS,
+        "memory_key_versions": "the versions of `memory_keys`",
+        "upstream_changed_keys": "the keys of `memory_keys` whose upstream changed",
+        "cited_sessions": "the sessions " + _OF_THE_HITS,
+        "facets": "the facets that widened the synthesis window",
+        "decomposed": "the sub-questions the read retrieved apart",
+        "entity_followed": "the entities the second hop followed",
+        "deep_keys": "the keys whose source turns the read opened",
+    },
+    "memory.inspect": {
+        "skipped": _SKIPPED,
+        **{
+            f"{side}.{breakdown}": _COUNTS
+            for side in ("own", "others")
+            for breakdown in ("by_type", "by_status", "by_source_class", "top_tags", "categories")
+        },
+        "own.refs": "the identity column and scope the view's definition names",
+        "others.refs": "the identity column and scope the view's definition names",
+    },
+    "facts.traverse": {
+        "hubs": "the entities the walk reported but did not expand",
+        "identity": _IDENTITY,
+    },
+    "knowledge.search": {
+        **_KNOWLEDGE_SEARCH_NOTES,
+        "live.sources": "each live source's outcome, not a hit",
+        "live.columns": _TABLE_FORM,
+        "live.rows": _TABLE_FORM,
+    },
+    "knowledge.list": {
+        "drafts": "the drafts of the listed namespaces and prefix, asked beside the rows",
+        "checked": "the check state of each repository, answered with no rows too",
+    },
+    "knowledge.inspect": {
+        "findings": "the document checks' results, a clean check among them",
+        "ingest_findings": "the ingestion checks' results, a clean check among them",
+        "memory_findings": "the memory rows an audit flags, beside the documents",
+        "repositories": "the repositories the documents describe",
+        "check_results": "one per text the call asked checked",
+        "removal_effects": "one per address the call named",
+        "skipped": _SKIPPED,
+    },
+    "knowledge.get": {
+        "tags": "the document's tags",
+        "stale_sections": "the document's open marks",
+        "derived_from": "the documents it was built from, " + _NAMED,
+        "replaces": "the documents it replaces, " + _NAMED,
+        "rests_on": "the decisions it rests on, " + _NAMED,
+        "drafts": "the document's drafts, without their text",
+        "passages": "the one document's text, by passage",
+        "hidden_passages": "where the document's hidden passages are",
+        "hold_ids": "the holds that preserve the document",
+        "applied": _APPLIED,
+        "ignored_args": "the request fields the answer did not apply",
+    },
+    "search.query": {
+        "applied": _APPLIED,
+        **{f"memory.{path}": reason for path, reason in _MEMORY_SEARCH_NOTES.items()},
+        **{f"knowledge.{path}": reason for path, reason in _KNOWLEDGE_SEARCH_NOTES.items()},
+        **{
+            f"{section}.{form}": _TABLE_FORM
+            for section in ("memory", "catalog", "live")
+            for form in ("columns", "rows")
+        },
+        "tracker.signals": "the defect report's signals the query showed, not records",
+        "tracker.namespaces": "the trackers a duplicate check or a tracker search read",
+    },
+    "code.search": {
+        "lessons": "the memories about the top hits' files, beside the hits",
+        "legs_timed_out": _SKIPPED,
+    },
+    "code.symbol": {
+        "lead": "the first definition's callers and tests",
+        "candidates": "source pointers when nothing resolved, which are no find",
+        "uses": "the lines that mention the definitions' name",
+        "documented_in": "the document sections that cite the definition",
+        "neighbours": "the graph around the definitions",
+        "edit_targets": "each name an edit context resolved, over the same definitions",
+        "names_not_read": "the names the call did not answer",
+        "read_sources": "the source an edit context read beside the definitions",
+    },
+    "insights.query": {
+        "columns": "the columns of `rows`",
+        "doc_sets": "the document sets the statement read",
+    },
+    "namespace.audit": {"skipped": _SKIPPED},
+    "namespace.validate": {"skipped": _SKIPPED},
+    "namespace.tune": {
+        "skipped": _SKIPPED,
+        "code_skipped": "why the code source drafted less, beside `skipped`",
+    },
+    "namespace.taxonomy": {
+        "memory_types": _COUNTS,
+        "communities": "the clusters of the entity graph",
+    },
+    "namespace.summary": {
+        "type_counts": _COUNTS,
+        "top_entities": "each entity with its degree, which a summary ranks, not rows it read",
+    },
+    "namespace.worklist": {
+        "kinds": _COUNTS,
+        "not_listed": "the kinds not read, each with why",
+        "unknown_kinds": "the kind names the server does not know",
+    },
+}
+
+
+def _served_column(
+    op_name: str, result: dict[str, Any], carried: Mapping[str, tuple[int, int, int]]
+) -> dict[str, str]:
+    """`out_served_n`: how many items the reply to a read carried, whatever the answer
+    abstained on, where `out_hits` and `out_section_hits` read an abstention as no answer
+    and count the whole answer: the finds of the lists `SERVED_LISTS` names for the op, of
+    a list the reply carries less of only the items `carried` names (`_held`, from
+    `request_work.reply_carried`: a cut reply's, a continued page's, an MCP
+    `code.search`'s places). A count only; nothing for an answer that holds no such list,
+    or of an op it names none for."""
+    count = _list_count(op_name, SERVED_LISTS.get(op_name), result, carried, SERVED_FINDS)
+    return {} if count is None else {RESULT_PREFIX + "served_n": str(count)}
 
 
 def _graph_columns(graph: Any) -> dict[str, str]:
@@ -1408,22 +1619,52 @@ def _at(result: dict[str, Any], path: str) -> Any:
     return value
 
 
-def _found_rows(field: str, rows: list[Any]) -> int:
-    """How many of `rows` are a find: in `code.symbol`'s presence answer (`presence`) only a
-    row whose verdict is "present" counts, and in the worklist's kinds (`kinds`) only a
-    kind whose `total` is above 0; every other list counts each row."""
-    if field == "presence":
-        return sum(1 for row in rows if isinstance(row, dict) and row.get("verdict") == "present")
-    if field == "kinds":
-        return sum(
-            1
-            for row in rows
-            if isinstance(row, dict) and isinstance(row.get("total"), int) and row["total"] > 0
-        )
-    return len(rows)
+def _positive(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dict[str, str]:
+# The rows of an op's list that are a find only when they say so, by (op, path): every
+# other row of a counted list is one. `out_hits` reads these.
+_PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
+    # A presence verdict other than `present` is no find.
+    ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
+}
+HIT_FINDS: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
+    **_PRESENT,
+    # A kind is a find when something of it waits.
+    ("namespace.worklist", "kinds"): lambda row: _positive(row.get("total")),
+}
+# `out_served_n` reads these: a document of several only when the read found it, and a
+# report's finding only when it flagged a row, never a clean check.
+SERVED_FINDS: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
+    **_PRESENT,
+    ("knowledge.get", "items"): lambda row: row.get("found") is True,
+    ("namespace.validate", "findings"): lambda row: _positive(row.get("count")),
+    ("namespace.audit", "findings"): lambda row: _positive(row.get("count")),
+}
+
+
+def _found_rows(
+    op_name: str,
+    path: str,
+    rows: list[Any],
+    finds: Mapping[tuple[str, str], Callable[[dict[str, Any]], bool]],
+) -> int:
+    """How many of `rows`, `op_name`'s list at `path`, are a find: the rows the rule `finds`
+    holds for (op, path) passes, else every row."""
+    find = finds.get((op_name, path))
+    if find is None:
+        return len(rows)
+    return sum(1 for row in rows if isinstance(row, dict) and find(row))
+
+
+def project_result(
+    result: Any,
+    *,
+    op_name: str = "",
+    names: bool = True,
+    carried: Mapping[str, tuple[int, int, int]] | None = None,
+) -> dict[str, str]:
     """Identifier-class fields of a handler's RESULT, prefixed `out_`.
 
     Temporal policies correlate on what a prior call RETURNED
@@ -1437,6 +1678,9 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
     alone: the row of a call no check placed in a namespace holds no key, id, path or
     other name its answer states. The counts, flags and measurements derived from the
     answer are kept either way.
+
+    `carried` names each list of the answer that the reply carried less of, as (first, end,
+    held) (`request_work.reply_carried`): `out_served_n` counts the items the reply carried.
     """
     try:
         if hasattr(result, "model_dump"):
@@ -1447,6 +1691,7 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
         out.update(_retrieval_work_columns(result.get("retrieval_work")))
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
+        out.update(_served_column(op_name, result, carried or {}))
         if op_name == "memory.for_file":
             out.update(_documents_columns(result))
         # Before the identifier loop, so the map's entry cap never drops these keys.

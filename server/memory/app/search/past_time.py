@@ -243,10 +243,12 @@ async def _legs(
     so they run at once: the search waits for the slower one."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
+    label = await label_scope.scope(input.org, [input.namespace])
     as_of = store.as_of_set(
         search,
         instants.record_ns,
         scope=request_scope(),
+        label=label,
         since_s=started_s,
         margin_s=LEDGER_CLOCK_MARGIN_S,
     )
@@ -254,7 +256,6 @@ async def _legs(
     async def by_vector() -> list[Candidate]:
         if vector is None:
             return []
-        label = await label_scope.scope(input.org, [input.namespace])
         sql, params = store.vector_leg(
             as_of, input.org, input.namespace, model, vector, limit, label=label
         )
@@ -266,8 +267,10 @@ async def _legs(
         if input.search_mode == "semantic":
             return []
         score_params: dict[str, Any] = {}
-        score = _lexical_score_expr(_words_query(input, model, "lexical"), score_params)
-        sql, params = store.words_leg(as_of, score, limit)
+        score = _lexical_score_expr(
+            _words_query(input, model, "lexical"), score_params, stored_json=True
+        )
+        sql, params = store.words_leg(as_of, score, limit, label=label)
         return await store.candidates(sql, params | score_params, "score")
 
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
@@ -461,7 +464,9 @@ async def _shared_legs(
         if input.search_mode == "semantic":
             return []
         score_params: dict[str, Any] = {}
-        score = _lexical_score_expr(_words_query(input, model, "lexical"), score_params)
+        score = _lexical_score_expr(
+            _words_query(input, model, "lexical"), score_params, stored_json=True
+        )
         sql, params = store.shared_words_leg(org, namespace, score, limit, *types)
         return await store.shared_candidates(sql, params | score_params, pairs, "score")
 

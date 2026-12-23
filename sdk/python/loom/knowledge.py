@@ -687,10 +687,15 @@ class KnowledgeClient:
         `links` also returns the document's links in the answer's `graph`: the linked
         items as `nodes` and each link once as an `edge`, strong links unless
         `{"authority": "all"}`. It takes `relations` (1 to 16 names), `direction`
-        (`out`, `in` or `both`), `limit` (links at most; unset serves every link up to
-        the node cap) and the `cursor` of a cut's `next`. A read with `known_as_of` or
-        `revision`, a catalogue card's, or a server that does not know `links` raises
-        `NotAppliedError`."""
+        (`out`, `in` or `both`), `depth` (hops to walk; past the server's
+        `knowledge_links_traverse_max_hops` it walks that many and names it in
+        `applied`), `limit` (links per node at most; unset serves every link up to the
+        node cap), `as_of` (the links as they stood then) and the `cursor` of a cut's
+        `next`. A node with more links than the server walks through is listed with
+        `hub: True` and a `cut.next` that walks on from it; a graph cut at the node cap
+        or the reply budget names the `next` that serves the rest. A read with
+        `known_as_of` or `revision`, a catalogue card's, or a server that does not know
+        `links` raises `NotAppliedError`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -782,6 +787,7 @@ class KnowledgeClient:
         include_hidden: bool = False,
         include_superseded: bool = False,
         fresh: bool = False,
+        links: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Fetch several documents in one answer. Each of `items` names one:
         `{"source_uri": ...}`, with its `namespace` (the agent's by default) and `lines`
@@ -803,10 +809,15 @@ class KnowledgeClient:
         whole. `fields` keeps only those fields of each item, as `get` does, and
         `include_hidden` and `include_superseded` apply to every item.
 
-        The server bounds how many documents one call names (`knowledge_fetch_max_items`,
-        20 unless an admin changed it): more is refused (`ValidationError`, reason
-        `limit_exceeded`). A server a release behind refuses the call
-        (`ValidationError`), as it needs `source_uri`.
+        `links` (as `get` takes it) also returns one `graph` walked from every item you
+        may read. A server that does not walk from several items names `links` in
+        `ignored_args`, and `NotAppliedError` names it.
+
+        The server bounds how many documents one call names: `knowledge_fetch_max_items`
+        (20 unless an admin changed it), or with `links` `knowledge_links_traverse_max_seeds`
+        (50), every item a seed and the documents past `knowledge_fetch_max_items` deferred;
+        more is refused (`ValidationError`, reason `limit_exceeded`). A server a release
+        behind refuses the call (`ValidationError`), as it needs `source_uri`.
 
         `fresh=True` reads each document served from its source too, as `get` does: each
         item holds `fresh` or `fresh_unavailable`, read with its first page. The server
@@ -817,6 +828,8 @@ class KnowledgeClient:
         payload["items"] = [dict(item) for item in items]
         if fields is not None:
             payload["fields"] = list(fields)
+        if links is not None:
+            payload["links"] = dict(links)
         if reply_chars is not None:
             payload["reply_chars"] = reply_chars
         if include_hidden:

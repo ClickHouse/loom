@@ -1,8 +1,9 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
-agent-use | rename-plan | lookup | suites | definitions | ontology | learnings | stewardship |
-tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity | scip-upload`:
+agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
+stewardship | tasks | git-hook | runs | guardrails | why | pr | catch-up | questions |
+parity | scip-upload`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -65,7 +66,8 @@ SDK_COMMANDS = {
     "memory.set|get|search`); preview one change over a set of memories and apply a plan "
     "file; preview the merges of an agent's near-duplicates and merge the clusters named by "
     "hash; make a memory kept for one session, branch or person apply everywhere; list, "
-    "dismiss and undecline user corrections; write a live copy of a memory into another "
+    "dismiss and undecline user corrections; list the memories to consider removing, and "
+    "expire them or lower their confidence; write a live copy of a memory into another "
     "namespace now (`loom memory --help`).",
     "namespace": "List the namespaces you reach, show and set a namespace's settings, list "
     "and apply its tune drafts, take a namespace up, join one and decide join requests "
@@ -91,6 +93,8 @@ SDK_COMMANDS = {
     "ontology": "List, read and edit a namespace's team vocabulary (usage notes, aliases, code "
     "refs, transitive verbs), follow a transitive relation, confirm stale terms and try a "
     "prompt (`loom ontology --help`).",
+    "facts": "Read a namespace's entity graph under its registered relation names: facts, "
+    "an entity's neighbours, a walk and a path (`loom facts --help`).",
     "learnings": "List the candidates that wait for review in a namespace, read one whole, "
     "and accept, reject or rewrite it, a curator's draft by the hash of the text read "
     "(`loom learnings --help`).",

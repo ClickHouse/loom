@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from server.core.vectors.index import domain as vi
 from server.embedding.fake import FakeNGramEmbedder
 from server.insights.app import provider_rebuild_backend as storage
 from server.insights.app import provider_rebuild_runner as runner
@@ -66,6 +67,8 @@ def setup(monkeypatch):
     )
     effects["clear_slots"] = AsyncMock()
     monkeypatch.setattr(storage.index_state, "clear_slots", effects["clear_slots"])
+    effects["sleep"] = AsyncMock()
+    monkeypatch.setattr(storage, "_sleep", effects["sleep"])
     writes = []
     monkeypatch.setattr(
         runner, "write_configuration", AsyncMock(side_effect=lambda row: writes.append(row))
@@ -88,8 +91,10 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     backend, manifest, effects, barrier, writes, current = setup
 
     async def publish(names, original, prepared, **kwargs):
-        # no copy reads as complete to a search that reads the state again from the swap on
+        # no copy reads as complete from the swap on: its row is cleared, and the swap
+        # waits out every search whose cached state still says it is
         assert [c.args[1] for c in effects["clear_slots"].await_args_list] == [("copy/documents",)]
+        effects["sleep"].assert_awaited_once_with(vi.SEARCH_HOLD_SECONDS)
         checkpoint = json.loads(writes[-1]["progress"])
         assert checkpoint["phase"] == "publish"
         saved = RebuildManifest.from_dict(checkpoint["manifest"])
@@ -130,10 +135,14 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     assert [c.args for c in effects["request_reset_every_index"].await_args_list] == [
         (spec, "reembed") for spec in INDEX_SPECS
     ]
-    # no read routes by a generation, or reads a coded copy as complete, of the old model
+    # no read routes by a generation, or reads a coded copy as complete, of the old model,
+    # and no upkeep row names a cluster of the old copy
     assert [(c.args, c.kwargs) for c in effects["clear_slots"].await_args_list] == [
         ((DOCUMENT_INDEX, slots), {"actor": "process:embedding-rebuild", "ch": None})
-        for slots in (("copy/documents",), ("generation", "copy/documents"))
+        for slots in (
+            ("copy/documents",),
+            ("generation", "copy/documents", "maintenance", "recentre"),
+        )
     ]
     effects["cleanup_rebuild_copies"].assert_awaited_once()
     assert barrier.await_count > len(REBUILD_TABLES)

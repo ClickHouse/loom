@@ -1580,6 +1580,11 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
+    # `WRONG_REPOSITORY`: HTTP 403. 403 — the sent files are not of the repository, or not under the paths, that the addressed code namespace indexes.
+    class WrongRepository < Error
+      CODE = "WRONG_REPOSITORY"
+    end
+
     # The Error subclass for each server code; a code not listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1897,6 +1902,7 @@ module ClickHouse
       "WORKING_MEMORY_BLOCK_NOT_FOUND" => WorkingMemoryBlockNotFound,
       "WORKING_MEMORY_LIMIT_EXCEEDED" => WorkingMemoryLimitExceeded,
       "WRONG_CELL" => WrongCell,
+      "WRONG_REPOSITORY" => WrongRepository,
     }.freeze
   end
 end

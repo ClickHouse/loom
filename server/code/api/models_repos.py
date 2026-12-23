@@ -503,8 +503,11 @@ class CodeRepoAddBranchInput(BaseModel):
     # Whether the new branch takes its trunk's readers (it must also be classified as the
     # trunk is, with a join rule no stricter); false closes the new branch to the trunk's
     # readers from creation. True stores the branch undecided, decided by the rule against
-    # the trunk, on a repository with no trunk yet and from a branch registered before its
-    # trunk (`newer_trunk`), whose readers that branch never takes.
+    # the trunk, on a repository with no trunk yet, from another entry on `master` or
+    # `main` than the trunk, which is no branch of it, from a branch registered before its
+    # trunk (`newer_trunk`), whose readers that branch never takes, from a branch whose
+    # own value is not true, and where the new branch is registered classified otherwise
+    # than its trunk or under a stricter join rule.
     inherits_trunk_access: bool = True
 
 
@@ -605,9 +608,13 @@ class CodeRepoSetAccessOutput(BaseModel):
     namespace: str
     # The repository's GitHub owner/name.
     repo: str
-    # The classification as written (lower-cased).
+    # The entry's classification after this call (lower-cased): as written by an access
+    # change, and as it stands by its two rows (with neither row, as configured) for a
+    # call that changes no access.
     classification: str
-    # The join policy as written (lower-cased).
+    # The entry's join policy after this call (lower-cased): as written by an access
+    # change, and the directory row's (with no directory row, the registry row's; with
+    # neither row, as configured) for a call that changes no access.
     join_policy: str
     # The entry's classification before this call: `restricted` when its directory row or
     # its registry row said so (an operator entry with no registry row: as configured).

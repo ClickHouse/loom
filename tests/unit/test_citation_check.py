@@ -1466,7 +1466,7 @@ def test_help_row_requires_citations_and_purpose_fits() -> None:
 
     op = OPERATIONS_BY_NAME[OP]
     row = mcp_op._row(op, mcp_op._purpose(op))
-    assert row["required"] == ["citations"] and row["optional"] == ["include_turns"]
+    assert row["required"] == ["citations"] and row["optional"] == ["audience", "include_turns"]
     purpose = row["purpose"]
     assert purpose.endswith("citations=[{ref:{key,version},quote}].")
     assert TOOL_DESCRIPTIONS[OP].startswith(purpose + " ")

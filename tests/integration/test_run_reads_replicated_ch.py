@@ -1,0 +1,223 @@
+"""A run's record on two replicas of one replicated table, each in a database of its own
+on this server: a read row stored through one replica with the quorum settings reads back
+through the other with sequential consistency, and replies recorded at once are each
+stored, the table taking their quorum inserts one at a time. With the second replica
+detached the quorum insert fails: a writing bot's content read is refused 503
+`run_label_unavailable`, and a person's is served once its plain marker lands, which
+`reads_of` reports from the live replica after a restart while the sequential
+`read_level` alone does not return it."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import AsyncIterator, Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth.jwt import AuthInfo
+from server.auth.namespace_labels import NamespaceLabelFacts
+from server.core import ch, request_work
+from server.core.ch import describe_cache_clear
+from server.core.errors import RunLabelUnavailableError
+from server.memory.app import run_reads
+from server.memory.store import run_reads as store
+from server.observability import run_context
+from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
+from server.transport import gates
+from tests.integration._resources import ch_client_from_env, unique_org
+
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.lite_differs("Replicated tables need a replicated cluster; Lite is one node"),
+]
+
+GET = OPERATIONS_BY_NAME["memory.get"]
+
+
+def _bot(org: str, token: str = "jti-repl") -> AuthInfo:
+    """A bot that can write."""
+    return AuthInfo(
+        subject="sa:repl",
+        org=org,
+        namespaces=("r1",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        token_id=token,
+    )
+
+
+def _person(org: str) -> AuthInfo:
+    return AuthInfo(
+        subject="p1@example.com",
+        org=org,
+        namespaces=("r1",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+        token_id="jti-p1",
+    )
+
+
+@pytest.fixture
+def raw() -> Iterator[Any]:
+    client = ch_client_from_env()
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+@pytest.fixture
+def replicas(raw: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, str]]:
+    """Two replicas of loom.run_reads under one Keeper path, in two databases; the run
+    takes the first as its schema."""
+    tag = uuid.uuid4().hex[:8]
+    names = (f"run_reads_r1_{tag}", f"run_reads_r2_{tag}")
+    source = settings.ch_database
+    engine = raw.query(
+        "SELECT engine_full FROM system.tables WHERE database = %(db)s AND name = 'run_reads'",
+        parameters={"db": source},
+    ).result_rows[0][0]
+    try:
+        for replica, db in enumerate(names, 1):
+            raw.command(f"CREATE DATABASE {db}")
+            raw.command(
+                f"CREATE TABLE {db}.run_reads AS {source}.run_reads ENGINE = Replicated"
+                + str(engine).replace(
+                    "MergeTree", f"MergeTree('/loom/tests/run_reads_{tag}', 'r{replica}')", 1
+                )
+            )
+        describe_cache_clear()
+        monkeypatch.setattr(settings, "ch_database", names[0])
+        yield names
+    finally:
+        raw.command(f"ATTACH TABLE IF NOT EXISTS {names[1]}.run_reads")
+        for db in names:
+            raw.command(f"DROP DATABASE IF EXISTS {db} SYNC")
+        describe_cache_clear()
+
+
+@pytest.fixture
+async def org(replicas: tuple[str, str], monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+    """A connected client on the first replica, a request with auth on, every replica at
+    the table's migration and no namespace settings."""
+    from server.core.ch import CHClient
+
+    connected = CHClient()
+    await connected.connect()
+    monkeypatch.setattr(ch, "get_client", lambda: connected)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+
+    async def every_replica_at_the_migration(client: Any, migration: int) -> bool:
+        return True
+
+    async def no_settings(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    monkeypatch.setattr(run_reads.instances, "live_replicas_at", every_replica_at_the_migration)
+    monkeypatch.setattr(run_reads._gate_state, "opened", False)
+    monkeypatch.setattr(run_reads.namespace_labels, "facts", no_settings)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "")
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "")
+    _restart()
+    yield unique_org("runreadsrepl")
+    _restart()
+    await connected.disconnect()
+
+
+def _restart() -> None:
+    """What a server restart forgets: the reads it recorded and the run families it read."""
+    run_reads._seen.clear()
+    run_reads._families.clear()
+
+
+async def _get(auth: AuthInfo, ns: str) -> Any:
+    """A memory.get of one item of `ns`, through the transport's handler step."""
+
+    async def handler(input: Any) -> dict[str, Any]:
+        request_work.note_served(ns)
+        return {"memory": {"namespace": ns, "key": "k"}}
+
+    op = SimpleNamespace(
+        name=GET.name,
+        row_scoped=GET.row_scoped,
+        skip_namespace_authz=GET.skip_namespace_authz,
+        input_model=GET.input_model,
+        output_model=GET.output_model,
+        handler=handler,
+    )
+    request_work.begin()
+    body = SimpleNamespace(org=auth.org, namespace=ns)
+    return await gates.handled(op, auth, None, body, transport="http")  # type: ignore[arg-type]
+
+
+def _down(raw: Any, db: str) -> None:
+    raw.command(f"DETACH TABLE {db}.run_reads")
+
+
+async def test_a_record_stored_through_one_replica_reads_back_through_the_other(
+    org: str, replicas: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _get(_bot(org), "r1")
+    monkeypatch.setattr(settings, "ch_database", replicas[1])
+    _restart()
+    with ch.sequential_reads():
+        got = await run_reads.reads_of(org, "tok:jti-repl::")
+    assert got.entries == frozenset({"r1#0"}) and not got.incomplete
+
+
+async def test_replies_recorded_at_once_are_each_stored(
+    org: str, raw: Any, replicas: tuple[str, str]
+) -> None:
+    """Each quorum insert waits for the one ahead of it to reach both replicas: one sent
+    while another is open is refused and sent again, never answered as not stored."""
+    await asyncio.gather(*(_get(_bot(org, f"jti-{i}"), "r1") for i in range(20)))
+    count = raw.query(
+        f"SELECT count() FROM {replicas[1]}.run_reads WHERE org = %(org)s",
+        parameters={"org": org},
+        settings={"select_sequential_consistency": 1},
+    ).result_rows[0][0]
+    assert count == 20
+
+
+async def test_with_one_of_two_replicas_down_a_writing_bot_is_refused(
+    org: str, raw: Any, replicas: tuple[str, str]
+) -> None:
+    _down(raw, replicas[1])
+    bot = _bot(org)
+    p = run_reads.principal(bot)
+    assert p is not None
+    row = run_reads._row(org, "run:x", "read", "r1", 0, "", p, run_reads.Ident(actor=p.subject))
+    with pytest.raises(store.RunReadsUnavailable):
+        await store.insert([row])
+    with pytest.raises(RunLabelUnavailableError) as refused:
+        await _get(bot, "r1")
+    assert refused.value.status_code == 503
+    assert refused.value.extra["reason"] == "run_label_unavailable"
+    assert refused.value.extra["cause"] == "store_unavailable"
+    count = raw.query(
+        f"SELECT count() FROM {replicas[0]}.run_reads WHERE org = %(org)s",
+        parameters={"org": org},
+    ).result_rows[0][0]
+    assert count == 0
+
+
+async def test_with_one_of_two_replicas_down_a_person_is_served_and_the_run_marked(
+    org: str, raw: Any, replicas: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = _person(org)
+    person = run_reads.principal(auth)
+    assert person is not None
+    await run_reads.begin(org, "p-run", person)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "p-run")
+    _down(raw, replicas[1])
+    assert await _get(auth, "r1") == {"memory": {"namespace": "r1", "key": "k"}}
+    _restart()
+    got = await run_reads.reads_of(org, "run:p-run")
+    assert got.incomplete and not got.recorded
+    assert await store.read_level(org, ["run:p-run"], 10) == []
+    assert await store.incomplete_of(org, ["run:p-run"], 10) == {"run:p-run"}

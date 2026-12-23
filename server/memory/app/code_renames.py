@@ -222,8 +222,9 @@ async def _relinked(
     linked as it is: its links, and the tombstones of those it no longer names. A link
     to a definition whose text changed is not made again, which would read `fresh`
     against the code as it is now: it is written under the revised text with the
-    baseline, state and `changed_since` it had (`_under_revised_text`). `links` are
-    those made from the memory as it is stored. Raises `code.ParseFailed` when the
+    baseline, state and `changed_since` it had (`_under_revised_text`). Any other link
+    keeps the changed callees of the one it replaces: a rename says nothing of them.
+    `links` are those made from the memory as it is stored. Raises `code.ParseFailed` when the
     memory names a file that does not parse: what it links to is not known.
 
     The linker reads the index's head again, and the index may have moved it past the
@@ -237,12 +238,23 @@ async def _relinked(
     )
     if unparsed:
         raise code.ParseFailed(unparsed[0][1], "did not parse")
-    kept = {
-        (a["path"], a["qualified_name"]): _under_revised_text(a, revised["inputs"])
-        for a in links
-        if a["state"] == "changed" and a["qualified_name"]
-    }
-    rows = [kept.get((r["path"], r["qualified_name"]), r) for r in made]
+    was = {(a["path"], a["qualified_name"]): a for a in links}
+    rows = []
+    for r in made:
+        a = was.get((r["path"], r["qualified_name"]))
+        if a is None:
+            rows.append(r)
+        elif a["state"] == "changed" and a["qualified_name"]:
+            rows.append(_under_revised_text(a, revised["inputs"]))
+        else:
+            rows.append(
+                {
+                    **r,
+                    "deps_changed": a["deps_changed"],
+                    "deps_more": a["deps_more"],
+                    "deps_checked_commit": a["deps_checked_commit"],
+                }
+            )
     return rows + store.tombstones(gone)
 
 

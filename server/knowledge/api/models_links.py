@@ -1,7 +1,8 @@
 """The wire shapes of reading an item's links: the `links` request field and the `graph`
-an answer carries (docs/features/knowledge.md#reading-an-items-links), and a search's
+an answer carries (docs/features/knowledge.md#reading-an-items-links), a search's
 `expand` field and the `linked` items each hit then carries
-(docs/features/knowledge.md#expanding-hits-with-links).
+(docs/features/knowledge.md#expanding-hits-with-links), and a search's link filters,
+`linked_to` and `not_linked` (docs/features/knowledge.md#link-filters).
 
 `LinksRequest` declares every field and bound a links read takes, so no build refuses a
 value another build serves: a field this build does not serve yet is named in
@@ -26,6 +27,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import NextCall
+from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
 from server.knowledge.domain.item_links import (
     CURSOR_CHARS_MAX,
     LINKS_DEPTH_WIRE_MAX,
@@ -53,14 +55,14 @@ class LinksRequest(ClosedModel):
     direction: Literal["out", "in", "both"] = "both"
     # strong (default): strong links only; all adds leads, each marked.
     authority: Literal["strong", "all"] = Field(default="strong", json_schema_extra=MCP_HIDDEN)
-    # Hops to walk from the item; this server reads 1 and names a deeper value in
-    # `applied`.
+    # Hops to walk from the item; a value past knowledge_links_traverse_max_hops is
+    # walked at that depth and named in `applied`.
     depth: int = Field(default=1, ge=1, le=LINKS_DEPTH_WIRE_MAX)
-    # Links per item at most; unset serves every link up to the node cap
+    # Links per node at most; unset serves every link up to the node cap
     # (knowledge_links_traverse_max_nodes).
     limit: int | None = Field(default=None, ge=1, le=LINKS_LIMIT_WIRE_MAX)
-    # The links as they stood at this time; this server reads the present and names it
-    # in `ignored_args`.
+    # The links as they stood at this time: asserted by then, not retracted by then, and
+    # holding then.
     as_of: AwareDatetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # Also links derived from other links; this server names it in `ignored_args`.
     derived: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
@@ -87,6 +89,34 @@ class ExpandRequest(ClosedModel):
 
     # Each knowledge hit's readable links, both directions, under `linked`.
     links: ExpandLinks | None = None
+
+
+class LinkedTo(ClosedModel):
+    """Keep only documents with a link to the item at `address`."""
+
+    # The item's address, as a search hit or a graph node names it.
+    address: str = Field(min_length=1, max_length=ADDRESS_CHARS_MAX)
+    # The namespace that holds the item (`@me`: your personal collection), as a search
+    # hit or a graph node names it; unset is the namespace the search addresses.
+    namespace: str | None = Field(default=None, min_length=1, max_length=256)
+    # Relations to follow, by name, inverse name or upstream spelling; unset follows
+    # every relation.
+    relations: RelationNames | None = None
+    # Read from the address's side. out: links from it; in: links to it; both (default).
+    direction: Literal["out", "in", "both"] = "both"
+    # strong (default): strong links only; all adds leads.
+    authority: Literal["strong", "all"] = Field(default="strong", json_schema_extra=MCP_HIDDEN)
+
+
+class NotLinked(ClosedModel):
+    """Keep only documents with no link of these relations."""
+
+    # Relations, by name, inverse name or upstream spelling.
+    relations: RelationNames
+    # Read from the document's side. out: links from it; in: links to it; both.
+    direction: Literal["out", "in", "both"]
+    # strong (default): only a strong link counts; all counts leads too.
+    authority: Literal["strong", "all"] = Field(default="strong", json_schema_extra=MCP_HIDDEN)
 
 
 class _Sparse(BaseModel):
@@ -140,8 +170,10 @@ class GraphEdge(BaseModel):
 class NodeCut(_Sparse):
     """A node whose links were not all served, and the call that serves the rest."""
 
-    # limit: past the request's `limit`. reply_budget: a search hit's linked items, which
-    # a reply budget left out before any hit.
+    # limit: past the request's `limit`, or past the links an item read serves sorted;
+    # hub: more links than a walk expands (knowledge_links_hub_degree), so not walked
+    # through. reply_budget: a search hit's linked items, which a reply budget left out
+    # before any hit.
     reason: Literal["limit", "hub", "reply_budget"]
     # Links not yet served; left out when the read stopped before counting them all.
     remaining: int | None = Field(default=None, ge=0)
@@ -153,7 +185,8 @@ class GraphCut(BaseModel):
     """A graph cut short, and the call that serves the rest."""
 
     # nodes: past the node cap (knowledge_links_traverse_max_nodes); reply_budget or
-    # transport_ceiling: past the reply budget, as a text cut names it.
+    # transport_ceiling: past what the reply budget leaves beside the rest of the answer,
+    # as a text cut names it.
     reason: Literal["nodes", "reply_budget", "transport_ceiling"]
     # The call that serves the rest.
     next: NextCall

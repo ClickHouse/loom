@@ -29,7 +29,7 @@ from server.code.app.index import repo_registry as reg
 from server.code.app.index.git_proxy import NetworkGit
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import tier_health
-from server.code.domain.index.remote import remote_host
+from server.code.domain.index.remote import remote_host, without_user_info
 from server.code.domain.index.state import GIT_PROXY_REFUSED, UNREAD_REMOTE_REFUSAL
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
@@ -388,7 +388,7 @@ async def test_a_clone_made_with_the_proxy_settings_stores_none_of_them(
         assert secret.encode() not in kept
 
 
-# `https://` URLs that hold user info and that a repository job starts for: a user name,
+# `https://` URLs that hold user info and nothing else the parser refuses: a user name,
 # a token, both, percent-encoded characters, a percent-encoded percent sign before `2F`
 # (decoded once it holds no `/`), a port, an address in brackets.
 _USER_INFO_FORMS = [
@@ -403,6 +403,9 @@ _USER_INFO_FORMS = [
     "https://ci:made-up@[2001:db8::1]/acme/api.git",
     "https://ci:made-up@[2001:db8::1]:8443/acme/api.git",
 ]
+# The same URLs without their user info, which a job starts for: a host name and an
+# address in brackets, each with a port and without one.
+_HTTPS_FORMS = list(dict.fromkeys(without_user_info(remote) for remote in _USER_INFO_FORMS))
 
 
 async def _asked_of_the_proxy(remote: str, tmp_path: Path, ssh: str = "false") -> set[str]:
@@ -431,13 +434,22 @@ def _refusal(remote: str) -> str:
 
 
 @pytest.mark.parametrize("remote", _USER_INFO_FORMS)
-async def test_git_asks_for_the_host_and_port_read_from_an_https_remote_with_user_info(
+def test_no_job_starts_for_an_https_remote_that_holds_user_info(remote: str) -> None:
+    """Fails when a job starts for an `https://` remote that holds user info, whatever
+    its form: git, given one, sends the user info to the host as its credential, and
+    no entry is read or stored with such a URL. An entry's token reaches git as a
+    header."""
+    assert _refusal(remote) == UNREAD_REMOTE_REFUSAL
+
+
+@pytest.mark.parametrize("remote", _HTTPS_FORMS)
+async def test_git_asks_for_the_host_and_port_read_from_an_https_remote(
     remote: str, tmp_path: Path
 ) -> None:
-    """Fails when a job starts for an `https://` remote that holds user info and git,
-    given that remote, asks the proxy for another host or port than `remote_host` and
-    `remote_port` read from it: the outbound host check and the port a job may reach
-    are read from the same text. Only the proxy the test starts is contacted."""
+    """Fails when git, given an `https://` remote a job starts for, asks the proxy for
+    another host or port than `remote_host` and `remote_port` read from it: the outbound
+    host check and the port a job may reach are read from the same text. Only the proxy
+    the test starts is contacted."""
     assert _refusal(remote) == ""
     host = remote_host(remote)
     authority = f"[{host}]" if ":" in host else host

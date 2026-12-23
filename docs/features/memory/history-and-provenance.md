@@ -534,7 +534,8 @@ verification went stale, under its `stale_verification` kind, the most read key 
 with who verified each and when
 ([the worklist](../namespaces-and-sharing.md#the-worklist)).
 
-- An edit does not clear an attestation; it makes it `stale` until someone re-verifies.
+- An edit makes an attestation `stale` until someone re-verifies, except that a person's
+  own edit of a text a person verified verifies the new text under the editor's name.
 - `revoke=true` clears it; revoking a row with no attestation writes nothing
   (`changed=false`). Every attestation writes a version dated now, a repeat by the same
   actor on an unchanged row too.
@@ -559,15 +560,19 @@ ranks the memory down or leaves it out for them:
 
 - its [linked code](../../concepts/memory.md#memories-linked-to-code) changed, was not found
   again or is gone;
+- code that its linked code calls or reads changed (`dependencies_changed`);
 - [a PR or issue](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) it calls
   unfinished merged or closed;
 - [a memory it rests on](../../concepts/memory.md#when-what-a-fact-rests-on-changes)
-  changed.
+  changed;
+- [a decision about something it names](#a-name-a-replaced-decision-was-about) was replaced
+  or set aside.
 
 A later change marks the memory again, and a code mark then names the later commit. A new
 text ends the confirmation with the text it was of. A revoke brings back the marks that
 still stand, and so does a review that leaves nobody standing behind a decision.
-`marks_cleared` in the answer says whether the memory's code showed a mark before the call.
+`marks_cleared` in the answer says whether the memory showed one of the two code marks before
+the call.
 `memory.get` keeps the state the last check left each link in under `code`, with
 `confirmed: true` on a link whose mark is cleared; every other read counts that link as
 `fresh`.
@@ -577,8 +582,8 @@ over HTTP, which the dashboard, the CLI and the SDKs make. When an agent or a se
 account passes on that a memory is still true, and a person's attestation binds its text,
 the call clears the marks, leaves `verified_by` and `verified_at` as they were, and answers
 `attestation_kept: true`; the audit row carries the same field. Without sign-in every call
-counts as the owner's own, but an agent's on a single-user server. A decision's attestation
-follows its review records instead.
+counts as the owner's own, but an agent's on a single-user server. A decision keeps a
+person's own confirmation in the same way and also answers `attestation_kept`.
 
 ### A decision's review records
 
@@ -599,32 +604,38 @@ decision (`memory.get`, `memory.get_by_id`, search, recall, a list, `memory.chai
 
 How the existing ops map onto records, for every decision:
 
-| Call                                                  | Record                                                  | Repeated                                   |
-| ----------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------ |
-| `memory.verify` by a person                           | `confirm`                                               | No record; `verified_at` moves to now      |
-| `memory.verify` by a service account                  | `process_checked`                                       | No record                                  |
-| `memory.verify revoke=true`                           | `cleared`, when something stands at the current content | Nothing stands: no record, `changed=false` |
-| `stewardship.review result=confirmed`                 | `confirm`                                               | No record; `verified_at` moves             |
-| `stewardship.review result=correction_requested`      | `cleared`                                               | Nothing stands: no record                  |
-| `stewardship.review result=needs_evidence`            | `cleared` and `needs_evidence`                          | One record per change of state             |
-| `decision.review action=confirm` by a person          | `confirm`                                               | No record, `changed=false`                 |
-| `decision.review action=confirm` by a service account | `process_checked`                                       | No record, `changed=false`                 |
-| `decision.review action=correct`                      | `correct`, after the reviewer's version                 | 409: the content moved                     |
-| `decision.review action=reject`                       | `reject`, then the status `rejected`                    | No record, `changed=false`                 |
-| `decision.review action=withdraw`                     | `withdraw` of the caller's standing confirmation        | No record, `changed=false`                 |
-| `decision.review action=withdraw` on a rejected row   | `withdraw` of the mark, then the status `active`        | No record, `changed=false`                 |
+| Call                                                            | Record                                                  | Repeated                                                                      |
+| --------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `memory.verify` by a person                                     | `confirm`                                               | No record; `verified_at` moves to now                                         |
+| `memory.verify` by an agent with a person's token               | `confirm`, kept as an agent's                           | No record; `verified_at` moves only while no person's own confirmation stands |
+| `memory.verify` by a service account                            | `process_checked`                                       | No record                                                                     |
+| `memory.verify revoke=true`                                     | `cleared`, when something stands at the current content | Nothing stands: no record, `changed=false`                                    |
+| `stewardship.review result=confirmed`                           | `confirm`                                               | No record; `verified_at` moves                                                |
+| `stewardship.review result=correction_requested`                | `cleared`                                               | Nothing stands: no record                                                     |
+| `stewardship.review result=needs_evidence`                      | `cleared` and `needs_evidence`                          | One record per change of state                                                |
+| `decision.review action=confirm` by a person                    | `confirm`                                               | No record, `changed=false`                                                    |
+| `decision.review action=confirm` by a service account           | `process_checked`                                       | No record, `changed=false`                                                    |
+| A person's own confirm after one an agent made with their token | `confirm`, `changed=true`                               | As the rows for a person                                                      |
+| `decision.review action=correct`                                | `correct`, after the reviewer's version                 | 409: the content moved                                                        |
+| `decision.review action=reject`                                 | `reject`, then the status `rejected`                    | No record, `changed=false`                                                    |
+| `decision.review action=withdraw`                               | `withdraw` of the caller's standing confirmation        | No record, `changed=false`                                                    |
+| `decision.review action=withdraw` on a rejected row             | `withdraw` of the mark, then the status `active`        | No record, `changed=false`                                                    |
 
-`verified_by` names the earliest person still standing behind the current content who
-is not the decision's writer; else the writer, when they confirmed it; else the earliest
-service account check. `verified_at` is the newest standing record of that kind. A second
-person's confirmation leaves `verified_by` on the first and moves `verified_at`; a
-withdraw moves `verified_by` to the next person who stands. The writer comes last
-because every reader of `verified_by` (`reviewed_only`, a copy rule's `verified`
-condition) asks whether another person stands behind the row. A correction writes the
-reviewer's version under their name, so they are its writer and its `verified_by` alike:
-`reviewed_only` serves such a decision, when the extractor mined it from a document,
-while its `correct` record's result is the current content. A decision a person recorded
-passes only once another person confirms it
+A person's withdraw undoes their own confirmation and the ones agents made for them of the
+same content.
+
+`verified_by` names the earliest person still standing behind the current content who is
+not the decision's writer; else the writer, when they confirmed it; else the earliest
+service account check. `verified_at` is the newest standing record of that kind.
+Confirmations people made themselves come before those agents made for them, which decide
+the two fields only while no person's own stands. A second person's confirmation leaves
+`verified_by` on the first and moves `verified_at`; a withdraw moves `verified_by` to the
+next person who stands. The writer comes last because every reader of `verified_by`
+(`reviewed_only`, a copy rule's `verified` condition) asks whether another person stands
+behind the row. A correction writes the reviewer's version under their name, so they are
+its writer and its `verified_by` alike: `reviewed_only` serves such a decision, when the
+extractor mined it from a document, while its `correct` record's result is the current
+content. A decision a person recorded passes only once another person confirms it
 ([reviewed rows only](./search-and-ask.md#reviewed-rows-only)). Actors are compared and
 stored case-folded.
 
@@ -754,6 +765,83 @@ wrong ([decisions that wait for review](../tasks-and-decisions.md#decisions-that
 | TypeScript SDK | The generated op call for `decision.review_queue`                                                                                         |
 | CLI            | `loom review list --namespace <ns> --mine`, `--marked-wrong`                                                                              |
 | Dashboard      | The Review queue's **Meetings and chat** tab, with its count; the memory drawer's **Unconfirmed** label opens it on a decision that waits |
+
+## A name a replaced decision was about
+
+"Sessions live in Redis" becomes "Sessions live in Postgres". An older memory, "Export
+`REDIS_URL` before the integration tests", was never linked to that decision, so no
+[upstream note](../../concepts/memory.md#when-what-a-fact-rests-on-changes) reaches it.
+`memory.get` and `memory.get_by_id` then answer `names_replaced`:
+
+```json
+"names_replaced": [{
+  "name": "REDIS_URL",
+  "about": "Redis",
+  "change": "replaced",
+  "changed_at": "2026-12-03T09:14:07Z",
+  "namespace": "acme",
+  "memory_key": "decisions/session-store",
+  "memory_id": "…",
+  "agent": "claude-code",
+  "user_id": "-",
+  "session_id": "-",
+  "text": "Names `REDIS_URL`. A decision about Redis was replaced on 3 December: acme/decisions/session-store. Check this note before you rely on it."
+}]
+```
+
+It says what happened, not that the memory is wrong. It changes no rank and hides nothing.
+`memory_key` is the memory to open: the one that took the decision's place, or the decision
+itself when its own text changed or it was set aside (`change: "set_aside"`). An answer
+lists the three newest, and `names_replaced_more` counts the rest of the 20 newest it checks.
+Both fields are left out when there is nothing to say, and a read of a `high` memory without
+its value has neither.
+
+**When.** A decision, a preference or a memory tagged `constraint` that applies to the whole
+namespace got another text, was superseded or was set aside, after the memory was last
+written or confirmed. A memory with a `repo:` tag is marked by the decisions of its own
+repositories and by those with no such tag. An undecided memory, one about a stated time,
+and the types `episodic` and `experiment` are not marked, and a memory linked to the decision
+has its upstream note instead.
+
+**Which names.** Products, packages, services, commands, flags, variables and paths that the
+old text used and the new one does not keep in force. The new text must say that the name is
+gone, or bring a name of its own: a rewording that only leaves a word out marks nothing. The
+memory uses the name when it writes it, or an identifier with it as a whole part
+(`REDIS_URL`, not `RedisStore`), and does not say that it is gone. A name marks nothing when
+more than 20 live memories of the namespace use it, or when another live decision, written
+or confirmed after the replacement, still does.
+
+**What clears it.** Undoing the replacement, deleting or redacting the decision, _Still
+true_ (`memory.verify`) or a corrected text of the memory: each at the next read, because
+the mark is computed at the read and never stored. A new replacement shows within about a
+minute. A server process lists a namespace's replaced decisions at its first such read; one
+that cannot be listed or confirmed in time leaves the marks out and names
+`names_replaced_unread` in `degraded`.
+
+A read looks up how the namespace uses at most eight names, and the process keeps each answer
+for ten minutes. A memory that uses more of them gets the marks of the first eight, with
+`names_replaced_unread` in `degraded`, and its next read looks up the names after those. The
+same entry stands for a mark whose texts could not all be read; the other marks are served.
+
+Replacements made before the upgrade count too: an older note can be marked at its first
+read. _Still true_ or a corrected text clears it.
+
+Not found:
+
+- a product written in lower case with no backticks, unless Loom knows it as a tool, and an
+  unknown one at the start of a sentence;
+- GitHub, Kubernetes and other words that name too many things to point at one;
+- a ban on one use: "never run Terraform on a laptop" keeps Terraform in force;
+- "gone" said in another language than English;
+- a memory imported after the replacement: it counts as written at its import;
+- a decision that was moved to another key, or deleted with nothing in its place;
+- a replaced decision past the newest 4,000 of a namespace, or past the newest 2,000 that
+  dropped a name (`loom.memory.names_replaced.cut`, in
+  [telemetry](../observability/telemetry.md#retrieval-quality));
+- a name past the first 4,000 characters of either text.
+
+How often a mark is worth a look is measured on a labelled set:
+[names a replaced decision was about](../../benchmarks/running.md#names-a-replaced-decision-was-about).
 
 ## Scrubbing history: `memory.redact`
 
@@ -1167,7 +1255,9 @@ checkpoints chain the log. See [audit](../observability/audit.md).
 - **The record clock is the version history.** A read or a search at a record time
   reads `loom.memory_versions`; there is no separate transaction-time table.
 - **`thread_exists=false` is not an error.**
-- **A rollback does not restore hard-deleted keys** (`skipped_no_head`).
+- **A rollback does not restore hard-deleted keys** (`skipped_no_head`), and an agent's
+  leaves [protected memories](./conflicts-and-refusal.md#protected-memories) as they are
+  (`skipped_protected`). `truncated` says that more keys it can change remain.
 
 ## Related
 

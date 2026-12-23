@@ -126,12 +126,25 @@ class ValidationError(LoomServerError):
     and one the source does not take (a crawl source's, a method class its client never
     sends) `rate_budget`; `discover_org_wide` sent beside another change answers
     `discovery_alone`; `reads_as` beside another change than its `dry_run` or
-    `preview_sha256` answers `reads_as_alone`, and `dry_run` or `preview_sha256` without
-    `reads_as` `nothing_to_preview`. `knowledge.source.update` answers it with `reason`
-    `reads_as_person` and `targets` for a `reads_as` mapping that adds a person, a
-    `user:` target the source did not map that is an account's verified email or login
-    handle or a verified alias of one: map a service identity, a shared identity or a
-    group, and read as a person through their consented delegation; nothing was written.
+    `preview_sha256` answers `reads_as_alone`, and `dry_run` or `preview_sha256` with
+    neither `reads_as` nor `profile` `nothing_to_preview`. `knowledge.source.update`
+    answers it with `reason` `reads_as_person` and `targets` for a `reads_as` mapping that
+    adds a person, a `user:` target the source did not map that is an account's verified
+    email or login handle or a verified alias of one: map a service identity, a shared
+    identity or a group, and read as a person through their consented delegation; nothing
+    was written. A source's link `profile` (`knowledge.source.add`, `.update`) answers it
+    with the `field` at fault, such as `profile.links[0].relation`, and `reason`
+    `relation_unknown`, `relation_retired`, `profile_endpoint_type`, `profile_attribute`,
+    `profile_template`, `person_edges_off` or `rule_id_reserved`, and for its reference
+    extractors with the `extractor` too: `extractor_duplicate` for an id two entries take,
+    `extractor_default_unknown` for a default Loom does not ship, `extractors_max` (with
+    `limit`) for more than the deployment runs, `rule_id_shared` for an id a field rule
+    has, `profile_key_kind` for a key output's kind longer than 32 characters and
+    `profile_key_kind_reserved` for one that names a source kind, `pattern_invalid`,
+    `pattern_too_large` or `template_field` for a rule that does not compile, and
+    `container_invalid` for a container rule that names no container field; an update
+    answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
+    nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -228,11 +241,21 @@ class ValidationError(LoomServerError):
     of the first refused entry and `nearest` (up to five readable source names close to
     it, which the message lists too) for a source name that is not one the caller can
     read: the same answer whether the source does not exist or sits where the caller
-    cannot read. `search.query` answers it with `reason` `sources_without_section` and
-    `field` for `sources` or `kinds` sent with `sections` that hold no section they
-    filter (`knowledge`, `catalog`, or the live sources). A read that takes `fields`
-    answers it with `reason` `unknown_field`, `field` (the first unknown name sent),
-    `unknown_fields` and `known_fields` for a name the op does not serve, before any read.
+    cannot read. Both answer it with `reason` `key_kind_needs_query` and `field` `kinds`
+    for a key kind a readable source declares sent with a query that holds no term.
+    `search.query` answers it with `reason` `sources_without_section` and `field` for
+    `sources` or `kinds` sent with `sections` that hold no section they filter
+    (`knowledge`, `catalog`, or the live sources). With a link filter both answer
+    it with `reason` `relation_unknown` and `field` `linked_to.relations` or
+    `not_linked.relations` for a relation the addressed namespace does not register,
+    `link_filter_address` and `field` `linked_to.address` for an address no link can
+    name, `limit_exceeded`, `field`, `setting` `knowledge_links_traverse_max_nodes` and
+    `limit` for an item with more links, or more candidate documents holding a link,
+    than that setting, and `link_filter_candidates` and `field` `not_linked` for a search
+    with more candidate documents than one `not_linked` reads; the message names the
+    narrowing to send, and nothing was searched. A read that takes `fields` answers it with
+    `reason` `unknown_field`, `field` (the first unknown name sent), `unknown_fields` and
+    `known_fields` for a name the op does not serve, before any read.
     `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
     more document sets than `insights_doc_sets_max`, and with a search's refusals of a
     set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
@@ -247,7 +270,10 @@ class ValidationError(LoomServerError):
     in the same words for each, and for one that is no audience at all: post nothing
     under it. `webhook.register` answers it with `reason` `egress_refused` for a URL whose
     host the outbound host allowlist does not list while `outbound_hosts_mode` is
-    `enforce`."""
+    `enforce`.
+    `run.begin` answers it with `reason` `parent_is_self` for a `parent_run` that names
+    the run it opens, and `parent_chain_too_long` for a begin whose chain of runs, with
+    this run and the runs it already continues, would pass 16."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -311,7 +337,9 @@ class ScopeTooLargeError(ValidationError):
     retention first and shorten it in steps. A `cost.summary` grouped by `idp_group` under
     the Postgres authority, for an org whose groups hold more than
     `cost_group_members_ceiling_rows` member rows (`field` `group_by`, with `ceiling`):
-    group by other dimensions."""
+    group by other dimensions. A content read by a bot that can write whose answer holds
+    more items than Loom reads to record which namespaces its run read (`reason`
+    `answer_too_large`), which was not sent: ask for fewer items."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -724,6 +752,14 @@ class RunRequiredError(LoomServerError):
     status_code = 422
 
 
+class WrongRepositoryError(LoomServerError):
+    """403 — the sent files are not of the repository, or not under the paths, that the
+    addressed code namespace indexes. Name the namespace of the checkout's repository."""
+
+    code = "WRONG_REPOSITORY"
+    status_code = 403
+
+
 class RunNotYoursError(LoomServerError):
     """409 — the run is another principal's: only the run's own person, or any writer for
     a service run, may write this. The message names what to do instead."""
@@ -971,6 +1007,12 @@ class PreconditionFailedError(LoomServerError):
     or replace it first), and a stale ref that changed at a commit not among
     `seen_commits` (`reason: "ontology_changed_since_seen"`, with `unseen`, each `{ref,
     commit}`: read those changes and confirm again).
+    `namespace.register_ontology` answers it, with nothing written, to an
+    `if_match_sha256` that is not the term's digest now (`reason: "ontology_entry_moved"`,
+    with `changed_by` and `changed_at`, `changed_by` empty and `changed_at` null for a term
+    no longer stored);
+    `current_sha256` holds the digest now: show what changed, then send it to save over the
+    change.
     `delegation.grant` answers it with `reason: "link_expired"` for a consent link past its
     expiry and `reason: "link_spent"` for one used already, by an approval, a denial or an
     approval that may not have been recorded: nothing was recorded now; ask the bot for a
@@ -979,6 +1021,10 @@ class PreconditionFailedError(LoomServerError):
     (`public_base_url`, `oauth_issuer`), where a link would be a path no person can open:
     an operator sets one. `compliance.export` and its pack route answer it with `reason:
     "export_running"` while another export of the org streams: one runs per org at a time.
+    `knowledge.source.update` with `profile` answers it with `reason:
+    "profile_unreadable"` and the `row` of the source's stored link profile that this
+    server cannot read (a later release wrote it): nothing was written; preview and change
+    the profile from a server of that release.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1714,7 +1760,12 @@ class OverloadedError(LoomServerError):
     `knowledge.source.held` list, while a live replica runs a build that does not screen
     documents, or with `exclude_authors` while a live replica runs a build that stores no
     author kinds (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
-    `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `knowledge.source.held` release
+    `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `bots.create` that sets
+    `companion_writer` or `declares_derivation` while a live replica runs an older build,
+    and, once every replica ran this one and an older build serves again, any content
+    call, a write such as `memory.set` included, and any `run.begin` by a bot whose reads
+    are recorded, before its handler runs (the same reason, retry and text; nothing was
+    stored or served); a `knowledge.source.held` release
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
     `knowledge.source.held` call on a mirrored source whose readers could not be checked
@@ -1732,8 +1783,8 @@ class OverloadedError(LoomServerError):
     repository's documents, a repository documents option with a collection, link rules,
     path facets or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`) or changes the attribution
-    opt-out list (its dry run too), a
+    `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on or
+    changes the attribution opt-out list (its dry run too), a
     `namespace.register_ontology` that sends a relation field or an entity kind's spec,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
@@ -1767,7 +1818,9 @@ class OverloadedError(LoomServerError):
     plan) while a shipped index is half applied to an entry another Loom instance indexes
     (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built);
     `compliance.export` and its pack route while a live replica lacks the export table
-    (`reason: "rollout_incomplete"`, `retry_after_s` 30).
+    (`reason: "rollout_incomplete"`, `retry_after_s` 30); a `namespace.register_ontology`
+    while another save of the namespace's vocabulary held its claim past the 5 s wait
+    (`retry_after_s` 1; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -2006,6 +2059,14 @@ class BackendUnavailableError(LoomServerError):
     org's namespace label settings could not be read, or hold more rows than one read takes
     (docs/architecture/labels.md): nothing was decided, so resend the call.
 
+    A content call answers it with `reason: "run_label_unavailable"`, a `cause` and a 5 s
+    wait when the run's record of the namespaces the reply serves from cannot be stored
+    (`RunLabelUnavailableError`): before the handler runs, for a bot that can write while
+    the replicas cannot be read and for any caller whose request names a run that cannot
+    be read; after it, for a read by a bot that can write and for a person's read whose
+    run could not be marked either. Nothing the call found was sent, though a read
+    refused after its handler may have left its audit row, so resend the call.
+
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the
@@ -2064,6 +2125,33 @@ class BackendUnavailableError(LoomServerError):
             **({"reason": reason} if reason else {}),
             **({"retryable": retryable} if retryable is not None else {}),
         )
+
+
+class RunLabelUnavailableError(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE`, reason `run_label_unavailable`: a content call or a
+    `run.begin` whose run's record cannot be stored durably, refused before its handler
+    runs or, for a read, once it answered, so nothing it found was sent. A read refused
+    after its handler may have left its audit row. A call that writes
+    (`content_writes.WRITES`) is never refused after its handler; an audited read and one
+    above the viewer role are reads. `cause` says why:
+    `store_unavailable` (the waited insert failed, or the run the request names could not
+    be read, which refuses a person's call too), `label_state` (the namespaces' label
+    state could not be read), `served_unknown` (a served item's namespace could not be
+    read), `fleet_unread` (which builds serve could not be read), or `store` for a
+    person's read whose marker could not be stored either. Retryable after
+    `retry_after_s`. An answer with too many items to record refuses a bot that can write
+    with `ScopeTooLargeError` instead, since a resend answers alike."""
+
+    def __init__(self, message: str, *, cause: str, retry_after_s: int = 5) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, reason="run_label_unavailable")
+        self.extra["cause"] = cause
+
+
+RUN_LABEL_UNAVAILABLE_TEXT = (
+    "Loom could not record which namespaces this run read ({cause}), so this call was "
+    "refused and nothing it found was sent. Retry; if it persists, `loom doctor` names "
+    "the cause."
+)
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

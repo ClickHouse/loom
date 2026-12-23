@@ -28,6 +28,7 @@ from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.ifc import HOLD_COLUMNS_MIGRATION
+from server.core.label_scope import LABEL_MIGRATION
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -156,9 +157,11 @@ _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
 
 
-def _bot_flag(kind: FieldKind, **rule: Any) -> FieldRule:
+def _bot_flag(
+    kind: FieldKind, *, since: int = BOT_FLAG_COLUMNS_MIGRATION, **rule: Any
+) -> FieldRule:
     """A bot flag column's rule: filed on the bot's org, journalled from its migration."""
-    return FieldRule(kind, "org", _BOT_REDO, since=BOT_FLAG_COLUMNS_MIGRATION, **rule)
+    return FieldRule(kind, "org", _BOT_REDO, since=since, **rule)
 
 
 GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
@@ -455,6 +458,16 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "per_value", values={"": "restrictive", "consented": "widening"}, default=""
     ),
     ("loom.machine_identities", "public_client"): _bot_flag("flag_off_restrictive", default=False),
+    # A companion lets another bot continue this bot's runs, and a bot that declares what
+    # its writes derive from is trusted with that: naming either widens, clearing restricts.
+    # A bot name holds no comma, so the companion reads as a set of one, and a change of
+    # companion records both.
+    ("loom.machine_identities", "companion_writer"): _bot_flag(
+        "set_diff", items="comma", since=LABEL_MIGRATION
+    ),
+    ("loom.machine_identities", "declares_derivation"): _bot_flag(
+        "flag_off_restrictive", default=False, since=LABEL_MIGRATION
+    ),
     **{
         ("loom.machine_identities", attribute): _bot_flag("set_diff")
         for attribute in ("redirect_uris", "reads_as", "audience_groups")
@@ -1087,7 +1100,8 @@ def _committed(
     return {**new, **omitted} if omitted else new
 
 
-def _decoded(value: Any) -> Any:
+def decoded(value: Any) -> Any:
+    """A JSON text's value, None for a text that does not parse; any other value as is."""
     if isinstance(value, str | bytes):
         try:
             return json.loads(value)
@@ -1109,28 +1123,29 @@ def _read(rule: FieldRule, name: str, row: Mapping[str, Any] | None) -> Any:
         return row.get(name, rule.default)
     value: Any = row.get(rule.json_path[0])
     for key in rule.json_path[1:]:
-        value = _decoded(value)
+        value = decoded(value)
         if not isinstance(value, Mapping) or key not in value:
             return rule.default
         value = value[key]
     return value
 
 
-def _members(rule: FieldRule, value: Any) -> set[str]:
+def members(rule: FieldRule, value: Any) -> set[str]:
+    """A `set_diff` field's value as the members its records name."""
     if value in (None, ""):
         return set()
     if rule.items == "comma":
         return {v.strip() for v in str(value).split(",") if v.strip()}
     if rule.items == "json_pairs":
         # A list value is one pair per item: a source's reads_as maps a label to several.
-        pairs = _decoded(value)
+        pairs = decoded(value)
         if not isinstance(pairs, Mapping):
             return set()
         return {
             f"{k}:{v}" for k, vs in pairs.items() for v in (vs if isinstance(vs, list) else [vs])
         }
     if rule.items == "jwks":
-        keys = (_decoded(value) or {}).get("keys") or []
+        keys = (decoded(value) or {}).get("keys") or []
         return {_digest(k) for k in keys} if isinstance(keys, list) else {_digest(value)}
     return {v if isinstance(v, str) else json.dumps(canon(v), sort_keys=True) for v in value}
 
@@ -1184,7 +1199,7 @@ def effect_of(rule: FieldRule, old: Any, new: Any) -> Effects:
         effects = {"widening"} if up else ({"restrictive"} if down else set())
         return effects, {"old": canon(old), "new": canon(new)}
     if kind == "set_diff":
-        before, after = _members(rule, old), _members(rule, new)
+        before, after = members(rule, old), members(rule, new)
         removed, added = sorted(before - after), sorted(after - before)
         out: set[Effect] = set()
         fragment: dict[str, Any] = {}
@@ -1304,7 +1319,7 @@ def override_value(
     With no row, or a cleared one, `default`, the value in force with no override, which
     the writer passes; else a setting's own default, or UNREAD."""
     if row is not None and not _truthy(row.get("deleted")):
-        value = _decoded(row.get("value"))
+        value = decoded(row.get("value"))
     elif default is not UNREAD:
         value = default
     else:

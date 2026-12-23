@@ -134,6 +134,7 @@ from server.transport.mcp_schemas import (
     strip_model_docstring,
     structured_output_schema,
 )
+from server.transport.schema_empty import without_empty_values
 
 log = logging.getLogger(__name__)
 
@@ -424,7 +425,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": list(get_args(SearchInput.model_fields["recipe"].annotation)),
                         "default": "",
                         "description": (
-                            "Retrieval profile. Empty is Loom's default; fast is cheapest, "
+                            "Retrieval profile. Leave it out for Loom's default; fast is cheapest, "
                             "quality widens hybrid recall, verbatim/code favor lexical matches."
                         ),
                     },
@@ -658,6 +659,7 @@ def _context_description(op_name: str) -> str:
         CONTEXT_TOOL_DESCRIPTIONS[op_name]
         .replace("{top_k_max}", str(settings.search_top_k_max))
         .replace("{items_max}", str(settings.knowledge_fetch_max_items))
+        .replace("{seeds_max}", str(settings.knowledge_links_traverse_max_seeds))
         .replace("{calls_max}", str(settings.live_query_max_calls))
         .replace("{result_mib}", str(settings.live_result_max_bytes // 2**20))
         .replace("{handle_ttl_s}", str(settings.live_handle_ttl_s))
@@ -1112,6 +1114,8 @@ async def _tools_descriptor(
     )
     _with_result_size_hints(descriptors)
     _name_ops_in_descriptors(descriptors, listed, writes=writes, full=profile == "full")
+    for d in descriptors:
+        d["inputSchema"] = without_empty_values(d["inputSchema"])
     return apply_schema_profile(descriptors, profile)
 
 
@@ -1442,6 +1446,7 @@ def _memory_excerpt(h: dict[str, Any]) -> str:
         h.get("stage") or "",
         h.get("memory_type") or "",
         json_text=True,
+        memory_key=str(h.get("memory_key") or ""),
     )
     excerpt = served.replace("\n", " ").strip()[:200]
     return _untrusted(excerpt) if h.get("source_class") in UNTRUSTED_CLASSES else excerpt

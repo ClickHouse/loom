@@ -312,12 +312,22 @@ GROUP BY op, transport HAVING calls > 0 ORDER BY calls DESC
 
 The error codes are on `loom.request.errors`, by `loom.error_code`, `loom.transport` and
 `loom.status_class`, with no operation: read it with the same step query and
-`MetricName = 'loom.request.errors'`, grouped by `Attributes['loom.error_code']`. A
-code per operation is in `loom_telemetry.sli_minute` and `loom.agent_events`.
+`MetricName = 'loom.request.errors'`, grouped by `Attributes['loom.error_code']`. Read
+the code per operation from `loom.agent_events`. The minute rollup keeps status counts.
 
 Expect `grants.list` / `namespace.list_mine` / `cost.budget_status` to dominate —
 that is the dashboard polling, not user traffic. Filter them out when
 looking at real usage.
+
+### Namespace health
+
+[The operator dashboard](dashboards/namespace_health.json) reads the request ledger.
+Use a private dashboard with platform operator access. Bind the Unix seconds of
+`loom.sli.namespace_check_time` as `checked_at` to open the 15 minutes that ended at
+that check. Select a row of the affected table to bind both `org` and `namespace`.
+The operation table shows requests, server and client errors, latency percentiles
+for successes, token use and spend. A positive `unpriced` count means the cost is
+incomplete. The failure table gives a request id for the trace and log search.
 
 ### System state — the single-stat row
 

@@ -16,7 +16,7 @@ from server.memory.app.retrieval.fact_rank import eligible_sql, no_priors
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain import recall
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
-from server.memory.domain.search_sql import _build_where
+from server.memory.domain.search_sql import _build_where, names_sql
 from server.memory.domain.search_text import _GENERIC_ENTITY_FILTER
 from server.memory.domain.search_types import (
     SearchHit,
@@ -237,18 +237,19 @@ async def _search_memory_records(
     if not tokens:
         return []
 
-    where = [
-        "r.org = {org:String}",
-        "r.namespace = {ns:String}",
-        "r.status = 'active'",
-        "r.tombstoned_at IS NULL",
-    ]
     params: dict[str, Any] = {
         "org": q.org,
-        "ns": q.namespace,
         "tokens": tokens,
         "limit": int(limit),
     }
+    # The search's label scope, after FINAL: a record whose newest version it leaves out
+    # is not served.
+    where = [
+        "r.org = {org:String}",
+        names_sql(q, params, alias="r"),
+        "r.status = 'active'",
+        "r.tombstoned_at IS NULL",
+    ]
     where += _record_identity_where(q, params)
 
     recency_expr = "0.0"

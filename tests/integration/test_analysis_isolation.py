@@ -610,10 +610,12 @@ def test_the_statement_text_stays_out_of_the_query_log(
 
 def test_the_scope_key_stays_out_of_the_query_log(seed: _Seed, ch_client, prefix: str) -> None:
     """The policies hold the key and its pads as `decrypt` arguments: no
-    logged statement text or error carries one. The whole query_log is read,
-    the boot's writes included: an older build that kept the pads in clear also
-    kept the analyst out of query_log. text_log is read from the start of this
-    test, since an older build's probe errors can hold the pads there."""
+    logged statement text or error carries one. Both logs are searched whole.
+    query_log's search covers the boot's entity writes, whose text holds the
+    key. text_log's search reads only Error lines, so it covers any error those
+    writes raised. Each search first finds a refused read of the probe since the
+    start of this test in its log: an error that quotes the policies as they are
+    now."""
     start = ch_client.query("SELECT now()").result_rows[0][0]
     secrets = _key_spellings(ch_client)
 
@@ -650,9 +652,9 @@ def test_the_scope_key_stays_out_of_the_query_log(seed: _Seed, ch_client, prefix
     ).result_rows[0][0]
     assert quoting > 0, "no refused read reached the server log, so it was not checked"
     errors = ch_client.query(
-        "SELECT count() FROM system.text_log WHERE event_time >= {start:DateTime} "
-        "AND level = 'Error' AND multiSearchAnyCaseInsensitive(message, {k:Array(String)})",
-        parameters={"start": start, "k": secrets},
+        "SELECT count() FROM system.text_log "
+        "WHERE level = 'Error' AND multiSearchAnyCaseInsensitive(message, {k:Array(String)})",
+        parameters={"k": secrets},
         settings=boundary.LOG_TEXT_CUT,
     ).result_rows[0][0]
     assert errors == 0
@@ -868,6 +870,8 @@ def test_marked_event_view_masks_before_result_predicates(
         input_tokens=3,
         output_tokens=2,
         model="ordinary",
+        slo_class="search",
+        args={"out_served_n": "2"},
     ).to_row()
     marked = {
         **ordinary,
@@ -880,6 +884,10 @@ def test_marked_event_view_masks_before_result_predicates(
         "upstream_cost_usd": 13 if success else 997,
         "model": "private",
         "error_code": "PRIVATE_LEFT" if success else "PRIVATE_RIGHT",
+        "args": {
+            "out_served_n": "13" if success else "997",
+            "error_class": "PrivateLeft" if success else "PrivateRight",
+        },
     }
     assert "mirror_marked" in ordinary, "marked writer prerequisite"
     rows = [ordinary, marked, {**marked, "org": seed.org_b}, {**marked, "namespace": seed.ns_b}]
@@ -899,20 +907,22 @@ def test_marked_event_view_masks_before_result_predicates(
     where = f"request_id IN ('{ordinary_id}', '{marked_id}')"
     selected = (
         "request_id, success, latency_ms, input_tokens, output_tokens, "
-        "upstream_cost_usd, model, error_code, org, namespace"
+        "upstream_cost_usd, model, error_code, returned_items, error_class, mirror_marked, "
+        "org, namespace"
     )
     base = f"SELECT {selected} FROM loom.analysis_agent_events WHERE {where}"
     r = _query(control_plane_url, seed, base)
     assert r.status_code == 200, r.text
     returned = r.json()["rows"]
     assert len(returned) == 2
-    assert all(row[8:] == [seed.org_a, seed.ns_a] for row in returned)
-    found = {row[0]: row[1:8] for row in returned}
+    assert all(row[11:] == [seed.org_a, seed.ns_a] for row in returned)
+    found = {row[0]: row[1:11] for row in returned}
     assert set(found) == {ordinary_id, marked_id}
     assert found[ordinary_id][:4] == [True, 7, 3, 2]
-    assert float(found[ordinary_id][4]) == 0.25 and found[ordinary_id][5:] == ["ordinary", ""]
+    assert float(found[ordinary_id][4]) == 0.25
+    assert found[ordinary_id][5:] == ["ordinary", "", 2, "", 0]
     assert found[marked_id][:4] == [False, 0, 0, 0]
-    assert float(found[marked_id][4]) == 0 and found[marked_id][5:] == ["", ""]
+    assert float(found[marked_id][4]) == 0 and found[marked_id][5:] == ["", "", None, "", 1]
     ordinary = _query(
         control_plane_url,
         seed,
@@ -920,12 +930,18 @@ def test_marked_event_view_masks_before_result_predicates(
     )
     assert ordinary.status_code == 200, ordinary.text
     assert ordinary.json()["rows"] == [next(row for row in returned if row[0] == ordinary_id)]
-    for predicate in ("success", "upstream_cost_usd > 0", "model = 'ordinary'"):
+    for predicate in (
+        "success",
+        "upstream_cost_usd > 0",
+        "model = 'ordinary'",
+        "returned_items > 0",
+    ):
         r = _query(control_plane_url, seed, base + f" AND ({predicate})")
         assert r.status_code == 200, r.text
         assert [row[0] for row in r.json()["rows"]] == [ordinary_id]
-    r = _query(control_plane_url, seed, base + " AND model = 'private'")
-    assert r.status_code == 200 and r.json()["rows"] == [], r.text
+    for predicate in ("model = 'private'", "error_class != ''", "returned_items > 2"):
+        r = _query(control_plane_url, seed, base + f" AND ({predicate})")
+        assert r.status_code == 200 and r.json()["rows"] == [], r.text
 
 
 @pytest.mark.parametrize(

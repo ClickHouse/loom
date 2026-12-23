@@ -12,8 +12,9 @@ names another migration. Under the Postgres authority (`pg_state`): a reset that
 its rows in the database's collation order, a computed state, stamp or wait that
 differs from what ClickHouse's statement gives on the same rows, a detail value
 Postgres refuses, a statement sent for a name Postgres cannot store, a Postgres
-statement that writes a slot it does not name, and a caller of the document index's
-org state that reads more than its namespace, slot and value columns.
+statement that writes a slot it does not name, a caller of the document index's org
+state that reads more than its namespace, slot and value columns, and a read of the
+rows that hold one value that answers a row a newer one replaced.
 """
 
 from __future__ import annotations
@@ -32,7 +33,8 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
+from tests.unit.pg_state_fake import FakePg
 from tests.unit.schema_ddl import column_names, columns
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -374,6 +376,89 @@ def test_an_embedding_rebuild_resets_every_namespace_whose_method_is_hnsw(tmp_pa
 
 
 @needs_clickhouse
+async def test_the_rows_holding_a_value_are_read_with_their_model_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newest row of the slot in each namespace, where it holds the value, with the
+    model its detail names: in ClickHouse and in Postgres alike."""
+    rows = [
+        ("o", "a", "copy/documents", vi.BACKFILLING, '{"model": "m1", "cursor": "x"}', -60),
+        ("o", "a", "copy/documents", vi.READY, '{"model": "m1"}', 0),  # ready since
+        ("o", "b", "copy/documents", vi.READY, '{"model": "m1"}', -60),
+        ("o", "b", "copy/documents", vi.BACKFILLING, '{"model": "m1"}', 0),
+        ("p", "c", "copy/documents", vi.BACKFILLING, "{}", 0),
+        ("p", "c", "generation", vi.BACKFILLING, '{"model": "m1"}', 0),
+    ]
+    ch = _Local(tmp_path)
+    for org, ns, slot, value, detail, at in rows:
+        ch.run(
+            "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, "
+            "written_at) SELECT {org:String}, {ns:String}, {slot:String}, {value:String}, "
+            "{detail:String}, now64(3) + toIntervalSecond({at:Int32})",
+            org=org,
+            ns=ns,
+            slot=slot,
+            value=value,
+            detail=detail,
+            at=at,
+        )
+    held = [("o", "b", "m1"), ("p", "c", "")]
+    kept = KeptCH(tmp_path)
+    found = await index_state.models_holding(
+        DOCUMENT_INDEX, "copy/documents", vi.BACKFILLING, ch=kept
+    )
+    assert sorted(found) == held
+
+    db = FakePg().install(monkeypatch)
+    for org, ns, slot, value, detail, _at in sorted(rows, key=lambda r: r[-1]):
+        db.put(org, ns, slot, value, json.loads(detail))
+    found = await index_state.models_holding(DOCUMENT_INDEX, "copy/documents", vi.BACKFILLING)
+    assert sorted(found) == held
+    assert db.statements() == [pg_state.MODELS_HOLDING]
+
+
+@needs_clickhouse
+async def test_a_search_reads_each_copys_model_and_rows_from_the_org_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read of an org's state gives each row's model and total beside its value, in
+    ClickHouse and in Postgres alike, so a search reads what a copy holds with no other
+    detail of its row: the model it was filled with, and the rows by which the search
+    bounds the copies it reads whole. A row whose detail names no model gives none."""
+    rows = [
+        ("o", "a", "copy/documents", vi.READY, '{"model": "m1", "total": 12, "copied": 11}'),
+        ("o", "b", "copy/documents", vi.BACKFILLING, '{"model": "m1", "cursor": "x"}'),
+        ("o", "c", vi.METHOD, vi.HNSW, "{}"),
+        ("p", "d", "copy/documents", vi.READY, '{"model": "m2", "total": 3}'),
+    ]
+    want = {
+        ("a", "copy/documents"): index_state.SlotVectors("m1", 12),
+        ("b", "copy/documents"): index_state.SlotVectors("m1", 0),
+    }
+    ch = _Local(tmp_path)
+    for org, ns, slot, value, detail in rows:
+        ch.run(
+            "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, "
+            "written_at) SELECT {org:String}, {ns:String}, {slot:String}, {value:String}, "
+            "{detail:String}, now64(3)",
+            org=org,
+            ns=ns,
+            slot=slot,
+            value=value,
+            detail=detail,
+        )
+    read = await index_state.read_state(DOCUMENT_INDEX, "o", ch=KeptCH(tmp_path))
+    assert index_state._State(read, frozenset(), 0).vectors == want
+
+    db = FakePg().install(monkeypatch)
+    for org, ns, slot, value, detail in rows:
+        db.put(org, ns, slot, value, json.loads(detail))
+    read = await index_state.read_state(DOCUMENT_INDEX, "o")
+    assert index_state._State(read, frozenset(), 0).vectors == want
+    assert db.statements() == [pg_state.STATE]
+
+
+@needs_clickhouse
 def test_the_wait_is_what_is_left_of_the_fill_limit(tmp_path: Path) -> None:
     """On ClickHouse's clock: nothing with no build row, nothing when the last fill
     started longer ago than a fill statement may run, the rest of the limit otherwise,
@@ -503,18 +588,23 @@ def test_a_postgres_reset_locks_its_rows_in_the_byte_order_of_the_key() -> None:
     """Two resets that share rows take their row locks in one order whatever the
     database's collation, so they queue instead of deadlocking; a held reset is kept
     by containment, which is never NULL (tests/integration/test_chunk_vector_state_pg.py
-    runs both). The restore reset alone is written over a pending drop."""
+    runs both). The restore reset alone is written over a pending drop, and resets the
+    `ivf` indexes too: their centroids are in ClickHouse and their `generation` rows in
+    Postgres."""
     assert 'ORDER BY ns COLLATE "C"' in pg_state.WRITE_RESET
     every = pg_state.WRITE_RESET_EVERY_INDEX
+    restore = pg_state.WRITE_RESTORE_RESET
     unless_pending = (
         " WHERE EXCLUDED.detail ? 'drop' OR NOT t.detail @> "
         '\'{"drop": "pending", "reason": "erasure"}\'::jsonb'
     )
-    for sql in (every, pg_state.WRITE_RESTORE_RESET):
+    for sql in (every, restore):
         assert 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C"' in sql
     for sql in (pg_state.WRITE_RESET, every):
         assert sql.endswith(unless_pending)
-    assert every == pg_state.WRITE_RESTORE_RESET + unless_pending
+    assert "m.value IN ('hnsw') " in every
+    assert "m.value IN ('hnsw', 'ivf') " in restore
+    assert every.replace("('hnsw')", "('hnsw', 'ivf')") == restore + unless_pending
 
 
 @needs_clickhouse

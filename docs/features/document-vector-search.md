@@ -212,7 +212,8 @@ them all under `class_defaults`, each as `vector_class`, `method` and `exact_tab
 | `ivf`         | A codes-first scan of the coded copy's clusters nearest the query. Documents only.                                                                             |
 
 The defaults are reported, and no search reads them: a namespace keeps the method its
-row stores, and one with no row is ranked by brute force. The memory default sets the
+row stores, and one with no row is ranked by brute force, from its coded copy once that
+is complete ([below](#searches-read-the-copy-once-it-is-complete)). The memory default sets the
 method of a write's conflict check candidate read in a namespace with no row. A default
 is changed by a platform administrator (`/v1/admin/settings.set`), and a method this
 release does not serve for the class is refused.
@@ -235,6 +236,51 @@ stored stores nothing and answers a retryable 503 (`BACKEND_UNAVAILABLE`). The c
 written once every server of the deployment runs the migration that adds it, and deletes,
 purges, erasure and the chunks' retention remove its rows with their chunks
 ([the coded copy](../architecture/clickhouse.md#the-coded-copy-of-document-vectors)).
+
+## Searches read the copy once it is complete
+
+The rows written before the copy existed are copied by a back-fill that the
+`knowledge_vector_index` worker runs after its index and cluster builds, once every
+server of every deployment runs the release that adds the back-fill. It copies the most
+searched namespaces of the last week first, then the largest, one namespace for each
+build slot the index and cluster builds leave free (`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`,
+`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`); a copy holds its slot until it is ready.
+A namespace whose method row says `hnsw`, with at least
+`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, trains centroids on a sample of its
+chunks first, so each vector is copied once, into its cluster, and its clusters serve
+once their recall check passes. A namespace with no method row is copied as one cluster.
+A namespace whose method is `ivf` is copied by its own build.
+
+Once a namespace's copy is complete, a search that ranks it by brute force (no method
+row, `brute_force`, or an `hnsw` index that is not built) scores its vectors in the
+copy, codes first, and reads only the hits' rows from `loom.chunks`; the answer still
+names the namespace `brute_force`. The copies one search reads this way hold no more
+rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, the rows a clustered read's
+probes are cut to under the same time limit, taken in the order the request names the
+namespaces; the rest are scanned from `loom.chunks`. A copy's rows are counted when it
+becomes complete and again at its hourly check. A search scans `loom.chunks` instead
+when it has a filter other than the one that keeps the shared documents, reads at a past
+time, asks for hidden chunks or for brute force, or asks for a page past the candidate
+bound, and so does a namespace with a withheld source. The read of the copy applies the
+caller's label scope before it ranks, so a namespace whose rows the caller may not read
+is still scored in its copy. A search whose read of the copy fails scans the namespace
+too, and so does each search of it in the next 30 seconds; each names it in
+`vector_index_skipped` with `failed`. A search reads a copy in place of the chunks only
+once every server runs the release that adds the back-fill. An embedding rebuild empties
+every copy: it marks each copy incomplete first and waits out the searches that still
+read it as complete, about 30 seconds, before it publishes the emptied copies.
+
+The status's `vector_copy` block holds the copy's `state` (`waiting` until every server
+runs the release that adds the back-fill, `queued`, `backfilling` or `ready`), `copied`
+rows (an upper bound, never shown past `total`) and `total` rows, `progress` (whole
+percent, rounded down, and 100 only once ready), `started_at`, `ready_at`, and `reason`
+`copy_rows_missing` when the hourly check of a ready copy found a chunk row with no copy
+row and the copy is being filled again. The command and the dashboard print the same
+figure:
+
+```text
+Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since 2026-12-01T10:00:00Z
+```
 
 ## Namespaces read through clusters
 
@@ -263,27 +309,54 @@ A namespace whose method row says `ivf` is read through its coded copy, which th
 
 The status's `ivf` block holds the serving `generation` (0 while the copy is read as one
 cluster), `clusters`, `clusters_capped_by` (`router` or `sample_memory` when the
-clusters are fewer than the rows ask for), `probes`, `codes_multiplier`, `fresh_rows`,
-`checked_recall` and `checked_recall_strict` (ties not counted) as the check of the
-serving generation, or of a build under way or failed, measured them (null while a ready
-build serves no generation, as after a user erasure), the build's `phase` and a `detail`
-sentence when the copy is read as one cluster, when the build failed, or while it waits
-for ClickHouse to apply the deletes of the rows it moved. The command names the method
-`ivf` and prints the block on one line in place of the index's state:
+clusters are fewer than the rows ask for), `probes`, `codes_multiplier`, `fresh_rows`
+(the last hourly count taken since the generation was served, or the count at its serve
+before the first one), `recentre_due` (a split under way, a cluster past
+twice the target rows, a generation below the serving one not deleted yet, or a cluster
+a purge took rows from not re-centred yet), `checked_recall` and `checked_recall_strict`
+(ties not counted) as the check of the serving generation, or of a build under way or
+failed, measured them (null while a ready build serves no generation), the build's
+`phase` and a `detail` sentence when the copy is read as one cluster, when the build
+failed, or while it waits for ClickHouse to apply the deletes of the rows it moved. The
+command names the method `ivf` and prints the block on one line in place of the index's
+state, with `upkeep due` while `recentre_due` holds:
 
 ```text
 Method: ivf (Clusters of the coded copy)
 ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 0.975), fresh tier 1,200 rows; build ready.
 ```
 
-An erasure of a user deletes the centroids of each namespace it touched, as they can
-hold the erased vectors. Those namespaces' searches scan the coded copy as one cluster
-until the centroids are trained again from the rows left; past the threshold such a read
-mostly passes its time limit, so the searches are answered by the scan of the chunks
-until then. An erasure of a namespace deletes its centroids. Under a legal hold, the erasure
-and the release of the held documents delete the namespace's centroids too, and its
-build trains again from the documents the hold keeps
+An hourly pass moves the rows of no cluster into their nearest one once they reach
+`LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`, and splits a cluster past twice that in two, with
+no read missing a row meanwhile. An erasure moves each cluster an erased row was in to
+the mean of the rows left before it deletes them, and the other clusters keep theirs. A
+purge of document versions, or a write's delete of its own chunks, records the clusters
+it takes rows from, which the next erasure or hourly pass re-centres, so no centroid
+keeps an erased vector. An erasure also deletes the centroids the copy back-fill trained
+and no search uses yet for any other namespace it touched, whose copy is then read as
+one cluster; an erasure of a namespace deletes its centroids
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
+
+## Warm and cold reads
+
+The documents leg of a `knowledge.search` or `search.query` answer names how its vector
+reads ran in `coverage.legs[].tier`: `cold` when one of the statements that ranked it took
+`LOOM_VECTOR_COLD_READ_MS` (150) or more of ClickHouse's time, `warm` when none did. The
+field is absent when the search ran no vector read, as in `search_mode: "lexical"`. A read
+whose vectors are not in the page cache or the vector index cache reads them from disk,
+and a warm read of a large scan can take as long; set the setting above the warm reads'
+slowest time on your largest namespaces.
+
+```json
+{ "leg": "knowledge", "state": "searched", "hits": 10, "tier": "warm" }
+```
+
+Every vector-ranked read sends `merge_tree_min_rows_for_concurrent_read` from
+`LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS` (1024), so a scan of a namespace or a scope
+smaller than ClickHouse's default of 163,840 rows reads on several threads. It returns
+the same rows, except among rows tied on distance at its cut, where the split between the
+threads decides which it keeps ([where there is a vector
+index](../architecture/clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)).
 
 ## Settings
 
@@ -299,11 +372,13 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks a namespace needs before `hnsw` may be set.                                                                                                                                    |
 | `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first`, `hnsw` or `ivf`.                                                                                                            |
 | `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`MEMORY`, `CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.                                                          |
-| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, and the rows a clustered read's probes are cut to.                                                                           |
+| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, the rows a clustered read's probes are cut to, and the most rows of the copies one search reads whole.                       |
 | `LOOM_VECTOR_METHOD_THRESHOLD_<CLASS>`       | `1070000`     | The same for each other class. No read of this release uses them.                                                                                                                              |
 | `LOOM_VECTOR_IVF_PROBES`                     | `64`          | Clusters a clustered read probes besides the fresh tier, unless its build's recall check raised them.                                                                                          |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`        | `10000`       | The rows a cluster is trained to hold.                                                                                                                                                         |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER`           | `50`          | Codes a clustered read rescores, as a multiple of its candidates, unless its build's recall check raised it.                                                                                   |
+| `LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS`  | `1024`        | Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read. `0` sends nothing, so ClickHouse's default applies.                                                 |
+| `LOOM_VECTOR_COLD_READ_MS`                   | `150`         | Milliseconds of server time at which one statement of the vector leg makes the leg's `tier` `cold`.                                                                                            |
 
 With the budget at `0`, no server writes an index row or reads an index, `hnsw` is
 refused, and the index builds drop every index's storage about 90 seconds after they

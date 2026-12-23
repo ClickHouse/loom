@@ -6,9 +6,9 @@ that prints the index's time without its recall, a reference line invented where
 benchmark has no row, a method outside the closed set sent to the server, a
 `set --json` that words the answer or drops a field of it, a `--json` that turns a
 dry run into a write, a status that leaves out a vector class's default, an `ivf`
-line that fails on a generation whose cluster count is not recorded or that the feature
-page shows otherwise, and an `ivf` namespace's status that names another method or an
-index state.
+line that fails on a generation whose cluster count is not recorded, that the feature
+page shows otherwise or that hides clusters due their upkeep, and an `ivf`
+namespace's status that names another method or an index state.
 """
 
 from __future__ import annotations
@@ -235,6 +235,36 @@ def test_status_prints_every_class_default_and_its_exact_tables(
     assert "Class defaults" not in capsys.readouterr().out
 
 
+def test_status_prints_the_copy_line_with_the_statuss_own_progress_figure(
+    calls: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The copy line prints the status's whole percent, never one of its own: the
+    dashboard prints the same figure. A ready copy is one word; a server that reports
+    no copy gets no line."""
+    calls.answer = _answer(
+        vector_copy={
+            "state": "backfilling",
+            "copied": 1_234_567,
+            "total": 2_939_445,
+            "progress": 41,
+            "started_at": "2026-12-01T10:00:00Z",
+            "ready_at": None,
+            "reason": "",
+        }
+    )
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    assert (
+        "Vector copy: backfilling 41% (1,234,567 of 2,939,445 rows) since 2026-12-01T10:00:00Z"
+    ) in capsys.readouterr().out.splitlines()
+    calls.answer = _answer(vector_copy={"state": "ready", "copied": 9, "total": 9, "progress": 100})
+    assert args.func(args) == 0
+    assert "Vector copy: ready" in capsys.readouterr().out.splitlines()
+    calls.answer = _answer()
+    assert args.func(args) == 0
+    assert "Vector copy" not in capsys.readouterr().out
+
+
 def test_a_width_without_a_benchmark_row_prints_no_figure(
     calls: _Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -418,3 +448,10 @@ def test_status_of_an_ivf_namespace_names_the_method_and_no_index_state(
         cli._ivf({"ivf": _ivf_block()})[0],
     ]
     assert not any(line.startswith("State:") for line in lines)
+
+
+def test_the_ivf_line_says_when_the_clusters_are_due_their_upkeep() -> None:
+    plain = "ivf: generation 3, 240 clusters, probes 64, multiplier 50, fresh tier 1,200 rows"
+    block = _ivf_block(checked_recall=None, phase="")
+    assert cli._ivf({"ivf": block}) == [plain + "."]
+    assert cli._ivf({"ivf": block | {"recentre_due": True}}) == [plain + ", upkeep due."]

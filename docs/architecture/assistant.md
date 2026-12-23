@@ -870,16 +870,22 @@ current time, with `date: "created"` when the question asks when something was w
 `loom_search` offers `query`, `top_k`, `contains`, `contains_whole`, `match`, `order`,
 `since`, `until`, `date`, `tags`, `page`, `sources`, `kinds`, `sections`, `exclude`,
 `collapse_documents`, `bodies`, `literal` and `uri_prefix`. `loom_fetch` offers
-`source_uri`, `chars`, `lines` and `revision`, in both modes, so an answer outside
-corpus mode also reads a long document a page at a time and the revision a citation
-names. An option the read surface lists that the op does not take is not offered. The
-model is never offered a namespace, the reply budget, a live read (`loom_search`'s
+`source_uri`, `chars`, `lines`, `revision` and `links`, in both modes, so an answer
+outside corpus mode also reads a long document a page at a time, the revision a
+citation names and the items linked to a document. `links` is offered without the
+nested options the MCP listing hides (`authority`, `as_of`, `derived`), which a call may
+still name. The walk reads under the answer's token, so its graph holds only what the
+asker may read. A graph node verifies no citation: the answer reads the item to cite it.
+The `next` of a cut graph or node is accepted as the server built it, its `fields`
+included, and a read that names `fields`, the graph alone, verifies no citation of its
+document. An option the read surface lists that the op does not take is not offered.
+The model is never offered a namespace, the reply budget, a live read (`loom_search`'s
 `live`, `loom_fetch`'s `fresh`), `fields`, `format` or `snippet_chars` (the citation
 check reads results whole), `loom_fetch`'s `items` (it checks one document a reply), or
-the link and facet options, and a call that names one is refused as outside the tool's
-schema, but for three. `reply_chars`: a reply's `cut.next` names it, and the host
-replaces it. `loom_search`'s `namespaces`: it is replaced with none. A `namespace`: the
-answer's own is accepted, set again by the host or, on `loom_search`, dropped, and any
+`loom_search`'s link and facet options, and a call that names one is refused as outside
+the tool's schema, but for three. `reply_chars`: a reply's `cut.next` names it, and the
+host replaces it. `loom_search`'s `namespaces`: it is replaced with none. A `namespace`:
+the answer's own is accepted, set again by the host or, on `loom_search`, dropped, and any
 other is refused as a change of the answer's scope. The host sends `loom_search` no
 namespace; the connection forces `namespace_scope: "this"`, an empty `namespaces` and
 `explain: false`, so the search reads the connection's default namespace alone, which
@@ -1000,6 +1006,63 @@ event tables and the analyst holds column grants on the views. Both physical tab
 and their storage metadata are outside those grants. The projections, signed
 predicates and definer clauses are included in the entity version digest.
 
+Four event columns answer, per call, what it returned, why it failed, which bot made it
+and whether it was marked. The views compute the first two from the row's argument map,
+which they do not grant (`_DERIVED` in `server/insights/domain/analysis.py`):
+
+| Column           | What it holds                                                                                                                                                                                                                                                                     |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `returned_items` | How many items the reply to a served read carried; NULL where no count is recorded (below).                                                                                                                                                                                       |
+| `error_class`    | The class of the exception a failed call ended with, such as `NotFoundError`; '' on success, on a marked row, for a failure recorded without its exception, and for a failed call of an op whose row keeps no argument (`retains_no_payload`). The exception's message stays out. |
+| `bot`            | The bot behind the call, by its name, from the caller's token; '' for none.                                                                                                                                                                                                       |
+| `mirror_marked`  | 1 for a call that ran a private source's leg, 0 otherwise; always 0 in `analysis_ordinary_agent_events`.                                                                                                                                                                          |
+
+`returned_items` reads what the ledger records of the answer (`event_args.project_result`),
+first match wins:
+
+1. `out_served_n`, the items the reply carried, an abstaining search's evidence included: of
+   a reply cut to its budget, or a page that continues one, only the items it holds any of
+   (`reply_budget.Fitted.carried`), so an item clipped across pages counts on each page that
+   carries part of it; of an MCP `code.search` only the places it lists; and of an assistant
+   connection's `namespace.worklist` only the rows the tool result bound keeps
+   (`lean_results.fit_worklist`). The ledger writes it for the list reads
+   `event_args.SERVED_LISTS` names: the ops `ASSISTANT_FOUND_FIELD` names, such as
+   `memory.list` and `code.search`, each counting its finds (a `code.symbol` answer of
+   candidates or `absent` verdicts alone reads 0); `memory.search`, the hits of the
+   namespaces a `taken_up` search reads included; `knowledge.search`, its live sources' hits
+   included; a `knowledge.get` of several documents (those found); `namespace.worklist`, the
+   rows it lists (`items` and `entries`, so a call that names no kind or asks `count_only`
+   reads 0, whatever waits); `namespace.validate` and `namespace.audit`, the findings that
+   flagged a row (`count` above 0, so a clean report reads 0); `namespace.taxonomy`, its
+   tags and entities; and `search.query`, every record list of its sections: the memory,
+   knowledge, conversations, profile and catalogue hits, the tracker's records with its
+   closest and nearest ones, and the live sources' hits and rows. `namespace.summary`
+   answers counts and records none. Every other list of those answers, and of the sections a
+   counted list is in, is named with its reason in `event_args.UNSERVED_LISTS`, such as the
+   namespaces a search read, a section's table form, a worklist's per-kind totals or the
+   tracker's signals, and a unit test holds the two maps to the lists the answers' models
+   declare. Which rows of a list are finds is keyed by op and list
+   (`event_args.SERVED_FINDS`); the support label's `out_hits` keeps its own rules
+   (`event_args.HIT_FINDS`).
+2. `out_found_n`, a bulk read's found keys.
+3. `out_found`, 1 or 0 for a read of one item.
+
+0 only ever means that the read was served and carried no find. The column reads NULL
+where no count is recorded: a failed call, a marked row, a served row whose answer the
+ledger did not record (an idempotent replay), a read whose op records no list count (such
+as `conversation.search`, `memory.timeline` or `facts.list`), and a call whose `slo_class`
+is `write` or `admin`, since such an op's `found` says that its target existed. A row an
+older build wrote holds no `out_served_n` and stays for the ledger's retention: its list
+read reads NULL, and its `knowledge.get` of several documents reads 1 or 0 from
+`out_found`.
+
+A marked row reads `returned_items` NULL and `error_class` '' with its other outcome
+fields, and `mirror_marked` tells it from a failed call. It keeps its `bot`, as it keeps
+its agent and subject: a call's bot comes from its token, never from what a mirror held.
+The mark says only that the call ran a private source's leg, which every such call is
+marked for whether or not anything was admitted
+([the mirror](document-sources.md#the-mirror)).
+
 ### The boundary is the database user
 
 The statement runs as a dedicated ClickHouse user, `loom_analyst`, never as Loom's own
@@ -1045,9 +1108,19 @@ reads nothing. A statement can read its own scope with `getSetting`, but the pol
 signs the query id Loom sends with the statement (`initialQueryID()`, the same on every
 server the statement fans out to), so a signature lifted from one statement reads
 nothing when sent with another, by the same caller or any other. The policy reads every
-setting through `toString`, so a statement that sets one to a number or an array cannot
-make the policy raise an error, whose message would quote the policy and its key; and
-Loom never passes on a ClickHouse message that names the scope settings.
+setting through `toString`, so a statement that sets one to a number or an array reads
+nothing, as any other changed scope does, rather than making the policy raise an error
+that quotes it; and Loom never answers with a ClickHouse message that names one of
+Loom's analysis settings (any `<prefix>loom_` setting, the scope settings and the
+profiles' stamps among them). Where an `insights.query` answer, the probe's server log
+lines or `loom ch-setup`'s analyst line quote a ClickHouse message, Loom first cuts out
+every `unhex('…')` literal, the form a policy holds its key in, and the start of one
+where ClickHouse's own quote of a statement ends (a syntax error quotes 160 characters),
+and only then cuts the message to length, so no part of a literal is left. ClickHouse
+quotes the statement in its messages, so a scope setting's name or a hex literal in a
+message does not show what went wrong: Loom answers that a statement must not set Loom's
+analysis settings only when ClickHouse refused a setting change that names a scope
+setting or a profile's stamp.
 
 **The settings prefix.** ClickHouse takes a custom setting only under a prefix its
 `custom_settings_prefixes` names: `SQL_` in ClickHouse's default configuration,
@@ -1110,7 +1183,12 @@ changes it. It keeps the secrets out of what is logged instead:
   `system.opentelemetry_span_log` (Cloud traces a share of statements), as only the
   number of characters it removed, and writes no `formatted_query`, which the cut does
   not reach. The printed SQL sets both first, for the session it runs in.
-- ClickHouse itself leaves the password out of a logged `IDENTIFIED BY`.
+- ClickHouse itself leaves the password out of a logged `IDENTIFIED BY` it parsed. A
+  statement it cannot parse is quoted as sent in its syntax error, which
+  `system.query_log`'s `exception` column and the server log keep whatever
+  `log_queries_cut_to_length` says. A line that quotes such a message through
+  `error_line` (`server/core/ch_errors.py`), as `loom ch-setup` and the analysis probe
+  do, has every `BY '<password>'` after an `IDENTIFIED` cut out.
 - With `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST` on, `log_comment` carries a statement's
   shape and first 200 characters; a statement that carries a secret, or one run as the
   analyst, carries the literal-masked shape alone.
@@ -1120,8 +1198,8 @@ changes it. It keeps the secrets out of what is logged instead:
   the HMAC, are written in the policy as `decrypt(encrypt(pad, key), key)` (AES-256-ECB),
   which ClickHouse evaluates to the pad and prints as `decrypt('aes-256-ecb', '[HIDDEN]')`
   in an error message, in `SHOW CREATE ROW POLICY` and, from ClickHouse 26.12, in
-  `system.row_policies`. The HMAC is the same, so a build N-1, which wrote the pads in
-  clear, signs statements these policies accept.
+  `system.row_policies`. `decrypt` gives back the pad, so the policy computes the same
+  HMAC-SHA256 that Loom signs a scope with (`sign_scope`).
 
 The key is in ClickHouse's own access storage (on disk, or in Keeper when access is
 replicated), in a backup of the access entities, in the distributed DDL queue of a
@@ -1181,11 +1259,11 @@ keeps:
   loosens N's policies. N-1 keeps answering on N's entities: its statements that name a
   column N dropped are refused until the roll forward.
 - **The order of a write.** The version is the last of the entities. The main
-  profile's pins come after every policy, the canary's included: on an upgrade the older
-  profile's `log_queries = 0` stays in force until no policy holds the pads in clear.
-  They come before every grant, so a new pin is in force before the grant it guards. A
-  first draw by a boot or `loom ch-setup`, made while no analyst user exists, stores the
-  secrets row before it creates the user. A rotation, by the CLI or the printed SQL
+  profile's pins come after every policy, the canary's included, so a pin this build
+  drops holds until no older policy is left, and before every grant, so a new pin is in
+  force before the grant it guards. A first draw by a boot or
+  `loom ch-setup`, made while no analyst user exists, stores the secrets row before it
+  creates the user. A rotation, by the CLI or the printed SQL
   (both with [analysis key rotation](#analysis-key-rotation-limits)), is a short maintenance step that keeps analysis
   unavailable while it runs:
 
@@ -1375,7 +1453,8 @@ one probe long.
 The allowlist covers metadata, not content: the identity tuple, keys, kinds, versions,
 timestamps, counts, statuses, op names and latencies, from the memory, conflict, usage,
 document and request-ledger tables. Memory values, document text, chunks, prompts,
-search queries and ledger arguments are left out; a question about content goes through
+search queries and ledger arguments are left out, a call's result count and exception
+class aside ([the event columns](#the-analysis-op)); a question about content goes through
 `memory.search`, `memory.ask` or `knowledge.search`, which apply their own scope and
 sensitivity rules. A document's row carries its `tags`, `source_link` and `dated_at`, so
 a statement counts a namespace's documents per tag, per source link or per month; its

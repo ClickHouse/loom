@@ -13,7 +13,7 @@ from server.core.ch import write_limit_s
 from server.core.leases import SlotGroup
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit
-from server.memory.store import review_gate, suite_gate
+from server.memory.store import protection_gate, review_gate, suite_gate
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
@@ -69,7 +69,7 @@ async def checked_write(
     else:
         # A value write: its key fences and one free stripe of each scope of its rows.
         slots, wait_s = refusals.fence_slots(rows), _admission_wait_s()
-    # Before the fences: no fence is held across the read of the review rule or the suites.
+    # Before the fences: no fence is held across the read of the rules or the suites.
     writer = review_gate.writer()
     rules = await review_gate.rules_for(rows, writer=writer, ch=ch)
     required = await suite_gate.read(rows, ch)
@@ -79,7 +79,15 @@ async def checked_write(
         current = await memory_rows_by_identity_keys(
             list(fenced_keys), ch=ch, sequential=True, include_tombstoned=True
         )
-        admit(rows, current, writer=writer, rules=rules, suite=required)
+        with protection_gate.counting_refusals():
+            admit(
+                rows,
+                current,
+                writer=writer,
+                rules=rules.review,
+                protection=rules.protection,
+                suite=required,
+            )
         if expected_heads is not None:
             # Clock skew lets independent writers choose the same head+2 version.
             if any(

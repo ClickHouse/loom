@@ -19,7 +19,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from server.code.domain.index.repo_documents import KIND_TAG
-from server.core import label_scope
+from server.core import label_scope, leg_work
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
 from server.core.read_envelope import CoverageNotes
@@ -219,6 +219,8 @@ class RepoSearch:
             )
             # A repository ranking that read a sample leaves the merged answer incomplete.
             output._lexical = lexical_leg.first_path([output._lexical, self.extra.output._lexical])
+            # A cold repository read makes the merged answer's reads cold.
+            output._tier = leg_work.colder([output._tier, self.extra.output._tier])
             # Both searches take the same literal fields: they differ only when one's
             # literal leg failed.
             if self.extra.output._literal == "dropped":
@@ -289,16 +291,17 @@ async def resolve_repo_search(
 ) -> RepoSearchRequest:
     """The search `input` asks for, over `scope` when given (`resolve_search`), and the
     search of `repo_namespace`'s documents that joins it. They do not join a search with
-    a source filter, since they belong to no source, nor one ordered by date: ranked by
-    relevance and past its cursor, they would break its order and come back on every
-    page."""
+    a source filter, since they belong to no source, nor one with a link filter, which is
+    compiled over the base scope alone, nor one ordered by date: ranked by relevance and
+    past its cursor, they would break its order and come back on every page."""
     from server.knowledge.app.knowledge_search import resolve_search
 
     input = input.model_copy(deep=True)
     base = await resolve_search(input, scope=scope)
     extra = None
     deadline = asyncio.get_running_loop().time() + settings.knowledge_repo_docs_timeout_s
-    joins = not (input.sources or input.kinds) and input.order != "recent"
+    linked = input.linked_to is not None or input.not_linked is not None
+    joins = not (input.sources or input.kinds or linked) and input.order != "recent"
     if repo_namespace and input.query.strip() and joins:
         try:
             async with asyncio.timeout_at(deadline):

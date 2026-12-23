@@ -1020,9 +1020,9 @@ keep the fake LLM.
   (`cache.ephemeral.dataSourceRef`). The variable moves every alias, `bge-small` too, so
   a pod set this way fetches `bge-small` instead of using the copy the image carries;
   leave it at `/app/models` to embed with `bge-small` and no network. The files come from
-  `huggingface.co` directly, with no mirror setting. A file it answers 429 or 503 for is
-  asked for twice more, after its `Retry-After` (at most 10 s), else after 1 s and 2 s;
-  any other error fails the fetch at once.
+  `huggingface.co` directly, with no mirror setting. A file it or its gateway answers 429,
+  502, 503 or 504 for is asked for twice more, after its `Retry-After` (at most 10 s),
+  else after 1 s and 2 s; any other error fails the fetch at once.
 - **Local reranker.** `LOOM_LOCAL_RERANKERS` lists the `builtin:local` aliases the
   deployment serves: `jina-v1-tiny` by default, `jina-v1-tiny,jina-v1-turbo` for both, or
   none when empty. A request or namespace naming another gets a 422 naming the setting,
@@ -1704,16 +1704,15 @@ serve` refuses to start with the settings set.
 
 The repository [`Dockerfile`](../../Dockerfile) builds the server image every rung uses:
 
-| Stage               | Produces                                                                                                                                                                                                   |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `py-builder`        | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                                     |
-| `local-models`      | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`)               |
-| `frontend-builder`  | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                                    |
-| `go-builder`        | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                              |
-| `node-builder`      | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                                            |
-| `jvm-builder`       | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                                         |
-| `pg-repack-builder` | `pg_repack` 1.5.3's client, which erasures and purges under the Postgres authority run ([content keys](../architecture/storage-authority.md#content-keys))                                                 |
-| runtime             | Python 3.12, non-root user `loom` (uid/gid 999), `git`, `pg_repack` and libpq, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
+| Stage              | Produces                                                                                                                                                                                     |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                       |
+| `local-models`     | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`) |
+| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                      |
+| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                |
+| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                              |
+| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                           |
+| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models`          |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,
 over HTTPS when `LOOM_TLS_CERT_FILE` is in its environment), and

@@ -1,6 +1,6 @@
 """loom.namespace_ontology's statements on clickhouse-local against the production table:
 a written entry reads back whole, the newest version answers, and the cache's snapshot
-keeps every relation verb but only accepted entries of other kinds."""
+keeps every relation verb and the accepted and pending entries of the other kinds."""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ def _row(kind: str, name: str, status: str = "accepted", **fields: Any) -> dict[
         "code_refs": [],
         "transitive": 0,
         "ever_accepted": 1,
+        "entity_spec": "",
         **fields,
     }
 
@@ -79,7 +80,9 @@ async def test_the_newest_version_answers(tmp_path: Path) -> None:
     assert read is not None and (read["inverse"], read["updated_at"]) == ("", later)
 
 
-async def test_the_snapshot_keeps_every_relation_and_accepted_types(tmp_path: Path) -> None:
+async def test_the_snapshot_keeps_every_relation_and_accepted_and_pending_types(
+    tmp_path: Path,
+) -> None:
     ch = KeptCH(tmp_path, ddl("namespace_ontology"))
     for row in (
         _row("entity_type", "service", description="x" * 20),
@@ -92,14 +95,15 @@ async def test_the_snapshot_keeps_every_relation_and_accepted_types(tmp_path: Pa
         await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
     rows = await store.read_snapshot("acme", "eng", chars=5, ch=ch)  # type: ignore[arg-type]
     assert [(r["kind"], r["name"], r["status"], r["description"]) for r in rows] == [
+        ("entity_type", "draft", "pending", ""),
         ("entity_type", "service", "accepted", "xxxxx"),
         ("relation_verb", "backport_of", "tombstoned", ""),
         ("relation_verb", "closes", "pending", ""),
         ("relation_verb", "works_at", "accepted", ""),
     ]
-    assert rows[1]["aliases"] == ["backports"] and rows[3]["cardinality"] == "one"
+    assert rows[2]["aliases"] == ["backports"] and rows[4]["cardinality"] == "one"
     # The cache reads the transitive flag, and no other vocabulary field.
-    assert [r["transitive"] for r in rows] == [0, 0, 0, 1]
+    assert [r["transitive"] for r in rows] == [0, 0, 0, 0, 1]
     assert not {"usage_notes", "code_refs", "ever_accepted"} & set(rows[0])
     accepted = await store.read_entries("acme", "eng", kind=None, status="accepted", ch=ch)  # type: ignore[arg-type]
     assert [r["name"] for r in accepted] == ["service", "backport_of", "closes", "works_at"]
@@ -129,6 +133,33 @@ async def test_the_relation_verbs_of_many_namespaces_read_in_one_statement(
         ("ops", "tracks", "accepted"),
     ]
     assert rows[0]["aliases"] == ["shuts"] and rows[1]["inverse"] == ""
+
+
+async def test_the_layers_read_holds_the_snapshots_rows_and_each_key_whole(
+    tmp_path: Path,
+) -> None:
+    # A register reads its term and every row its checks compare in one statement.
+    ch = KeptCH(tmp_path, ddl("namespace_ontology"))
+    for row in (
+        _row("entity_type", "service", description="x" * 20, usage_notes="notes"),
+        _row("entity_type", "draft", status="pending", description="y" * 20),
+        _row("entity_type", "other", status="pending"),
+        _row("relation_verb", "closes", status="pending", description="long text"),
+        _row("attribute", "pet", status="tombstoned"),
+    ):
+        await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
+    keys = [("entity_type", "draft"), ("attribute", "pet")]
+    rows = await store.read_layers("acme", "eng", keys=keys, chars=5, ch=ch)  # type: ignore[arg-type]
+    assert [(r["kind"], r["name"], r["status"], r["description"]) for r in rows] == [
+        ("attribute", "pet", "tombstoned", ""),
+        ("entity_type", "draft", "pending", "y" * 20),
+        ("entity_type", "service", "accepted", "xxxxx"),
+        ("relation_verb", "closes", "pending", ""),
+    ]
+    assert set(store.ROW_COLUMNS) - {"org", "namespace"} <= set(rows[2])
+    assert rows[2]["usage_notes"] == "notes"
+    unkeyed = await store.read_layers("acme", "eng", keys=[], chars=5, ch=ch)  # type: ignore[arg-type]
+    assert [r["name"] for r in unkeyed] == ["service", "closes"]
 
 
 async def test_the_live_code_refs_leave_out_retired_entries(tmp_path: Path) -> None:

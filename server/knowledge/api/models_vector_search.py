@@ -24,6 +24,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from server.core.vectors.index import classes
+from server.knowledge.domain.vector_copy import CopyState
 from server.knowledge.domain.vector_search_option import Method, Reason, State
 from server.operations.reply_shape import ReplyResume
 
@@ -103,8 +104,14 @@ class VectorIvfStatus(BaseModel):
     # multiple of its candidates: the larger of the setting and the build's recall check.
     probes: int = 0
     codes_multiplier: int = 0
-    # Rows in the fresh tier, which every search reads, when the generation was served.
+    # Rows of no cluster, which every search reads (the fresh tier): from the hourly
+    # count, or from when the generation was served when that is newer.
     fresh_rows: int = 0
+    # Whether upkeep of the clusters is under way or due: a split not finished, a cluster
+    # past twice vector_ivf_target_cluster_rows at the last count, a cluster a purge took
+    # rows from not re-centred yet, or a generation older than the serving one not
+    # deleted yet.
+    recentre_due: bool = False
     # recall@10 of the clusters against the exact scan of the copy, counting ties and
     # strictly by key, from the check of the serving generation or of a build under way
     # or failed; null before one, and while a ready build serves no generation.
@@ -115,6 +122,25 @@ class VectorIvfStatus(BaseModel):
     # One sentence on why the copy is read as one cluster, why the build failed or what
     # it waits for; '' otherwise.
     detail: str = ""
+
+
+class VectorCopyStatus(BaseModel):
+    """The namespace's coded copy of its vectors, which searches rescore from once ready."""
+
+    # 'waiting' (the upgrade that writes copies is not on every replica yet), 'queued'
+    # (a build slot is to come), 'backfilling' or 'ready'.
+    state: CopyState
+    # Rows copied and rows to copy, of the serving model. `copied` is an upper bound (a
+    # batch counts every row of the addresses it walked), never shown past `total`.
+    copied: int = 0
+    total: int = 0
+    # Whole percent of copied over total, rounded down; 100 only once ready. The CLI and
+    # the dashboard print this figure.
+    progress: int = Field(default=0, ge=0, le=100)
+    started_at: datetime | None = None
+    ready_at: datetime | None = None
+    # Why a copy that was ready is filled again: 'copy_rows_missing', or ''.
+    reason: str = ""
 
 
 class VectorSearchStatusOutput(BaseModel):
@@ -179,6 +205,8 @@ class VectorSearchStatusOutput(BaseModel):
     class_defaults: list[VectorClassDefault] = Field(default_factory=list, max_length=7)
     # For a namespace whose method row says `ivf`: its clusters; null otherwise.
     ivf: VectorIvfStatus | None = None
+    # The namespace's coded copy; null for a namespace with no live chunk and no copy.
+    vector_copy: VectorCopyStatus | None = None
 
 
 class VectorSearchSetOutput(VectorSearchStatusOutput):

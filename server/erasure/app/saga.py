@@ -58,7 +58,6 @@ from server.erasure.app.saga_steps import (
     DOCUMENT_STEPS,
     HOLD_WAITS_STEP,
     JOB_DELETE_STEPS,
-    KEY_DELETING_STEPS,
     MEDIA_JOBS_CUT,
     NAMESPACE_STEPS,
     PG_ONLY_STEPS,
@@ -96,6 +95,7 @@ from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_mess
 from server.memory.app import webhooks
 from server.memory.app.kind_status import WaitsForErasure
 from server.memory.app.provenance import writer_actor
+from server.memory.domain import protection
 from server.observability import audit
 from server.settings import settings
 
@@ -325,13 +325,19 @@ def _filed(input: ErasureRequestInput) -> tuple[str, FiledOn]:
 def _erasure_change(
     input: ErasureRequestInput, erasure_id: str, actor: str
 ) -> governance_journal.Change:
-    """The erasure's restrictive record, the same for every run of its saga. A long scope
-    (a long namespace list) is named by its SHA-256; the erasure ledger keeps the whole
-    value under the same erasure id."""
+    """The erasure's restrictive record, the same for every run of its saga. Its scope is
+    kept whole up to the kind's bound (`governance_journal.BODY_BOUNDS`), so a replay after
+    a restore runs it again; a longer one is named by its SHA-256, and the erasure ledger
+    keeps the whole value under the same erasure id. It carries the requester, which the
+    journal seals, and the urgency, so an erasure a restore took back before it completed
+    resumes under both; a requester over `TEXT_RECORD_MAX` is named by its SHA-256, sealed
+    too, so the rest of the body stays under BODY_MAX_BYTES (`text_field`)."""
     body = {
         "erasure_id": erasure_id,
         "scope_type": input.scope_type,
-        **governance_journal.text_field("scope_value", input.scope_value),
+        **governance_journal.text_field("requester", input.requester),
+        "urgency": input.urgency,
+        **governance_journal.text_field("scope_value", input.scope_value, "erasure.request"),
     }
     namespace, filed_on = _filed(input)
     return governance_journal.removal_change(
@@ -341,7 +347,7 @@ def _erasure_change(
         body=body,
         actor=actor,
         filed_on=filed_on,
-        record_id=governance_journal.stable_record_id("erasure", erasure_id),
+        record_id=governance_journal.erasure_record_id(erasure_id),
     )
 
 
@@ -360,13 +366,15 @@ def _receipt_change(
     reach: Sequence[receipts.CopyReached] | None,
 ) -> governance_journal.Change:
     """The erasure's completion record, filed where its request's record is: what a replay
-    after a restore that lost the ledger row needs beside that record, ids, times and
-    counts only. `residue` and `copies_reached` are None when `census` is, the census
-    having left a store uncounted; each store reached is `[store, rows, residue]`, which
-    keeps a namespace scope's every census table within the body bound. Its id is the
-    erasure's, so the journal keeps the body of the first run that wrote it: a run that
-    stops before its completed row leaves a receipt whose times, steps and counts are its
-    own, not those of the run that completes the ledger row."""
+    after a restore that lost the ledger row needs beside that record, ids, times, counts
+    and the requester, which the journal seals, named by its SHA-256 over
+    `TEXT_RECORD_MAX` as in the request's record, so the body stays under BODY_MAX_BYTES.
+    `residue` and `copies_reached` are None when `census` is, the census having left a
+    store uncounted; each store reached is `[store, rows, residue]`, which keeps a
+    namespace scope's every census table within the body bound. Its id is the erasure's,
+    so the journal keeps the body of the first run that wrote it: a run that stops before
+    its completed row leaves a receipt whose times, steps and counts are its own, not
+    those of the run that completes the ledger row."""
     input, row = run.input, run.row
     namespace, filed_on = _filed(input)
     reached = None if reach is None else [[r.store, r.rows, r.residue] for r in reach]
@@ -379,6 +387,7 @@ def _receipt_change(
         body={
             "erasure_id": run.erasure_id,
             "scope_type": input.scope_type,
+            **governance_journal.text_field("requester", input.requester),
             "urgency": input.urgency,
             "requested_at": iso_utc_ms(run.requested_at),
             "completed_at": iso_utc_ms(completed_at),
@@ -539,8 +548,7 @@ async def _reopen_checkpointed_steps(
     document no row waits for. A step that owns a table the last census found rows in
     runs again, and under Postgres its mark in the ledger row is dropped
     (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again whenever
-    `pg_memory.delete` does, and `content_keys.rewrite` whenever a step that deletes keys
-    does, its mark dropped too."""
+    `pg_memory.delete` does."""
     always = {"verify.residue", DOCUMENT_PEOPLE_STEP, HOLD_WAITS_STEP}
     completed = set(previously_completed) - always
     reopened = erasure_census.steps_to_reopen(residue, census_scope) & completed
@@ -559,11 +567,6 @@ async def _reopen_checkpointed_steps(
         # Its rerun waits out the deliveries it removes again, and only the capture after it
         # finds what lands during that wait.
         completed.discard("memory.refusals.delivered")
-    if KEY_DELETING_STEPS - completed and "content_keys.rewrite" in completed:
-        # A rerun may delete keys, and only a rewrite that starts after it leaves them out.
-        completed.discard("content_keys.rewrite")
-        if pg.enabled():
-            await erasure_pg_ledger.unmark_steps(org, erasure_id, ["content_keys.rewrite"])
     return completed
 
 
@@ -1192,7 +1195,8 @@ async def _do_step(
     # step: the reason on the ledger says which step stopped the saga, whatever the
     # cause's own message.
     try:
-        with erasure_mutations.step_scope(step_name):
+        # An erasure is asked by an administrator and by law: it takes a protected memory.
+        with erasure_mutations.step_scope(step_name), protection.exempt("erasure"):
             n = await step_fn()
     except HoldsUnreadable as e:
         # Unread holds keep every document: the step is not done, and runs again.

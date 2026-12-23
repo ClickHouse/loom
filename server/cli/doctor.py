@@ -1082,6 +1082,106 @@ def _doctor_settings_notices_check() -> tuple[str, str, str]:
     return ("settings_notices", WARN, " ".join(n["text"] for n in notices))
 
 
+_VECTOR_COPY_READ_S = 30.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
+    """The `vector_copy` doctor line: how many document namespaces' coded copies are
+    complete, so their searches rescore from the copy, and how many are backfilling,
+    queued for a build slot or waiting for every replica to run the upgrade. A WARN
+    while any is not ready, never a FAIL: the build worker fills them, and their
+    searches read the chunks meanwhile. The copies counted are those of the embedder
+    that serves (`_doctor_models_served`): the environment's, or the saved
+    configuration's where that serves. A WARN marked not checked where the doctor
+    cannot read which serves, or where the saved configuration serves and does not
+    open: the copies of no model it can name are the ones searches read."""
+    import asyncio
+
+    from server.core.ch import stops_when_cut
+    from server.core.secrets_at_rest import root_names
+    from server.embedding.embedder import served_model_label
+    from server.knowledge.app import vector_copy_backfill
+
+    async def read(client: Any, model: str) -> dict[str, int]:
+        # A read the bound below cuts stops in ClickHouse too, not at its own limit.
+        with stops_when_cut():
+            return await vector_copy_backfill.census(model, ch=client)
+
+    try:
+        served = _doctor_models_served()  # outside the read: it runs its own event loop
+        saved = served.saved_embedder
+        if served.models_served is None:
+            why = f": {served.unread}" if served.unread else ""
+            return (
+                "vector_copy",
+                WARN,
+                f"not checked: which model configuration serves could not be read{why}",
+            )
+        if served.models_served is False and saved is None:
+            return (
+                "vector_copy",
+                WARN,
+                "not checked: the configuration saved in Settings → Models & keys serves, "
+                f"and it does not open with {root_names()}",
+            )
+        # A saved configuration's model is its stored label: it names no fake, prefix or
+        # alias model, and a local one as `local` or `local:<alias>`.
+        model = saved.model if saved else served_model_label(str(settings.embedding_model))
+        counts = asyncio.run(
+            asyncio.wait_for(
+                _doctor_client_read(
+                    "loom doctor counts vector copies",
+                    functools.partial(read, model=model),
+                    check_authority=True,
+                ),
+                timeout=_VECTOR_COPY_READ_S,
+            )
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("vector_copy", e, _VECTOR_COPY_READ_S)
+    if not sum(counts.values()):
+        return ("vector_copy", PASS, "no namespace holds document vectors")
+    done, line = vector_copy_backfill.summary(counts)
+    if done:
+        return ("vector_copy", PASS, line)
+    return (
+        "vector_copy",
+        WARN,
+        f"{line}. Searches of a namespace whose copy is not ready rescore from loom.chunks; "
+        "the vector index worker fills each copy, the most searched first.",
+    )
+
+
+def _doctor_run_reads_durability_check(settings: Any) -> tuple[str, str, str]:
+    """The `run_reads_durability` doctor line: how a run's record of the namespaces it
+    read is stored. Its insert waits for a majority of the table's replicas, so on two
+    ClickHouse replicas one replica down refuses the reads of every bot that can write and
+    the `run.begin` of every run that is recorded."""
+    from server.core import pg
+    from server.memory.store import run_reads as run_reads_store
+    from server.observability.problems import RUN_READS_TWO_REPLICAS
+
+    name = "run_reads_durability"
+    if pg.enabled():
+        return (name, PASS, "the Postgres authority holds run reads")
+    try:
+        rows = _doctor_ch_query(
+            settings, f"{run_reads_store.REPLICA_SHAPE_SQL} FORMAT JSONEachRow", {"db": database()}
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return (name, WARN, f"could not read system tables: {e}")
+    engine = str(rows[0]["engine"]) if rows else ""
+    replicas = int(rows[0]["replicas"] or 0) if rows else 0
+    shape = run_reads_store.shape(engine, replicas)
+    if shape == "two_replicas":
+        return (name, WARN, RUN_READS_TWO_REPLICAS)
+    if shape == "quorum":
+        return (name, PASS, f"{replicas} replicas take a majority quorum")
+    if shape == "shared":
+        return (name, PASS, "a shared engine holds every acknowledged insert")
+    return (name, PASS, "one replica holds every acknowledged insert")
+
+
 def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
     """The doctor lines that read ClickHouse; skipped (`settings` None) when it
     did not answer."""
@@ -1098,6 +1198,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "trusted_proxies",
                     "keeper",
                     "replica_consistency",
+                    "run_reads_durability",
                     "block_number_columns",
                     "restore_backlog",
                     "repo_audience_config",
@@ -1106,6 +1207,8 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "settings_notices",
                     "governance_journal",
                     "backups",
+                    "restore_drill",
+                    "vector_copy",
                 )
             ),
         ]
@@ -1118,6 +1221,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_trusted_proxies_check(settings),
         _doctor_keeper_check(settings),
         _doctor_replica_consistency_check(settings),
+        _doctor_run_reads_durability_check(settings),
         _doctor_block_columns_check(settings),
         _doctor_restore_backlog_check(settings),
         _doctor_repo_audience_check(settings),
@@ -1126,6 +1230,8 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_settings_notices_check(),
         _doctor_governance_journal_check(),
         _doctor_backups_check(settings),
+        _doctor_restore_drill_check(settings),
+        _doctor_vector_copy_check(settings),
     ]
 
 
@@ -1147,6 +1253,49 @@ def _doctor_backups_check(settings: Any) -> tuple[str, str, str]:
     status, detail, repair = backup_groups.backups_check(reading, naive_utc_now())
     text = f"{detail}: {repair}" if repair else detail
     return ("backups", _DOCTOR_GRADE[status], text)
+
+
+def _doctor_restore_drill_check(settings: Any) -> tuple[str, str, str]:
+    """The `restore_drill` doctor line: the newest drill `loom restore-drill record` wrote,
+    its class, its total against the recovery time and the indexes it built again. Loom
+    Lite takes no native backup to drill: its data directory is its backup."""
+    from datetime import timedelta
+
+    from server.core import backup_points
+    from server.core.backup_groups import LITE, duration_text
+    from server.core.datetimes import naive_utc_now
+
+    if settings.storage == "chdb":
+        return ("restore_drill", PASS, LITE)
+    try:
+        rows = _doctor_ch_query(
+            settings, backup_points.LATEST_DRILL_SQL + " FORMAT JSONEachRow", {}
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("restore_drill", WARN, f"could not read loom.backup_points: {e}")
+    drill = backup_points.drill_of(rows)
+    if drill is None:
+        return (
+            "restore_drill",
+            WARN,
+            "none recorded: run loom restore-drill each release; see "
+            "docs/operations/backup-and-recovery.md#the-restore-drill",
+        )
+    d = drill.detail
+    timings = d.get("timings") or {}
+    rebuilt = sum(int(r.get("rebuilt") or 0) for r in (d.get("index_rebuild") or {}).values())
+    age = duration_text(naive_utc_now() - drill.finished_at)
+    total = duration_text(timedelta(seconds=float(timings.get("total_s") or 0)))
+    bound = duration_text(timedelta(seconds=float(d.get("bound_s") or 0)))
+    rebuild = duration_text(timedelta(seconds=float(timings.get("index_rebuild_s") or 0)))
+    text = (
+        f"{'passed' if drill.passed else 'failed'} {age} ago ({d.get('capacity_class')}, "
+        f"{total} of {bound}, {rebuilt} index scopes rebuilt in {rebuild})"
+    )
+    if drill.passed:
+        return ("restore_drill", PASS, text)
+    reasons = "; ".join(str(r) for r in d.get("reasons") or ())
+    return ("restore_drill", FAIL, f"{text}: {reasons}" if reasons else text)
 
 
 _GOVERNANCE_JOURNAL_READ_S = 30.0  # not a setting: a bound on one diagnostic read

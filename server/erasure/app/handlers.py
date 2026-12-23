@@ -24,7 +24,7 @@ from server.auth.directory import ClassificationUnavailable, repositories_read_o
 from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
 from server.code.app.audit_names import listed_namespaces
-from server.core import ch, mode_steps, pg
+from server.core import ch, mode_steps, pg, request_work
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import (
@@ -108,6 +108,7 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
+from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import writes_left
 from server.erasure.store.rows import RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
@@ -723,6 +724,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     await _audit_high_rows(input.org, mem_rows)
     await _audit_high_rows(input.org, conv_rows, _CONVERSATION_SUBJECT)
     await _audit_high_rows(input.org, thread_rows, _THREAD_SUBJECT)
+    _note_exported(input, (mem_rows, know_rows, conv_rows, thread_rows, evt_rows, aud_rows))
 
     counts = {
         "memory": mem_count,
@@ -762,6 +764,23 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         agent_events=ErasureExportSection(rows=evt_rows, count=evt_count, truncated=evt_trunc),
         audit_log=ErasureExportSection(rows=aud_rows, count=aud_count, truncated=aud_trunc),
     )
+
+
+def _note_exported(
+    input: ErasureExportInput, sections: tuple[list[dict[str, object]], ...]
+) -> None:
+    """Note the namespaces the export serves from as its run's reads
+    (`request_work.note_served`): the one a namespace export names, which its answer
+    speaks of even where it holds no row, and that of each row it serves. The answer can
+    hold every section at `section_limit`, too many values for the record to read back
+    from it."""
+    if input.scope_type == "namespace":
+        request_work.note_served(input.scope_value)
+    for rows in sections:
+        for row in rows:
+            namespace = row.get("namespace")
+            if isinstance(namespace, str):
+                request_work.note_served(namespace)
 
 
 async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) -> bool | None:
@@ -928,6 +947,8 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         reference=str(row.get("reference") or ""),
     )
     out.copies_reached = _detail_copies(out.erasure_id, detail, row.get("completed_at"))
+    if pg.enabled() and out.status == "completed":
+        out.keys_retired = await _keys_retired(str(row["org"]), out.erasure_id)
     if scope_type == "speaker":
         _set_speaker_counts(out, _detail_counts(detail))
         _set_speaker_receipt(out, speaker, detail, auth)
@@ -983,6 +1004,17 @@ def _set_hold_fields(
         else [WaitingOnHold(**w) for w in fields.waiting_on_holds]
     )
     out.holds_partial = fields.holds_partial
+
+
+async def _keys_retired(org: str, erasure_id: str) -> bool | None:
+    """The receipt's `keys_retired` from Postgres's ledger; None, noted, when it could not
+    be read: the status answers from ClickHouse's ledger without it."""
+    try:
+        return await erasure_pg_ledger.keys_retired(org, erasure_id)
+    except Exception as e:  # noqa: BLE001 — the status answers without the receipt
+        log.warning("erasure.status: keys_retired unread (%s)", type(e).__name__)
+        degradations.partial("erasure.status", "keys_retired_unread")
+        return None
 
 
 async def _sources_left(org: str) -> tuple[list[SourceWithoutReader] | None, bool]:

@@ -234,6 +234,20 @@ fails (a failover lost commits and new writes took their seqs), it reads every r
 again, as it does at boot and every `LOOM_JWT_REVOCATION_FULL_READ_SECONDS` (an hour). A
 full read keeps the revocations the process writes while it runs.
 
+A subject name is an org's, as `user:<id>` is: a subject's revocation and its cutoff name
+the org they hold in (`revocation.subject_key`), so the same name's account in another org
+keeps working, and a token is refused by the revocations in its own org of its subject and
+of the subjects it was made from. A token of no one org (`*`) is refused by its subject's
+revocation in any org. The key holds the org with its `%` and `/` percent-encoded, so an org
+name from before the DNS-label rule gets a revocation of its own too. Two kinds of row still
+hold in every org: an `sa:` subject's, since a bot's name is unique in the deployment, and
+one written before revocations named their org, which the upgrade never narrows, since the
+directory cannot list every org a subject holds tokens in; an operator narrows one by its
+jti ([deprovisioning](../operations/sso.md#deprovisioning-without-scim)). A revocation in
+`-` or in an org the deployment does not know (no configuration names it and no namespace of
+it is registered) is refused, since it would refuse no token
+(`subject_revocation.unknown_org_refusal`).
+
 Operator cutoffs only advance. Every cutoff writer holds the same subject lease while
 reading and writing the cutoff. Revoking an account records every directory spelling
 before token-list housekeeping, so a busy token name cannot leave its login subject active.
@@ -306,13 +320,11 @@ email (`subject_revocation.revoke_in_org` with a cutoff, recorded by
 revocations within `jwt_revocation_cache_ttl_seconds`. Other events, subject formats and
 emails are accepted (202) and ignored.
 
-A subject's revocation holds in every org, as `/v1/admin/revoke_subject`'s does, and the
-sign-in sessions and bot tokens it ends are the subject's in every org. An org-scoped
-revocation exists only for an org's own SCIM token under the Postgres authority, on that
-SCIM's own key. So a transmitter's `orgs` decide whom it may name, not where the
-revocation holds: an email no listed org has verified is ignored, so a transmitter cannot
-end the sessions of a person outside its orgs, and one it may name loses their earlier
-tokens everywhere.
+The revocation holds in that listed org alone, as `/v1/admin/revoke_subject`'s does, and
+the sign-in sessions and bot tokens it ends are the subject's in that org. So a
+transmitter's `orgs` decide whom it may name and where: an email no listed org has
+verified is ignored, so a transmitter cannot end the sessions of a person outside its
+orgs, and one it may name loses their earlier tokens in each listed org that verified it.
 
 An event that fails a check answers 400 with its RFC 8935 code (`invalid_request`,
 `invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores that cannot be read
@@ -411,19 +423,25 @@ VIEWER < WRITER < ADMIN < ORG_ADMIN < PLATFORM_ADMIN
 
 Each op declares `required_role`.
 
-- Grants, a scoped token's `ns_roles` and `loom mint-token --roles` hold only `viewer`,
-  `writer` or `admin`. An `ns_roles` entry naming anything else confers nothing.
+- Grants and a scoped token's `ns_roles` hold only `viewer`, `writer` or `admin`. An
+  `ns_roles` entry naming anything else confers nothing.
 - A flat `roles` claim may name any role, so a gateway can sign `org_admin`, and its token
   then reaches what an org admin's does
   ([what an org admin reaches](#what-an-org-admin-reaches)) though no `loom.org_admins` row
-  names its subject. Loom assigns it at sign-in to a subject whose `loom.org_admins` row is live, on a cell and with no
-  router alike: the row is written when the subject redeems its org's owner claim
-  ([owner claims](cells.md#owner-claims)) or when an org admin or platform admin makes it
-  one ([what an org admin reaches](#what-an-org-admin-reaches)). Removing it ends that org's `org_admin` tokens of
-  the subject, never the same name's tokens in another org. No new account takes a name
-  holding a live `loom.org_admins` row: self-signup refuses it as a taken name and JIT
-  sign-in passes to the next name, so a row a failed redeem left live makes nobody an org
-  admin.
+  names its subject. Loom assigns it at sign-in to a subject whose `loom.org_admins` row is
+  live, on a cell and, with no router, under the ClickHouse authority: the row is written
+  when the subject redeems its org's owner claim ([owner claims](cells.md#owner-claims)),
+  when it is a personal org's first account ([platform sign-in](cells.md#platform-sign-in))
+  or when an org admin or platform admin makes it one
+  ([what an org admin reaches](#what-an-org-admin-reaches)). Removing it ends that org's
+  `org_admin` tokens of the subject, never the same name's tokens in another org. No new
+  account takes a name holding a live `loom.org_admins` row: self-signup refuses it as a
+  taken name and JIT sign-in passes to the next name, but for a personal org's first
+  account, which becomes its admin anyway, so its retry takes the row its failed sign-in
+  left. A row a failed redeem left live therefore makes nobody else an org admin.
+  `loom mint-token --roles` mints `org_admin` too, but only for a subject whose
+  `loom.org_admins` row of the token's org is live: `server/cli/access.py`
+  (`_org_admin_refusal`).
 - Self-signup and agent sign-up make the name the account's subject, so they refuse a
   trusted caller's subject, a platform-admin handle and any subject holding an unrevoked
   grant (a pending join request included), a namespace, an unrevoked token, a task inbox's
@@ -498,28 +516,34 @@ delegated token, and a subject a trusted caller acts for.
 `has_role` reads `wielded_roles`, so every check that admits `platform_admin`, or a role
 below it such as `org_admin`, applies this one rule: the gate and its org check
 (`authz.may_act_in_org`), the repository read authority, the `/v1/admin` routes
-(`namespace.adopt` and `bots.create` included), the collection gate (`sharing.check`),
-the org-wide rollups (`context.reads_every_namespace`), the erasure handlers and a
-blacklist pattern of `org` or `global` scope. The checks that read the token's own role
-read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), the search
-`top_k` ceiling, the restricted gate's own-role factor and a collection's claim limit.
-`/v1/whoami` lists the roles as minted in `roles` and the flat roles the checks count
-in `wielded_roles` (a token with `ns_roles` acts by those), which the dashboard's role
-checks read, so a token that holds `platform_admin` without wielding it is offered no
-platform page. Its `reads_org` says whether the gate admits the token in its own org past
-its claim and grants (`context.reads_past_claims`: an org or platform admin's own reach,
-or a flat `*` claim in a tenant org); the dashboard then opens a link to a namespace its
-list does not hold. A refusal that turns on the role says it counts as `writer` and why. One
-rule decides where (`authz.wielding_admits`): the token
-holds the role without wielding it, and the role wielded would admit the call; a token
-that wields the role or never held it gets no note. Where no namespace binds the check
-(an org-level role, another org, a check `platform_admin` passes anywhere) the role
-alone decides, and so it does on a namespace the token's claim covers, where only the
-role is short. Otherwise the namespace must be a tenant org's (not blank, `-` or `*`)
-and no mirror's or code store's name, and what kind it is decides: platform reach covers
-any but a repository, at writer or above only inside the token's `ns_write` claim
-(`authz._reach_covers`, the shape `_platform_covers` asks with the registry's answer),
-and the repository read authority adds a repository's read.
+(`namespace.adopt` and `bots.create` included), the collection gate (`sharing.check`), the
+org-wide rollups (`context.reads_every_namespace`), the erasure handlers and a blacklist
+pattern of `org` or `global` scope. The checks that read the token's own role read
+`wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), the search `top_k`
+ceiling, the restricted gate's own-role factor and a collection's claim limit. The
+`/v1/admin` gate judges the identity the op endpoint runs the call as
+(`gateway.effective_auth`), and a call acting for a subject counts as `writer` there
+whatever its token holds, `org_admin` included: an admin route acts and records under its
+caller's own name, so it serves no such call and writes no audit row for one. `/v1/whoami`
+lists the roles as minted in `roles` and the flat roles the checks count in `wielded_roles`
+(a token with `ns_roles` acts by those), which the dashboard's role checks read, so a token
+that holds `platform_admin` without wielding it is offered no platform page. Its `reads_org`
+says whether the gate admits the token in its own org past its claim and grants
+(`context.reads_past_claims`: an org or platform admin's own reach, or a flat `*` claim in a
+tenant org); the dashboard then opens a link to a namespace its list does not hold.
+`wielded_roles` and `reads_org` describe the identity a call sent with the request's
+`X-Loom-On-Behalf-Of` runs as, so a trusted caller acting for a subject sees its
+`platform_admin` counted as `writer` and no admin's reach. A refusal that turns on the role
+says it counts as `writer` and why. One rule decides where (`authz.wielding_admits`): the
+token holds the role without wielding it, and the role wielded would admit the call; a token
+that wields the role or never held it gets no note. Where no namespace binds the check (an
+org-level role, another org, a check `platform_admin` passes anywhere) the role alone
+decides, and so it does on a namespace the token's claim covers, where only the role is
+short. Otherwise the namespace must be a tenant org's (not blank, `-` or `*`) and no
+mirror's or code store's name, and what kind it is decides: platform reach covers any but a
+repository, at writer or above only inside the token's `ns_write` claim
+(`authz._reach_covers`, the shape `_platform_covers` asks with the registry's answer), and
+the repository read authority adds a repository's read.
 
 No refusal tells what a namespace is to a caller that cannot read it, except the
 restricted gate's note (below). The gate's other refusals decide the note on the kind,
@@ -557,11 +581,20 @@ readable (`repos.readable_namespaces`), never one it lists request-only or leave
 The directory is read for that org's entries alone: no statement of the lookup names
 another org's. A call that names no namespace draws no rate-limit bucket, so the lookup
 draws `code.repos`' buckets itself before it reads anything, from a slot of its own per
-caller and in that org (`gates.code_names_rate_limit`). With those empty, or the
+caller and in that org (`source.code_names_rate_limit`). With those empty, or the
 limiter failing, nothing is read: the refusal points to `code.repos` and carries no
-`namespaces`, where an empty list says the caller reads none.
+`namespaces`, where an empty list says the caller reads none. For an MCP connection that
+says nothing of its checkout the same lookup, under the same buckets, also gives the
+repositories its startup instructions name and the only readable one, which answers its
+code reads (`source.readable_code`). It is kept for 60 seconds per org, token and
+subject, never when it is empty or a read of it failed, and decides no access: the gate
+authorizes each call on the namespace it gives, so a grant revoked since is refused. What
+is kept is the caller's own. A call for an audience is never answered from the only
+readable repository, and its refusal looks up the namespaces both the caller and the
+audience read. A token bound to an audience, and a bot that must name one, are told of no
+repository at startup.
 
-So no refusal offers a remedy that would not admit the call, with two windows. The note
+So no refusal offers a remedy that would not admit the call, with three windows. The note
 and the join hint read a namespace's kind from this process's snapshot
 (`_is_code_namespace`), while the gate reads a repository from the registry
 (`directory().is_repository`). A repository registered since the snapshot last refreshed
@@ -570,6 +603,9 @@ join hint until the snapshot holds it. And the join hint reads the closed rule f
 classification snapshot, which refreshes on its TTL while reads succeed and stays the
 last good one while they fail: a repository closed since it was read can still get the
 hint, though the join answers it as a missing name, and one opened since then gets none.
+And the refusal of an MCP connection that says nothing of its checkout names namespaces
+from the list kept for 60 seconds: one whose grant was revoked within that time can still
+be named, and the gate refuses it.
 
 A restricted namespace's note is its gate's (`_check_restricted`): on a repository read,
 which a token wielding the role reads on its own authority whether or not the claim
@@ -1026,6 +1062,25 @@ namespace.
 A branch's row and its answer copy the entry's remote as written, so an operator entry
 whose remote the registry cannot hold takes no branch
 ([which remotes, and what the call answers](../features/code-index/repositories.md#self-service-repositories)).
+
+The URL of a network remote is shown in the same places and written to the server log,
+so an operator entry whose `git_remote` holds a user name under `https://`, or a
+password under `https://` or `ssh://`, is not read
+(`server/code/domain/index/repos.py`, `_credential_in_remote`). The configuration error
+names the entry and no part of the URL, and nothing cuts the user info to keep the
+entry. The error of an array entry with no namespace names the entry's index and its
+keys, and none of its values (`_unnamed_entry`). No other configuration runs under
+the skipped entry's namespace: the scalar entry does not stand in for it, and a
+`loom code` command that reads the entry, run for that namespace, exits with the
+reason (`server/cli/code_run.py`, `_repo_cfg`). A token goes in the entry's
+`github_token`, which git receives as an
+`http.<url>.extraheader` and which no argv, remote URL, stored git config or
+`repo_remote` state holds (`server/code/app/index/gitrepo.py`, `auth_env`).
+No clone and no fetch starts for such a URL, whichever entry holds it
+(`server/code/app/index/sandbox.py`, `unread_remote_refusal`). `code.index_status` and
+`code.repos` return the `repo_remote` state and the remote of the `cloning` stage, and
+`loom code stats` prints that state, without the user info of a URL
+(`server/code/domain/index/state.py`, `shown_value`), whichever build stored the row.
 
 ### Row-scoped operations
 
@@ -1726,6 +1781,100 @@ inserted with `wait_for_async_insert`, leaves an audit row `namespace.review_pol
 and moves the organisation's grant watermark and, under the Postgres memory authority,
 its policy generation.
 
+### Memory protection
+
+A namespace's `memory_protection` (`loom.namespaces.memory_protection`: `''` is off, and
+any other stored value, `people` among them, reads as on) keeps a memory a person stands
+behind from every caller but a person. The admission of a memory commit
+enforces it beside the review rule, under either authority, whoever the row belongs to
+and in every scope.
+
+- **What is protected** (`server/memory/domain/protection.py::held_by`): a row, neither
+  deleted nor expired, that a person pinned, or whose current text a person's attestation
+  binds. `pinned_by` and `verified_via` say `agent` for a pin and an attestation that an
+  agent made, with a service account's token or a person's (`provenance.hold_mark`), and
+  neither protects the row. Their `''` reads as a person's, a row older than the columns
+  included. A service account's check of a decision stores `''` in `verified_via` and is told
+  apart by its `process:` verifier.
+- **Who may change it.** Only a person's own call (`reviewers.own_call`): their own token
+  over the HTTP op transport. The same token over MCP, a service account, a worker and a
+  token made from another token are an agent's. A process that wires no such test refuses.
+- **What an agent may not do** (`protection.refused_change`): delete the row, retire or
+  reject it, change its text, unpin it, end its verification, lower its confidence, end it
+  sooner, or change its type, scope or repository, reopen it as undecided, set it aside or
+  label it `high`, which takes it out of search. A use, a conflict mark, a lock, a file, any
+  other tag, a higher confidence, a later end and a sensitivity below `high` pass. The
+  refusal is 423 `LOCKED`, `reason: "memory_protected"`, with `held_by`
+  (`pin` or `verification`) and `refused_action`, and nothing of the batch is stored.
+- **What stands beside it.** Reads would rank an agent's pin above the person's row, so
+  an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
+  while a pinned row a person stands behind holds the key and scope under another identity
+  (`pin_guard.pin_refusal`). A `memory.bulk_set` answers such an entry in
+  `skipped_protected`.
+- **An agent's word keeps the person's.** An agent's pin over a person's stays the person's.
+  An agent's `memory.verify` over a person's attestation of the same text moves
+  `confirmed_at` alone, and its `memory.set` of the same text over a protected row keeps the
+  row's type, scope, repositories and higher confidence and, where the write names neither,
+  its end and sensitivity, with the rule on or off: the sensitive retention window ends no
+  such row sooner. An end that has passed is not kept: the row is served again. A
+  `memory.update` that keeps the text keeps the stored sensitivity too; the sensitivity
+  sweep labels a secret in it. That `memory.set` and that `memory.update` retire no
+  protected row as a duplicate of a near one (`protection.undemoted`). A `memory.bulk_set`
+  entry that repeats the text and changes no pin, expiry, sensitivity, scope or stage writes
+  no row, whatever repository it names. One that changes any of them is stored as sent,
+  except that one with no scope keeps the row's `repo:` tags, and under the rule one that
+  weakens the row is left out of the batch.
+- **Who a pin belongs to.** A person's own call that asks for the pin makes an agent's pin
+  theirs. A pin a write only carries keeps its maker (`provenance.carried_pin`): a rename
+  that keeps the text (`memory.move`), `decision.outcome` and a correction in
+  `decision.review`. A person's pin ends when the row expires: a `memory.set`, a
+  `memory.bulk_set` entry or a new text in `memory.update` with `revive` over the expired
+  row pins for its writer.
+- **A person's edit vouches.** A person who changes a text a person verified, on their own
+  call, verifies the new text (`protection.vouched`). Text an extraction wrote on that call
+  (`memory.set_from_messages`) is not theirs: the attestation stays on the text it replaced.
+- **Before the first write.** The commit reads both rules in one statement an organisation
+  (`review_gate.rules_for`) with sequential consistency and no cache, and a read that
+  fails refuses with 503 `OVERLOADED`. `decision.review` and `memory.verify` of a decision
+  store a review record first, so they ask before it (`protection_gate.refuse_early`), and
+  so do a delete, which journals its removal first, `memory.move` and
+  `memory.dedup_resolve`, whose first write would stand after a refusal of the second.
+- **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
+  read before their commit to it (`review_policy.known`), so one answer judges the write.
+  Under Postgres they take the policy generations before that read, so a rule changed after
+  it stops the commit.
+- **Skip and count.** An operation or a worker over many memories asks once
+  (`protection_gate.skipper`) and leaves each protected row, counted in
+  `loom.memory.protected` and, where the operation answers, in `skipped_protected`. The
+  commit stays behind it: a row that turns protected in between refuses its batch there.
+  The batch is then read and judged again (`protection_gate.rejudged`; every supersession
+  goes through `RetirementTracker.retire`, which calls it), and the row is one more row
+  left. A batch refused `LOOM_PG_ADMISSION_ROUNDS` times answers 503
+  `ADMISSION_CONTENDED`, with the batches before it written.
+- **Exempt.** `protection.exempt(cause)` is opened by a handler or a worker's tick, never
+  by a store function, for one of seven causes: what a stored review record says
+  (`review_record`), the label of a secret the sensitivity sweep's detector reads
+  (`sensitivity`), an erasure and its replay after a restore, a redaction, a memory's own
+  expiry (`retention`), the import of an exported instance (`restore`) and the removal of
+  a source (`source_purge`).
+- **Every writing op has a class.** `protection.ROUTES` names what the rule does in each op
+  that can change a memory (`checked`, `skips_and_counts`, `exempt`) and lists the modules
+  that skip or are exempt. `tests/unit/test_memory_protection_routes.py` fails for an op
+  or a module it does not name.
+- **Turning it on and off** (`namespace.admit_person_rule`, which also judges the review
+  rule). Only the person's own call changes it: a token they made for an agent would
+  otherwise turn it off and then change what it protects. `people` waits until every live
+  process runs `MEMORY_PROTECTION_MIGRATION`
+  ([rolling-upgrade rule 705](rolling-upgrades.md#the-rules)). The write, its audit row
+  (`namespace.memory_protection`) and the generations it moves are the review rule's.
+- **Sign-in off.** No call can be told from a person's, so the rule judges none, and the
+  server logs at start the namespaces whose stored rule rests.
+- **The cost** is the review rule's read, also for the commits that rule does not cover: a
+  private write, a person's write through an agent, and an agent's or a worker's delete,
+  rejection or proposal. Under Postgres those commits hold the policy generation too, so a
+  register between their read and their commit answers 503 `ADMISSION_CONTENDED`. A person's
+  own call sends no statement for it.
+
 ### Who decides a proposal
 
 `memory.proposal_decide` takes a writer. `proposals.decider_for` reads the caller once per
@@ -2014,14 +2163,16 @@ acting for it, `""` when the header is ignored, as it is from a bearer outside
 `impersonated_by`, with or without the header. `act` and `acting_for_mode` say who acts and
 how, from the same resolution the op endpoint makes: `""` and `own` for a caller reading as
 itself, the bot and `delegated` for a delegation token, the trusted caller and `strict` or
-`attribution` for a call that acts for a subject. Whoami answers for the bearer and its own
-header only: it refuses no subject the header names for its state, so a revoked or unknown
-subject is reported as sent, and it lists none of that subject's roles, groups or grants. To
-a trusted caller it adds `acted_for_active`, whether a call for that subject passes the
-acted-for check above. A header no trusted caller may send, such as a grant principal, is
-refused 403 as on a call. `loom whoami` sends `--on-behalf-of` and `--audience` as
-`X-Loom-On-Behalf-Of` and `X-Loom-Audience` and prints the endpoint's answer unchanged after
-the credential and server it asked, so the two always agree.
+`attribution` for a call that acts for a subject. `wielded_roles` and `reads_org` describe
+that call too, from the bearer's own roles ([who wields
+platform_admin](#who-wields-platform_admin)), and no `/v1/admin` route serves it. Whoami
+answers for the bearer and its own header only: it refuses no subject the header names for
+its state, so a revoked or unknown subject is reported as sent, and it lists none of that
+subject's roles, groups or grants. To a trusted caller it adds `acted_for_active`, whether a
+call for that subject passes the acted-for check above. A header no trusted caller may send,
+such as a grant principal, is refused 403 as on a call. `loom whoami` sends `--on-behalf-of`
+and `--audience` as `X-Loom-On-Behalf-Of` and `X-Loom-Audience` and prints the endpoint's
+answer unchanged after the credential and server it asked, so the two always agree.
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
 emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is
@@ -2260,17 +2411,17 @@ an operator with database access. A namespace's rate limit (`ratelimit.set` with
 `namespace`) applies to the namespace of that name in every org, so only such a caller
 installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every
 name, and 503 while the orgs or a decision cannot be read. A subject's own revocation
-and its operator cutoff (`/v1/admin/revoke_subject`) are keyed by the subject, which
-names no org, and refuse the subject's tokens in every org, so only such a caller writes
-them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject and
-`issued_before` that are valid (422 otherwise), in a body whose org is active here and
-admits the caller, with
+and its operator cutoff (`/v1/admin/revoke_subject`) hold in the org they name, but also
+refuse the subject's tokens of no one org, which act in every org, and hold in every org
+for an `sa:` subject, so only such a caller writes them: any other answers 403
+`AUTH_INSUFFICIENT`, the same for every subject and `issued_before` that are valid
+(422 otherwise), in a body whose org is active here and admits the caller, with
 nothing written, and 503 while the orgs or a decision cannot be read. An end user's
 key, `<org>/user:<id>`, names its org, so it is decided in that org alone and revoked
 alone, with no spelling of the directory. An `sso.adopt` that applies
-without `keep_tokens` writes the same cutoff for each owner it links, so only such a
-caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body
-whose org is active here and admits the caller,
+without `keep_tokens` writes a cutoff that holds in every org for each owner it links, so
+only such a caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for
+every body whose org is active here and admits the caller,
 before the plan is read, and the plan and an `apply` with `keep_tokens` answer as below.
 A `revoke_subject` or an `sso.adopt` whose body names a suspended org that admits the
 person answers 403 `ORG_SUSPENDED`, before the orgs are asked and with nothing written;
@@ -4643,9 +4794,10 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   password its row held, sealed again under the sealing root when another root opens
   it. One that no root opens stays in the row as it is, through an audience change too,
   and opens again under the root that sealed it. While it does not open, Loom builds no
-  client for the source: a process that holds none answers its namespaces as unavailable,
-  and `tracker.source.inspect` by name, `tracker.source.check` and
-  `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
+  client for the source and closes the one a process holds at its next read: its
+  namespaces answer as unavailable, and `tracker.source.inspect` by name,
+  `tracker.source.check` and `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED`
+  before the source is asked.
   `tracker.source.rotate` enters the credential again. Every op that writes a source's row
   holds the source's claim and writes two versions or more past the newest stored; a
   change of a registered source carries the row as read under the claim: a row holds the
@@ -4816,6 +4968,19 @@ be read; its public part stays, so every earlier note still verifies. `credentia
 lists the key not retired (kind `audit_key`, owned by the deployment), the active one or,
 after a rotation, the one waiting to sign, without its private part; a retired key is not
 listed.
+
+With a governance journal store, the key history a note is checked against is the
+journal's genesis and rotation records, which a write to `loom.audit_keys` cannot change,
+and a key signs only once that history lists it (`server/insights/app/audit_signing.py`,
+through which every audit note is signed and checked): the checkpoint leg seals unsigned,
+and an evidence pack export is refused with 503 `evidence_unavailable`, until the drainer
+has recorded a new key's rotation. A key rotated for compromise is trusted for the journal
+records up to its `compromised_after` seq, so `loom compliance verify-chain --journal`
+reports a checkpoint it signed past that seq as a `signature` break, which covers no
+unsigned window, and the key signs nothing again, not even after a restore of
+`loom.audit_keys` to before its rotation. It takes a window sealed again as restored only
+after a `restore.reconciled` record whose note the same history verifies, so a writer of
+the governance outbox cannot excuse a checkpoint row it deleted or rewrote.
 
 ### Credential inventory
 

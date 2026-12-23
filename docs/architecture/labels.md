@@ -94,6 +94,16 @@ same on builds with and without them.
 hold no content. All four are `ReplacingMergeTree(version)`; the
 [storage layout](storage-layout.md#the-clickhouse-tables) places them.
 
+`run_reads` holds each namespace a run's content reads served, with its incarnation, and
+the people the run read as or for: what a write of the run is to be labelled from. It is
+a `MergeTree` with a Postgres twin, its rows expire after `run_reads_retention_days`, and
+it holds no content ([run reads](../features/runs.md#run-reads-and-parent-runs)). Nothing
+is written to it until every live replica runs its migration. The first process to find
+that creates the control key `run_reads:gate_opened` (`server/core/control_state.py`),
+which nothing deletes. A process started later reads it: while that process cannot read
+the fleet, it refuses a bot that can write when the key is held or cannot be read, rather
+than serve the bot a read that goes unrecorded.
+
 `namespace_labels` keeps one value per org that holds every settings row, cached as the
 grant cache keeps an org's groups (`grant_cache.org_value` under the kind `labels`). A
 settings write moves that watermark, so every process reads the org's settings again; the
@@ -162,8 +172,13 @@ admits it to the removed namespace now (`authz.row_reach`) at the incarnation th
 names. For each target with lapsed entries the caller does not hold, the condition adds
 `NOT hasAny(reach_removed, [...])`; with none, it is the plain filter (`namespace = ...`
 for one namespace, `namespace IN [...]` for several, every name but the reserved ones for
-an org-wide read), so a read in an org with no removal entry tests no label column. One
-read selects a label column all the same: the rows a hypothesis's status is derived from
+an org-wide read), so a read in an org with no removal entry tests no label column, and a
+read that selects the label columns only to test them selects none
+(`LabelScope.reads_labels`). A read of whole rows selects them as it selects every other
+column and tests none: a namespace snapshot copies each row whole, so a restore keeps a
+hidden row hidden; the report queue reads every column of a report but its search
+reference; and a keyed read selects the row it then judges with `admits`. One read selects
+a label column to decide what it derives: the rows a hypothesis's status is derived from
 (`reads.kind_heads`, `kind_heads_for_write`) carry their `reach_removed`, since whether an
 experiment counts for a row compares the entries both carry (`record_kinds.assesses`), so
 the status is the same whoever reads it.
@@ -215,15 +230,18 @@ after a locate names the namespaces alone, since the located versions already pa
 condition. A read that resolves versions with `argMax` tests the condition in its
 `HAVING`, and selects the newest version's label columns under their own names only while
 the condition reads them (`LabelScope.reads_labels`), so a scope with nothing to leave out
-renders no label column. A statement kept as text marks the whole condition `/*label*/`,
-the names alone `/*key*/` and those label columns `/*newest_label*/`, and
-`server.memory.store.sql.with_label` renders them.
+renders no label column. A statement kept as text marks those label columns
+`/*newest_label*/` (`/*newest_label:newest*/` for a group's row with the greatest
+`newest`), and a select list whose outer level tests the condition marks the row's own
+label columns `/*label_columns*/`; `label_scope.fill` renders both along with the
+condition's own places (below).
 
 A history, and the version chain `memory.backlinks` lists, reads each version under the
-condition, so a hidden version is absent from it. A read at another time (`as_of` or
-`known_as_of`, as `memory.get`, `memory.get_by_id` and `memory.list` take them) reads the
-version history (`server.memory.store.past_time`) under the plain namespace filter, so it
-serves a version that the same read with no time field answers as missing.
+condition, so a hidden version is absent from it; a decision record's history does too,
+and the decision extractors, which continue a record, read every version
+(`held_decision_record_history`). A read at another time (`as_of` or `known_as_of`, as
+`memory.get`, `memory.get_by_id` and `memory.list` take them) reads the version history
+(`server.memory.store.past_time`) under the condition too, as the list below describes.
 
 A Postgres head read puts `where_pg` beside its other terms, the search reads of the heads
 (`live_versions`, `chunk_heads`, `parent_heads`, `duplicate_status`, `usage_rows`)
@@ -309,9 +327,103 @@ namespace version as they were, so one reader's `memory.list` counts, query spel
 code search directories are never served to another. A search document carries its memory
 row's label set and removals, which the search legs test on the document.
 
+`label_scope.terms` gives a read both forms of one scope: the whole condition for the
+rows it serves and the names alone for the tables beside them that hold no label column
+(ledgers, projections, parses, the graph tables), and for a read before version
+resolution. A statement kept as a constant marks the places instead: `/*label*/` for the
+whole condition and `/*key*/` for the names alone (`/*label:m*/` over the alias `m`).
+`label_scope.fill` renders a scope the read already holds into those places, and
+`label_scope.filled` computes the request's scope first.
+
+A statement that only names keys or ids, which the read then fetches again under the whole
+condition, reads the names alone, and so does a guard that withholds: the `high` and
+redaction checks and an edge's support check read every version of the rows a read names,
+a hidden one too, since a guard that skipped a hidden version would serve what it
+withholds. `reads.rows_at_keys` takes its scope as an argument: a read that serves passes
+the request's, and a write passes the plain filter of the namespace it rewrites
+(`label_scope.every_row`).
+
+The other labelled tables follow the same placement:
+
+- `conversations` is append-only, so a turn's condition applies to each row. A turn the
+  condition hides reads as deleted in a session's numbering, so a window and a hit's ref
+  number the same turns. The saved-state projection (`conversation_states`) and the
+  presence checks that only decide which source serves a session read the names alone.
+  `conversation_embeddings` takes the condition after `FINAL`. Compaction summarizes only
+  the turns the condition admits: the summary row carries no label, so a hidden turn stays
+  live and verbatim.
+- A record query takes the condition on each record after `FINAL`, and reads its field
+  rows by the names alone. A query at a past record bound applies it to the version at
+  the bound, so a hidden one is absent, and a record history to each version. About a
+  world time it applies to the record that applied, once it is chosen, so a hidden record
+  hides its key instead of bringing back the record it superseded. The decision reads
+  serve a record's writer's row beside it (`kind_records.writer_heads`) only when the
+  condition admits the row, so a record whose writer's row is hidden reads as headless,
+  as one whose row is gone. A record write reads that row whatever its label
+  (`held_writer_heads`).
+- A Postgres record head holds no label column. Its record is a typed copy of its
+  writer's memory row at the key, so the head reads that serve (`pg_records.kind_heads`,
+  `writer_records`, `heads_of_pairs`) leave out a head whose writer's `memory_current`
+  head carries an entry the request does not hold. A write reads every head
+  (`live_writer_head`).
+- The session brief listing takes each brief's newest version, then the condition on it;
+  a get, a delete and a close read a hidden brief as missing. A save reads the newest
+  version whatever the caller may see (`held_current`), so it continues the revision
+  count and carries the label columns. A revision row is a version of its brief, so a get
+  by revision, the revision count, the branches a brief names and the listing's branch
+  filter take the whole condition on each revision: a hidden revision is not served,
+  counted or named by its branch. The last delete is found by the names alone, so even a
+  hidden delete ends the revisions before it.
+- The skill reads that serve read a skill's acts by the names alone and, before they fold
+  them, leave out every act of a skill one act of which the condition hides, so such a
+  skill reads as missing: leaving out only a hidden delete or a hidden newest publish
+  would let an older version serve. The read of each skill's last acts, which reads a few
+  acts of each skill, leaves out in its statement each skill that holds a hidden act,
+  whichever act that is. A save, a decision and a delete read every act
+  (`held_namespace_acts`, `held_skill_acts`), since a skill's next act number counts them
+  all.
+- The ClickHouse report reads that serve take the condition after `FINAL`. `latest` is
+  shared with the writes and reads every report; `report_refs.served_report` applies
+  `admits` to the one report a get serves. A Postgres report head holds no label column,
+  so there is nothing to test there.
+- A working-memory get applies `admits` to the block's newest row, which the writes share;
+  a render and the scratchpad reads take the condition after `FINAL`. The Postgres blocks
+  hold the label columns as columns, and their reads apply `admits` after the fetch: a
+  hidden block reads as missing and takes a place of the read's limit.
+- A read at a past record time, the change feed and the upstream reads judge the version
+  that decides by its own label columns, so a hidden version reads as absent where it
+  decides, one withheld for its unstated start too. A hidden delete below a readable head
+  answers as the delete it is, with no value: neither brings back the version before it. A
+  hidden head drops its key: the past-time reads and the history read each key's head
+  under the whole condition, so a key whose head is hidden answers as one that never
+  existed at every bound, a bound where a readable older version decides included, and the
+  history serves none of its versions. A read at a bound reads a key's versions by the
+  names alone, with their label columns, and judges the version at the bound
+  (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
+  so another identity's version answers. The change feed judges the two versions a change
+  compares and counts only the versions the condition admits. The upstream ladder ends a
+  key's list above its first hidden version, which then reads as cut, and selects and
+  judges the label columns only while the condition reads them. Under the Postgres
+  authority the heads the ladder is checked against are read by the names alone and judged
+  by their label fields (`upstream_reads.pg_head_versions`): an identity whose head is
+  hidden reads as cut with no version, never as lagging, even while the history holds only
+  an older, readable version. A statement that only names keys or versions, or reads a
+  fact of a key's whole history (its newest version, whether any version is `high`), reads
+  the names alone, and the text of a version is read again under the whole condition.
+- A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
+  applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
+  `documents` rows the caller then filters. The head lists, revisions, hashes and serving
+  states hold no content, and the source-mirror reads rewrite the heads they hold.
+- A namespace snapshot, the evidence export and the run manifest read only the rows the
+  condition admits: an export holds what its caller may read. The analytics export is an
+  operator's command with no caller to hide a row from: it counts each namespace's live
+  memories and holds no content.
+
 `tests/unit/test_label_scope_reads.py` fails for a function that reads a labelled or
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a
-reason, and for a converted read that keeps a namespace term of its own.
+reason, for a converted read that keeps a namespace term of its own, and for a function
+that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds a `LabelScope`
+by hand.
 
 ## Erasure
 

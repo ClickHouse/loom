@@ -79,7 +79,7 @@ def test_suggestions_that_fill_no_list_are_near_names_alone(name: str, near: lis
 
 
 def test_the_unknown_result_never_carries_the_claim_text() -> None:
-    body = nr.unknown_result("clickhouse", ["code-clickhouse"])["structuredContent"]
+    body = nr.unknown_result("clickhouse", ["code-clickhouse"], "o")["structuredContent"]
     assert body["code"] == nr.UNKNOWN_NAMESPACE and body["did_you_mean"] == ["code-clickhouse"]
     assert "claim" not in body["error"] and "self-signup" not in body["error"]
 

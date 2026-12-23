@@ -32,6 +32,7 @@ import server.tracker.store.source.qa_intel as qi
 from server.auth import grant_claims
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo, Role
+from server.core import shielded
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -934,6 +935,32 @@ async def test_no_client_is_built_for_a_source_whose_stored_password_no_longer_o
     assert not qs.credential_unopened("qa")
 
 
+async def test_a_client_built_before_the_stored_password_stopped_opening_is_closed(
+    _cfg, monkeypatch
+) -> None:
+    """Fails when a process keeps the client it built before the stored password stopped
+    opening here: its reads would go on with a credential the row no longer gives it."""
+    await handle_tracker_source_add(_add_input())
+
+    class _Live:
+        closed = False
+
+        async def close(self) -> None:
+            self.closed = True
+
+    async def _connect(host: str, **kw: Any) -> Any:
+        return _Live()
+
+    monkeypatch.setattr(qi, "connect", _connect)
+    monkeypatch.setattr(qi, "_build_client", REAL_BUILD_CLIENT)
+    live = await qi._get_client(KEY)
+    _root_secret_replaced(monkeypatch)
+    await rs.refresh_db_sources(force=True)
+    with pytest.raises(qi.QaIntelUnavailable, match="stored password does not open with"):
+        await qi._get_client(KEY)
+    assert await shielded.drain() == [] and live.closed
+
+
 async def test_a_source_registered_with_no_password_is_read_whatever_the_root_secret(
     _cfg, monkeypatch
 ) -> None:
@@ -1070,13 +1097,28 @@ async def test_check_runs_the_contract_now_and_says_unreachable(monkeypatch) -> 
 async def test_rotate_needs_a_namespace_admin_and_reconnects(_cfg, monkeypatch):
     ch = _cfg
     await handle_tracker_source_add(_add_input())
-    qi._slot(KEY).client = object()  # a live connection with the old password
+
+    class _Live:
+        def __init__(self) -> None:
+            self.signs_in_as, self.closed = qs.credentials_for(KEY), False
+
+        async def close(self) -> None:
+            self.closed = True
+
+    async def build(credential: str) -> _Live:
+        return _Live()
+
+    monkeypatch.setattr(qi, "_build_client", build)
+    old = await qi._get_client(KEY)  # a live connection with the old password
     out = await handle_tracker_source_rotate(
         TrackerSourceRotateInput(org=ORG, name="clickstack", user="loom_ro2", password="n3w")
     )
     assert out.contract["ok"] is True and out.rotated_at
     assert qs.credentials_for(KEY) == ("loom_ro2", "n3w")
-    assert qi._slot(KEY).client is None  # dropped: the next read reconnects
+    # The next read signs in with the new credential; the old connection is closed.
+    new = await qi._get_client(KEY)
+    assert await shielded.drain() == []
+    assert old.closed and not new.closed and new.signs_in_as == ("loom_ro2", "n3w")
     rows = ch.inserted["loom.qa_sources"]
     assert len(rows) == 2 and rows[-1]["user"] == "loom_ro2" and rows[-1]["created_by"] == "alice"
     # bob: no admin grant on any of its namespaces → refused; on the standard one
@@ -1298,6 +1340,13 @@ async def test_remove_retires_the_row_and_the_namespaces(_cfg, monkeypatch, stat
             TrackerSourceRemoveInput(org=ORG, name="clickstack", confirm="no")
         )
     assert ei.value.to_detail()["code"] == "CONFIRM_REQUIRED"
+    closed: list[str] = []
+
+    class _Live:
+        async def close(self) -> None:
+            closed.append("clickstack")
+
+    qi._slot(KEY).client = _Live()  # a live connection to the source
     out = await handle_tracker_source_remove(
         TrackerSourceRemoveInput(org=ORG, name="clickstack", confirm="clickstack")
     )
@@ -1308,6 +1357,10 @@ async def test_remove_retires_the_row_and_the_namespaces(_cfg, monkeypatch, stat
     assert deleted == ["tracker-clickstack", "tracker-stack-private"]
     assert ch.inserted["loom.qa_sources"][-1]["active"] is False
     assert KEY not in qs.endpoints() and rs.find(ORG, "clickstack") is None
+    # The registry read that follows the removal drops the source's slot and closes its
+    # connection.
+    assert KEY not in qi._slots and await shielded.drain() == []
+    assert closed == ["clickstack"]
     with pytest.raises(ValidationError) as ei:
         await handle_tracker_source_remove(
             TrackerSourceRemoveInput(org=ORG, name="clickstack", confirm="clickstack")

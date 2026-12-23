@@ -17,12 +17,12 @@ from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_seri
 from server.core.content_tag import CONTENT
 from server.memory.api.models_kinds import without_unset_kind
 from server.memory.domain.quote_turns import LinkKind
+from server.memory.domain.review_state import AS_AGENT, ReviewRecord
 
 # Defined with the folds that build them; the redundant aliases mark explicit re-exports.
 from server.memory.domain.review_state import Confirmation as Confirmation
 from server.memory.domain.review_state import ConfirmedBy as ConfirmedBy
 from server.memory.domain.review_state import MarkedWrong as MarkedWrong
-from server.memory.domain.review_state import ReviewRecord
 
 # Where a decision came from (lineage.ORIGINS).
 Origin = Literal["meeting", "chat", "document", "recorded"]
@@ -145,7 +145,7 @@ class ReviewEntry(BaseModel):
             actor=r.actor,
             at=r.at,
             participant=r.participant,
-            fields=list(r.fields),
+            fields=[f for f in r.fields if f != AS_AGENT],
             before=texts.get(r.sha256_before) if correction else None,
             after=texts.get(r.sha256_after) if correction else None,
             reason=r.reason if writer else "",

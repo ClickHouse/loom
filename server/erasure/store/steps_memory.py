@@ -10,11 +10,18 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterator,
+    Sequence,
+)
 from datetime import datetime
 from functools import partial
 from itertools import groupby
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
@@ -41,7 +48,8 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.state_keys import org_parts, scope_of
-from server.core.vectors.index import pg_state
+from server.core.vectors.index import methods, pg_state
+from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, MEMORY_PRINCIPALS, RESOLVER, WRITER
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
@@ -98,6 +106,7 @@ from server.erasure.store.scope_reads import (
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, FENCE_SECONDS, TERM_ROWS, TERMS
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
+from server.knowledge.domain.vector_copy import CopyRows
 from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.code_link_keys import (
     IDENTITY,
@@ -984,37 +993,71 @@ async def delete_chunk_ivf_by_namespace(
     )
 
 
-async def delete_chunk_ivf_by_user(
-    org: str,
-    user_id: str,
-    *,
-    ch: _CHClient | None = None,
-) -> int:
-    """Every vector copy row of the chunks the user wrote, in any namespace of the org."""
-    return await delete_scoped(
-        "loom.chunk_ivf", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+def erasable(rows: CopyRows) -> CopyRows:
+    """Those of `rows` the step's legal-hold filter lets it erase, the filter
+    `delete_chunk_ivf` gets from `count_then_mutate`: one value, so the rows a re-centre
+    leaves out of its means are the rows `delete_chunk_ivf` deletes."""
+    held_sql, held_params = doc_filter_sql("loom.chunk_ivf")
+    return CopyRows(f"{rows.where}{held_sql}", {**rows.params, **held_params})
+
+
+# The copy rows written before a completed saga's census, for its re-verify.
+_CHUNK_IVF_BEFORE: Final = " AND created_at < {before:DateTime}"
+
+
+def chunk_ivf_of_user(user_id: str, *, before: datetime | None = None) -> CopyRows:
+    """The copy rows of the chunks the user wrote (written before `before` alone, when
+    given)."""
+    return _before(CopyRows(UID, {"uid": user_id}), before)
+
+
+def chunk_ivf_of_namespaces(
+    namespaces: Sequence[str], *, before: datetime | None = None
+) -> CopyRows:
+    """The copy rows of the namespaces' chunks (written before `before` alone, when
+    given)."""
+    return _before(
+        CopyRows("namespace IN {erased_ns:Array(String)}", {"erased_ns": list(namespaces)}),
+        before,
     )
 
 
-# Every namespace that holds a vector copy row of the user's chunks or a document of the
-# user: where a training may have sampled a vector of the user's, from the copy or from
-# the chunk rows, which `chunks.supersede` deletes before the step that reads this.
-_DOCUMENT_NAMESPACES = (
-    f"SELECT DISTINCT namespace FROM loom.chunk_ivf WHERE {ORG_UID} "
-    f"UNION DISTINCT SELECT DISTINCT namespace FROM loom.documents WHERE {ORG_UID}"
-)
+def _before(scope: CopyRows, before: datetime | None) -> CopyRows:
+    if before is None:
+        return scope
+    return CopyRows(scope.where + _CHUNK_IVF_BEFORE, {**scope.params, "before": before})
 
 
-async def namespaces_of_user_documents(
-    org: str, user_id: str, *, ch: _CHClient | None = None
+async def delete_chunk_ivf(
+    org: str, namespace: str, model: str, scope: CopyRows, *, ch: _CHClient | None = None
+) -> int:
+    """The copy rows of `scope` in one namespace, of one model, under the step's
+    legal-hold filter: the clusters lease that orders their re-centre is the
+    namespace's."""
+    return await delete_scoped(
+        "loom.chunk_ivf",
+        org=org,
+        scope_where=f"{NS_EQ} AND embedding_model = {{model:String}} AND {scope.where}",
+        params={"ns": namespace, "model": model, **scope.params},
+        ch=ch,
+    )
+
+
+async def with_documents_of(
+    org: str, user_id: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[str]:
-    """The namespaces of the org that hold a vector copy row of the user's chunks or a
-    document of the user (`_DOCUMENT_NAMESPACES`)."""
-    with own_write_reads():
+    """Which of `namespaces` hold a document version the user wrote: those where the
+    user's chunk rows were, which the chunk step deleted before the copy step reads this.
+    The documents step deletes the versions after both."""
+    if not namespaces:
+        return []
+    with sequential_reads():
         rows = await (ch or _default_client()).query_all(
-            _DOCUMENT_NAMESPACES, params={"org": org, "uid": user_id}
+            f"SELECT DISTINCT namespace FROM loom.documents WHERE {ORG_UID} "
+            "AND namespace IN {ns:Array(String)} ORDER BY namespace",
+            params={"org": org, "uid": user_id, "ns": list(namespaces)},
         )
-    return sorted(str(r["namespace"]) for r in rows)
+    return [str(r["namespace"]) for r in rows]
 
 
 async def delete_vector_centroids_by_namespace(
@@ -1033,8 +1076,10 @@ async def delete_vector_centroids_by_namespace(
 async def delete_document_centroids(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every generation of the document centroids of `namespaces`, of every scope: a
-    user erasure's, since a centroid can be one erased chunk's vector."""
+    """Every generation of the document centroids of `namespaces`, of every scope: the
+    clusters the copy back-fill trained that a user erasure reaches and no read serves
+    yet (`vector_copy_backfill.trained_namespaces`), means of a sample that may hold an
+    erased chunk's vector."""
     return await delete_scoped(
         "loom.vector_centroids",
         org=org,
@@ -1044,33 +1089,54 @@ async def delete_document_centroids(
     )
 
 
-# What is left of the fence since the newest fill start the `terms` rows of an org
-# hold, or of some of its namespaces: the postings worker records the start of each
-# fill statement there before it sends it.
-_TERMS_FILL_WAIT = fill_wait_sql("loom.chunk_vector_state", slot=TERMS, limit_s=FENCE_SECONDS)
-TERMS_FILL_WAIT = _TERMS_FILL_WAIT.replace("<of>", " AND namespace IN {ns:Array(String)}")
-TERMS_FILL_WAIT_ORG = _TERMS_FILL_WAIT.replace("<of>", "")
+class FillWait(NamedTuple):
+    """A state slot whose rows record when each fill began, the limit a fill that began
+    is waited out for, and the statements of what is left of it in some namespaces of an
+    org and in every one."""
+
+    slot: str
+    limit_s: int
+    of_namespaces: str
+    of_org: str
 
 
-async def chunk_terms_fill_wait_seconds(
-    org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
+def _fill_wait(slot: str, limit_s: int) -> FillWait:
+    sql = fill_wait_sql("loom.chunk_vector_state", slot=slot, limit_s=limit_s)
+    return FillWait(
+        slot,
+        limit_s,
+        sql.replace("<of>", " AND namespace IN {ns:Array(String)}"),
+        sql.replace("<of>", ""),
+    )
+
+
+# The postings worker records the start of each fill statement on the `terms` row before
+# it sends it; the copy back-fill records the start of each batch and of each training on
+# the `copy/documents` row before it reads chunk rows.
+TERMS_FILL = _fill_wait(TERMS, FENCE_SECONDS)
+COPY_FILL = _fill_wait(methods.COPY_SLOT, COPY_FILL_LIMIT_SECONDS)
+
+
+async def fill_wait_seconds(
+    wait: FillWait, org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
 ) -> float:
-    """How long until no fill statement of the postings worker in these namespaces can
-    still write a posting, or in any namespace of the org for None: what is left of
-    `FENCE_SECONDS` since the newest fill start their `terms` rows hold, by the clock
-    of the store that holds them (Postgres's under its authority). 0.0 with no such
-    row or none that filled inside the fence."""
-    client = ch or _default_client()
+    """How long until no fill of `wait`'s slot in these namespaces, or in any namespace
+    of the org for None, can still write: what is left of its limit since the newest
+    fill start their rows hold, by the clock of the store that holds them (Postgres's
+    under its authority). 0.0 with no such row or none that began inside the limit."""
     if namespaces is not None and not namespaces:
         return 0.0
     if pg.enabled():
-        return await pg_state.fill_wait_seconds(org, namespaces, slot=TERMS, limit_s=FENCE_SECONDS)
+        return await pg_state.fill_wait_seconds(
+            org, namespaces, slot=wait.slot, limit_s=wait.limit_s
+        )
+    client = ch or _default_client()
     with own_write_reads():
         if namespaces is None:
-            row = await client.query_one(TERMS_FILL_WAIT_ORG, params={"org": org})
+            row = await client.query_one(wait.of_org, params={"org": org})
         else:
             row = await client.query_one(
-                TERMS_FILL_WAIT, params={"org": org, "ns": list(namespaces)}
+                wait.of_namespaces, params={"org": org, "ns": list(namespaces)}
             )
     return int((row or {}).get("wait_ms") or 0) / 1000
 

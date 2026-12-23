@@ -57,16 +57,21 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   refuses gets its 403 first.
 - `admitted`: after the namespace rate tier, the restricted-access audit row and the
   first-write registration, so a call the limiter refuses leaves neither.
-- `handled`: the dispatch, then the restricted-access audit row of the namespace the
-  handler's own check admitted the caller on, where `admitted` wrote none for it: a call
-  addressed by a row's id, and an op whose namespace only its handler checks.
+- `handled`: the dispatch, then, for a content reply, the record of the namespaces it
+  serves from as its run's reads (decided before the handler runs, and refusing a read by
+  a bot that can write whose record was not stored), then the restricted-access audit row
+  of the namespace the handler's own check admitted the caller on, where `admitted` wrote
+  none for it: a call addressed by a row's id, and an op whose namespace only its handler
+  checks.
 - `idempotency_check`: the stored answer of a key, read once the call is admitted, on
   every op but a read-only one or one declared `replays=False`; a store that cannot
   answer refuses the call (503 BACKEND_UNAVAILABLE). It is
   served to a caller who holds each role the answer records its handler was admitted at
   on a namespace. The answer of a call addressed by a row's id is served to a caller who
   also holds the op's role on the namespace it records, and leaves that namespace's
-  restricted-access audit row. Any other caller's call runs as one sent with no key.
+  restricted-access audit row. Any other caller's call runs as one sent with no key. A
+  content answer replayed is recorded as the resend's run's reads first, as `handled`
+  records one.
 - `policy`: the history policy gate on the authorized identity (raises
   PolicyForbiddenError): the namespace the role gate checked, and none for an op that
   skips that check, with the agent, user and session the call's ledger row is filed
@@ -96,10 +101,10 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `handler_refusal`: after the dispatch, a code handler's own refusal of a call that
   names no namespace is told the code namespaces its caller reads, as the gate's is, and
   a provider's refused key or unknown model answers PROVIDER_REFUSED.
-- `code_names_rate_limit`: the budget of that lookup, for both refusals. A call that
-  names no namespace draws no bucket, so the lookup draws code.repos' from a slot of
-  the caller's own. Past it, or when the limiter fails, nothing is read and the refusal
-  names none; the limiter's failure is logged as the others are (`limiter_errors.note`).
+  Over MCP the refusal of a client that says nothing of where it works also says how to
+  bind it. A call that names no namespace draws no bucket, so the lookup draws
+  code.repos' from a slot of the caller's own (`source.code_names_rate_limit`). Past it,
+  or when the limiter fails, nothing is read and the refusal names none.
 """
 
 from __future__ import annotations
@@ -175,9 +180,14 @@ END_USER_ORG_OPS = frozenset(
 ROLE_REFUSAL_CODE: Final = "AUTH_INSUFFICIENT"
 
 
-async def session_content(op: Operation, auth: AuthInfo | None) -> None:
-    """Run deployment session protection before any content-bearing side effect."""
-    if op.session_content:
+async def session_content(op: Operation, auth: AuthInfo | None, arguments: Any) -> None:
+    """Run deployment session protection before any content-bearing side effect. `arguments`
+    is the request's body as it was parsed, not validated yet: one that is no object is
+    refused right after."""
+    filled = isinstance(arguments, dict) and any(
+        arguments.get(name) for name in op.session_content_fields
+    )
+    if op.session_content or filled:
         from server.knowledge.app.session_admission import require
 
         await require(auth)
@@ -622,7 +632,10 @@ async def authorize(
             # A code call that names no namespace where the deployment sets no default:
             # the refusal names the code namespaces the token reads.
             if target.org and op.name.startswith("code.") and not op.skip_namespace_authz:
-                raise await _naming_readable(e, auth, target.org) from None
+                readable, remedy = await _namespaces_to_name(auth, target.org, transport)
+                raise IdentityIncompleteError(
+                    f"{e.message}; {remedy}", **namespaces_field(readable)
+                ) from None
             raise
         if auth.org not in ("*", target.org):
             raise PermissionError(
@@ -672,6 +685,7 @@ async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str
     caller's budget for the lookup is spent (`code_names_rate_limit`), which is drawn
     before anything is read, or the listing cannot be read."""
     from server.code.app.repos import readable_namespaces
+    from server.code.app.source import code_names_rate_limit
 
     if not code_names_rate_limit(auth, org):
         return None
@@ -682,21 +696,27 @@ async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str
         return None
 
 
-async def _naming_readable(
-    refusal: IdentityIncompleteError, auth: AuthInfo, org: str
-) -> IdentityIncompleteError:
-    """A scoped token's `refusal` on a code call in `org` that names no namespace: the
-    same words, then the code namespaces the token reads there (`name_a_namespace`),
-    which the body lists as `namespaces` where they were read, as
-    `NoCodeNamespaceError`'s does."""
+async def _namespaces_to_name(
+    auth: AuthInfo | None, org: str, transport: str
+) -> tuple[list[str] | None, str]:
+    """What the refusal of a code call in `org` that names no namespace ends with: the
+    code namespaces the caller reads there, which its body lists as `namespaces` where they
+    were read, and the words that say to name one (`name_a_namespace`). An MCP client that
+    says nothing of where it works (`unbound_connection`) is told three of them
+    (`readable_code`), and how to bind it to one."""
+    from server.code.app.source import readable_code, unbound_connection
+    from server.transport.code_answers import bind_remedy
+
+    if transport == "mcp" and unbound_connection():
+        known = await readable_code(auth, org)
+        readable = known.namespaces if known is not None else None
+        return readable, bind_remedy(org, readable)
     readable = await _readable_code_namespaces(auth, org)
-    return IdentityIncompleteError(
-        f"{refusal.message}; {name_a_namespace(readable)}", **namespaces_field(readable)
-    )
+    return readable, name_a_namespace(readable)
 
 
 async def handler_refusal[E: BaseException](
-    op: Operation, error: E, auth: AuthInfo | None
+    op: Operation, error: E, auth: AuthInfo | None, *, transport: str
 ) -> E | NoCodeNamespaceError | ProviderRefusedError:
     """A handler's `error` as its caller is answered: itself, but for a provider's refused
     key or unknown model (`ConfigurationRefused`), which answers PROVIDER_REFUSED, and a
@@ -708,7 +728,8 @@ async def handler_refusal[E: BaseException](
         return provider_refusal(error)
     if not (op.name.startswith("code.") and isinstance(error, NoCodeNamespaceError)):
         return error
-    return NoCodeNamespaceError(error.org, await _readable_code_namespaces(auth, error.org))
+    readable, remedy = await _namespaces_to_name(auth, error.org, transport)
+    return NoCodeNamespaceError(error.org, readable, remedy=remedy)
 
 
 def _note_admitted(target: Target) -> None:
@@ -753,17 +774,69 @@ async def handled(
     call leaves what its handler's own admission leaves (`_row_admitted`). A call a
     history rule refuses in its handler, after the handler's check
     (`policy_gate.gate_row`), leaves it too, as a call `policy` refuses has left what
-    `admitted` wrote."""
-    try:
-        # A check that admits the caller on a namespace is kept only while the handler
-        # runs: the stored answer of the call records what its handler asked.
-        with request_work.handler_checks_noted():
-            result = await op.handler(input_obj)
-    except Exception:  # raised again: the row is written for a call that failed too
-        await _row_admitted(op, auth, target, transport=transport)
-        raise
-    await _row_admitted(op, auth, target, transport=transport)
+    `admitted` wrote.
+
+    A content reply leaves only once the namespaces it serves from are recorded as its
+    run's reads (`run_reads.record_reply`). Whether and where it records is decided before
+    the handler runs (`run_reads.recording`), so a refusal that does not depend on the
+    answer changes nothing. After the handler, a read by a bot that can write whose record
+    was not stored is refused, and its answer is dropped with its read receipts and the
+    writes it leaves, which wait for the record (`read_receipts.holding`); a call that
+    writes (`content_writes.WRITES`) is never refused then."""
+    from server.memory.app import read_receipts, run_reads
+
+    namespace = target.namespace if target is not None else None
+    recording = await run_reads.recording(
+        op, auth, _record_org(target, input_obj, auth), input_obj, namespace
+    )
+    held = read_receipts.holding() if recording is not None else nullcontext(_release_nothing)
+    with held as release:
+        try:
+            # A check that admits the caller on a namespace is kept only while the handler
+            # runs: the stored answer of the call records what its handler asked.
+            with request_work.handler_checks_noted(), request_work.collect_served() as served:
+                result = await op.handler(input_obj)
+        except Exception:  # raised again: the row is written for a call that failed too
+            await _row_admitted(op, auth, target, transport=transport)
+            raise
+        try:
+            if recording is not None:
+                await run_reads.record_reply(recording, op, namespace, served, result)
+            await release()
+        finally:
+            await _row_admitted(op, auth, target, transport=transport)
     return echoed(op, _with_per_item_entry(result))
+
+
+async def _release_nothing() -> None:
+    """The release of a call whose receipts are not held."""
+
+
+def _record_org(target: Target | None, input_obj: Any, auth: AuthInfo | None) -> str:
+    """The org a content call's run record is filed under: the target's, else the one the
+    input names, else the token's."""
+    return (target.org if target is not None else "") or str(
+        getattr(input_obj, "org", "") or getattr(auth, "org", "") or ""
+    )
+
+
+async def _replay_recorded(
+    op: Operation, auth: AuthInfo | None, target: Target, input_obj: Any, hit: CacheHit
+) -> None:
+    """Record what the stored answer `hit` serves as the resend's run's reads before it is
+    replayed (`run_reads.record_replay`), and refuse it as `handled` refuses a handler's
+    answer: the resend's run header and token need not be the first call's."""
+    from server.memory.app import run_reads
+
+    namespace = target.namespace
+    recording = await run_reads.recording(
+        op, auth, _record_org(target, input_obj, auth), input_obj, namespace
+    )
+    if recording is not None:
+        checked = [*hit.handler_checks, hit.row_namespace]
+        await run_reads.record_replay(
+            recording, op, namespace, hit.body, checked, hit.served_namespaces
+        )
 
 
 def _with_per_item_entry(result: Any) -> Any:
@@ -1278,25 +1351,6 @@ def initialize_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | None
         return None
 
 
-def code_names_rate_limit(auth: AuthInfo | None, org: str) -> bool:
-    """Whether the caller's readable code namespaces may be read for a refusal in `org`
-    (`_readable_code_namespaces`). The refused call names no namespace, so it drew no
-    bucket, and the lookup makes code.repos' reads: it draws that op's buckets from a
-    slot of the caller's own (its token's org and subject; one slot for the callers
-    with no token), so no other caller's calls and no namespace's name can use it up,
-    and each lookup still counts against the org's shared bucket. A limiter that fails
-    leaves the names unread, since the refusal needs none, and is logged and listed as
-    the limiter's other failures are (`limiter_errors.note`)."""
-    from server.core.ratelimit import caller_slot, get_limiter
-
-    try:
-        slot = caller_slot("code-namespace-hint", auth)
-        return get_limiter().check(slot, "code.repos", org=org).allowed
-    except Exception as e:  # noqa: BLE001 — a limiter error leaves the names unread
-        limiter_errors.note("hint", "code.repos", e)
-        return False
-
-
 @contextmanager
 def tenant_slot(auth: AuthInfo | None, target: Target | None) -> Iterator[None]:
     """Hold one of the org's in-flight slots, and start the request's vector-scan count
@@ -1358,7 +1412,9 @@ async def idempotency_check(
     op's role on the namespace the answer records (`_stored_answer_admitted`). Any other
     caller's call goes on as one sent with no key: its handler answers, as for an id no
     namespace holds where the caller does not reach the row, and the stored answer stays
-    as it is."""
+    as it is. A stored answer of a content op is served once it is recorded as the
+    resend's run's reads, and refused as `handled` refuses a handler's answer
+    (`_replay_recorded`)."""
     from server.core import idempotency, pg
     from server.identity.domain.read_scope import pinned_user
 
@@ -1395,6 +1451,7 @@ async def idempotency_check(
     ):
         return Replay()
     if cached.hit is not None:
+        await _replay_recorded(op, auth, target, input_obj, cached.hit)
         idempotency.note(op.name, "committed" if cached.hit.committed else "replayed")
         reach.note_served()  # the stored answer is the call's reply
     elif cached.conflict:

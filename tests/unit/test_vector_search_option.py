@@ -10,8 +10,9 @@ disagrees with what a search does; a method outside the closed set accepted; an 
 that is served, or offered, while the deployment has it turned off; a process that
 keeps the state it held of an org after it changed a method there; a status that drops a
 vector class's default or the tables it reads exactly; a status that reports a graph
-figure the release before this one recorded, which can sum every org's graphs; and a
-`brute_force` set that leaves a method a newer build stored in place.
+figure the release before this one recorded, which can sum every org's graphs; a
+`brute_force` set that leaves a method a newer build stored in place; and a copy block
+whose progress is another figure than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import pydantic
@@ -43,12 +45,14 @@ from server.knowledge.app import (
     knowledge_search,
     search,
     search_legs,
+    vector_copy_backfill,
     vector_index_read,
 )
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
 from server.settings import settings
 from tests.unit.fusion_fake import DEFAULT_FUSION
@@ -79,6 +83,8 @@ class _World:
         self.parts = {"parts": 0, "n": 0, "estimate": 0, "disk_bytes": 0, "part_rows": []}
         # The namespace's `generation` row, as `index_state.read_slots` reads it.
         self.generation: list[dict[str, Any]] = []
+        # The oldest generation of centroids the namespace stores (0 for none).
+        self.oldest = 0
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -157,9 +163,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def read_slots(spec: vi.IndexSpec, slots: Any, **_: Any) -> list[dict[str, Any]]:
         return [r for r in w.generation if r["slot"] in slots]
 
+    async def generation_span(org: str, namespace: str, cls: str, scope: str) -> tuple[int, int]:
+        return w.oldest, w.oldest
+
     monkeypatch.setattr(index_state, "build_state", build_state)
     monkeypatch.setattr(index_state, "build_states", build_states)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
+    monkeypatch.setattr(vector_centroids, "generation_span", generation_span)
     monkeypatch.setattr(index_state, "write_method", write_method)
     monkeypatch.setattr(index_state, "write_reset", write_reset)
     monkeypatch.setattr(index_state, "declared_width", declared_width)
@@ -865,7 +875,34 @@ async def test_an_ivf_namespace_reports_its_serving_generation(world: _World) ->
         100,
     )
     assert (block.fresh_rows, block.checked_recall, block.checked_recall_strict) == (12, 0.97, 0.96)
-    assert block.detail == ""
+    assert block.detail == "" and block.recentre_due is False
+
+
+async def test_an_ivf_namespace_reports_its_last_count_and_when_its_upkeep_is_due(
+    world: _World,
+) -> None:
+    """The fresh tier is the hourly count's once it ran since the generation was named;
+    the upkeep is due with a split under way, an oversized cluster, or a generation below
+    the serving one still stored."""
+    world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps({"method": vi.IVF}))
+    served = {"clusters": 4, "fresh_rows": 12, "trained_at": "2026-05-01 00:00:00.000"}
+    counted = {"fresh_rows": 40, "oversized": 0, "counted_at": "2026-05-01 01:00:00.000"}
+    upkeep = {"slot": "maintenance", "value": "", "detail": counted}
+    world.generation = [{"slot": "generation", "value": "3", "detail": served}, upkeep]
+    world.oldest = 3
+
+    block = (await _status()).ivf
+    assert block is not None and (block.fresh_rows, block.recentre_due) == (40, False)
+
+    # a count older than the generation is not the generation's
+    served["trained_at"] = "2026-05-01 02:00:00.000"
+    assert (await _status()).ivf.fresh_rows == 12
+    counted["oversized"] = 1
+    assert (await _status()).ivf.recentre_due is True
+    counted["oversized"], upkeep["value"] = 0, "split"
+    assert (await _status()).ivf.recentre_due is True
+    upkeep["value"], world.oldest = "", 2
+    assert (await _status()).ivf.recentre_due is True
 
 
 async def test_an_ivf_namespace_a_user_erasure_emptied_reports_no_recall(
@@ -941,3 +978,101 @@ async def test_brute_force_on_brute_force_writes_nothing(world: _World) -> None:
     world.row["method"] = vi.BRUTE_FORCE
     assert (await _set(vi.BRUTE_FORCE)).changed is False
     assert world.written == []
+
+
+# --- The coded copy's block ---
+
+
+def _copy_row(value: str, **detail: Any) -> dict[str, Any]:
+    return {"slot": "copy/documents", "value": value, "detail": detail}
+
+
+@pytest.fixture
+def gate(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Whether the upgrade that writes copies is on every replica; open by default."""
+    held = [True]
+
+    async def gate_open() -> bool:
+        return held[0]
+
+    monkeypatch.setattr(vector_copy_backfill, "gate_open", gate_open)
+    return held
+
+
+async def test_a_backfilling_copy_reports_the_one_progress_figure(
+    world: _World, gate: list[bool]
+) -> None:
+    """The status's progress is `vector_copy_fill.progress` of the row: the CLI and the
+    dashboard print this figure, so it is computed once, here."""
+    world.generation = [
+        _copy_row(
+            vi.BACKFILLING,
+            model=MODEL,
+            copied=1_234_567,
+            total=2_939_445,
+            started_at="2026-12-01 10:00:00.000",
+            reason="copy_rows_missing",
+        )
+    ]
+    block = (await _status()).vector_copy
+    assert block is not None
+    assert (block.state, block.copied, block.total, block.progress) == (
+        vi.BACKFILLING,
+        1_234_567,
+        2_939_445,
+        42,
+    )
+    assert block.started_at == datetime(2026, 12, 1, 10, tzinfo=UTC)
+    assert (block.ready_at, block.reason) == (None, "copy_rows_missing")
+
+
+async def test_a_copy_shows_no_more_rows_copied_than_to_copy(
+    world: _World, gate: list[bool]
+) -> None:
+    """The row's count of copied rows is an upper bound, which can pass the total."""
+    world.generation = [_copy_row(vi.BACKFILLING, model=MODEL, copied=2_100, total=2_000)]
+    block = (await _status()).vector_copy
+    assert block is not None
+    assert (block.copied, block.total, block.progress) == (2_000, 2_000, 99)
+
+
+async def test_a_ready_copy_is_100_percent_and_says_when(world: _World, gate: list[bool]) -> None:
+    world.generation = [
+        _copy_row(
+            vi.READY,
+            model=MODEL,
+            copied=10,
+            total=12,
+            started_at="2026-12-01 10:00:00.000",
+            ready_at="2026-12-01 11:30:00.000",
+        )
+    ]
+    block = (await _status()).vector_copy
+    assert block is not None
+    assert (block.state, block.progress) == (vi.READY, 100)
+    assert block.ready_at == datetime(2026, 12, 1, 11, 30, tzinfo=UTC)
+
+
+async def test_a_copy_not_begun_or_of_another_model_is_queued_or_waits_for_the_gate(
+    world: _World, gate: list[bool]
+) -> None:
+    """No row, or a row of another model, has the namespace's live rows to copy:
+    `queued` once the gate is open, `waiting` before. A namespace with no live chunk
+    and no row has no block."""
+    block = (await _status()).vector_copy
+    assert block is not None
+    assert (block.state, block.copied, block.total, block.progress) == (
+        vi.QUEUED,
+        0,
+        world.chunks,
+        0,
+    )
+    world.generation = [_copy_row(vi.READY, model="m0", copied=5, total=5)]
+    block = (await _status()).vector_copy
+    assert block is not None and block.state == vi.QUEUED
+    gate[0] = False
+    block = (await _status()).vector_copy
+    assert block is not None and block.state == "waiting"
+    world.generation = []
+    world.chunks = 0
+    assert (await _status()).vector_copy is None

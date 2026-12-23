@@ -24,6 +24,7 @@ from server.code.app.index import review_brief_build, review_brief_sources
 from server.core.errors import caller_text
 from server.observability import degradations
 from tests.unit import clickhouse_local
+from tests.unit.code_fixtures import UnindexedFiles
 
 pytestmark = pytest.mark.usefixtures("mirror_here")
 
@@ -899,6 +900,50 @@ async def test_an_overlay_of_another_head_than_the_open_briefs_diff_is_partial(
     secs = {n: payload["sections"][n] for n in ("paths", "symbols")}  # its gaps aside
     _, why = rb.brief_verdict(secs, overlay_note=note)
     assert ("overlay:partial" in why) is bool(note)
+
+
+class _OverlayRepo(UnindexedFiles):
+    async def name_candidates(self, *_a: Any) -> dict[str, Any]:
+        return {}
+
+    async def get_state(self, *_a: Any) -> str:
+        return ""
+
+    async def state_generation(self, *_a: Any) -> int:
+        return 1
+
+
+@pytest.mark.parametrize("sent", [True, False])
+@pytest.mark.asyncio
+async def test_tests_whose_calls_the_overlay_did_not_read_leave_the_verdict(sent: bool) -> None:
+    """A test past the first 50 changed files, or one the diff names whose text was not
+    sent: `code.callers` says that its calls are missing, and no check of a brief reads
+    them."""
+    from server.code.app.index import pr_overlay as po
+
+    po.reset_cache_for_tests()
+    paths = [f"tests/unit/test_{n:02}.py" for n in range(po.MAX_FILES + 2)]
+    text = "def test_a():\n    load()\n"
+    diff = "".join(
+        f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1,0 +2 @@\n+    load()\n" for p in paths
+    )
+    files = dict.fromkeys(paths if sent else paths[2:], text)
+    img = po.PostImage(pr_number=7, files=files, diff=diff, head_sha="a" * 40)
+    overlay = await po.load_posted_overlay(_OverlayRepo(), ORG, NS, img)
+    assert overlay.disclosure()["overlay_note"].startswith("calls of 2 changed file(s) not read")
+
+    seen = [{"path": p, "class": "test"} for p in paths[: po.MAX_FILES]]
+    calls = _ImpactCalls(
+        **overlay.disclosure(), touched_symbols=[], paths_seen=seen, verdict="no_indexed_paths"
+    )
+    inp = dataclasses.replace(
+        _inputs(), open=True, head_sha="a" * 40, changed_paths=paths, diff=diff
+    )
+    payload = await review_brief_build.build_brief(
+        inp, call=calls, repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    assert "overlay_note" not in payload
+    assert rb.brief_verdict(payload["sections"]) == ("no_source_change", [])
 
 
 @pytest.mark.asyncio

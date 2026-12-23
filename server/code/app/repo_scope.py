@@ -28,6 +28,7 @@ from server.code.domain.index.repos import (
     repo_members,
 )
 from server.code.domain.scope import current_code_scope
+from server.core import request_work
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -282,7 +283,9 @@ async def readable_repository(
     None for an unknown name, an unread registry (noted) or a refusal, verified or not:
     a caller answers each alike, so the answer never tells an unreadable repository from
     an unknown one. `files_row`: the namespace read is the one the call's ledger row is
-    filed in once the caller is admitted on it (`authz.row_in_scope`)."""
+    filed in once the caller is admitted on it (`authz.row_in_scope`). The namespace read
+    counts as one the reply serves from (`request_work.note_served`): whatever the op finds
+    there, its answer says what the repository holds."""
     named = namespace_repo_tag(org, namespace).removeprefix("repo:")
     try:
         found = resolve_repository(org, repo) if repo else repositories_by_id(org).get(named)
@@ -295,6 +298,7 @@ async def readable_repository(
         return None
     if cfg is None or not await row_in_scope(org, read, Role.VIEWER, files_row=files_row):
         return None
+    request_work.note_served(read)
     return ReadableRepository(found, read, cfg)
 
 

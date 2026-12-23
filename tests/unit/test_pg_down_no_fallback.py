@@ -361,6 +361,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.source.set_rules",
             "knowledge.synthesize",
             "memory.assign_category",
+            "memory.clean_up",
             "memory.consolidate",
             "memory.consolidate_apply",
             "memory.dedup_collapse",
@@ -445,6 +446,7 @@ _DOCUMENT = {
     "hit": 1,
     "hidden_json": "",
     "hidden_visible": [],
+    "source_class": "asserted",
     "content": "a document",
 }
 _OFFERS = [

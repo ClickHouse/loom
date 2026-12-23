@@ -76,7 +76,7 @@ SECTION_MIN_WINDOW_S = 0.5
 _CANCEL_WAIT_S = 0.1
 
 
-# A literal or document filter of the request (`plan_filters`), which a section either
+# A literal, document or link filter of the request (`plan_filters`), which a section either
 # honours or reports itself skipped for (`filter_skip`).
 PlanFilter = Literal[
     "contains",
@@ -87,11 +87,13 @@ PlanFilter = Literal[
     "source_classes",
     "formats",
     "block_types",
+    "linked_to",
+    "not_linked",
 ]
 
 
 def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
-    """The literal and document filters `input` sets. `contains_whole` without
+    """The literal, document and link filters `input` sets. `contains_whole` without
     `contains` sets none."""
     on: dict[PlanFilter, bool] = {
         "contains": input.contains is not None,
@@ -102,6 +104,8 @@ def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
         "source_classes": bool(input.source_classes),
         "formats": bool(input.formats),
         "block_types": bool(input.block_types),
+        "linked_to": input.linked_to is not None,
+        "not_linked": input.not_linked is not None,
     }
     return frozenset(name for name, set_ in on.items() if set_)
 
@@ -214,9 +218,12 @@ def filter_skip(
 ) -> LegCoverage | None:
     """The skipped leg of section `name` when the request sets a literal or document
     filter outside `honours`, the ones the section applies, or a source filter the
-    section does not honour (`sources`): it serves no hit the filter leaves out. None
-    when it honours every one the request sets."""
-    if plan.filters - honours or (plan.selection is not None and not sources):
+    section does not honour: with `sources` it honours a filter's names and source kinds,
+    never its key kinds, which keep the knowledge chunks that hold a key. It serves no
+    hit the filter leaves out. None when it honours every one the request sets."""
+    selection = plan.selection
+    unsourced = selection is not None and (not sources or bool(selection.key_kinds))
+    if plan.filters - honours or unsourced:
         return LegCoverage(leg=name, state="skipped", reason="filtered_out")
     return None
 

@@ -46,7 +46,6 @@ from server.core import (
     election_fence,
     governance_journal,
     jobs,
-    key_rewrite,
     label_scope,
     org_quota,
     org_registry,
@@ -82,6 +81,7 @@ from server.memory.domain.pg_followers import (
     lock_late_sql,
     lock_markers_sql,
 )
+from server.memory.domain.protection import Protection
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -1595,6 +1595,7 @@ async def commit_versions(
     *,
     writer: str,
     rules: Rules,
+    protection: Protection,
     targets: int | Sequence[int] = MEMORY_ROW | AUDIT_ROW,
     admission: Admission | None = None,
     request_id: str = "",
@@ -1619,10 +1620,11 @@ async def commit_versions(
     generation the admission captured has moved over rows its gap check does not clear, and
     AdmissionContendedError when commits keep landing in the rows' namespaces between its
     judgement and its write past LOOM_PG_ADMISSION_DEADLINE_MS; the admission's `recheck`
-    raises whatever refusal the head at commit calls for. `writer` and `rules`: who the
-    request writes as and the review rules read for the rows' namespaces before this call,
-    which the admission judges under each head's lock (`review_policy.enforce_policy`). What
-    the refused-value check answers is raised after the admission (`_held_refusal`)."""
+    raises whatever refusal the head at commit calls for. `writer`, `rules` and
+    `protection`: who the request writes as and the rules read for the rows' namespaces
+    before this call, which the admission judges under each head's lock
+    (`review_policy.enforce_policy`, `protection.enforce_protection`). What the
+    refused-value check answers is raised after the admission (`_held_refusal`)."""
     started = time.monotonic()
     stored = [encode_row(r) for r in rows]
     if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
@@ -1664,7 +1666,14 @@ async def commit_versions(
                 (judged, current), kept = await _judge_again(conn, scopes, check_keys)
             else:
                 judged, current = await _judge(conn, scopes, check_keys)
-            admit(stored, current, writer=writer, rules=rules, suite=required)
+            admit(
+                stored,
+                current,
+                writer=writer,
+                rules=rules,
+                protection=protection,
+                suite=required,
+            )
             if refused is not None:
                 # After the admission, as `checked_write` orders them: the review rule
                 # first. A commit that holds a refusal writes nothing.
@@ -3091,19 +3100,22 @@ async def key_heads_across_sessions(
 
 
 async def head_versions_at_keys(
-    org: str, namespace: str, memory_keys: Sequence[str], *, scope: Any
+    org: str, namespace: str, memory_keys: Sequence[str], *, scope: Any, label: LabelScope
 ) -> list[dict[str, Any]]:
-    """The identity, `memory_id` and version of every head at `memory_keys` inside
-    `scope`, deleted heads included: what the history must hold for a reader of the keys'
-    versions to be caught up."""
+    """The identity, `memory_id`, version and label fields of every head at `memory_keys`
+    inside `scope`, deleted heads included: what the history must hold for a reader of the
+    keys' versions to be caught up. The namespace is read by `label`'s names alone
+    (`label_scope.pg_key`), so a head `label` hides is read too, for the caller to judge
+    (`upstream_reads.pg_head_versions`)."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(namespace):
         return []
-    args: list[Any] = [org, namespace, keys]
+    args: list[Any] = [org, keys]
     rows = await pg.fetch(
-        "SELECT agent, user_id, session_id, memory_key, memory_id::text AS memory_id, version "
-        "FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
-        f"AND memory_key = ANY($3::text[]){pg_scope_and(scope, args)}",
+        "SELECT namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id::text AS memory_id, version, {_LABEL_FIELDS} "
+        "FROM loom.memory_current WHERE org = $1 AND memory_key = ANY($2::text[]) "
+        f"AND {label_scope.pg_key(label, label_scope.binder(args))}{pg_scope_and(scope, args)}",
         *args,
     )
     return [dict(r) for r in rows]
@@ -5341,7 +5353,11 @@ async def identities_at_keys(
 
 
 async def delete_pg_memory_keys(
-    org: str, pairs: Sequence[tuple[str, str]], *, rows: Sequence[Mapping[str, Any]]
+    org: str,
+    pairs: Sequence[tuple[str, str]],
+    *,
+    rows: Sequence[Mapping[str, Any]],
+    saga: str = "",
 ) -> int:
     """Heads, the deliveries and unconfirmed markers of every revision, followers, usage
     counters and content keys of these (namespace, memory_id) pairs, a shared head of a
@@ -5350,8 +5366,9 @@ async def delete_pg_memory_keys(
     for the removed deliveries' publishers and the scrubbed jobs' runs. The statements and
     lock order of an erasure page (`steps_pg._erase_page`), whose content-key delete goes
     with a memory's last row. `rows` are the keys' identities, for the scope's refusal
-    locks: `refusals.RefusalLocked` while an erasure holds the scope. Called inside the
-    decision purge's fence; takes none of its own. Answers the rows removed."""
+    locks: `refusals.RefusalLocked` while an erasure holds the scope. The org is marked owed
+    a retirement, and the receipt of erasure `saga` ('' for none) raised to it. Called
+    inside the decision purge's fence; takes none of its own. Answers the rows removed."""
     from server.memory.store import refusals
 
     wanted = [(ns, UUID(i)) for ns, i in sorted({(str(ns), str(i)) for ns, i in pairs})]
@@ -5419,7 +5436,7 @@ async def delete_pg_memory_keys(
         job_leases = await jobs.scrub_memories(conn, org, wanted)
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
         if deleted != "DELETE 0":
-            # Last, so the partition's row is held only to the commit.
-            await key_rewrite.count_delete(conn, org)
+            # Last, so the org's retirement row is held only to the commit.
+            await content_keys.mark_deleted(conn, org, saga)
     await pg.wait_out([*(float(x) for x in removed["left_s"]), *job_leases])
     return int(heads["n"]) + int(shared or 0) + int(follow or 0)

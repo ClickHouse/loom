@@ -116,7 +116,7 @@ that answered, and their matches stay.
 | `match`              | `any` (default) or `all`: keep only the documents holding every word of the query, at most 32 words.                                                                                                                                                                                                                     |
 | `uri_prefix`         | Up to 8 address prefixes: keep only the documents under one of them.                                                                                                                                                                                                                                                     |
 | `sources`            | Up to `search_sources_max` source names (32 by default): keep only the documents of these sources, their mirrored copies included. The sections that hold no source's documents are skipped ([sources, kinds and dates](#sources-kinds-and-dates)).                                                                      |
-| `kinds`              | Up to `search_sources_max` source kinds: keep only the documents of sources of these kinds. Sent with `sources`, a source must hold both.                                                                                                                                                                                |
+| `kinds`              | Up to `search_sources_max` source kinds: keep only the documents of sources of these kinds, or the chunks that hold a term of the query under a key kind a source declares ([searching by key kind](./knowledge.md#searching-by-key-kind)). Sent with `sources`, a source must hold both.                                |
 | `date`               | `modified` (default) or `created`: the date `since` and `until` compare. Under `created` a document that records no creation time is left out and counted in `coverage.trimmed.no_created_at`.                                                                                                                           |
 | `order`              | `relevance` or `recent` (newest first). Unset, a query with a word is ranked by relevance, and one with no word is listed newest first under `contains` or a filter ([the order by date](#an-empty-query-and-the-order-by-date)).                                                                                        |
 | `literal`            | `auto` (default) or `off`: look the query's identifiers up in the documents and rank a document holding one first ([identifiers in the query](./knowledge.md#identifiers-in-the-query)).                                                                                                                                 |
@@ -845,7 +845,10 @@ cannot make the answer incomplete. Under a code scope the scoped repository's do
 which belong to no source, are left out of the knowledge section. A request whose
 `sections` names neither `knowledge` nor `catalog` and that does not ask for `live` is
 refused with 422 `VALIDATION_FAILED`, `reason` `sources_without_section` and `field`
-naming `sources`, or `kinds` when only that was sent.
+naming `sources`, or `kinds` when only that was sent. A
+[key kind](./knowledge.md#searching-by-key-kind) in `kinds` keeps the knowledge chunks
+that hold a term of the query as its key, and skips the catalogue and live sections
+with `filtered_out`, since neither holds keys.
 
 Each list holds at most `search_sources_max` names (32 by default) and `top_k` is at most
 `search_top_k_max` (100 by default): a larger value is refused with `reason`
@@ -958,6 +961,27 @@ answer.
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "quota error", "contains": "ERR_QUOTA_EXCEEDED"}'
+```
+
+### Link filters
+
+`linked_to` keeps the documents a link reaches from one item, and `not_linked` leaves out
+the documents that hold a link of the relations it names, as they filter
+`knowledge.search` ([link filters](./knowledge.md#link-filters)). The knowledge section
+applies them before it ranks; memory, profile, conversations, tracker, catalogue cards
+and live sources hold no links a filter reads, so each is `skipped` with `filtered_out`,
+which leaves the answer `complete`. The filters are compiled before any section runs:
+a filter refused for an unknown relation, an address no link can name, or past its
+bound (`limit_exceeded`, `link_filter_candidates`) refuses the whole request with 422
+`VALIDATION_FAILED`, the message naming the narrowing to send. Beside `known_as_of` or
+`as_of` they are refused with 422 `PAST_TIME_UNSUPPORTED`. A server that does not know
+the filters names them in `ignored_args` and serves every section unfiltered; the SDKs
+raise their not-applied error on such an answer.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "login timeout", "tags": ["state:closed"], "not_linked": {"relations": ["fixes"], "direction": "in"}}'
 ```
 
 ### Reviewed rows only

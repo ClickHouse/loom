@@ -423,7 +423,9 @@ async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_nam
     gate. Its note adds nothing that tells that index from a name that does not exist: it
     is the read's, from the token alone, and none above a read. While a self-service
     registry is unread every name is refused as given, so the three answers are one; once
-    it is read, or with self-service off, a missing name is UNKNOWN_NAMESPACE, and so is
+    it is read, or with self-service off, a missing name is UNKNOWN_NAMESPACE to a write
+    and a repository no index holds to a read (no configured name is near it and the
+    client here names no repository of its own, so it is offered no other one), and so is
     the restricted repository, which the listings keep from the caller (it has no
     directory row), while the closed one is refused on its name."""
     from server.identity.app import registration
@@ -456,8 +458,10 @@ async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_nam
                 assert missing == closed, (missing, closed)
                 continue
             unknown = missing["result"]["structuredContent"]
-            code = "abstain_code" if op.read_only else "code"
-            assert unknown[code].upper() == "UNKNOWN_NAMESPACE", unknown
+            if op.read_only:
+                assert unknown["abstain_code"] == "repo_not_indexed", unknown
+            else:
+                assert unknown["code"] == "UNKNOWN_NAMESPACE", unknown
             assert authz.UNWIELDED_NOTE not in json.dumps(unknown)
 
 
@@ -989,7 +993,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     ),
     "server/knowledge/app/catalog_admin.py:_require_card_admin": ("source card update",),
     "server/knowledge/app/sources.py:_require_registrant_or_operator": ("assigned source removal",),
-    "server/knowledge/app/sources.py:_require_source_admin": ("shared source sync",),
+    "server/knowledge/app/sources.py:require_source_admin": ("shared source sync",),
     "server/memory/app/blacklist.py:_require_scope_authority": ("global blacklist pattern",),
     "server/memory/app/copy_ops.py:handle_memory_copy_to": (
         "memory copy, the source",

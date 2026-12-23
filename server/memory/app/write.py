@@ -30,7 +30,15 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import blacklist_guard, kind_status, pg_admission, pin_guard, scan_ceiling
+from server.memory.app import (
+    blacklist_guard,
+    graph_holders,
+    kind_status,
+    pg_admission,
+    pin_guard,
+    scan_ceiling,
+    write_notes,
+)
 from server.memory.app import provenance as app_provenance
 from server.memory.app.provenance import stored_evidence_class
 from server.memory.app.reused_vectors import ReusedVectors
@@ -51,7 +59,7 @@ from server.memory.app.set_commit import (
     set_peers,
     settled,
 )
-from server.memory.domain import fact_scope, review_policy
+from server.memory.domain import fact_scope, protection, review_policy
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain.conflicts import pinned_key_text
@@ -63,11 +71,17 @@ from server.memory.domain.procedural_contract import retype_for as _procedural_r
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import hidden_head_refusal, stale_hash_refusal
 from server.memory.domain.value_shape import value_shape_advisories
-from server.memory.store import conflict_candidates, key_write_lock, pg_memory, review_gate
+from server.memory.store import (
+    conflict_candidates,
+    key_write_lock,
+    pg_memory,
+    protection_gate,
+    review_gate,
+)
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import ContendedBeforeCommitError, HeadMoved
-from server.memory.store.rows import Identity, MemoryRow, next_version, version_over
+from server.memory.store.rows import Identity, MemoryRow, next_version, served_now, version_over
 from server.observability import degradations
 from server.settings import settings
 
@@ -114,22 +128,28 @@ def _absent(existing: Any) -> bool:
 
 def _kept_tags(input: MemorySetInput, existing: Any) -> list[str]:
     """The tags of a restatement of `existing`, which keeps its scope when the write names
-    none, unless the write's tags say it in full (`_states_scope`)."""
+    none, and its repositories, unless the write's tags say it in full (`_states_scope`)."""
     if input._states_scope:
         return input.tags
-    return fact_scope.restated_tags(input.tags, existing.tags)
+    protected = protection_gate.holds(existing)
+    return fact_scope.restated_tags(input.tags, existing.tags, protected=protected)
 
 
 def _writer(input: MemorySetInput) -> Identity:
     return Identity(**{field: getattr(input, field) for field in Identity.model_fields})
 
 
-async def _key_holder(input: MemorySetInput, tags: list[str], ch: Any) -> PinnedHolder | None:
-    """The pinned row that holds the write's key in the scope of `tags`, under any identity.
-    A write that pins asks for none."""
+async def _key_holder(
+    input: MemorySetInput, tags: list[str], ch: Any, *, own_pin: bool = False
+) -> PinnedHolder | None:
+    """The pinned row that holds the write's key in the scope of `tags`, under any identity,
+    or under another one for a write that pins or says its own pinned row again (`own_pin`).
+    A person's write that pins asks for none."""
     key, scope_id = input.memory_key, fact_scope.scope_id(tags, input.session_id)
+    pins = input.pinned or own_pin
+    guarded = [key] if not pins or protection_gate.judges() else []
     holders = await conflict_candidates.pinned_key_holders(
-        ch, _writer(input), [] if input.pinned else [key], [scope_id]
+        ch, _writer(input), guarded, [scope_id], others=pins
     )
     return holders.get((key, scope_id))
 
@@ -145,8 +165,10 @@ async def _guard_existing_row(
     first, then the pin: a write that does not itself pin never evicts a pinned row, nor
     stands beside one — 409 PINNED_CONFLICT, the refusal a close write against a pinned
     peer gets, applied also to the same key the peer search excludes. A restatement that
-    keeps its row's scope answers to the pin there. A dry run answers the refusal as a
-    verdict instead of raising.
+    keeps its row's scope answers to the pin there. Where only people change protected
+    memories, an agent's new pin, and a new text or scope under a pin it has, stands beside
+    none either (423, `pin_guard.pin_refusal`). A dry run answers the refusal as a verdict
+    instead of raising.
 
     A row the caller's label scope leaves out restates nothing, so a value that passes its
     lock or pin confirms none of its content: its lock refuses every value and its pin every
@@ -165,31 +187,53 @@ async def _guard_existing_row(
             _lock.assert_unlocked(existing, "value", op="memory.set", hidden=hidden)
         if input.clear_expiry or input.ttl_seconds is not None:
             _lock.assert_unlocked(existing, "expire", op="memory.set", hidden=hidden)
-    if input.pinned:
-        return restated, None
-    if getattr(existing, "pinned", False):
-        if restated:
+    own_pin = bool(getattr(existing, "pinned", False))
+    if restated and (
+        (kept := _kept_tags(input, existing)) != input.tags or (holder is not None and holder.own)
+    ):
+        # A pinned row that reads serve stands where it stood. One they do not comes back to
+        # them, beside whoever else holds the key there.
+        holder = (
+            None
+            if own_pin and served_now(existing)
+            else await _key_holder(input, kept, get_client(), own_pin=own_pin)
+        )
+    if input.pinned or (own_pin and restated):
+        over = None
+        if holder is not None and not pin_guard.pin_stands(
+            existing, holder.scope_id, restated=restated
+        ):
+            over = await pin_guard.pin_refusal(
+                input.memory_key, holder, org=input.org, namespace=input.namespace
+            )
+        if over is None:
             input.pinned = True
             return restated, None
+        if input.dry_run:
+            return restated, _pinned_dry_run_output(
+                input, over.extra["memory_id"], retyped_from, over.message
+            )
+        raise over
+    if own_pin:
         blocker = str(getattr(existing, "memory_id", "") or "")
+    elif (
+        holder is None
+        # A create over the writer's own row is told that the row exists.
+        or (input.if_match_sha256 == "absent" and not _absent(existing))
+        or not pin_guard.refuses(holder, sha, existing if restated else None)
+    ):
+        return restated, None
     else:
-        if restated and (kept := _kept_tags(input, existing)) != input.tags:
-            holder = await _key_holder(input, kept, get_client())
-        if (
-            holder is None
-            # A create over the writer's own row is told that the row exists.
-            or (input.if_match_sha256 == "absent" and not _absent(existing))
-            or not pin_guard.refuses(holder, sha, existing if restated else None)
-        ):
-            return restated, None
         blocker = pin_guard.blocker_id(holder)
     if input.dry_run:
-        return restated, _pinned_dry_run_output(input, blocker, retyped_from)
+        return restated, _pinned_dry_run_output(
+            input, blocker, retyped_from, pinned_key_text(input.memory_key)
+        )
     raise pin_guard.pinned_refusal(input.memory_key, blocker)
 
 
 def _pinned_dry_run_output(
-    input: MemorySetInput, blocker: str, retyped_from: str
+    input: MemorySetInput, blocker: str, retyped_from: str, why: str
 ) -> MemorySetOutput:
     return MemorySetOutput(
         retyped_from=retyped_from,
@@ -200,7 +244,7 @@ def _pinned_dry_run_output(
         namespace=input.namespace,
         memory_key=input.memory_key,
         conflict_verdict="rejected",
-        next=f"verdict=rejected: {pinned_key_text(input.memory_key)}",
+        next=f"verdict=rejected: {why}",
         noop=True,
         dry_run=True,
     )
@@ -218,7 +262,13 @@ async def handle_memory_set(
     unmapped 4xx, a refused body and a required suite's refusal are `rejected`, and
     anything else — including the non-HTTPException failures a ClickHouse outage
     actually raises — is `error`.
+
+    The write's ontology notes are read before it writes anything (`write_notes`) and
+    answered only when it states its relations on a row (`_states_facts`), which a dry run
+    never does, so it reads none.
     """
+    relations = () if input.dry_run else input.relations
+    (notes,) = await write_notes.for_writes(input.org, input.namespace, [relations])
     try:
         out = await _handle_memory_set(input, op=op, retry_what=retry_what)
     except HTTPException as e:
@@ -231,6 +281,9 @@ async def handle_memory_set(
             # infrastructure.
             outcome = "rejected" if 400 <= e.status_code < 500 else _WRITE_OUTCOME_UNMAPPED
         count_write(outcome)
+        raise
+    except protection.MemoryProtectedError:
+        count_write("protected")
         raise
     except ChecksRequiredError as e:
         # A required suite's refusal is the namespace's rule, not a failure of the store.
@@ -248,6 +301,8 @@ async def handle_memory_set(
         # `error`, then re-raised untouched — this is an accounting hook, not error handling.
         count_write(_WRITE_OUTCOME_UNMAPPED)
         raise
+    if notes and out._states_facts:
+        out.ontology_notes = write_notes.answered(notes)
     # A first write that registered the name with no owner says who completes it.
     if ownerless := ownerless_advisory(input.org, input.namespace):
         out.advisories = [*out.advisories, ownerless]
@@ -358,7 +413,7 @@ async def _set_fetch_existing(
     None): its live head, or under Postgres its deleted head too. Read whatever the
     caller's label scope leaves out, on either authority: the write goes above the head,
     keeps its memory_id and label columns, and answers to its lock and pin. A write that
-    pins asks for no pinned row.
+    pins asks for no pinned row, but for an agent's, which may stand beside no protected one.
     """
     # Fetch existing up front to preserve fields that survive an update
     # (created_at, expires_at). Single read, reused below. The namespace's
@@ -388,9 +443,15 @@ async def _set_fetch_existing(
 
 
 async def _set_expiry(
-    input: MemorySetInput, existing: Any, _cfg_task: Any, resolved_memory_type: str
+    input: MemorySetInput,
+    existing: Any,
+    _cfg_task: Any,
+    resolved_memory_type: str,
+    *,
+    held: bool = False,
 ) -> datetime | None:
-    """Phase 3 of memory.set: the expiry the new version row carries."""
+    """Phase 3 of memory.set: the expiry the new version row carries. `held`: an agent's
+    restatement of a protected row, which sets none the caller did not send."""
     from server.memory.app import conflicts as _cf
     from server.observability.otel import traced
 
@@ -411,8 +472,9 @@ async def _set_expiry(
         # re-setting an expired key is a fresh write, not a revival of a
         # row the reads already hide.
         expires_at = existing.expires_at
-    elif _lock.refuses(existing, "expire"):
-        # A read_only lock refuses an expiry change, so the type's retention is not applied.
+    elif held or _lock.refuses(existing, "expire"):
+        # A read_only lock and a protected row refuse an expiry change, so the type's
+        # retention is not applied.
         expires_at = None
     else:
         # New row (or had no expiry) — apply per-type retention default
@@ -494,20 +556,29 @@ async def _set_prepare_value(w: _SetWrite) -> None:
             policy=w.policy if pg.enabled() else None,
         )
 
-    # Sensitivity tier: the caller's level, else detected from the value. 'high' rows take
-    # the non-embedded path below.
+    # Sensitivity tier: the caller's level, else a held row's own, as memory.bulk_set keeps it,
+    # else detected from the value. 'high' rows take the non-embedded path below.
     from server.memory.app.sensitivity_level import decoded_text, resolve_level
 
     # Detected on the decoded value: in the stored JSON a token after a newline loses its
     # word boundary.
     decoded_value = await decoded_text(serialized_value)
-    effective_sensitivity = await resolve_level(getattr(input, "sensitivity", ""), decoded_value)
+    if w.held and not input.sensitivity:
+        effective_sensitivity = existing.sensitivity
+    else:
+        effective_sensitivity = await resolve_level(input.sensitivity, decoded_value)
     # A sensitive row carries its retention window: the caller's or the type's expiry stays
     # when shorter; on_expire defaults to the sensitive post-action when the caller set none.
     from server.memory.domain.sensitive_retention import sensitive_retention
 
+    # A restatement of a held row that leaves its level and end alone starts no window, which
+    # would end sooner what a person stands behind.
+    unchanged = w.held and (effective_sensitivity, expires_at) == (
+        existing.sensitivity,
+        existing.expires_at,
+    )
     expires_at, _sens_on_expire, _sens_windowed = sensitive_retention(
-        sensitivity=effective_sensitivity,
+        sensitivity="" if unchanged else effective_sensitivity,
         expires_at=expires_at,
         on_expire=input.on_expire
         or ((getattr(existing, "on_expire", "") or "") if existing is not None else ""),
@@ -665,6 +736,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "valid_to": input.valid_to,
         "char_limit": input.char_limit,
         "pinned": 1 if input.pinned else 0,
+        "pinned_by": protection.pin_mark(existing, persons=w.persons_pin, mark=w.hold_mark),
         "memory_id": memory_id,
         # The head's reserved tags (kind status, set-aside, decision people) are the
         # server's: a caller's tags replace only the others.
@@ -699,6 +771,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "concepts": [],
         "sensitivity": effective_sensitivity,
     }
+    memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
     if input._grounding:
         # What the row rests on: the document an accepted curator's draft cites, or the
         # checked references of a proposal's citations.
@@ -774,19 +847,23 @@ async def _handle_memory_set(
 
 
 async def _memory_set_phases(input: MemorySetInput) -> MemorySetOutput:
-    """memory.set, as its phases in order (each `_set_*` above says what it does).
+    """memory.set, as its phases in order (each `_set_*` above says what it does). A pass
+    reads the namespace's rules once: what its guard or its review step reads, its commit
+    check takes (`review_policy.known`).
 
     Under the Postgres authority a write whose key's head changed before its commit
     starts over (HeadMoved), reusing its vectors, at most LOOM_PG_ADMISSION_ROUNDS
     times."""
     if not pg.enabled():
-        return await _memory_set_once(input)
+        with review_policy.known():
+            return await _memory_set_once(input)
     embedder = ReusedVectors(get_embedder())
     spent = blacklist_guard.regex_work_spent()
     for _ in range(settings.pg_admission_rounds):
         blacklist_guard.rewind_regex_work(spent)
         try:
-            return await _memory_set_once(input.model_copy(), embedder=embedder)
+            with review_policy.known():
+                return await _memory_set_once(input.model_copy(), embedder=embedder)
         except HeadMoved:
             continue
     raise ContendedBeforeCommitError(f"{input.memory_key!r} kept changing during this write")
@@ -814,6 +891,32 @@ async def _evidence_class(input: MemorySetInput, restated: MemoryRow | None) -> 
     return declared or ""
 
 
+async def _pin_maker(input: MemorySetInput) -> str:
+    """Who a new pin of the write records as its maker: the maker of the pin it carries
+    from a stored row, else the request (`provenance.hold_mark`)."""
+    if input._carried_pin is not None:
+        return input._carried_pin
+    return await app_provenance.hold_mark() if input.pinned else ""
+
+
+def _as_held(input: MemorySetInput, head: MemoryRow) -> MemorySetInput:
+    """An agent's restatement of the protected `head`, which weakens nothing it holds: its
+    type and end stay, as its scope and repositories do (`_kept_tags`), and its confidence is
+    not lowered. A scope or an end the write names itself stays in it, for the commit to
+    refuse another scope or an earlier end. An end that has passed is not kept, as a past
+    expiry is not (`_set_expiry`): reads would hide the text the write says is true."""
+    valid_to = input.valid_to
+    if valid_to is None and head.valid_to is not None and head.valid_to > naive_utc_now():
+        valid_to = head.valid_to
+    return input.model_copy(
+        update={
+            "memory_type": head.memory_type,
+            "valid_to": valid_to,
+            "confidence": max(input.confidence, head.confidence),
+        }
+    )
+
+
 async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> MemorySetOutput:
     """One pass of memory.set's phases. The shared request state is `w` (_SetWrite).
     Early returns: a lock/pin refusal, the non-embedded path, a dry-run 'rejected', a
@@ -822,22 +925,33 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     version = next_version()
 
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
-    # A base64, double-encoded or over-cap value is stored as given (a value is a value), and
-    # so is a type memory.search leaves out: the answer says so once per line, a dry run
-    # included, by the type the classify hook resolved, so the agent can fix its side.
-    advice = value_shape_advisories(input.value, resolved_memory_type)
-    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(resolved_memory_type):
-        advice.append(unsearchable)
-
     _cfg_task, head, holder = await _set_fetch_existing(input, ch)
     existing = head if head is not None and head.tombstoned_at is None else None
     if existing is None and not input.dry_run:
         # A new live head: refused at the org's limit before anything is embedded.
         await org_quota.refuse(input.org, org_quota.MEMORIES, 1)
 
+    # As sent: the guard sets `pinned` for a restatement of a pinned row too.
+    carried = input._carried_pin
+    persons_pin = input.pinned and (
+        protection_gate.own_call() if carried is None else carried == ""
+    )
+    # Before the guards: what they checked, the namespace's rules among it, is what the commit
+    # holds the write to.
+    policy = await pg_memory.policy_generations(input.org) if pg.enabled() else {}
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.
     _restated, _pin_refusal = await _guard_existing_row(existing, input, retyped_from, holder)
+    held = _restated and protection_gate.holds(existing)
+    if held and existing is not None:
+        resolved_memory_type = existing.memory_type  # `_as_held` keeps it
+    # A base64, double-encoded or over-cap value is stored as given (a value is a value), and
+    # so is a type memory.search leaves out: the answer says so once per line, a dry run
+    # included, by the type the classify hook resolved or a held row keeps, so the agent can
+    # fix its side.
+    advice = value_shape_advisories(input.value, resolved_memory_type)
+    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(resolved_memory_type):
+        advice.append(unsearchable)
     if _pin_refusal is not None:
         _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal
@@ -850,10 +964,13 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             )
         kept = _kept_tags(input, existing)
         if kept != input.tags:
+            if kept_advice := fact_scope.kept_advisory(input.tags, kept):
+                advice.append(kept_advice)
             input = input.model_copy(update={"tags": kept})
-            advice.append(fact_scope.KEPT_ADVISORY)
 
-    expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type)
+    if held and existing is not None:
+        input = _as_held(input, existing)
+    expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, held=held)
 
     w = _SetWrite(
         input=input,
@@ -862,17 +979,17 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         existing=existing,
         expires_at=expires_at,
         restated=_restated,
+        held=held,
+        persons_pin=persons_pin,
+        hold_mark=await _pin_maker(input),
         head=head,
         evidence_class=await _evidence_class(input, existing if _restated else None),
+        policy=policy,
     )
-    if pg.enabled():
-        # Before the guards: what they checked is what the commit holds the write to.
-        w.policy = await pg_memory.policy_generations(input.org)
-    review, rules = await _review_outcome(w, ch)
-    # The commit check of this pass reads the rule no second time.
+    review = await _review_outcome(w, ch)
+    pin_step = await _agents_pin_step(w, ch)
     try:
-        with review_policy.known(rules):
-            out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+        out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
     finally:
         if w.inserted:
             # The status of the hypotheses this row's evidence or retype changes, once the
@@ -880,6 +997,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             await kind_status.after_set([w.memory_row], [head])
     if not out.noop:
         out._row = w.memory_row
+        if w.memory_row["pinned_by"] == protection.AGENT:  # not a person's pin said again
+            out.next = out.next or pin_step
+        out._states_facts = graph_holders.states_graph_facts(w.memory_row)
     if review and _waits_for_review(out):
         out.advisories = [review_policy.SET_ADVISORY, *out.advisories]
     out.advisories = [*out.advisories, *advice]
@@ -888,11 +1008,10 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     return out
 
 
-async def _review_outcome(w: _SetWrite, ch: Any) -> tuple[bool, review_policy.Rules]:
-    """What the namespace's review rule makes of the write, once a pass: whether it
-    continues as a proposal, and the rule read for it ({} for a write the rule does not
-    cover). Under the rule a covered write is stored as a proposal, as a write that sent
-    `proposed` is; a restatement of the served row is stored as it is. A failed read
+async def _review_outcome(w: _SetWrite, ch: Any) -> bool:
+    """Whether the namespace's review rule makes the write continue as a proposal, asked
+    once a pass. Under the rule a covered write is stored as a proposal, as a write that
+    sent `proposed` is; a restatement of the served row is stored as it is. A failed read
     refuses the write with 503. A write that sent `proposed` itself reads no rule: its
     row is never one the commit check judges."""
     input = w.input
@@ -900,13 +1019,23 @@ async def _review_outcome(w: _SetWrite, ch: Any) -> tuple[bool, review_policy.Ru
     if input.proposed or not review_policy.decides(
         writer, input.user_id, input.session_id, dry_run=input.dry_run
     ):
-        return False, {}
+        return False
     rules = await review_gate.rule_of(ch, input.org, input.namespace)
-    rule = rules[(input.org, input.namespace)]
+    rule = rules[(input.org, input.namespace)].review
     if not review_policy.proposes(rule, w.existing, w.restated):
-        return False, rules
+        return False
     w.input = input.model_copy(update={"proposed": True})
-    return True, rules
+    return True
+
+
+async def _agents_pin_step(w: _SetWrite, ch: Any) -> str:
+    """The `next` of a pin an agent makes where only people change protected memories; '' for
+    any other write. Asked before the commit, which takes the same read of the rule."""
+    input = w.input
+    if input.dry_run or not input.pinned or w.hold_mark != protection.AGENT:
+        return ""
+    guarded = await protection_gate.of(input.org, input.namespace, ch=ch)
+    return protection.AGENTS_PIN if guarded else ""
 
 
 def _waits_for_review(out: MemorySetOutput) -> bool:

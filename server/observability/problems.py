@@ -19,7 +19,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.core import pg, secrets_at_rest
 from server.core.ch_errors import error_code
@@ -111,6 +111,9 @@ class HealthState:
     # skip index the erasure leg needs; `None` = not probed (doctor shell,
     # ClickHouse down, leg off).
     otel_metrics_unindexed: tuple[str, ...] | None = None
+    # How loom.run_reads is stored (`run_reads.Shape`: postgres, shared, single, quorum,
+    # two_replicas); None = not probed (doctor shell, ClickHouse down).
+    run_reads_shape: str | None = None
     # Seconds since this process read loom.revoked_tokens (inf = never);
     # None = not a server process.
     revocation_age_s: float | None = None
@@ -223,9 +226,6 @@ class HealthState:
     # outbound host check or, with outbound_hosts_implicit false, one that still lists the
     # endpoint settings' hosts (`server.observability.egress.egress_state`).
     egress_pending: bool = False
-    # Why this process's erasures and purges cannot rewrite a table of keys under the
-    # Postgres authority, as its boot found (`key_rewrite.check_pg_repack`); '' when they can.
-    pg_repack_unusable: str = ""
     # Why the stored outbound_hosts_mode override is not in force in this process
     # (`settings_overrides.ignored`); None = it is in force, or none is stored.
     egress_mode_ignored: str | None = None
@@ -1110,6 +1110,31 @@ def _otel_problems(settings: Any, state: HealthState) -> list[Problem]:
     ]
 
 
+# A run's record of the namespaces it read, on two ClickHouse replicas: its waited insert
+# needs both, so one replica down refuses the reads of every bot that can write, and every
+# run.begin whose run is recorded, a person's too, since its begin row is that insert.
+RUN_READS_TWO_REPLICAS: Final = (
+    "two ClickHouse replicas: while one is down, reads of bots that can write are refused, "
+    "and so is run.begin for persons and those bots (run_label_unavailable). Configure the "
+    "Postgres authority, or add a third replica in a third zone."
+)
+
+
+def _run_reads_problems(state: HealthState) -> list[Problem]:
+    """loom.run_reads on two replicas, where a majority quorum is both."""
+    if state.run_reads_shape != "two_replicas":
+        return []
+    return [
+        Problem(
+            "run_reads_durability",
+            "warn",
+            RUN_READS_TWO_REPLICAS,
+            "LOOM_PG_DSN (the Postgres authority) or a third ClickHouse replica",
+            source="runtime",
+        )
+    ]
+
+
 def _drift_problems(settings: Any, state: HealthState) -> list[Problem]:
     """A process whose token keys or MUST_MATCH settings differ from the
     deployment's: it is not ready, so the load balancer sends it nothing."""
@@ -1969,29 +1994,6 @@ def _egress_problems(settings: Any, st: HealthState) -> list[Problem]:
     return problems
 
 
-def _pg_repack_problems(st: HealthState) -> list[Problem]:
-    """An `error` while this process cannot rewrite a table of keys under the Postgres
-    authority: an org's content key partition, which its erasures and its decision and
-    document purges rewrite, and `loom.answer_keys`, which a user, namespace or org erasure
-    rewrites. Each of them fails at that step while the table holds deleted keys, which stay
-    readable in its dead rows."""
-    if not st.pg_repack_unusable:
-        return []
-    return [
-        Problem(
-            "pg_repack_unusable",
-            "error",
-            "Erasures and decision and document purges fail at the rewrite of a table of "
-            "content keys or answer keys that holds deleted keys until pg_repack can run: "
-            f"{st.pg_repack_unusable}.",
-            "Put the pg_repack client of the version of the database's extension on this "
-            "process's PATH (Loom's image carries 1.5.3), let the role LOOM_PG_DSN names use "
-            "the extension (docs/operations/postgres.md), and restart the process.",
-            source="runtime",
-        )
-    ]
-
-
 def _canary_failed_text(c: CanaryHealth) -> str:
     """The failed and the not-run checks in two sentences, each only when its list is not
     empty: a check that did not run fails the round, but is never called failed. The
@@ -2097,6 +2099,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _keyring_problems(st)
         + _deployment_problems(settings, st)
         + _otel_problems(settings, st)
+        + _run_reads_problems(st)
         + _drift_problems(settings, st)
         + _sandbox_problems(settings, st)
         + _ingest_trigger_problems(settings, st)
@@ -2118,7 +2121,6 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _model_endpoint_problems(settings, st)
         + _rerank_problems(settings)
         + _egress_problems(settings, st)
-        + _pg_repack_problems(st)
         + _security_canary_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,

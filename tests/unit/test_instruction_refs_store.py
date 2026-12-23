@@ -187,6 +187,7 @@ async def test_locate_reads_tagged_keys_under_a_row_ceiling(
                 "head_tags": [TAG],
                 "head_status": "active",
                 "head_live": 1,
+                "head_pinned": 1,
                 "head_reinforcement": 2,
                 "last_updated": datetime(2026, 12, 1, tzinfo=UTC),
             }
@@ -194,9 +195,10 @@ async def test_locate_reads_tagged_keys_under_a_row_ceiling(
 
     ch = RecordingCH().on("FROM loom.memory", answer)
     (found,) = await store.locate_repo_keys(ORG, ["P"], TAG, scope=WHOLE_NAMESPACE, ch=ch)
-    assert (found.memory_id, found.tags, found.live, found.reinforcement_count) == (
+    assert (found.memory_id, found.tags, found.live, found.pinned, found.reinforcement_count) == (
         MID,
         (TAG,),
+        True,
         True,
         2,
     )

@@ -21,9 +21,11 @@ index now by asking the read path's own plan (`vector_index_read.default_search_
 It reports the graphs' loaded bytes the namespace's `build` row records as its own,
 else the block model of the namespace's parts: a row the release before this one wrote
 as failed for the index cache sums every org's graphs. It also reports the default
-method of every vector class (`class_defaults`), which no namespace's rows enter. Its
-`method` is the set's choice: a namespace whose `method` row says `ivf`, which the set
-does not write, reports `brute_force`, and its `ivf` block holds that method's state.
+method of every vector class (`class_defaults`), which no namespace's rows enter, and
+the namespace's coded copy (`vector_copy`): whether searches rescore from it yet, and
+how far its back-fill has come. Its `method` is the set's choice: a namespace whose
+`method` row says `ivf`, which the set does not write, reports `brute_force`, and its
+`ivf` block holds that method's state.
 
 A set compares the request with the method the row stores, whatever it says: a
 `brute_force` set over a row that holds another value (a method a newer build wrote)
@@ -34,7 +36,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from server.auth.machines import fleet_at
@@ -51,6 +53,7 @@ from server.embedding import get_embedder
 from server.identity.app.registration import namespace_retention_days
 from server.knowledge.api.models_vector_search import (
     VectorClassDefault,
+    VectorCopyStatus,
     VectorIvfStatus,
     VectorSearchEstimate,
     VectorSearchReference,
@@ -59,10 +62,16 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import vector_index_read, vector_ivf_build
+from server.knowledge.app import (
+    vector_copy_backfill,
+    vector_copy_fill,
+    vector_index_read,
+    vector_ivf_build,
+)
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.vector_index import INDEX_SPECS
@@ -106,14 +115,6 @@ async def _facts(
         memory_bytes=memory_bytes,
         budget_refusal=refused,
     )
-
-
-def _built_at(index: vi.IndexState) -> datetime | None:
-    """When the build was first ready, as ClickHouse stamped it into the row."""
-    try:
-        return datetime.fromisoformat(str(index.detail[vi.READY_AT])).replace(tzinfo=UTC)
-    except (KeyError, ValueError):
-        return None
 
 
 def _loaded(index: vi.IndexState, part_rows: list[int], dims: int) -> tuple[int, str]:
@@ -168,7 +169,7 @@ async def _index(
         "dead_share": int(index.detail.get("dead") or 0) / parts["n"] if parts["n"] else 0.0,
         "parts": parts["parts"],
         "checked_recall": float(recall) if isinstance(recall, int | float) else None,
-        "built_at": _built_at(index),
+        "built_at": _stamp_time(index.detail.get(vi.READY_AT)),
         "verified_at": (
             as_aware_utc(index.build_written_at) if ready and index.build_written_at else None
         ),
@@ -236,19 +237,80 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
         )
     if index.method == vi.IVF:
         status["ivf"] = await _ivf(org, namespace, index)
+    status["vector_copy"] = await _copy(org, namespace, model=model, chunks_live=chunks_live)
     return status
+
+
+def _stamp_time(value: Any) -> datetime | None:
+    """A time a state row's detail holds, as a UTC datetime; None for no such time."""
+    ms = vi.stamp_ms(value)
+    return None if ms is None else vi.from_epoch_ms(ms)
+
+
+async def _copy(
+    org: str, namespace: str, *, model: str, chunks_live: int
+) -> VectorCopyStatus | None:
+    """The namespace's coded copy, by its `copy/documents` row read now: its state for
+    the serving model and how far its back-fill has come (`vector_copy_fill.progress`).
+    None for a namespace with no live chunk and no row."""
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.COPY_SLOT], org=org, namespace=namespace
+    )
+    value, detail = (str(rows[0]["value"]), rows[0]["detail"]) if rows else ("", {})
+    if not chunks_live and not value:
+        return None
+    state = vector_copy_backfill.state_of(
+        value, detail, model=model, gate=await vector_copy_backfill.gate_open()
+    )
+    if state not in (vi.READY, vi.BACKFILLING):
+        return VectorCopyStatus(state=state, total=chunks_live)
+    total = int(detail.get("total") or 0)
+    return VectorCopyStatus(
+        state=state,
+        # The row's count is an upper bound (`vector_copy_fill`): no more than the total.
+        copied=min(int(detail.get("copied") or 0), total),
+        total=total,
+        progress=vector_copy_fill.progress(value, detail),
+        started_at=_stamp_time(detail.get(vi.STARTED_AT)),
+        ready_at=_stamp_time(detail.get(vi.READY_AT)) if state == vi.READY else None,
+        reason=str(detail.get("reason") or "") if state == vi.BACKFILLING else "",
+    )
 
 
 async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatus:
     """The clusters of a namespace whose method is `ivf`: its serving generation, as its
-    `generation` row records it, and its build's phase, with a sentence on why it is
-    read as one cluster, why its build failed or what it waits for. A row of another
-    method's build is no phase of it."""
-    rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org, namespace=namespace
+    `generation` row records it, its build's phase, with a sentence on why it is read as
+    one cluster, why its build failed or what it waits for, and its upkeep, as its
+    `maintenance` and `recentre` rows record it. A row of another method's build is no
+    phase of it."""
+    rows = {
+        str(r["slot"]): r
+        for r in await index_state.read_slots(
+            DOCUMENT_INDEX,
+            [
+                methods.GENERATION_SLOT,
+                methods.MAINTENANCE_SLOT,
+                methods.RECENTRE_SLOT,
+            ],
+            org=org,
+            namespace=namespace,
+        )
+    }
+    row = rows.get(methods.GENERATION_SLOT) or {}
+    generation = methods.generation_of(str(row.get("value") or ""))
+    served = row["detail"] if generation else {}
+    upkeep = rows.get(methods.MAINTENANCE_SLOT) or {}
+    counted = (upkeep.get("detail") or {}) if generation else {}
+    fresh = served.get("fresh_rows")
+    if "fresh_rows" in counted and (vi.stamp_ms(counted.get("counted_at")) or 0) >= (
+        vi.stamp_ms(served.get("trained_at")) or 0
+    ):
+        fresh = counted["fresh_rows"]
+    oldest = (
+        (await vector_centroids.generation_span(org, namespace, "documents", ""))[0]
+        if generation
+        else 0
     )
-    generation = methods.generation_of(str(rows[0]["value"])) if rows else 0
-    served = rows[0]["detail"] if generation else {}
     built = index.detail if index.detail.get("method") == vi.IVF else {}
     phase = index.build if built and index.build != vi.OFF else ""
     detail = ""
@@ -276,7 +338,11 @@ async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatu
         codes_multiplier=max(
             settings.vector_ivf_codes_multiplier, int(served.get("codes_multiplier") or 0)
         ),
-        fresh_rows=int(served.get("fresh_rows") or 0),
+        fresh_rows=int(fresh or 0),
+        recentre_due=bool(upkeep.get("value"))
+        or int(counted.get("oversized") or 0) > 0
+        or bool(generation and (rows.get(methods.RECENTRE_SLOT) or {}).get("value"))
+        or 0 < oldest < generation,
         checked_recall=checked.get("recall"),
         checked_recall_strict=checked.get("recall_strict"),
         phase=phase,

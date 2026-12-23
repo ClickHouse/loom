@@ -68,7 +68,7 @@ _CALLABLE_KINDS = {
     "procedure",
     "aggregate",
 }
-_TYPE_KINDS = _CLASS_KINDS | {"type", "union"}
+TYPE_KINDS = _CLASS_KINDS | {"type", "union"}
 
 
 @dataclass(frozen=True)
@@ -117,7 +117,7 @@ def _may_become(was: Definition, d: Definition) -> bool:
     """`d` is of a kind `was` may have become; one not known may be any."""
     if was.kind == d.kind or not was.kind or not d.kind:
         return True
-    return any({was.kind, d.kind} <= kinds for kinds in (_CALLABLE_KINDS, _TYPE_KINDS))
+    return any({was.kind, d.kind} <= kinds for kinds in (_CALLABLE_KINDS, TYPE_KINDS))
 
 
 def _scope_of(d: Definition) -> str:

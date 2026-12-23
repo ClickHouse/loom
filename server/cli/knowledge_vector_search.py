@@ -31,9 +31,9 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
     vsub = p.add_subparsers(dest="vector_search_command", required=True)
     p_status = vsub.add_parser(
         "status",
-        help="Print the namespace's method, the state of its index, the measured "
-        "trade between the two methods and each vector class's default method "
-        "(knowledge.vector_search_status).",
+        help="Print the namespace's method, the state of its index, the back-fill of "
+        "its coded copy, the measured trade between the two methods and each vector "
+        "class's default method (knowledge.vector_search_status).",
     )
     _common(p_status, "The namespace whose documents are searched")
     p_status.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
@@ -101,7 +101,7 @@ _COUNTED_BY = {"observed": " (observed)", "block_capacity": " (block model)"}
 def _show_status(out: dict[str, Any]) -> None:
     # An `ivf` namespace's `ivf` line holds its build's phase, in place of the index state.
     head = [f"Method: ivf ({_IVF_LABEL})"] if out.get("ivf") else _method(out)
-    print("\n".join(head + _ivf(out) + _trade(out) + _class_defaults(out)))
+    print("\n".join(head + _ivf(out) + _copy(out) + _trade(out) + _class_defaults(out)))
 
 
 def _method(out: dict[str, Any]) -> list[str]:
@@ -134,6 +134,26 @@ def _method(out: dict[str, Any]) -> list[str]:
     return lines
 
 
+def copy_line(block: dict[str, Any]) -> str:
+    """The line of a namespace's coded copy, with the status's own progress figure:
+    `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since <time>`."""
+    if block["state"] != "backfilling":
+        return f"Vector copy: {block['state']}"
+    since = f" since {block['started_at']}" if block.get("started_at") else ""
+    again = " (copy rows were missing)" if block.get("reason") == "copy_rows_missing" else ""
+    return (
+        f"Vector copy: backfilling {block['progress']}% ({block['copied']:,} of "
+        f"{block['total']:,} rows){since}{again}"
+    )
+
+
+def _copy(out: dict[str, Any]) -> list[str]:
+    """The namespace's coded copy; no line for a namespace with none, or from a server
+    that does not report it."""
+    block = out.get("vector_copy")
+    return [copy_line(block)] if block else []
+
+
 def _ivf(out: dict[str, Any]) -> list[str]:
     """The clusters of a namespace whose method is `ivf`; no line for any other, or from
     a server that does not report them."""
@@ -154,6 +174,8 @@ def _ivf(out: dict[str, Any]) -> list[str]:
         if block["checked_recall_strict"] is not None:
             line += f" (strict {block['checked_recall_strict']:.3f})"
     line += f", fresh tier {block['fresh_rows']:,} rows"
+    if block.get("recentre_due"):  # a server before the field reports none
+        line += ", upkeep due"
     if block["phase"]:
         line += f"; build {block['phase']}"
     return [line + "." + (f" {block['detail']}" if block["detail"] else "")]

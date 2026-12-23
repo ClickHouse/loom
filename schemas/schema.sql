@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 311 tables + 8 views + 29 materialized views.
+-- Counts: 313 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (311)
+-- Tables (313)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1354,6 +1354,31 @@ CREATE TABLE IF NOT EXISTS loom.code_pr_reviews
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, path, pr_number, comment_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.code_registrations
+CREATE TABLE IF NOT EXISTS loom.code_registrations
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `key` String,
+    `role` LowCardinality(String),
+    `path` String,
+    `line` UInt32 DEFAULT 0,
+    `ordinal` UInt16 DEFAULT 0,
+    `symbol` String DEFAULT '',
+    `container` String DEFAULT '',
+    `receiver` String DEFAULT '',
+    `lang` LowCardinality(String) DEFAULT '',
+    `facts_version` UInt16 DEFAULT 0,
+    `indexed_commit` FixedString(40) DEFAULT '',
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX by_symbol symbol TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX by_path path TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, key, role, path, line, ordinal)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.code_repair_done
@@ -3649,7 +3674,8 @@ CREATE TABLE IF NOT EXISTS loom.idempotency
     `created_at` DateTime DEFAULT now(),
     `expires_at` DateTime,
     `row_namespace` String DEFAULT '',
-    `handler_checks` Map(String, LowCardinality(String))
+    `handler_checks` Map(String, LowCardinality(String)),
+    `served_namespaces` Array(String)
 )
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY idempotency_key
@@ -4809,7 +4835,9 @@ CREATE TABLE IF NOT EXISTS loom.machine_identities
     `client_id_url` String DEFAULT '',
     `redirect_uris` Array(String) DEFAULT [],
     `reads_as` Array(String) DEFAULT [],
-    `audience_groups` Array(String) DEFAULT []
+    `audience_groups` Array(String) DEFAULT [],
+    `companion_writer` String DEFAULT '',
+    `declares_derivation` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY name
@@ -7181,6 +7209,35 @@ PARTITION BY toYYYYMMDD(last_seen)
 ORDER BY (org, repo_id, path, symbol, namespace, run_id, source, kind, actor)
 TTL toDateTime(last_seen) + toIntervalDay(30)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1;
+
+-- loom.run_reads
+CREATE TABLE IF NOT EXISTS loom.run_reads
+(
+    `org` LowCardinality(String),
+    `run_key` String,
+    `kind` LowCardinality(String),
+    `namespace` String,
+    `incarnation` UInt64 DEFAULT 0,
+    `audience` String DEFAULT '',
+    `principal_set` String DEFAULT '',
+    `family` String DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `session_namespace` String DEFAULT '',
+    `actor` String DEFAULT '',
+    `subjects` Array(String) DEFAULT [],
+    `first_read_at` DateTime64(3) DEFAULT now64(3),
+    `expires_at` DateTime,
+    INDEX ns_bloom namespace TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX session_bloom session_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX user_bloom subjects TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(first_read_at)
+ORDER BY (org, run_key, kind, namespace, incarnation, audience)
+TTL expires_at
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.run_state
 CREATE TABLE IF NOT EXISTS loom.run_state

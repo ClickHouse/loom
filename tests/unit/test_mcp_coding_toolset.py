@@ -638,7 +638,7 @@ def test_a_tool_the_listing_of_code_tools_alone_leaves_out_stays_callable(monkey
     async def defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return {"org": "acme", "namespace": "home", "agent": "claude-code"}
 
-    async def admitted(req_id: Any, op: Any, auth: Any) -> None:
+    async def admitted(req_id: Any, op: Any, auth: Any, arguments: Any) -> None:
         return None
 
     async def no_repo_tag(org: str, namespace: str) -> str:
@@ -776,7 +776,7 @@ def _stubbed_mcp(
     async def defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return {"org": "acme", "namespace": "home", "agent": "claude-code"}
 
-    async def admitted(req_id: Any, op: Any, auth: Any) -> None:
+    async def admitted(req_id: Any, op: Any, auth: Any, arguments: Any) -> None:
         return None
 
     async def no_repo_tag(org: str, namespace: str) -> str:

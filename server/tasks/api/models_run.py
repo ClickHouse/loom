@@ -5,8 +5,8 @@ back a `run_id` the agent passes on its writes (`memory.set`, `memory.update`,
 `observe.record`); its reads are labelled through `X-Loom-Run-Id` or the MCP
 session's run, since a body `run_id` on a read filters. `run.complete` closes it with the
 terminal status, the memories the agent RELIED on (`memories_used` → a `used`
-usage event, distinct from `recall` = returned) and an outcome that feeds the
-evidence counters. `run.get` / `run.list` render the story: goal → recalled →
+usage event, distinct from `recall` = returned), those that misled it, and an outcome
+that feeds the evidence counters. `run.get` / `run.list` render the story: goal → recalled →
 used → written → cost → outcome. `run.active` lists the active runs of several
 namespaces, each with its state. `run.reliance` lists what a run was served beside
 what its client reported. `run.retract_credit` cancels a run's labels with
@@ -353,9 +353,9 @@ class RunBeginInput(BaseModel):
     # reflection written at run.complete carries the tag `role:<role>` so a
     # same-role agent's memory.search(role=...) prefers it.
     role: str = Field(default="", max_length=64)
-    # Free-form key/values stored on the run, except `session_run`, `closed_by` and
-    # `closes`, which only the server writes (one sent is dropped); `role`, when set, is
-    # added to it.
+    # Free-form key/values stored on the run, except `session_run`, `begun_over_mcp`,
+    # `closed_by`, `closes`, `memories_misled` and `memories_likely_used`, which only the
+    # server writes (one sent is dropped); `role`, when set, is added to it.
     # `session_run` names the run of the MCP session the run was opened in, which
     # labels that session's reads.
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -397,6 +397,10 @@ class RunBeginInput(BaseModel):
     # `off` when metadata says `off_record`. Hidden over MCP: the run's person chooses
     # it, not the agent.
     presence: Presence | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # The run this run continues, in the caller's run family: the reads its record holds
+    # count as this run's too. "" for none. Hidden over MCP: the run's caller links its
+    # runs, not the agent.
+    parent_run: str = Field(default="", max_length=128, json_schema_extra=MCP_HIDDEN)
 
     @field_validator("budget_usd")
     @classmethod
@@ -423,6 +427,8 @@ class RunBeginOutput(BaseModel):
     # Protocol nudge: what to do with the run_id. Descriptions are read once;
     # a field on the response is read every call.
     next: str = ""
+    # The run this run continues, once linked; '' when none was linked.
+    parent_run: str = ""
 
 
 class RunReflection(BaseModel):
@@ -468,7 +474,7 @@ class RunReflection(BaseModel):
         )
 
 
-# The most memories one close may report, and the most a run's row holds.
+# The most memories one close may report as used, and the most a run's row holds.
 MEMORIES_USED_MAX = 500  # not a setting: the wire bound of `memories_used` in the op's schema
 
 
@@ -490,8 +496,19 @@ class RunCompleteInput(BaseModel):
     # memory_keys the agent actually relied on (a subset of what it recalled).
     # Each gets a `used` usage event; on a positive outcome, an `evidence`
     # event too — the credit-assignment signal a returned-but-ignored row
-    # never earns; on a negative outcome, a `harm` event.
+    # never earns; on a negative outcome, a `harm` event. A run counts a key once in each
+    # list, however many calls name it, and a key in more than one list goes to the first
+    # of `memories_misled`, `memories_used` and `memories_likely_used`.
     memories_used: list[str] = Field(default_factory=list, max_length=MEMORIES_USED_MAX)
+    # memory_keys that sent the agent the wrong way. Each gets a `misled` and a `harm`
+    # event of count 1, whatever the outcome: a run can succeed in spite of a memory.
+    memories_misled: list[str] = Field(default_factory=list, max_length=MEMORIES_USED_MAX)
+    # memory_keys the session's client judges were used, from what it saw of the session.
+    # Each gets a `likely_used` event of count 1, which ranks no memory. Not listed over
+    # MCP: an agent knows what it used.
+    memories_likely_used: list[str] = Field(
+        default_factory=list, max_length=100, json_schema_extra=MCP_HIDDEN
+    )
     # The version of each `memories_used` key, in the same order, as memory.ask answered
     # it in `memory_key_versions`; decimal text (a memory version is above 2^53, which a
     # JSON number rounds in some clients) or an integer; 0 for unknown. Empty: no version
@@ -500,9 +517,10 @@ class RunCompleteInput(BaseModel):
     # and the op's text names the field.
     used_versions: list[int | str] = Field(default_factory=list, max_length=500)
     # The memory_keys the client put in front of the model (after any prompt cap); when
-    # set, only memories_used keys in it earn credit, the rest are counted in
-    # `undelivered`. Unset (null) bounds nothing; [] credits nothing. At most 500 keys: a
-    # client that showed more sends only the used keys among them.
+    # set, only memories_used keys in it earn credit, and the rest that the run does not
+    # already hold as used or misleading are counted in `undelivered`. Unset (null) bounds
+    # nothing; [] credits nothing. At most 500 keys: a client that showed more sends only
+    # the used keys among them.
     memories_delivered: list[str] | None = Field(default=None, max_length=500)
     # The memory keys the session's Loom tools SERVED (the
     # plugin's PostToolUse hook stashes them from loom_search / memory.get
@@ -523,10 +541,10 @@ class RunCompleteInput(BaseModel):
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
     # Key/values merged into the run's stored metadata; keys given here win, except the
-    # server's own `session_run`, `closed_by`, `closes`, `retain` and `store_writes`. Only
-    # the server writes `session_run`, `closed_by` and `closes` (one sent is dropped), the
-    # close sets `retain` to the retain mode it applied, and it keeps `store_writes` in its
-    # shape with the caller as owner (`run_privacy`).
+    # server's own `session_run`, `begun_over_mcp`, `closed_by`, `closes`, `memories_misled`,
+    # `memories_likely_used`, `retain` and `store_writes`. Only the server writes the first
+    # six (one sent is dropped), the close sets `retain` to the retain mode it applied, and
+    # it keeps `store_writes` in its shape with the caller as owner (`run_privacy`).
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.
@@ -566,7 +584,9 @@ class RunCompleteInput(BaseModel):
 
 class RunCompleteOutput(BaseModel):
     run_id: str
-    # The status the run was closed with.
+    # The status the run was closed with. An agent's report closes nothing (`run.complete`
+    # over MCP on a run its coding plugin ends, or with no `run_id` on the run its
+    # connection claims): the run's own, `active` until it is closed.
     status: RunStatus
     # Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`.
     duration_ms: int
@@ -576,14 +596,22 @@ class RunCompleteOutput(BaseModel):
     # client's closes, this one included. A run the server closed (`metadata.closed_by`)
     # is not one.
     already_closed: bool = False
-    # memories_used keys that resolved to a live memory row (each got `used`).
+    # memories_used keys with a live memory row that the run had not reported before (each
+    # got `used`).
     used_applied: int = 0
     # memories_used keys left uncredited because memories_delivered did not name them.
     undelivered: int = 0
     # rows that also received a positive-outcome evidence event.
     evidence_applied: int = 0
-    # rows that received a negative-outcome harm event.
+    # rows that received a harm event: those used on a negative outcome, and those that
+    # misled.
     harm_applied: int = 0
+    # memories_misled keys with a live memory row that the run had not reported so before
+    # (each got `misled`).
+    misled_applied: int = 0
+    # memories_likely_used keys with a live memory row that the run had not reported before
+    # (each got `likely_used`).
+    likely_used_applied: int = 0
     # memory_keys written under this run_id (derived from loom.memory).
     memories_written: list[str] = Field(default_factory=list)
     # distinct memory_keys memory.search returned under this run_id — needs
@@ -849,8 +877,8 @@ class RunRetractCreditInput(BaseModel):
     """Cancel the usage credit of one run, or of the caller's labels over at most 30 days.
 
     Name exactly one of `run_id` and `since`; `until` goes with `since`. Each label
-    (`used`, `evidence`, `harm`) gets an event of the opposite count, so the totals net to
-    what they were before it and the ledger keeps both. With
+    (`used`, `evidence`, `harm`, `misled`, `likely_used`) gets an event of the opposite
+    count, so the totals net to what they were before it and the ledger keeps both. With
     retention_memory_usage_events_days above 0, only labels credited in its last N - 1
     days are found: a window that starts earlier cancels the part inside them."""
 
@@ -882,6 +910,10 @@ class RunRetractCreditOutput(BaseModel):
     evidence_retracted: int = 0
     # Memories whose `harm` charge was cancelled.
     harm_retracted: int = 0
+    # Memories whose `misled` label was cancelled.
+    misled_retracted: int = 0
+    # Memories whose `likely_used` label was cancelled.
+    likely_used_retracted: int = 0
     # Compensating events sent (0 under dry_run, and when the credit was already cancelled).
     events_written: int = 0
     # True when more credit is left in scope than one call cancels (or a dry run counts);
@@ -921,6 +953,10 @@ class RunRow(ProjectedRow):
     # The version the client named beside each key of `memories_used`, in the same
     # order, as decimal text ("0" = none named); empty when the report named no version.
     used_versions: list[str] = Field(default_factory=list)
+    # The memory_keys the run's client said misled it, and those it judged likely used.
+    # Metadata past its limit loses the last of them; the usage events keep every one.
+    misled: list[str] = Field(default_factory=list)
+    likely_used: list[str] = Field(default_factory=list)
     # The memory_keys written under the run's id, read live from `loom.memory` by run.get;
     # a run.list row has those the run's close counted, none while the run is active.
     memories_written: list[str] = Field(default_factory=list)
@@ -1452,6 +1488,10 @@ class RunRelianceItem(BaseModel):
     # among `revisions` only for `reported_and_served`. Empty when the report named no
     # version, and on a `returned` item.
     reported_version: str = ""
+    # Whether the run's client said the memory misled it, and whether it judged it likely
+    # used. Neither moves `state`, which follows `memories_used` alone.
+    misled: bool = False
+    likely_used: bool = False
     # With `include_content`: what the item says today. Null without it.
     now: RunRelianceNow | None = None
 

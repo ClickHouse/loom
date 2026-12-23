@@ -99,6 +99,12 @@ loom proposals review-policy --namespace <ns>
 loom proposals review-policy --namespace <ns> independent --apply
 ```
 
+`memory_protection` is `off` (the default) or `people`, under which only a person changes a memory a person pinned or
+verified ([protected memories](memory/conflicts-and-refusal.md#protected-memories)). A person who administers the
+namespace changes it on their own call, under the conditions of the review rule above, or under **Protected memories**
+in the namespace's **Settings** in the [dashboard](dashboard.md). The change leaves an audit row
+`namespace.memory_protection`.
+
 | Field                                                              | What it controls                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `kind`                                                             | `memory`, `code` (one indexed repo and branch; read-only reference data) or `bench` (a throwaway harness namespace the GC erases once idle). Omitted on a fresh row, the name decides: a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix is `bench`, anything else `memory`, as on a token's first write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -2156,9 +2162,9 @@ its triples. Each graph read scans the namespace's live rows and its triple rows
 stops at 5,000,000 rows read: where one row in ten states a triple, the type sample
 (which scans the live rows twice) stops near 2,000,000 live rows and the verb count near
 3,500,000, and where every row states two, near 700,000 and 1,000,000. Past it the
-section is named in `skipped` as past a row cap. Once a namespace accepts any verb,
-extraction answers its writers with an `ontology_warnings` entry for each verb it uses
-that is not accepted. The built-in assistant's `namespace.tune` call drafts no ontology
+section is named in `skipped` as past a row cap. Once a namespace accepts any verb or
+entity type, each memory write answers a note for each verb it uses that is not accepted
+([notes on a write](team-vocabulary.md#notes-on-a-write)). The built-in assistant's `namespace.tune` call drafts no ontology
 entries and reads no code; the tune card's own read drafts them, shows each with Accept,
 Reject and a tick box for Accept selected and Reject selected, asks for entity type drafts
 when an admin presses its **Draft entity types**, and for [drafts from
@@ -2182,15 +2188,15 @@ is read again, when the card closes, or as the page goes; Undo sends nothing.
   While the namespace holds no entry of a seed's name, a form triples store the seed in,
   such as `block` for `blocks`, is drafted, since an entry of another name leaves the
   relation as it is. An entry of the seed's name, which Settings → Structure stores on a
-  retire, a restore or an edit, blocks each form as any registered name does. Extraction
+  retire, a restore or an edit, blocks each form as any registered name does. A write
   compares the form triples store a fact's verb in with each accepted name and alias,
-  read as a stated verb and stemmed once, as a cardinality and a transitive mark read it,
-  and an `ontology_warnings` entry names that form: an accepted draft `manag_by`, or a
-  registered `founded_by`, draws no entry for `managed by` or `founded by`. A draft whose
-  stored form stems again covers that second stem: an accepted `found_by` covers the
-  `find_by` triples, so it draws no entry for `found by` (located), which triples store as
-  `find_by`, and still draws one for `founded by`, whose triples it counted. The draft's
-  limits say so, and the verb as stated (`founded_by`) added as an alias covers them.
+  read as a stated verb and stemmed once, as a cardinality and a transitive mark read it:
+  an accepted draft `manag_by`, or a registered `founded_by`, draws no `unregistered`
+  note for `managed by` or `founded by`. A draft whose stored form stems again covers
+  that second stem: an accepted `found_by` covers the `find_by` triples, so it draws no
+  note for `found by` (located), which triples store as `find_by`, and still draws one
+  for `founded by`, whose triples it counted. The draft's limits say so, and the verb as
+  stated (`founded_by`) added as an alias covers them.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads

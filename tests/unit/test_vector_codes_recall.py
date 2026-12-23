@@ -26,6 +26,7 @@ from server.insights.app import provider_runtime
 from server.insights.app.provider_credentials import seal_configuration
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.memory.api.models_search import MemorySearchInput
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -844,18 +845,26 @@ def test_an_alias_label_skips_the_label_check(capsys: Any, monkeypatch: pytest.M
     assert checked == ["fake-ngram-3072"]
 
 
-def test_the_knowledge_limit_follows_a_default_reranker(
-    capsys: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("name", "table", "limit"),
+    [
+        # the reranker's head of 30 rows, fused three times
+        ("knowledge_scan", "loom.chunks", 90),
+        # and the keyed read's spare keys
+        ("knowledge_copy", "loom.chunk_ivf", 100),
+    ],
+)
+def test_the_knowledge_limits_follow_a_default_reranker(
+    capsys: Any, monkeypatch: pytest.MonkeyPatch, name: str, table: str, limit: int
 ) -> None:
     from server.knowledge.app import knowledge_search
 
     monkeypatch.setattr(knowledge_search, "_rerank_endpoint", lambda asked: "a-reranker")
     ch = FakeCH()
-    counting(ch, "loom.chunks")
-    rc, out = run(ch, "--read", "knowledge_scan", capsys=capsys)
-    # the reranker's head of 30 rows, fused three times
-    assert rc == 0 and lines(out)["knowledge_scan"]["limit"] == 90
-    assert ch.probes(1) and all(sql.endswith("LIMIT 90") for sql, _, _ in ch.probes(1))
+    counting(ch, table)
+    rc, out = run(ch, "--read", name, capsys=capsys)
+    assert rc == 0 and lines(out)[name]["limit"] == limit
+    assert ch.probes(1) and all(sql.endswith(f"LIMIT {limit}") for sql, _, _ in ch.probes(1))
 
 
 # -- the ceiling ---------------------------------------------------------------------
@@ -978,7 +987,12 @@ def _site_key(site: vcr.Site) -> tuple[str, str, str, str, str]:
     return (site.file, site.function, site.resolved, table, site.column)
 
 
-_UNPROBED = (*vcr.SECOND_LABEL_READS, *vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS, *vcr.CHECKED_READS)
+_UNPROBED = (
+    *vcr.SECOND_LABEL_READS,
+    *vcr.SKIPPED_SHAPES,
+    *vcr.BOUNDED_READS,
+    *vcr.SAME_STATEMENT_READS,
+)
 
 
 def test_every_codes_first_call_has_exactly_one_entry() -> None:
@@ -1023,6 +1037,21 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         assert shapes[site.function] in _function_source(site.file, site.function), site.name
+    # The audience count scans the chunks under the scope the knowledge scan's statement
+    # builds on, at the scan's LIMIT, without the term that leaves withheld copies out.
+    (cut,) = vcr.SAME_STATEMENT_READS
+    scan = _function_source(cut.file, "nearest_rows")
+    counted = _function_source(cut.file, cut.function)
+    for part in (
+        "cosineDistance(embedding, {{q:Array(Float32)}}) AS distance",
+        "FROM loom.chunks",
+        "ORDER BY distance ASC",
+        "LIMIT {{top_k:UInt32}}",
+    ):
+        assert part in scan and part in counted, part
+    assert 'vector_search_settings(limit=int(q.top_k), table="loom.chunks")' in counted
+    assert "return await _common_where(q)" in _function_source(cut.file, "cut_where")
+    assert "await _common_where(" in _function_source(cut.file, "_held_where")
 
 
 def _definitions(rel: str) -> tuple[str, dict[str, ast.AST]]:
@@ -1264,6 +1293,9 @@ def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> 
     from tests.unit.session_reach_fakes import everyone
 
     assert knowledge_search.default_vector_leg_rows("o", "n") == _limit("knowledge_scan")
+    # the copy read asks for the keys its keyed read takes (`vector_index_read`)
+    rows = knowledge_search.default_vector_leg_rows("o", "n") + CANDIDATE_SPARE_KEYS
+    assert rows == _limit("knowledge_copy")
 
     ch = _Capture()
     asked = conversation_search.ConversationVectorQuery(

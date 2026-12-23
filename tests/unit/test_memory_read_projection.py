@@ -21,6 +21,7 @@ from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_common import PAST_TIME_ITEM_FIELDS
 from server.memory.api.models_crud import (
     CodeStateOptional,
+    DependenciesOptional,
     MemoryGetInput,
     MemoryGetOutput,
     MemoryListInput,
@@ -50,9 +51,9 @@ def test_new_input_fields_default_off() -> None:
 # `instruction_refs` is left out while the memory has none: an org that never synced an
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
 # or issue, the upstream changes while nothing it rests on changed, the scope fields while
-# it applies everywhere, and the code state while it is linked to no code. A row that is
-# no decision carries no decision trust field, no review field and no `use_guidance`, and
-# a row of no kind no `kind_state`.
+# it applies everywhere, the code state while it is linked to no code, and the changed
+# dependencies while none changed. A row that is no decision carries no decision trust
+# field, no review field and no `use_guidance`, and a row of no kind no `kind_state`.
 _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"}
 _REVIEW_FIELDS = {
     "reviews",
@@ -75,8 +76,11 @@ _NOT_ON_A_PLAIN_READ = {
     "events",
     "upstream_changes",
     "upstream_changes_more",
+    "names_replaced",  # only when the memory names something a replaced decision was about
+    "names_replaced_more",
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
+    *DependenciesOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
@@ -86,13 +90,15 @@ _NOT_ON_A_PLAIN_READ = {
     "shared",  # only on a read with include_shared
     "embedding_models",  # only on a read with include_embedding_models
     "evidence_class",  # only when the writer declared one
+    "files",  # only when the memory names one
     "audience",  # only on an answer to a request that named an audience
+    "protected",  # only on a memory the namespace's protection covers
 }
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves; `instruction_refs` while the
 # memory has none; the scope fields while it applies everywhere; the code state while it is
-# linked to no code; the decision trust fields on a row that is no decision, and
-# `kind_state` on a row of no kind.
+# linked to no code; the decision trust fields on a row that is no decision; `kind_state`
+# on a row of no kind, and `protected` on a memory the namespace's protection does not cover.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
@@ -100,6 +106,7 @@ _NOT_ON_TODAYS_LIST = {
     "valid_to",
     "instruction_refs",
     "kind_state",
+    "protected",
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
@@ -136,6 +143,20 @@ def test_get_events_ride_only_when_the_memory_names_one() -> None:
     assert _get_out(events=[ref]).model_dump(mode="json")["events"] == [ref.model_dump(mode="json")]
 
 
+def test_get_files_ride_only_when_the_memory_names_one() -> None:
+    assert "files" not in _get_out().model_dump(mode="json")
+    out = _get_out(files=["src/retry.py"])
+    assert out.model_dump(mode="json")["files"] == ["src/retry.py"]
+    out._projection = read_projection.resolve(
+        MemoryGetOutput, ["files"], always=read_projection.GET_ALWAYS
+    )
+    assert out.model_dump(mode="json") == {
+        "found": True,
+        "unchanged": False,
+        "files": ["src/retry.py"],
+    }
+
+
 def test_get_projection_keeps_found_and_requested_only() -> None:
     out = _get_out()
     out._projection = read_projection.resolve(
@@ -164,7 +185,7 @@ def test_a_projected_get_echoes_the_audience_it_was_served_for(always: frozenset
     out = _get_out()
     out._projection = read_projection.resolve(MemoryGetOutput, ["value"], always=always)
     with reach.bound(reach.Reach(org="o", audience=reach.parse_audience("group:g"))):
-        echoed = gates._echoed(OPERATIONS_BY_NAME["memory.get"], out)
+        echoed = gates.echoed(OPERATIONS_BY_NAME["memory.get"], out)
     dumped = echoed.model_dump(mode="json")
     assert dumped["audience"] == "group:g" and dumped["value"] == {"a": 1}
     assert "tags" not in dumped and "audience" not in out.model_dump(mode="json")

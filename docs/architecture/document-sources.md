@@ -546,13 +546,14 @@ coverage projection. No statement is added per turn.
   pass that read its candidates before the pause landed may still ask the source once.
 - **Live legs.** A live search leaves a paused connected source out and answers it
   `unavailable` when the request names it; a fresh read answers `unavailable`
-  (`fresh._reread`, after every refusal of the read, so another person, a read for an
-  audience and a copy whose reader reads no access list still read `not_permitted` or
-  `no_binding`, as for an unpaused source). So a permission recheck serves the hit as
-  last synced and names it in `recheck_unavailable`, and a copy past the source's
-  recheck age is withheld as `recheck_unavailable`, as for a source that gives no
-  answer. A live leg is an upstream call like a turn's, and a pause is used when the
-  upstream must not be called.
+  (`fresh._reread`, after every refusal of the read and after the source's exclusion
+  rules, which read only what Loom stored, so another person, a read for an audience, a
+  copy whose reader reads no access list and a copy a rule removes still read
+  `not_permitted`, `no_binding` or `excluded`, as for an unpaused source). So a
+  permission recheck serves the hit as last synced and names it in
+  `recheck_unavailable`, and a copy past the source's recheck age is withheld as
+  `recheck_unavailable`, as for a source that gives no answer. A live leg is an upstream
+  call like a turn's, and a pause is used when the upstream must not be called.
 - **Copies.** A pause stops no clock, and a paused source takes no listing. A mirrored
   source's copies are served only while its last listing started within
   `knowledge_source_acl_stale_seconds` (`ReadPlan.listing_current`), so a pause longer
@@ -1872,6 +1873,15 @@ source, so `system.query_log` gives the rows a turn read, per source; its start'
 starts, whose marker names no source id. A mirrored turn's carry none: it runs as
 private work, which sends every statement with an empty `log_comment`.
 
+A turn whose read holds an item's copy under another address (a full listing's copy of
+the same file id) writes the item at its new address and retires the old copy once the
+write lands. Before the fetch, the new address takes a `moved` alias of the old address
+and of each address the old one had moved from (`item_links_write.record_move`), so a
+link that names any earlier address still reaches the item after the old copy is
+retired. A failed alias write fails the turn, so the next pass meets the move again;
+before every replica runs the link writers no alias is written
+([links](links.md#profiles-and-trust)).
+
 A source assigned to a worker holds at most 200,000 documents whatever the setting
 (`MAX_ASSIGNED_DOCUMENTS`): each page of `knowledge.source.worker.stored` reads its
 copies to the end of its addresses, and each new document's upload counts them, so its
@@ -2682,7 +2692,10 @@ the public fallback. No reranking provider receives the provisional pools.
   with agent and operation `-`. `sql_v1_agent_events` and the signed
   `analysis_agent_events` view mask every field that can depend on an admitted item
   before predicates run: model, tokens, cost, work, `llm_calls`, success, error code
-  and status class. Trusted budget and history-policy reads cover both streams too.
+  and status class, and the view's `returned_items` and `error_class`, which it computes
+  from the masked argument map and which read NULL and '' on a marked row; the view's
+  `mirror_marked` names the row as marked. Trusted budget and history-policy reads cover
+  both streams too.
   User erasure scrubs both stores under `agent_events.scrub`; the private store has
   the ordinary ledger's retention and tiering policy. The
   [storage cutover](rolling-upgrades.md#analyst-event-storage-cutover) preserves
@@ -2804,8 +2817,11 @@ the latest user message through `memory.search` and persist conversation items t
 `memory.set`, so both are session content. Its coalesced delivery through
 `memory.bulk_set` has the same class. Automatic tool interception also sends
 `code.test_gate`, `code.symbol`, `code.outline`, `code.enclosing` and
-`tracker.duplicate_check` with session-derived inputs. The rule decides; the
-registry's classes and a test over what the shipped hooks send pin the full set.
+`tracker.duplicate_check` with session-derived inputs. A field can carry the class alone:
+`code.callers`, `code.callees`, `code.verify_citations` and `code.review_brief` are session
+content only in a call that sends a checkout's edited files (`session_content_fields`).
+The rule decides; the registry's classes and a test over what the shipped hooks send pin
+the full set.
 
 Once a session has seen the flag, no Loom hook sends any op from it, reads included, and
 no client sends a session-content op on its own; the calls the agent makes go on,
@@ -4278,12 +4294,15 @@ installation of a GitHub App that the deployment's operator creates and installs
   read is refused, naming each one, and so is one without `issues: read` and
   `metadata: read`: a source never holds a credential that could write. A permission
   whose name has another shape is refused whatever its level, named
-  `unrecognised_permission`, since what it grants is unknown. A level is named only as
-  1 to 16 lower-case letters and underscores, as `write` and `admin` are; one of
-  another shape is named `unrecognised_level` after its permission, so a refusal holds
-  none of the answer's other text. An add or a rotate is refused `CREDENTIAL_REFUSED`
-  with reason `permission_refused` and `permissions`, a check answers
-  `reachable: false` with the refusal as its summary, and a turn fails
+  `unrecognised_permission`, since what it grants is unknown. The level of a permission
+  beyond read is named only where the answer states it as a string of 1 to 16
+  lower-case letters and underscores, as `write` and `admin` are; any other, a value
+  that is no string among them, is named `unrecognised_level` after its permission, so
+  a refusal holds none of the answer's other text. An add or a rotate is refused
+  `CREDENTIAL_REFUSED` with reason `permission_refused` and `permissions`, and so is an
+  update that probes, which it does with the stored credential when it adds a
+  repository or changes a held one, or gives `private_repositories_attested`. A check
+  answers `reachable: false` with the refusal as its summary, and a turn fails
   `credential_invalid`.
 - **Items.** A `repository` item names `owner` and `name`; its `id` is the two
   lower-cased as `<owner>/<name>`, and a sent `id` must name the same repository in any
@@ -4927,6 +4946,11 @@ statements and census keys against these, and its tests pin each one:
   gets a new mirror; the registry keeps them, so a resume or a replay after a restore
   still reaches them. A `user_id` erasure touches no mirror row (the sync writes them
   as `-`), and its census and export name none.
+- A person erasure that includes a mirror line reads the mirror by every stored version
+  of its documents, not their heads alone: a version below a head edited or deleted
+  since the preview, which a preview of the namespace never lists, still names the
+  person, and the saga purges it and its census counts it until it is gone
+  ([speaker erasure](speaker-erasure.md#change-history-and-mirrors)).
 - A source's record of held writes lives and dies with its sync state row: it is served
   by no op once the source is removed, reset when a source of the name is registered
   again, and deleted with the namespace's other rows of the table by the namespace's

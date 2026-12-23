@@ -50,6 +50,8 @@ _FILTER_VALUES = {
     "contains": "error-42",
     "sources": ["team-wiki"],
     "kinds": ["web"],
+    "linked_to": {"address": "docs/runbook.md"},
+    "not_linked": {"relations": ["fixes"], "direction": "in"},
 }
 
 

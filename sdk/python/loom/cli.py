@@ -1,8 +1,9 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
-agent-use | rename-plan | lookup | suites | definitions | ontology | learnings | stewardship |
-tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity | scip-upload`:
+agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
+stewardship | tasks | git-hook | runs | guardrails | why | pr | catch-up | questions |
+parity | scip-upload`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -241,6 +242,7 @@ from loom import (
     cli_definitions,
     cli_docs,
     cli_erasure,
+    cli_facts,
     cli_fields,
     cli_git_hook,
     cli_guardrails,
@@ -325,6 +327,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("suites", cli_suites),
     ("definitions", cli_definitions),
     ("ontology", cli_ontology),
+    ("facts", cli_facts),
     ("learnings", cli_learnings),
     ("stewardship", cli_stewardship),
     ("tasks", cli_tasks),

@@ -247,7 +247,12 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
     assert await steps_memory.delete_memory_versions_by_user(org, USER, ch=ch) == 2
     assert await steps_memory.delete_documents_by_user(org, USER, ch=ch) == 1
     counts = await bulk_tombstone_scope(org=org, namespace=NS, user_id=USER, ch=ch)
-    assert counts == {"loom.memory": 1, "loom.memory_embeddings": 1, "locked_skipped": 1}
+    assert counts == {
+        "loom.memory": 1,
+        "loom.memory_embeddings": 1,
+        "locked_skipped": 1,
+        "skipped_protected": 0,
+    }
 
     deleted = (
         "entity_triples",
@@ -466,7 +471,12 @@ async def test_a_clear_past_one_mutations_worth_of_locks_keeps_every_locked_row_
             f"{extra_vals} FROM numbers(300)"
         )
     counts = await lifecycle.bulk_tombstone_scope(org=org, namespace=NS, user_id=USER, ch=ch)
-    assert counts == {"loom.memory": 50, "loom.memory_embeddings": 50, "locked_skipped": 250}
+    assert counts == {
+        "loom.memory": 50,
+        "loom.memory_embeddings": 50,
+        "locked_skipped": 250,
+        "skipped_protected": 0,
+    }
     live = raw.query(
         f"SELECT count() FROM {db}.memory_embeddings FINAL"
         " WHERE org = %(o)s AND tombstoned_at IS NULL",

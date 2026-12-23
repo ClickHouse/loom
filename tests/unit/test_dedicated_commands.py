@@ -48,7 +48,8 @@ CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("server", ("knowledge", "vector-search", "set"), "--class"),
     ("server", ("knowledge", "vector-search", "report"), None),
     ("server", ("doctor",), "--check"),
-    ("server", ("bot", "create"), "--require-audience"),
+    # `loom bot create` writes the bot through the stores (`run_connected`) and calls no op
+    # or route, so it has no row: `bots.create` is the admin route's.
     ("sdk", ("sources", "catalog"), None),
     ("sdk", ("sources", "held"), None),
     ("sdk", ("sources", "rules", "add"), "--author"),

@@ -162,15 +162,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "stands down. Use Loom only when asked about upstream, naming the indexed commit.\n\n"
         ),
         Edit(
-            "Loom code tool: work locally.",
-            "Loom code tool: work locally,\n"
-            "or with no checkout (a chat client) say the index does not hold it.",
+            "use grep and Read for the rest of the session.",
+            "use grep and Read for the rest of the session,\n"
+            "  or with no checkout (a chat client) say the index does not hold it.",
         ),
-        Edit(
-            " Follow this routing even\n"
-            "without hooks. A hook may supply evidence or redirect a local lookup; reuse that\n"
-            "evidence when it answers the question."
-        ),
+        Edit(" Follow this routing even without hooks."),
         Edit("If a hook or the current prompt", "If the current prompt"),
         Edit(
             "Pass `namespace` when the session primer names it.",
@@ -217,7 +213,7 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "and one next action, from the\nstep that failed.",
         ),
         Edit(
-            "The user decides it by saying so\nin a session, which the capture adopts, or by"
+            "The user decides it by saying so in a session, which the capture\nadopts, or by"
             " pinning it.",
             "The user decides it by pinning it.",
         ),

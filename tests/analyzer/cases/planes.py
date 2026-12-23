@@ -21,6 +21,7 @@ from dataclasses import replace
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
+from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
@@ -28,6 +29,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
 from server.memory.domain import fact_scope
+from server.memory.domain.clean_up import GROUPS
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 from tests.unit.session_reach_fakes import mine_only
@@ -1294,7 +1296,6 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import shared as SH
     from server.memory.store.definition_claims import definition_claims, definition_heads
     from server.memory.store.definition_exceptions import definition_exceptions
-    from server.memory.store.sql import with_label
 
     ew = fact_scope.EVERYWHERE_KEY
     f = c["filters"]
@@ -1380,7 +1381,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     label = LabelScope((NS,))
     for method in ("exact", "codes_first"):
         await conflict_candidates.peer_candidates(ch, _peer, "", 50, label=label, method=method)
-    peer_rows = with_label(conflict_candidates._PEER_ROWS_SQL, label, _peer)
+    peer_rows = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, label, _peer)
     await ch.query_all(peer_rows, params={**_peer, "ids": [(NS, AGENT, "-", "-", "k2")]})
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
@@ -1934,6 +1935,29 @@ async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
     await provider_staging.session_chunks(ORG, NS, "s1", 0, 64, ch=ch)
 
 
+async def _clean_up(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The clean-up report: a group's rows, the last day each was served, and since when
+    the org's reads are kept."""
+    from server.memory.store import clean_up
+
+    await clean_up.group_rows(
+        ORG, NS, c["group"], since=_DT, operations=["memory.search"], limit_s=2.0, ch=ch
+    )
+    await clean_up.kept_since(ORG, limit_s=2.0, ch=ch)
+
+
+_CLEAN_UP_ROW = {
+    "mid": _UUID,
+    "memory_key": "k",
+    "agent": AGENT,
+    "user_id": "-",
+    "session_id": "-",
+    "sha": "",
+    "written_on": _DT.date(),
+    "total": 1,
+}
+
+
 async def _profiles(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The profile schema reads and the structured profile's source reads: a
     user's facts (with and without the fold's key rule), their digest, the
@@ -2333,6 +2357,97 @@ async def _facts_relation_support(ch: RecordingCH, c: dict[str, Any]) -> None:
                 windowed=windowed,
             )
             await ch.query_all(walked, params={**at, **hop})
+
+
+async def _facts_oriented_list(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A `facts.list` over a registered relation with aliases or an inverse: its forms as
+    stated and its inverse forms with the ends swapped, merged per served row, under each
+    anchor, with and without the support test and its window, now and at a past time;
+    each with and without the inverse half and the merged `min_co_occur` test, and from a
+    bound end the halves of a verb that is its own inverse."""
+    from server.memory.store import fact_relations
+
+    past = bool(c["past"])
+    ends = {"pair": ["subj", "obj"], "side": ["subj"], "entity": ["ent"], "none": []}[c["anchor"]]
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        fact_relations.interval_sql(past=past),
+    ]
+    params: dict[str, Any] = {
+        "org": ORG,
+        "ns": NS,
+        "lim": 51,
+        "min_co": 2,
+        "subj": ["alice"],
+        "obj": ["acme"],
+        "ent": ["alice"],
+        "fwd": ["own", "hold"],
+        "bwd": ["own_by"],
+        "shown": "owns",
+    }
+    if past:
+        params["as_of"] = _dt.datetime(2026, 1, 1)
+    # (backward, symmetric): a verb that is its own inverse reads its forms the other way
+    # only from a bound end (`Forms.read_by`).
+    halves = [(False, False), (True, False)]
+    if c["anchor"] in ("pair", "side"):
+        halves.append((True, True))
+    for backward, symmetric in halves:
+        for min_co in (False, True):
+            shape = {
+                "ends": ends,
+                "backward": backward,
+                "symmetric": symmetric,
+                "min_co": min_co,
+                "sort_by": c["sort_by"],
+            }
+            if c["read"] == "plain":
+                sql = fact_relations.oriented_list_sql(where, **shape)
+                await ch.query_all(sql, params=params)
+                continue
+            first, second = fact_relations.oriented_statements(where, past=past, **shape)
+            await ch.query_all(first if c["read"] == "window" else second, params=params)
+
+
+async def _facts_inverse_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a namespace that registers a verb with an inverse beside the oriented
+    list: the neighbours of an entity, each relation stored under an inverse counted on the
+    other side, and a closure hop that walks the inverse's facts from the other end, with
+    and without the support test, now and at a past time."""
+    from server.core.ch_params import one_of
+    from server.memory.app.facts import RELATIONS_SQL
+    from server.memory.app.facts_closure import INVERSE_SQL
+    from server.memory.store import fact_relations
+    from server.memory.store.fact_graph import _traverse_hop_sql
+
+    past = bool(c["past"])
+    inverse, bound = one_of("relation", ["own_by"], "inv")
+    params: dict[str, Any] = {"org": ORG, "ns": NS, "lim": 21, "ent": ["alice"], **bound}
+    if past:
+        params["as_of"] = _dt.datetime(2026, 1, 1)
+    await ch.query_all(fact_relations.related_sql(past=past, inverse=inverse), params=params)
+    for sql in fact_relations.related_statements(past=past, inverse=inverse):
+        await ch.query_all(sql, params=params)
+    hop = _traverse_hop_sql(
+        typed=True,
+        relation_predicate=RELATIONS_SQL,
+        validity_predicate=f"AND {fact_relations.interval_sql(past=past)}",
+        supported=bool(c["supported"]),
+        past=past,
+        closure=c["closure"],
+        inverse_predicate=INVERSE_SQL,
+    )
+    walked = {
+        "min_co": 1,
+        "rels": ["depend_on"],
+        "irels": ["need_by"],
+        "frontier": ["checkout"],
+        "visited": ["checkout"],
+        "top_k_per_hop": 5,
+        "cap": 401,
+    }
+    await ch.query_all(hop, params={**params, **walked})
 
 
 async def _facts_relation_hop(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3117,6 +3232,7 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.behind_record([(ORG, NS, 1, 1)], ch=ch)
     await store.copy_page(None, ch=ch)
     await store.held_originals(ORG, NS, ["0" * 64], ch=ch)
+    await store.addresses_naming(ORG, NS, ["0" * 64], ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3166,7 +3282,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
     pairs = [("k1", "a" * 64), ("k2", "b" * 64)]
     await receipt_reads.readers_by_key(ORG, NS, pairs, since=_DT, ch=ch)
-    await rows_at_keys(ORG, "n2", ["k1", "k2"], ch=ch)
+    await rows_at_keys(ORG, "n2", ["k1", "k2"], label=LabelScope(targets=("n2",)), ch=ch)
     source_id = "00000000-0000-4000-8000-000000000001"
     await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
 
@@ -3882,6 +3998,17 @@ def cases() -> list[Case]:
             {},
         )
     )
+    out.append(
+        Case(
+            "clean_up.report",
+            "server.memory.store.clean_up",
+            _clean_up,
+            {"group": GROUPS},
+            rows=rows_by_substring(
+                {"OVER () AS total": [_CLEAN_UP_ROW], "minOrNull(ts)": [{"since": _DT}]}
+            ),
+        )
+    )
     out.append(Case("profiles", "server.memory.store.profile_sources", _profiles, {}))
     out.append(Case("grants_repo", "server.identity.store.grants", _grants_repo, {}))
     out.append(
@@ -3984,6 +4111,27 @@ def cases() -> list[Case]:
             "server.memory.store.fact_graph",
             _facts_relation_hop,
             {"closure": (None, "out", "in"), "supported": (False, True), "past": (False, True)},
+        )
+    )
+    out.append(
+        Case(
+            "facts_oriented_list",
+            "server.memory.store.fact_relations",
+            _facts_oriented_list,
+            {
+                "anchor": ("pair", "side", "entity", "none"),
+                "read": ("plain", "exact", "window"),
+                "sort_by": ("co_occur", "recency"),
+                "past": (False, True),
+            },
+        )
+    )
+    out.append(
+        Case(
+            "facts_inverse_reads",
+            "server.memory.store.fact_relations",
+            _facts_inverse_reads,
+            {"closure": ("out", "in"), "supported": (False, True), "past": (False, True)},
         )
     )
     out.append(
