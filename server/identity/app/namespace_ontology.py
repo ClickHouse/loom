@@ -57,7 +57,7 @@ from server.identity.app.code_refs import ResolvedRef
 from server.identity.domain import ontology_hash, relation_map, relations
 from server.identity.domain.code_refs import shown_ref, split_stored
 from server.identity.domain.ontology_refs import STALE_SHOWN
-from server.identity.domain.relation_map import RelationMap
+from server.identity.domain.relation_map import Collision, RelationMap
 from server.identity.domain.relations import AttributeDef, RelationDef, RelationIndex
 from server.identity.domain.vocabulary import (
     CODE_REFS_MAX,
@@ -193,10 +193,16 @@ _HOLDER_WORDS = {
     "alias": "{spelling}, an alias of {verb}",
     "inverse": "{spelling}, the inverse of {verb}",
 }
-# How a seed relation's save leaves out a spelling it takes from the seed, by its role.
+# How a seed relation's save leaves out a spelling it takes from the seed, by its role;
+# "bare" when the spelling is the seed's only relation field, as the inverse of `caused_by`:
+# a save left with no relation field follows the seed again (`relations.inherited`).
 _SEED_WAY_OUT = {
     "inverse": "give {name} an inverse of its own ('' for none)",
     "alias": "send {name} its aliases without {spelling}",
+    "bare": (
+        "give {name} another {role}; with no {role}, it follows the seed unless another "
+        "relation field is set"
+    ),
 }
 
 
@@ -263,10 +269,10 @@ async def _guarded_write(
         return _Write(stored, stored, refs, live, written=False)
     _precondition(input, stored, refs.view)
     if relation:
-        _check_definition(candidate, layers.rows, attributes_sent="attributes" in sent)
-        _check_spellings(candidate, stored, layers.relation_map)
+        _check_definition(candidate, layers.defs, attributes_sent="attributes" in sent)
+        _check_spellings(candidate, stored, layers.defs)
         _check_count(input, stored, layers.rows)
-    _check_names(input, stored, candidate if relation else None, layers.rows)
+    _check_names(input, stored, candidate if relation else None, layers)
     await store.insert_entry(row)
     _forget(org, ns)
     if input.kind == "entity_type":
@@ -452,7 +458,7 @@ async def preview_entry(
     relation = None
     if input.kind == "relation_verb":
         relation = _candidate(input, stored, sent)
-    _check_names(input, stored, relation, rows)
+    _check_names(input, stored, relation, layers_view(rows))
     refs = await _final_refs(input, stored, live)
     row = {
         "kind": input.kind,
@@ -493,13 +499,13 @@ def _refuse_misplaced(input: NamespaceRegisterOntologyInput, sent: Mapping[str, 
 
 @dataclass(frozen=True, slots=True)
 class LayersView:
-    """What a write checks: the rows `store.read_layers` returned under the scope's claim,
-    and the relation map over their relation verbs, the pending ones claiming their forms
-    for `collides` too. Never cached: a write that checked the snapshot cache could miss
-    another replica's write, which `_forget` drops from the writer's process alone."""
+    """What a write checks: the rows read for it (a register's `store.read_layers`, under
+    the scope's claim), and their relation verbs, parsed once so a row this build cannot
+    read is warned of once. Never cached: a write that checked the snapshot cache could
+    miss another replica's write, which `_forget` drops from the writer's process alone."""
 
     rows: list[dict[str, Any]]
-    relation_map: RelationMap
+    defs: list[RelationDef]  # the relation verbs among `rows` this build can read
 
     def stored(self, kind: str, name: str) -> dict[str, Any] | None:
         """The namespace's row of the term, any status; None when it holds none."""
@@ -507,9 +513,8 @@ class LayersView:
 
 
 def layers_view(rows: list[dict[str, Any]]) -> LayersView:
-    """The view a write checks over the rows `store.read_layers` returned."""
-    defs, _unread = _relation_defs(rows)
-    return LayersView(rows, relation_map.build(relations.inherited(d) for d in defs))
+    """The view a write checks over the rows it read."""
+    return LayersView(rows, _relation_defs(rows)[0])
 
 
 def _hashed(row: Mapping[str, Any], refs: Sequence[str], hidden: int = 0) -> dict[str, Any]:
@@ -588,7 +593,7 @@ def _check_names(
     input: NamespaceRegisterOntologyInput,
     stored: Mapping[str, Any] | None,
     relation: RelationDef | None,
-    rows: list[dict[str, Any]],
+    layers: LayersView,
 ) -> None:
     """The aliases the entry serves once written, and its name where `_name_checked`,
     against the names and aliases of every other accepted entry of any kind, the aliases
@@ -610,7 +615,7 @@ def _check_names(
     # The (alias or None, row) of the first relation this build cannot read that holds each
     # key, in the shape of `held`.
     unreadable_holders: dict[str, tuple[str | None, Mapping[str, Any]]] = {}
-    for r in rows:
+    for r in layers.rows:
         if r["status"] != "accepted" or (r["kind"], r["name"]) == (input.kind, input.name):
             continue
         name = key_text(r["name"])
@@ -645,7 +650,7 @@ def _check_names(
             text = _TEXT["alias_taken"].format(**words)
         else:
             template, extra = _unsent_alias(
-                input, stored, relation, alias, own, held, holders, rows
+                input, stored, relation, alias, own, held, holders, layers
             )
             text = _TEXT[template].format(**words, **extra)
         raise ValidationError(
@@ -670,7 +675,7 @@ def _check_names(
         # it; else `other`'s retire, which frees all its words. If another term holds the
         # word too, the refusal after this fix names it.
         template = "alias_taken_name"
-        if holders[key] > 1 or not _frees(theirs, other, input.name, own, rows):
+        if holders[key] > 1 or not _frees(theirs, other, input.name, own, layers):
             template = "alias_taken_name_retire"
         commands = _commands(other, input.namespace)
         text = _TEXT[template].format(
@@ -688,14 +693,14 @@ def _unsent_alias(
     own: tuple[str, ...],
     held: Mapping[str, tuple[str | None, Mapping[str, Any]]],
     holders: Mapping[str, int],
-    rows: list[dict[str, Any]],
+    layers: LayersView,
 ) -> tuple[str, dict[str, str]]:
     """The key of the refusal text for `alias` and the words that text adds. `alias` is one
     of `own`, the aliases the term serves after the write; the write did not send it, and
     another term holds it. `relation` is the relation verb the write stores, None for
     another kind. `held` maps each folded word another term holds to its holder; `holders`
     maps the same words to how many other terms hold one that folds to it (`_check_names`);
-    `rows` is the namespace's snapshot. The first fix changes no other term: the same
+    `layers` holds the namespace's rows. The first fix changes no other term: the same
     write sending `rest`, the aliases of `own` no other term holds, with another relation
     field or alias set when that write would follow the seed and serve an alias another
     term holds (`_still_held`). The second has the holder give `alias` up: by removing it
@@ -712,7 +717,7 @@ def _unsent_alias(
     theirs, other = held[key]
     if not also_held and holders[key] == 1 and not _unreadable(other):
         commands = _commands(other, input.namespace)
-        if theirs is not None and _frees(theirs, other, input.name, own, rows):
+        if theirs is not None and _frees(theirs, other, input.name, own, layers):
             fix = f"remove the alias from {other['name']}"
             command = f"{commands['set']} --remove-alias {shlex.quote(theirs)}"
         else:
@@ -777,12 +782,12 @@ def _frees(
     other: Mapping[str, Any],
     name: str,
     own: Iterable[str],
-    rows: list[dict[str, Any]],
+    layers: LayersView,
 ) -> bool:
     """Whether removing the alias `theirs` from `other`, as `loom ontology set
     --remove-alias` does, frees the term `name`, which serves the aliases `own`: the
     register of `other` that the removal makes passes its definition and name checks over
-    the namespace's `rows`, and `other` then serves no alias that folds as one of the
+    the namespace's `layers`, and `other` then serves no alias that folds as one of the
     term's words, which would refuse the term again. A word of a third term that folds as
     `theirs` is left to the callers, which count the terms holding it in `holders`. The
     callers never pass a relation this build cannot read (`_unreadable`). Another kind serves
@@ -794,7 +799,7 @@ def _frees(
     left = tuple(a for a in _served_aliases(other.get("aliases"), rel) if a != theirs)
     if rel is not None:
         after = replace(rel, aliases=left)
-        if _definition_refusal(after, rows, attributes_max=None) is not None:
+        if _definition_refusal(after, layers.defs, attributes_max=None) is not None:
             return False
         left = relations.inherited(after).aliases
     keys = {key_text(a) for a in left}
@@ -805,7 +810,7 @@ def _frees(
     holder = (other["kind"], other["name"])
     return not any(
         key_text(word) in keys
-        for r in rows
+        for r in layers.rows
         if r["status"] == "accepted" and (r["kind"], r["name"]) != holder
         for word in (r["name"], *_row_aliases(r))
     )
@@ -1017,7 +1022,7 @@ def _candidate(
 
 
 def _check_definition(
-    candidate: RelationDef, rows: list[dict[str, Any]], *, attributes_sent: bool
+    candidate: RelationDef, defs: list[RelationDef], *, attributes_sent: bool
 ) -> None:
     """Refuses a definition the registry does not take, checked against the namespace's
     other relations and the seed. An entry this build cannot read keeps the seed entry of
@@ -1025,7 +1030,7 @@ def _check_definition(
     for attributes the call sends, so an entry stored with more before the limit was
     lowered can still be retired."""
     limit = settings.knowledge_relation_attributes_max if attributes_sent else None
-    refused = _definition_refusal(candidate, rows, attributes_max=limit)
+    refused = _definition_refusal(candidate, defs, attributes_max=limit)
     if refused is not None:
         text = _TEXT[refused.reason].format(
             field=refused.field,
@@ -1038,18 +1043,18 @@ def _check_definition(
 
 
 def _definition_refusal(
-    candidate: RelationDef, rows: list[dict[str, Any]], *, attributes_max: int | None
+    candidate: RelationDef, defs: list[RelationDef], *, attributes_max: int | None
 ) -> relations.Refusal | None:
-    """The first refusal of `candidate` against the seed and the relations of `rows` but
-    its own (`relations.check_definition`), or None."""
-    defs, _ = _relation_defs(r for r in rows if r["name"] != candidate.name)
+    """The first refusal of `candidate` against the seed and the relations `defs` but its
+    own (`relations.check_definition`), or None."""
+    others = [d for d in defs if d.name != candidate.name]
     return relations.check_definition(
-        candidate, relations.index(defs), attributes_max=attributes_max
+        candidate, relations.index(others), attributes_max=attributes_max
     )
 
 
 def _check_spellings(
-    candidate: RelationDef, stored: Mapping[str, Any] | None, rmap: RelationMap
+    candidate: RelationDef, stored: Mapping[str, Any] | None, defs: list[RelationDef]
 ) -> None:
     """A relation verb whose name, inverse or alias the triple writer would store as one
     character, as another accepted or pending verb's spelling, or as one form read from
@@ -1063,7 +1068,8 @@ def _check_spellings(
     before = _served_relation(stored) if stored and stored["status"] != "tombstoned" else None
     known = {spelling for spelling, _inverse in before.spellings()} if before else set()
     served = relations.inherited(candidate)
-    hit = rmap.collides(served, known=known)
+    claims = relation_map.spelling_claims(relations.inherited(d) for d in defs)
+    hit = claims.collides(served, known=known)
     if hit is None:
         return
     words: dict[str, Any] = {"spelling": hit.spelling, "stored": hit.stored}
@@ -1077,8 +1083,7 @@ def _check_spellings(
     if served is not candidate and hit.field != "name":
         # The spelling is the seed's, which the request never sent: say where it comes from
         # and how to store the term without it.
-        role = "inverse" if hit.field == "inverse" else "alias"
-        way = _SEED_WAY_OUT[role].format(name=candidate.name, spelling=hit.spelling)
+        role, way = _seed_way_out(served, hit)
         text = _TEXT["relation_spelling_seed"].format(
             name=candidate.name, role=role, holder=holder, other=hit.other, way=way, **words
         )
@@ -1091,6 +1096,22 @@ def _check_spellings(
         other_spelling=hit.other_spelling,
         **words,
     )
+
+
+def _seed_way_out(seed: RelationDef, hit: Collision) -> tuple[str, str]:
+    """The role of the seed spelling `hit` refuses in a save that takes `seed`'s relation
+    fields, and how that save leaves the spelling out: by its own value of the field, or,
+    when the seed has no other relation field, by another spelling or another field, since
+    a save left with none follows the seed again."""
+    if hit.field == "inverse":
+        role, left = "inverse", replace(seed, inverse="")
+    else:
+        role, left = (
+            "alias",
+            replace(seed, aliases=tuple(a for a in seed.aliases if a != hit.spelling)),
+        )
+    way = _SEED_WAY_OUT[role if left.has_relation_fields() else "bare"]
+    return role, way.format(name=seed.name, spelling=hit.spelling, role=role)
 
 
 def _check_count(

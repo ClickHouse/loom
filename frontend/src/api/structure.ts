@@ -474,7 +474,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
  *  and a field the server ignored throws NotAppliedError (the rest was stored). The term's
  *  `sha256`, when it has one, goes as `if_match_sha256`: a term changed since it was read
  *  is refused with 409 (`termMoved`), and a server a release behind saves without the
- *  check, as before it. */
+ *  check and names `if_match_sha256` in `ignored_args`, which the term dialog says. */
 export async function registerOntologyTerm(
   id: Scope,
   term: TermKey,

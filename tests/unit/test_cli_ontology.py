@@ -555,6 +555,15 @@ def test_a_save_that_changes_nothing_says_so_and_an_older_listing_sends_no_diges
     for argv in (["set", "customer", "--usage-notes", "x"], ["retire", "customer"]):
         assert _run(capsys, *argv, "--apply")[0] == 0
         assert "if_match_sha256" not in server.bodies(REGISTER)[-1]
+    # A new term sends `absent` all the same, which that server ignores: it stores the term
+    # without the check, and the call says so.
+    server.ignored = ["if_match_sha256"]
+    code, out, err = _run(capsys, "set", "custmer", "--apply")
+    assert (code, out, server.bodies(REGISTER)[-1]["if_match_sha256"]) == (1, "", "absent")
+    assert err == (
+        "loom ontology: not applied by this server: if_match_sha256; the server stored the "
+        "call without it\n"
+    )
 
 
 def test_a_refused_code_ref_is_named_as_sent(

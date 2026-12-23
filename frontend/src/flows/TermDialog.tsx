@@ -630,7 +630,10 @@ export function TermDialog({
     try {
       const answer = await registerOntologyTerm(scope, term, sent);
       if (!mounted.current) return;
-      toast(savedWords(term.name, answer.entry, pastCap(term, entries, delivery)), "ok");
+      // A server a release behind saves without comparing the digest, so the save may have
+      // landed over a change made after the dialog opened: the person is told.
+      if (answer.ignored_args?.includes("if_match_sha256")) toast(t("ui.structure.saved_unchecked"), "info");
+      else toast(savedWords(term.name, answer.entry, pastCap(term, entries, delivery)), "ok");
       onSaved(answer.entry);
       onClose();
     } catch (e) {

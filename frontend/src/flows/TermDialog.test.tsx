@@ -502,6 +502,21 @@ describe("TermDialog", () => {
       expect(changes).toMatchObject({ usage_notes: "Mine." });
     });
 
+    // Fails if a save a server a release behind answered without comparing the digest reads
+    // as a plain save: it may have landed over a change made since the dialog opened.
+    it("says when the server that answered did not check whether the term changed", async () => {
+      vi.mocked(registerOntologyTerm).mockResolvedValueOnce({ registered: true, ignored_args: ["if_match_sha256"] });
+      const { onClose } = open(opened);
+      await userEvent.type(screen.getByLabelText("Usage notes"), "Mine.");
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(registerOntologyTerm).mock.calls[0][1]).toMatchObject({ sha256: "a".repeat(64) });
+      expect(toast).toHaveBeenCalledExactlyOnceWith(
+        "Saved. The server that answered is older and did not check whether the term changed since you opened it.",
+        "info",
+      );
+    });
+
     // Fails if a change the digest covers but the table leaves out (refs the reader cannot
     // read, an entity kind) shows the notice with no word of what changed.
     const spec: EntitySpec = {

@@ -850,8 +850,10 @@ def _set_body(
         body["aliases"] = aliases
     if args.transitive is not None:
         body["transitive"] = args.transitive
-    # Saved only over the term as read: one changed or added since is refused. A listing
-    # from a server a release behind serves no digest, and the register checks none.
+    # Saved only over the term as read: one changed or added since is refused. A term a
+    # server a release behind listed has no digest, so none is sent; a new term always
+    # sends `absent`, which that server ignores and names in `ignored_args`: it stores the
+    # term without the check, and the call exits 1 saying so.
     sha = stored.get("sha256") if term else "absent"
     if sha:
         body["if_match_sha256"] = sha

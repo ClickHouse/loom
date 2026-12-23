@@ -614,6 +614,9 @@ export const DOCS_TEXT = {
   "ui.structure.restored": "Restored {name}.",
   "ui.structure.restored_pending": "Restored {name} as pending; accept it to use it.",
   "ui.structure.saved": "Saved {name}.",
+  // A save a server a release behind answered with `if_match_sha256` in `ignored_args`.
+  "ui.structure.saved_unchecked":
+    "Saved. The server that answered is older and did not check whether the term changed since you opened it.",
   "ui.structure.undo": "Undo",
   "ui.structure.change_failed": "Couldn't change {name}",
   // A row action the term already stood as: nothing was written (`written: false`).

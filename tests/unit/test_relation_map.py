@@ -1,5 +1,6 @@
 """`relation_map`: each accepted verb's spellings in the form triples store them, the
-collisions left out, and what cardinality and resolution read from it."""
+collisions left out, and what cardinality and resolution read from it; and the forms a
+register's new spelling may not take (`spelling_claims`)."""
 
 from __future__ import annotations
 
@@ -126,11 +127,13 @@ def test_the_maps_cannot_be_changed_by_a_reader() -> None:
 
 
 def test_a_spelling_stored_as_another_verbs_form_collides_naming_its_role() -> None:
-    rmap = relation_map.build([RelationDef("member_of", inverse="has_member"), CUSTOMER])
-    assert rmap.collides(RelationDef("member")) == Collision(
+    claims = relation_map.spelling_claims(
+        [RelationDef("member_of", inverse="has_member"), CUSTOMER]
+    )
+    assert claims.collides(RelationDef("member")) == Collision(
         "relation_spelling_taken", "member", "name", "member", "member_of", "has_member", "inverse"
     )
-    assert rmap.collides(
+    assert claims.collides(
         RelationDef("buys_from", aliases=("orders_from", "clients_of"))
     ) == Collision(
         "relation_spelling_taken",
@@ -141,7 +144,7 @@ def test_a_spelling_stored_as_another_verbs_form_collides_naming_its_role() -> N
         "client_of",
         "alias",
     )
-    assert rmap.collides(RelationDef("customers_of")) == Collision(
+    assert claims.collides(RelationDef("customers_of")) == Collision(
         "relation_spelling_taken",
         "customers_of",
         "name",
@@ -150,53 +153,54 @@ def test_a_spelling_stored_as_another_verbs_form_collides_naming_its_role() -> N
         "customer_of",
         "name",
     )
-    assert rmap.collides(RelationDef("supplier_of", inverse="supplier")) is None
+    assert claims.collides(RelationDef("supplier_of", inverse="supplier")) is None
 
 
 def test_a_spelling_stored_as_one_character_or_none_is_unstorable() -> None:
-    rmap = relation_map.build([])
-    assert rmap.collides(RelationDef("is_a")) == Collision(
+    claims = relation_map.spelling_claims([])
+    assert claims.collides(RelationDef("is_a")) == Collision(
         "relation_name_unstorable", "is_a", "name", "a"
     )
-    assert rmap.collides(RelationDef("kind_of", inverse="is")) == Collision(
+    assert claims.collides(RelationDef("kind_of", inverse="is")) == Collision(
         "relation_name_unstorable", "is", "inverse", ""
     )
 
 
 def test_a_pending_verb_claims_its_forms_and_a_retired_one_none() -> None:
-    rmap = relation_map.build(
-        [
-            RelationDef("depends_on", status="pending"),
-            RelationDef("blocked_by", status="tombstoned"),
-        ]
-    )
+    defs = [
+        RelationDef("depends_on", status="pending"),
+        RelationDef("blocked_by", status="tombstoned"),
+    ]
     # The pending verb reaches no read: only a register is refused its forms.
+    rmap = relation_map.build(defs)
     assert not rmap.by_stored and not rmap.defs
-    hit = rmap.collides(RelationDef("depend_on"))
+    claims = relation_map.spelling_claims(defs)
+    hit = claims.collides(RelationDef("depend_on"))
     assert hit is not None and (hit.other, hit.role) == ("depends_on", "name")
-    assert rmap.collides(RelationDef("blocks_by")) is None
+    assert claims.collides(RelationDef("blocks_by")) is None
 
 
 def test_two_of_a_verbs_own_spellings_read_from_both_ends_collide() -> None:
-    rmap = relation_map.build([])
-    assert rmap.collides(RelationDef("owns", inverse="owned_by", aliases=("own_by",))) == (
+    claims = relation_map.spelling_claims([])
+    assert claims.collides(RelationDef("owns", inverse="owned_by", aliases=("own_by",))) == (
         Collision(
             "relation_spelling_taken", "owned_by", "inverse", "own_by", "owns", "own_by", "alias"
         )
     )
     # Its name and an alias stored alike read the same way: no collision.
-    assert rmap.collides(RelationDef("founded_by", aliases=("founded by",))) is None
-    assert rmap.collides(RelationDef("married_to", inverse="married_to")) is None
+    assert claims.collides(RelationDef("founded_by", aliases=("founded by",))) is None
+    assert claims.collides(RelationDef("married_to", inverse="married_to")) is None
 
 
 def test_the_verb_itself_and_the_spellings_it_already_holds_are_not_checked_again() -> None:
     # Stored before the check: `found_by` stems again to `find_by`, which `find_by` holds.
-    rmap = relation_map.build([RelationDef("find_by"), RelationDef("found_by")])
-    assert rmap.collisions == {"find_by": ("find_by", "found_by")}
-    assert rmap.collides(RelationDef("find_by", cardinality="one")) is not None
-    assert rmap.collides(RelationDef("find_by", cardinality="one"), known={"find_by"}) is None
+    defs = [RelationDef("find_by"), RelationDef("found_by")]
+    assert relation_map.build(defs).collisions == {"find_by": ("find_by", "found_by")}
+    claims = relation_map.spelling_claims(defs)
+    assert claims.collides(RelationDef("find_by", cardinality="one")) is not None
+    assert claims.collides(RelationDef("find_by", cardinality="one"), known={"find_by"}) is None
     # A new spelling is checked all the same.
-    hit = rmap.collides(RelationDef("find_by", aliases=("is",)), known={"find_by"})
+    hit = claims.collides(RelationDef("find_by", aliases=("is",)), known={"find_by"})
     assert hit is not None and hit.reason == "relation_name_unstorable"
     # Its own forms are its own: re-registering a verb refuses nothing.
-    assert relation_map.build([CUSTOMER]).collides(CUSTOMER) is None
+    assert relation_map.spelling_claims([CUSTOMER]).collides(CUSTOMER) is None

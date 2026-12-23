@@ -414,12 +414,22 @@ async def test_a_memory_verb_of_an_inverse_spelling_leaves_the_relation_editable
     assert ix.relations["fixes"].direction == ("item:change", "item:issue")
 
 
+# `caused_by`'s and `member_of`'s inverse is their seed's only relation field: a save that
+# sends `inverse: ""` alone has no relation field and follows the seed again, so the
+# refusal asks for another inverse or another field.
+_BARE = "another inverse; with no inverse, it follows the seed unless another relation field is set"
+
+
 @pytest.mark.parametrize(
-    ("verb", "relation", "field", "taken", "way_out"),
+    ("verb", "relation", "field", "way", "way_out"),
     [
-        ("fixed_by", "fixes", "inverse", "the inverse fixed_by", {"inverse": ""}),
-        ("backports", "backport_of", "aliases[0]", "the alias backports", {"aliases": []}),
+        ("fixed_by", "fixes", "inverse", "an inverse of its own ('' for none)", {"inverse": ""}),
+        ("backports", "backport_of", "aliases[0]", "", {"aliases": []}),
+        ("causes", "caused_by", "inverse", _BARE, {"inverse": "effect_of"}),
+        ("causes", "caused_by", "inverse", _BARE, {"inverse": "", "from_types": ["item"]}),
+        ("has_member", "member_of", "inverse", _BARE, {"inverse": "holds"}),
     ],
+    ids=["fixes", "backport_of", "caused_by-new-inverse", "caused_by-other-field", "member_of"],
 )
 async def test_a_seed_spelling_a_memory_verb_holds_is_refused_naming_where_it_comes_from(
     table: Ontology,
@@ -428,7 +438,7 @@ async def test_a_seed_spelling_a_memory_verb_holds_is_refused_naming_where_it_co
     verb: str,
     relation: str,
     field: str,
-    taken: str,
+    way: str,
     way_out: dict[str, Any],
 ) -> None:
     # A first save of a seed relation that sends no relation field stores the seed's
@@ -436,13 +446,11 @@ async def test_a_seed_spelling_a_memory_verb_holds_is_refused_naming_where_it_co
     await _register(name=verb)
     with pytest.raises(ValidationError) as refused:
         await _register(name=relation, description="Ours.")
-    way = {
-        "inverse": f"give {relation} an inverse of its own ('' for none)",
-        "aliases[0]": f"send {relation} its aliases without {verb}",
-    }[field]
+    role = "inverse" if field == "inverse" else "alias"
+    named = f"give {relation} {way}" if way else f"send {relation} its aliases without {verb}"
     assert refused.value.message == (
-        f"Not registered: {relation} takes {taken} from the seed, and {verb} would be stored "
-        f"as the same verb as the relation {verb}; retire {verb}, or {way}."
+        f"Not registered: {relation} takes the {role} {verb} from the seed, and {verb} would be "
+        f"stored as the same verb as the relation {verb}; retire {verb}, or {named}."
     )
     extra = refused.value.extra
     assert (extra["reason"], extra["field"], extra["other"]) == (
@@ -450,7 +458,21 @@ async def test_a_seed_spelling_a_memory_verb_holds_is_refused_naming_where_it_co
         field,
         verb,
     )
+    # The way out the refusal names lands.
     assert (await _register(name=relation, description="Ours.", **way_out)).written
+
+
+async def test_a_seed_inverse_sent_empty_with_no_other_field_is_refused_again(
+    table: Ontology, fleet: list[int]
+) -> None:
+    # `inverse: ""` alone leaves `caused_by` with no relation field, so it follows the seed
+    # and its inverse `causes` again: the refusal names another inverse, not ''.
+    await _register(name="causes")
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="caused_by", description="Ours.", inverse="")
+    assert refused.value.extra["field"] == "inverse"
+    assert refused.value.message.endswith(f"or give caused_by {_BARE}.")
+    assert [r["name"] for r in table.ch.inserted("namespace_ontology")] == ["causes"]
 
 
 async def test_a_memory_verb_keeps_registering_without_relation_fields(
@@ -643,6 +665,20 @@ async def test_an_entry_this_build_cannot_read_is_replaced_only_with_all_seven_f
         '[{"name":"sev","type":"keyword"}]',
     )
     assert out.previous is not None and out.previous.attributes == []
+
+
+async def test_a_register_warns_once_of_a_relation_it_cannot_read(
+    table: Ontology, fleet: list[int], caplog: pytest.LogCaptureFixture
+) -> None:
+    # The checks read the relation verbs the register parsed once, so the one read warns once.
+    colour = json.dumps([{"name": "sev", "type": "colour"}])
+    await table.ch.insert("loom.namespace_ontology", [_stored("rates", attributes=colour)])
+    with caplog.at_level(logging.WARNING, logger=onto.log.name):
+        assert (await _register(name="works_at", inverse="employs")).written
+    assert [r.getMessage() for r in caplog.records if "cannot be read" in r.msg] == [
+        "1 relation entries cannot be read and are left out, links under them are refused "
+        "(first: rates)"
+    ]
 
 
 async def test_load_ontology_never_holds_seed_relations(table: Ontology, fleet: list[int]) -> None:

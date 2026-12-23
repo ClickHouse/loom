@@ -299,7 +299,9 @@ live memory verb `fixed_by` keeps `fixes` from storing `fixed_by` as its inverse
 is retired: an override that names it, and the first save of `fixes` that sends no
 relation field, which takes the seed's inverse. That refusal says the spelling comes from
 the seed and names both ways out, retiring `fixed_by` or giving `fixes` an inverse of its
-own.
+own. A seed relation whose inverse is its only relation field, as `caused_by`, follows the
+seed again when saved with an empty inverse and no other relation field, so its refusal
+asks for another inverse unless another relation field is set.
 
 ```bash
 loom call namespace.register_ontology --data @relation.json
