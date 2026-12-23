@@ -203,16 +203,22 @@ async def test_an_items_end_is_stored_as_memory_set_stores_it(
             return keys if _key(open_) in keys else None
 
         found = await eventually(served, description="the imported vectors to be searchable")
+
+    async def stored_ends() -> dict[str, Any] | None:
+        # Under the Postgres authority a row lands in ClickHouse once it is published.
+        rows = dict(
+            ch_client.query(
+                "SELECT memory_key, valid_to FROM loom.memory FINAL "
+                "WHERE org = {o:String} AND namespace = {n:String}",
+                parameters={"o": ORG, "n": ns},
+            ).result_rows
+        )
+        return rows if {_key(ended), _key(open_), "canteen_hours"} <= rows.keys() else None
+
+    ends = await eventually(stored_ends, description="the three rows to be published")
     assert _outcomes(out) == [("written", ""), ("written", "")], out
     assert out["valid_to_written"] == 1
     assert got["found"] is True and str(got["valid_to"]).startswith("2024-03-01T00:00:00")
-    ends = dict(
-        ch_client.query(
-            "SELECT memory_key, valid_to FROM loom.memory FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String}",
-            parameters={"o": ORG, "n": ns},
-        ).result_rows
-    )
     assert ends[_key(ended)] == ends["canteen_hours"]
     assert ends[_key(ended)].replace(tzinfo=None) == datetime(2024, 3, 1)
     assert ends[_key(open_)] is None

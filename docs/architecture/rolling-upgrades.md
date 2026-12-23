@@ -400,7 +400,8 @@ in ClickHouse as before.
     the context served to a session keep serving it, and its answer carries no
     `valid_to_written`. `APPLIED_FIELDS` names that answer field as the proof, so the SDKs
     raise `NotAppliedError`. On a dry run N-1 writes nothing either, though the error's
-    `stored` reads true, as it does for every op that is not read-only. A re-run on N
+    `stored` reads true, as it does for every op that is not read-only, and the error is
+    not retryable, since `retryable` follows `not stored`. A re-run on N
     answers such an entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with
     the `valid_to` ends it. Both builds write the column as `memory.set` does, so a
     rollback leaves nothing N-1 cannot read.

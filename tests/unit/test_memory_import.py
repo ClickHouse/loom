@@ -902,8 +902,9 @@ _CAPITALS = [
         # fact that replaced it stays the newest.
         (["2024-06-01T00:00:00Z", None], 0, [None, "2021-01-01T00:00:00Z"]),
         ([None, "2024-06-01T00:00:00Z"], 1, ["2021-01-01T00:00:00Z", None]),
-        # One that ends later than now counts as said now, as an undated one does.
-        (["2024-06-01T00:00:00Z", None], 1, [None, "2100-01-01T00:00:00Z"]),
+        # One whose end is still ahead counts as said now, as an undated one does: the
+        # later in the request.
+        ([None, None], 1, ["2025-01-01T00:00:00Z", None]),
     ],
 )
 async def test_an_import_keeps_the_newest_statement_of_an_attribute(
@@ -921,6 +922,8 @@ async def test_an_import_keeps_the_newest_statement_of_an_attribute(
         return {"default_conflict_policy": "newest_wins"}
 
     monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", _row)
+    # The import's clock: an end at or before it has passed.
+    monkeypatch.setattr(_import_mod, "naive_utc_now", lambda: datetime(2024, 9, 1))
     ch = _StoreCH()
     harness(ch)
     ends = valid_to or [None] * len(valid_at)

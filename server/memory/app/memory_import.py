@@ -155,7 +155,7 @@ async def _write(
     entries = input.entries
     pending.sort(key=lambda i: said_at(entries[i].valid_at, entries[i].valid_to, now))  # stable
     bulk = await handle_memory_bulk_set(
-        _bulk_input(input, [(input.entries[i], keys[i]) for i in pending]),
+        _bulk_input(input, [(entries[i], keys[i]) for i in pending]),
         dry_run=input.dry_run,
         # Every entry is checked, whatever bulk_conflict_check_max_entries caps a bulk at.
         conflict_check_cap=len(pending),

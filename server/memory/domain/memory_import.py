@@ -112,9 +112,8 @@ def said_at(valid_at: datetime | None, valid_to: datetime | None, now: datetime)
     item that names no start and has ended, the date the conflict check gives it, a
     second before its end (`conflict_date`), so the fact that replaced it is later; any
     other item as said `now`. All naive UTC."""
-    if valid_at is None and valid_to is not None and valid_to <= now:
-        return conflict_date(None, valid_to) or now
-    return valid_at or now
+    ended = valid_to is not None and valid_to <= now
+    return conflict_date(valid_at, valid_to if ended else None) or now
 
 
 def repeat_outcome(outcome: Outcome, reason: Reason) -> tuple[Outcome, Reason]:
