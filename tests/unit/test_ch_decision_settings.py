@@ -868,6 +868,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         total=1_000,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The mirror documents any stored version of which names the person, which decide what
+    # a speaker saga purges in an included mirror and what its census counts there.
+    "speaker mirror versions": lambda c: speaker_matches.named_in_any_version(
+        "acme",
+        "docs",
+        prefix="p",
+        hashes={"a" * 64},
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "hold release residue": _hold_release_residue,
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).

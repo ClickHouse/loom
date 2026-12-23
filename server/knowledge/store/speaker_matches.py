@@ -565,6 +565,65 @@ async def matching_by_hash(
     return [(str(r["source_uri"]), int(r["revision"])) for r in rows]
 
 
+# S6a: the addresses any stored map of which names one of a person's hashed keys by email,
+# Slack id or upstream id: every revision's map, the head's and those below it, whatever
+# the head is (live, deleted or gone). What a speaker saga reads an included mirror by, of
+# which a preview lists nothing: a head edited or deleted since the preview still leaves
+# the version that named the person. Each revision is read at its latest version, as FINAL
+# would read it: an older unmerged map of a revision is the merge's to remove, and no purge
+# below a head reaches one at the head's own revision. Only the strong keys are hashed,
+# and the kind is inside the hashed string, so one list of the person's hashes serves all
+# three. The inner read keeps the (address, revision) pairs some version of which names
+# the person, and only those are folded, each to one flag: the memory grows with the
+# person's documents, not the mirror's. No FINAL. Read by address after `after`, a page
+# at a time.
+_NAMES_PERSON = """hasAny(arrayMap(k -> lower(hex(SHA256(concat({p:String}, k)))),
+                   arrayFilter(k -> startsWith(k, 'email:') OR startsWith(k, 'slack_id:')
+                                    OR startsWith(k, 'uid:'), speaker_keys)),
+       {hashes:Array(String)})"""
+_IN_NS = "org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String}"
+NAMED_IN_ANY_VERSION = f"""SELECT source_uri FROM (
+    SELECT source_uri, revision, argMax({_NAMES_PERSON}, version) AS named
+    FROM loom.discussion_turns
+    WHERE {_IN_NS}
+      AND (source_uri, revision) IN (
+          SELECT source_uri, revision FROM loom.discussion_turns
+          WHERE {_IN_NS} AND {_NAMES_PERSON})
+    GROUP BY source_uri, revision
+)
+GROUP BY source_uri
+HAVING max(named)
+ORDER BY source_uri LIMIT {{limit:UInt32}}"""
+
+
+async def named_in_any_version(
+    org: str,
+    ns: str,
+    *,
+    prefix: str,
+    hashes: Collection[str],
+    limit: int,
+    after: str = "",
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """S6a: the addresses of `ns` any stored map of which names one of `hashes` (the
+    person's email, Slack id and upstream id hashes) by address after `after`. `prefix` is
+    `person_hash.key_prefix`. A decision statement: its answer decides which documents a
+    speaker saga purges in a mirror, and what its census counts there."""
+    if not hashes:
+        return []
+    params = {
+        "org": org,
+        "ns": ns,
+        "p": prefix,
+        "hashes": sorted(hashes),
+        "limit": limit,
+        "after": after,
+    }
+    rows = await _client(ch).query_all(NAMED_IN_ANY_VERSION, params, settings=decision_settings())
+    return [str(r["source_uri"]) for r in rows]
+
+
 # S9: the text an address still holds below its head: each `loom.documents` row of a
 # revision below `revs` (no FINAL: an unmerged older row is a copy until the merge) and
 # each chunk of a version below `vers`, the head's `loom.documents` version. An address
@@ -742,6 +801,7 @@ __all__ = [
     "DELETED_CANDIDATE_URIS",
     "LABEL_COUNTS",
     "MATCHING_BY_HASH",
+    "NAMED_IN_ANY_VERSION",
     "NAMESPACES_MATCHING",
     "OWED_MAP_KEYS",
     "PENDING_URIS",
@@ -763,6 +823,7 @@ __all__ = [
     "discussion_namespaces_sql",
     "label_counts",
     "matching_by_hash",
+    "named_in_any_version",
     "namespaces_matching",
     "owed_map_keys",
     "pending_uris",
