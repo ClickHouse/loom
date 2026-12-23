@@ -10,7 +10,8 @@ bound, and the words of each head's text. Their orders are fused by reciprocal r
 and the candidates then pass the guards of a read of each key
 (`server.memory.app.past_time.read_ranked`): the head check, the retention window, the
 erasure fence, the rule and the refusal probe. Every field of a hit comes from the
-version row.
+version row. A served hit only the words leg returned whose text has its stored vector
+is given that vector's similarity (`_stored_vectors`).
 
 The namespace's shared copies at the record time asked
 (`server.memory.app.past_time.shared_at`) are ranked by the same two legs over
@@ -718,9 +719,9 @@ async def _stored_vectors(
 ) -> None:
     """Gives each of `hits` that only the words leg returned the distance of its text's
     stored vector, when the text has one: the vector leg ranked it past its limit, or the
-    codes-first shortlist (`store.codes_settings`) left it out. The hit is then scored by
-    its `vector` (`matched_on`) at that similarity, as one the leg returned, and keeps its
-    place; a hit left `words` has no measured similarity, which the precision floor reads
+    codes-first shortlist (`store.codes_settings`) left it out. The hit is then given that
+    vector's similarity and `matched_on: vector`, and keeps its rank score and place; a hit
+    left `words` has no measured similarity, which the precision floor reads
     (`answer_first.similarity_unmeasured`). One read of each kind, of the served hits
     alone, a form field's worth of them per statement."""
     words = [h for h in hits if h.matched_on == "words"]

@@ -151,7 +151,7 @@ async def test_a_hit_only_the_words_leg_returned_takes_its_texts_stored_vector(
 ) -> None:
     """A key whose vector ranks past the vector leg's limit is returned by the words leg
     alone. When its text has its stored vector, the hit is served at that vector's
-    similarity and scored by its `vector`, in the place its words gave it; with none it
+    similarity as a `vector` hit, in the place its words gave it; with none it
     stays a `words` hit of similarity 0, the one kind the precision floor does not judge.
     Fails when such a hit is served as `words` at 0 although its text has a vector."""
     asked = _past_the_vector_legs_limit(monkeypatch, stored)
@@ -1088,7 +1088,7 @@ async def test_a_copy_only_the_words_leg_returned_takes_its_texts_stored_vector(
 ) -> None:
     """Shared copies the words leg alone returns, the vector leg having ranked them past
     its limit: the stored vectors of the served copies alone are read, and a copy whose
-    text has one is served at its similarity, scored by its `vector`; with none it stays
+    text has one is served at its similarity as a `vector` hit; with none it stays
     a `words` hit of similarity 0."""
     _copies_held(monkeypatch, 5)
     legs = store.candidates

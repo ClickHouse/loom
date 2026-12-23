@@ -17,6 +17,10 @@ The shared copies at the bound are ranked by two legs of their own
 (`shared_vector_leg`, `shared_words_leg`) over the pairs (key, version) the caller
 kept: the stored vector of a copy unchanged since, and the words of each copy's text
 in `loom.shared_versions`.
+
+A served hit only the words leg returned is given the distance of its text's stored
+vector, when the text has one, by one more read of the served hits alone
+(`stored_vectors`, `shared_stored_vectors`).
 """
 
 from __future__ import annotations
