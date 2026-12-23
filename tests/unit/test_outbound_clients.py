@@ -617,19 +617,41 @@ def _frozen_with_slots(tree: ast.Module, cls: ast.ClassDef) -> bool:
     return {"frozen", "slots"} <= on and len(sites) == 1 and any(sites[0] is a for a in imported)
 
 
+def _init_field(stmt: ast.AnnAssign) -> bool:
+    """Whether a dataclass's annotated line is a positional parameter of its `__init__`: not
+    a `ClassVar`, an `InitVar` or the `KW_ONLY` marker, not a quoted annotation that could
+    name one, and not a `field(..)` that sets `init` or `kw_only`."""
+    ann = stmt.annotation
+    head = ann.value if isinstance(ann, ast.Subscript) else ann
+    named = head.id if isinstance(head, ast.Name) else getattr(head, "attr", None)
+    if isinstance(ann, ast.Constant) or named in ("ClassVar", "InitVar", "KW_ONLY"):
+        return False
+    value = stmt.value
+    return not (
+        isinstance(value, ast.Call)
+        and _call_name(value) == "field"
+        and any(k.arg in (None, "init", "kw_only") for k in value.keywords)
+    )
+
+
 def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
-    """In a live engine: a target class without a base and a pin, that is not a plain frozen
-    dataclass with slots (`_frozen_with_slots`), or that holds more than a docstring and its
-    fields (a method could make or change a target); each target builder that is missing,
-    takes no one `Pinned` pin, binds it again or passes another pin on; and the maker making
-    no target, or one with another pin or on a base that does not read its pin's address."""
+    """In a live engine: a target class name bound more than once; a target class without a
+    base and a pin, that is not a plain frozen dataclass with slots (`_frozen_with_slots`),
+    that holds more than a docstring and its fields (a method could make or change a
+    target), or a field that is not a positional parameter of its `__init__`
+    (`_init_field`), which would move the positions the maker's base and pin are read at;
+    each target builder that is missing, takes no one `Pinned` pin, binds it again or passes
+    another pin on; and the maker making no target, or one with another pin or on a base that
+    does not read its pin's address."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     node = _class_named(tree, target_class)
     fields = _fields(node)
     shaped = {"base", "pin"} <= set(fields)
-    faults = [] if shaped else [f"no class {target_class} holds a base and a pin"]
+    faults = []
     if len(_binding_sites(tree, target_class)) > 1:
         faults.append(f"{target_class} is bound other than by its one class")
+    elif not shaped:
+        faults.append(f"no class {target_class} holds a base and a pin")
     if node is not None:
         if not _frozen_with_slots(tree, node):
             faults.append(
@@ -640,6 +662,11 @@ def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
             for i, stmt in enumerate(node.body)
             if not isinstance(stmt, ast.AnnAssign)
             and not (i == 0 and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+        ]
+        faults += [
+            f"line {stmt.lineno}: {target_class}'s field is not a positional init parameter"
+            for stmt in node.body
+            if isinstance(stmt, ast.AnnAssign) and not _init_field(stmt)
         ]
     found = set()
     for _cls, fn in _functions(tree):
@@ -1215,6 +1242,23 @@ class _Target:
     def moved(self, other):
         return type(self)(other, self.pin)
 """
+# Each field of a target class that is not a positional init parameter: one left out of
+# `__init__`, a `ClassVar`, an `InitVar`, the `KW_ONLY` marker, a quoted annotation and a
+# keyword-only field; a plain field and one with `field(repr=False)` pass.
+_PLANTED_FIELDS = """
+from dataclasses import dataclass, field, KW_ONLY
+@dataclass(frozen=True, slots=True)
+class _Target:
+    kind: str = field(init=False, default="promql")
+    tag: ClassVar[str]
+    seed: dataclasses.InitVar[int]
+    _: KW_ONLY
+    note: "str"
+    port: int = field(kw_only=True)
+    base: str
+    headers: dict = field(repr=False)
+    pin: Pinned
+"""
 # Each fault the vetter rule must find: a vetter's module bound again as a parameter, and
 # one imported from another package.
 _PLANTED_VETTERS = """
@@ -1257,6 +1301,13 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
         "no function _target",
     ]
     assert _live_target_faults(method, rule) == ["line 11 calls a call's result"]
+    assert _live_builder_faults(ast.parse(_PLANTED_FIELDS), rule) == [
+        f"line {n}: _Target's field is not a positional init parameter" for n in range(5, 11)
+    ] + ["no function _row_target", "no function _target"]
+    assert _live_builder_faults(ast.parse(_PLANTED_BUILDERS + "_Target = _Loose\n"), rule) == [
+        "_Target is bound other than by its one class",
+        "line 17 passes on a pin other than _row_target's",
+    ]
 
 
 # One binding of `pin` on each line that names it, in each form `_binding_sites` counts,
