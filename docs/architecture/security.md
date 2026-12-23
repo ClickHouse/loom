@@ -2152,14 +2152,18 @@ verified alias folds onto, so a namespace admin learns that an address is a memb
 verified email or verified alias, and a `null` for a member's own verified email tells them
 that a second active account in the org verifies it or that the member's account is
 deactivated. Each answer writes an audit row with the number of spellings asked and an
-HMAC-SHA-256 of each distinct spelling, lower-cased, keyed by the root secret
-(`server.observability.audit.keyed`, which the SCIM audit rows use too), never a spelling
-and nothing of the answer (`server.identity.app.grants.resolve_audit_subject`). A viewer
-reads the row: without the secret they cannot confirm a guessed address, and no count of
-spellings answered tells them whether one is a member's. A rotated root secret parts rows
-written before it from rows written after.
-`grants.list`, open to a viewer, shows a member's alias address in `also` when a grant row
-is stored under it.
+HMAC-SHA-256 of each distinct spelling, lower-cased, bound to the org and the namespace and
+keyed by the root secret (`server.observability.audit.keyed`, which the SCIM audit rows use
+too), never a spelling and nothing of the answer
+(`server.identity.app.grants.resolve_spelling_hmac`). A viewer reads the row, and no count
+of spellings answered tells them whether one is a member's. Without the secret a reader
+confirms a guessed address only by making the server hash it under the same scope: an
+admin of the namespace can, by calling `grants.resolve` there and reading their own row,
+but that admin can already ask the question. An admin of another namespace gets other
+values from their own calls, so the same address asked on two namespaces gives two values.
+A rotated root secret parts rows written before it from rows written after. `grants.list`,
+open to a viewer, shows a member's alias address in `also` when a grant row is stored
+under it.
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential

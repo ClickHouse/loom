@@ -48,6 +48,7 @@ from server.identity.app.grants import (
     RESOLVE_AUDIT_LABEL,
     handle_grants_list,
     handle_grants_resolve,
+    resolve_audit_subject,
 )
 from server.identity.domain.grants import GrantCover
 from server.identity.store import grants as grants_repo
@@ -408,8 +409,32 @@ _COVER = GrantCover("bob", "writer", "active", _T0, "admin")
 
 
 def _keyed(*spellings: str) -> list[str]:
-    """The row's `spelling_hmac` for `spellings`, already lower-cased and distinct."""
-    return sorted(audit.keyed(RESOLVE_AUDIT_LABEL, s) for s in spellings)
+    """The row's `spelling_hmac` for `spellings`, already lower-cased and distinct, on
+    `ORG`/`NS`: the keyed hash of the compact JSON the audit page describes."""
+    return sorted(audit.keyed(RESOLVE_AUDIT_LABEL, f'["{ORG}","{NS}","{s}"]') for s in spellings)
+
+
+def _row_hashes(org: str, namespace: str, *asked: str) -> list[str]:
+    subject = resolve_audit_subject(
+        GrantsResolveInput(org=org, namespace=namespace, subjects=list(asked)), None
+    )
+    return list(subject["spelling_hmac"])
+
+
+def test_a_spelling_hashes_apart_on_another_namespace_and_in_another_org() -> None:
+    """Fails when the hash is not bound to the row's scope: an admin of one namespace, who
+    reads another's rows as a viewer, could call grants.resolve on their own with a guessed
+    address and match the value. The spelling's case and the org's and namespace's text
+    beyond ASCII are hashed as the audit page says."""
+    here = _row_hashes(ORG, NS, "Bob@Example.com")
+    beside = _row_hashes(ORG, "other", "bob@example.com")
+    elsewhere = _row_hashes("o2", NS, "bob@example.com")
+
+    assert here == _keyed("bob@example.com")
+    assert len({*here, *beside, *elsewhere}) == 3
+    assert _row_hashes("ö", "nä", "Ünï@example.com") == [
+        audit.keyed(RESOLVE_AUDIT_LABEL, '["ö","nä","ünï@example.com"]')
+    ]
 
 
 async def test_an_answer_writes_one_audit_row_of_a_count_and_keyed_hashes_naming_no_spelling(

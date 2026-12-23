@@ -604,10 +604,13 @@ in the Python SDK sends the same call.
   `null` for a member's own verified email tells them that a second active account in the
   org verifies it, or that the member's account is deactivated. Each answer writes an
   audit row, `grants.resolve`, holding the number of spellings asked and an HMAC of each
-  distinct spelling keyed by the root secret, so a reader of the row cannot confirm a
-  guessed address; it holds no spelling and nothing of the answer
-  ([audit](../features/observability/audit.md)). `grants.list`, which a viewer may call,
-  shows a member's alias address in `also` when a row is stored under it.
+  distinct spelling, keyed by the root secret and bound to the org and the namespace; it
+  holds no spelling and nothing of the answer
+  ([audit](../features/observability/audit.md)). A reader of the row without the root
+  secret can confirm a guessed address only by calling `grants.resolve` on that namespace,
+  which takes the admin role there and answers the question anyway; an admin of another
+  namespace gets other values from their own calls. `grants.list`, which a viewer may
+  call, shows a member's alias address in `also` when a row is stored under it.
 - **A failed read fails the call.** When the grants or the account directory cannot be
   read, the answer is 503 `BACKEND_UNAVAILABLE` with `reason: "grant_directory_unread"`
   and `retryable: true`. A ClickHouse that is unreachable answers 503
