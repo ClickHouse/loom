@@ -158,6 +158,51 @@ async def test_a_hit_only_the_words_leg_returned_takes_its_texts_stored_vector(
     assert [(p["keys"], p["held"], p["leg_limit"]) for p in asked] == [([KEY], [(*KEY, "abc")], 1)]
 
 
+async def test_a_hit_given_its_stored_vector_keeps_the_place_its_words_gave_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both legs return `k`; the words leg alone returns `k2`, whose stored vector is
+    closer to the query than `k`'s. `k2` is served at that vector's similarity, second,
+    where the fusion of the legs put it. Fails when the stored vector's distance reorders
+    the hits served."""
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+    other = (*KEY[:3], "k2")
+    version = INSTANTS.record_ns - 1
+    rows = {
+        KEY: _row(version),
+        other: _row(version, memory_key="k2", value="w", content_sha256="def"),
+    }
+
+    def _answer(value: Any) -> Any:
+        async def _read(*_a: Any, **_k: Any) -> Any:
+            return value
+
+        return _read
+
+    monkeypatch.setattr(reads.store, "versions_at", _answer({k: [r] for k, r in rows.items()}))
+    monkeypatch.setattr(
+        reads.store, "version_rows", _answer({(k, r.version): r for k, r in rows.items()})
+    )
+    bounds = {KEY: _bounds(version), other: _bounds(version, newest_sha256="def")}
+    heads = {k: _head(version) for k in rows}
+    monkeypatch.setattr(reads.store, "bounds_and_heads", _answer((bounds, heads, None)))
+
+    async def _candidates(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+        if "{held:Array" in sql:
+            return [Candidate(other, "def", 0.1)]
+        if measure == "value_distance":
+            return [Candidate(KEY, "abc", 0.5)]
+        return [Candidate(KEY, "abc", 2.0), Candidate(other, "def", 1.0)]
+
+    monkeypatch.setattr(store, "candidates", _candidates)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(), INSTANTS)
+    assert [(h.memory_key, h.matched_on, h.similarity) for h in out.results] == [
+        ("k", "vector", 0.5),
+        ("k2", "vector", 0.9),
+    ]
+
+
 @pytest.mark.parametrize(("agent", "noted"), [("*", False), ("-", False), ("cc", True)])
 async def test_a_past_time_search_narrowed_to_an_agent_says_so_when_it_abstains(
     monkeypatch: pytest.MonkeyPatch, agent: str, noted: bool
