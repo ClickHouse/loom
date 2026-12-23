@@ -76,6 +76,9 @@ class _Store:
     async def set_state(self, org: str, ns: str, key: str, value: str, **_k: Any) -> None:
         self.state[key] = value
 
+    async def all_state(self, org: str, ns: str) -> dict[str, dict[str, str]]:
+        return {key: {"value": value} for key, value in self.state.items()}
+
     async def set_repair_done(
         self, org: str, ns: str, head: str, evidence: set[RetiredRow]
     ) -> None:

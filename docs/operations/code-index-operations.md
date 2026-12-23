@@ -527,7 +527,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
   indexes a sample, which moves no watermark, keeps no cursor and never moves a `queued`
-  entry on.
+  entry on. Once the entry has a `git_head`, a sample runs at that commit only. At another
+  commit, or while a full run or a commit is partly indexed, it exits 2 and writes nothing.
   A run of the whole tree moves a `queued` entry to `embedding` before it writes the first
   watermark, then to `ready` once the vectors cover the chunks, read with sequential
   consistency as the worker's pass reads them; a run that finds the entry already

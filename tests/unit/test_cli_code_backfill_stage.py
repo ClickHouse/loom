@@ -16,7 +16,7 @@ import pytest
 
 from server.cli import code_backfill
 from server.code.domain.index.state import STAGE_KEY
-from tests.unit.test_cli_backfill_second_pass import _backfill, _harness
+from tests.unit.test_cli_backfill_second_pass import _backfill, _harness, _Interrupted
 
 
 def _coverage(store: Any, embeddable: int, embedded: int) -> None:
@@ -148,13 +148,14 @@ def test_a_limited_first_backfill_writes_no_watermark_and_leaves_queued(
 def test_a_limited_backfill_of_an_indexed_entry_keeps_its_stage(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    store, _plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    store, plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
     _sample_of_two_files(monkeypatch)
-    store.state["git_head"] = "e" * 40
+    store.state["git_head"] = "f" * 40
     store.state[STAGE_KEY] = "queued"
     _coverage(store, embeddable=0, embedded=0)
     assert _backfill(limit=1) == 0
-    assert store.state["git_head"] == "e" * 40
+    assert plan["batches"] == ["a.py"] and plan["edges"] == 1
+    assert store.state["git_head"] == "f" * 40
     assert store.state[STAGE_KEY] == "queued"
 
 
@@ -290,7 +291,7 @@ def test_a_limited_backfill_does_not_settle_an_entry_in_embedding(
 ) -> None:
     store, _plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
     _sample_of_two_files(monkeypatch)
-    store.state["git_head"] = "e" * 40
+    store.state["git_head"] = "f" * 40
     store.state[STAGE_KEY] = "embedding"
     _coverage(store, embeddable=10, embedded=10)
     assert _backfill(limit=1) == 0
@@ -419,9 +420,9 @@ def test_a_backfill_whose_default_namespace_is_another_entry_s_writes_nothing(
 def test_a_sample_publishes_no_coverage_for_the_files_it_did_not_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    """B removes go.mod and changes both files, the walk has read one of them and a sample
-    reads one. B then has no Go tier to wait on, so with the head at B it would read as
-    ready with b.go never indexed."""
+    """B removes go.mod and changes both files and the walk has read one of them. B has no
+    Go tier to wait on, so with the head at B it would read as ready with b.go never
+    indexed. A sample of B is refused, and A stays the commit the index answers for."""
     from server.code.app import watches
     from server.code.app.index import commit_coverage, producer_inference
     from server.code.domain.index import repos
@@ -465,8 +466,8 @@ def test_a_sample_publishes_no_coverage_for_the_files_it_did_not_read(
         producer_inference.TREE_KEY: published,
     }
     before = dict(store.state)
-    assert _backfill(limit=1) == 0
-    assert plan["batches"] == ["a.go"]
+    assert _backfill(limit=1) == 2
+    assert plan["batches"] == []
 
     async def _ready(commit: str) -> bool:
         state = {k: {"value": v} for k, v in store.state.items()}
@@ -478,19 +479,107 @@ def test_a_sample_publishes_no_coverage_for_the_files_it_did_not_read(
     assert store.state == before
 
 
-def test_a_sample_leaves_the_cursor_and_the_edge_pass_of_an_unfinished_run(
+A, B = "a" * 40, "b" * 40
+
+
+def _two_commits(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> tuple[Any, Any, dict[str, str]]:
+    """A header and a source, renamed between A and B: the store, the harness's plan and
+    the commit each file was last written at. A run takes `--commit`, else B."""
+    store, plan = _harness(monkeypatch, tmp_path, ["a.h", "b.cpp"])
+    rows: dict[str, str] = {}
+    batch = code_backfill._held_batch
+
+    async def _head(_git_dir: str, _cfg: Any, args: Any) -> str:
+        return str(getattr(args, "commit", "") or B)
+
+    async def _paths(_cfg: Any, args: Any, _head: str) -> tuple[list[str], list[str] | None]:
+        paths = ["a.h", "b.cpp"]
+        return (paths[: args.limit], None) if args.limit else (paths, list(paths))
+
+    async def _batch(repo: Any, org: str, ns: str, chunk: list[str], **k: Any) -> str:
+        held = await batch(repo, org, ns, chunk, **k)
+        rows.update(dict.fromkeys(chunk, k["head"]))
+        return held
+
+    monkeypatch.setattr(code_backfill, "_backfill_head", _head)
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _paths)
+    monkeypatch.setattr(code_backfill, "_held_batch", _batch)
+    return store, plan, rows
+
+
+def test_a_sample_of_an_older_commit_does_not_replace_the_files_of_the_indexed_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """B is indexed and reads as ready, so none of its files may go back to A."""
+    from server.code.app import watches
+    from tests.unit.code_fixtures import repo_config
+
+    store, _plan, rows = _two_commits(monkeypatch, tmp_path)
+    assert _backfill() == 0
+    before = dict(store.state)
+    code = _backfill(commit=A, limit=1, no_edges_second_pass=True)
+    cfg = repo_config(org="acme", namespace="code-x", git_dir=str(tmp_path))
+    state = {k: {"value": v} for k, v in store.state.items()}
+    assert asyncio.run(watches.coverage_for(cfg, B, state, ()))["ready"]
+    assert rows == {"a.h": B, "b.cpp": B}
+    assert code == 2 and store.state == before
+    assert f"Pass --commit {B}" in capsys.readouterr().err
+    assert _backfill(limit=1, no_edges_second_pass=True) == 0  # at B itself it runs
+
+
+def test_a_sample_does_not_replace_a_file_a_stopped_run_counts_as_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """B's run stopped after the header. The run that resumes it starts at the source, so
+    a header a sample of A wrote in between would stay at A under B's watermark."""
+    store, plan, rows = _two_commits(monkeypatch, tmp_path)
+    store.state["git_head"] = A
+    plan["fail_batch"] = "b.cpp"
+    with pytest.raises(_Interrupted):
+        _backfill()
+    before = dict(store.state)
+    assert before["backfill_cursor:index"] == "1"
+    code = _backfill(commit=A, limit=1, no_edges_second_pass=True)
+    assert store.state == before
+    plan["fail_batch"] = None
+    assert _backfill() == 0
+    assert store.state["git_head"] == B
+    assert rows == {"a.h": B, "b.cpp": B}
+    assert code == 2
+    assert "a full index run of this entry has not ended" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("marks", "said"),
+    [
+        ({"backfill_cursor:index": "0"}, "a full index run of this entry has not ended"),
+        ({"backfill_cursor:index-twin": "1"}, "a full index run of this entry has not ended"),
+        ({"commit_slice": f"{B}..{A}:1"}, f"a commit on top of {B[:12]} is partly indexed"),
+    ],
+    ids=["first-batch", "twin-label", "commit"],
+)
+def test_a_sample_is_refused_while_a_run_or_a_commit_is_in_progress(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    marks: dict[str, str],
+    said: str,
+) -> None:
+    """Also at the commit the index is at: the sample's files may be ones the unfinished
+    work has already moved on."""
+    store, plan, _rows = _two_commits(monkeypatch, tmp_path)
+    store.state |= {"git_head": B, **marks}
+    before = dict(store.state)
+    assert _backfill(limit=1) == 2
+    assert said in capsys.readouterr().err
+    assert plan["batches"] == [] and store.state == before
+
+
+def test_a_sample_runs_beside_the_cursor_of_a_commit_that_left_the_branch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    """The cursor says rows of another commit are in the index until a full run ends, and
-    a sample reads its files whatever file that run stopped at."""
-    store, plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
-    _sample_of_two_files(monkeypatch)
-    store.state |= {
-        "git_head": "e" * 40,
-        "backfill_cursor:index": "2",
-        "backfill_edges_owed:index": "workers",
-    }
-    before = dict(store.state)
+    """The cursor names another base than the head, so no pass resumes it."""
+    store, plan, _rows = _two_commits(monkeypatch, tmp_path)
+    store.state |= {"git_head": B, "commit_slice": f"{A}..{'c' * 40}:1"}
     assert _backfill(limit=1) == 0
-    assert plan["batches"] == ["a.py"] and plan["edges"] == 1
-    assert store.state == before
+    assert plan["batches"] == ["a.h"]

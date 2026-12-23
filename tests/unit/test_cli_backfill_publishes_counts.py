@@ -499,8 +499,9 @@ def test_a_repair_or_a_sample_records_the_name_table_it_rewrote(
 ) -> None:
     # A `--paths-file` repair or a `--limit` sample rewrites names and moves no watermark:
     # its own `name_table` row is what moves the state generation. A backfill moves
-    # `git_head` and its cursor instead.
-    repo = _Namespace(_Replica({"git_head": "old", "backfill_cursor:index": ""}, chunks=2))
+    # `git_head` and its cursor instead. A sample runs at the commit the index is at only.
+    at = "new" if limit else "old"
+    repo = _Namespace(_Replica({"git_head": at, "backfill_cursor:index": ""}, chunks=2))
     run = _index(monkeypatch, repo, held=held, paths_file=paths_file, suffix=suffix, limit=limit)
     assert run == rc
     state = _read_back(repo)

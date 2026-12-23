@@ -516,6 +516,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         return 1
 
     head = await _backfill_head(git_dir, cfg, args)
+    if refused := await _sample_refusal(repo, args, org, ns, head):
+        print(refused, file=sys.stderr)
+        return 2
     prefixes = cfg.path_prefixes
     repair = _is_repair(args)
     paths, tree = await _backfill_paths(cfg, args, head)
@@ -616,8 +619,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # A targeted repair proves nothing about the rest of the tree, and a twin label
     # nothing about the live label's coverage: the per-merge watermark keeps walking
     # every commit it has not seen, from where the live backfill left it.
-    # A `--limit` sample is a repair here: with the watermark at its commit, that commit
-    # and its tree would answer for the files the sample left out.
+    # Nor does a `--limit` sample: its commit must not answer for the files it left out.
     if not repair and not suffix:
         from server.code.app.index import history_bound
         from server.code.app.index.bootstrap import (
@@ -810,6 +812,41 @@ def _repair_refusal(args: argparse.Namespace) -> str:
         return (
             "--contract-facets re-reads every file that can state a contract fact: "
             "drop --paths-file and --limit"
+        )
+    return ""
+
+
+async def _sample_refusal(repo: Any, args: argparse.Namespace, org: str, ns: str, head: str) -> str:
+    """Why a `--limit` sample of `head` is refused, or "": its files would replace files
+    the index holds at another commit, or files that a full run (under any label) or a
+    commit still in progress counts as read, and no later pass reads them again."""
+    from server.code.app.index.bootstrap import CURSOR_KEY
+    from server.code.app.index.pass_stream import SLICE_KEY
+    from server.code.domain.index.compiler_tiers import state_value
+    from server.core.ch import sequential_reads
+
+    if not getattr(args, "limit", 0):
+        return ""
+    with sequential_reads():  # a replica behind the worker would hide the newest mark
+        state = await repo.all_state(org, ns)
+    at = state_value(state, "git_head")
+    if any(key.startswith(CURSOR_KEY) and state_value(state, key) for key in state):
+        return (
+            "refusing a sample: a full index run of this entry has not ended, and the run "
+            "that resumes it would skip the files the sample writes. Finish that run first, "
+            "under the label it had."
+        )
+    if at and state_value(state, SLICE_KEY).startswith(f"{at}.."):
+        return (
+            f"refusing a sample: a commit on top of {at[:12]} is partly indexed, and the pass "
+            "that resumes it would skip the files the sample writes. Run it once that commit "
+            "is in."
+        )
+    if at and at != head:
+        return (
+            f"refusing a sample of {head[:12]}: the index is at {at[:12]}, which would still "
+            f"read as complete over files of another commit. Pass --commit {at}, or run a "
+            "full backfill first."
         )
     return ""
 
