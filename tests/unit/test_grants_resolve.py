@@ -424,8 +424,8 @@ def _row_hashes(org: str, namespace: str, *asked: str) -> list[str]:
 def test_a_spelling_hashes_apart_on_another_namespace_and_in_another_org() -> None:
     """Fails when the hash is not bound to the row's scope: an admin of one namespace, who
     reads another's rows as a viewer, could call grants.resolve on their own with a guessed
-    address and match the value. The spelling's case and the org's and namespace's text
-    beyond ASCII are hashed as the audit page says."""
+    address and match the value. The spelling's case, the org's and namespace's case and
+    text beyond ASCII, and a quote in a spelling are hashed as the audit page says."""
     here = _row_hashes(ORG, NS, "Bob@Example.com")
     beside = _row_hashes(ORG, "other", "bob@example.com")
     elsewhere = _row_hashes("o2", NS, "bob@example.com")
@@ -434,6 +434,11 @@ def test_a_spelling_hashes_apart_on_another_namespace_and_in_another_org() -> No
     assert len({*here, *beside, *elsewhere}) == 3
     assert _row_hashes("ö", "nä", "Ünï@example.com") == [
         audit.keyed(RESOLVE_AUDIT_LABEL, '["ö","nä","ünï@example.com"]')
+    ]
+    # The org and the namespace as written, only the spelling lower-cased, and a `"` in a
+    # spelling escaped as JSON escapes it.
+    assert _row_hashes("Acme", "Team-A", 'B"ob@Example.com') == [
+        audit.keyed(RESOLVE_AUDIT_LABEL, '["Acme","Team-A","b\\"ob@example.com"]')
     ]
 
 

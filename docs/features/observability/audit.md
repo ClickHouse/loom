@@ -120,8 +120,9 @@ row of the call holds it as written, so `live.source.remove` names it whatever t
 found. `grants.resolve` is the exception: its row keeps a hash of every spelling the call
 sent, matched or not, as the trail of what an admin asked about. Each is keyed by the root
 secret and bound to the row's namespace, so without the secret it cannot be reversed, and
-a guess of it can be confirmed only by an admin of that namespace, who can ask the question
-anyway.
+a guess of it can be confirmed only by an admin of that namespace. That admin learns
+whether the address they guess was asked about there, by whom and when, and each guess
+they test writes a row of its own.
 
 | Op                    | Its row names                                                                                                                                                                                                                                                                                                                                                                    |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -174,19 +175,22 @@ erasure.
 address it sends is the verified email or verified alias of, so each answer writes a row,
 filed under that namespace: the org and the namespace, `asked`, how many spellings the call
 sent, and `spelling_hmac`, the sorted hex HMAC-SHA-256 of each distinct spelling. The
-hashed value is the compact JSON array `["<org>","<namespace>","<spelling>"]`, the spelling
-lower-cased, with no spaces and characters beyond ASCII written as themselves, encoded as
-UTF-8; the key is the HMAC-SHA-256 of the label `grants-resolve-audit` under the root
-secret (`LOOM_JWT_SECRET`; `server.identity.app.grants.resolve_spelling_hmac`,
-`server.observability.audit.keyed`). Without the secret a reader confirms a guessed
-address only by making the server hash it in that org and namespace, which takes a
-`grants.resolve` call there, so the admin role on the namespace: that admin can reproduce
-a value of its rows, and can already ask the question. An admin of another namespace, who
-reads these rows as a viewer, gets other values from their own calls, and the same address
-asked on two namespaces gives two values. Rows written before and after a rotation of the
-root secret no longer match. The row holds nothing of the answer: any viewer of the
-namespace reads it, and a count of the spellings answered would tell, for a call of one
-spelling, whether that address is a member's.
+hashed value is
+`json.dumps([org, namespace, spelling.lower()], separators=(",", ":"), ensure_ascii=False)`
+encoded as UTF-8, with the org and the namespace as the call names them; the key is the
+HMAC-SHA-256 of the label `grants-resolve-audit` under the root secret (`LOOM_JWT_SECRET`;
+`server.identity.app.grants.resolve_spelling_hmac`, `server.observability.audit.keyed`).
+Without the secret a reader confirms a guessed address only by making the server hash it
+in that org and namespace, which takes a `grants.resolve` call there, so the admin role on
+the namespace. That admin can reproduce a value of its rows: by calling `grants.resolve`
+with a guess and matching the value in their own row, they tell which of the addresses
+they guess were asked about there, by whom and when, and each such test writes a row of
+its own, which names them. An admin of another namespace, who reads these rows as a
+viewer, gets other values from their own calls, and the same address asked on two
+namespaces gives two values. Rows written before and after a rotation of the root secret
+no longer match. The row holds nothing of the answer: any viewer of the namespace reads
+it, and a count of the spellings answered would tell, for a call of one spelling, whether
+that address is a member's.
 
 ## The row
 
