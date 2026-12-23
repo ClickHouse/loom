@@ -219,21 +219,22 @@ def test_two_saves_of_one_term_at_once_both_land(
     names = [f"term{i}" for i in range(6)]
     for name in names:
         space.ok("namespace.register_ontology", kind="entity_type", name=name)
-    saves = [
-        (name, save)
-        for name in names
-        for save in ({"usage_notes": "Counted in cents."}, {"aliases": [f"{name} account"]})
-    ]
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        answers = list(
-            pool.map(
-                lambda job: space.ask(
-                    "namespace.register_ontology", kind="entity_type", name=job[0], **job[1]
-                ),
-                saves,
-            )
-        )
-    assert [r.status_code for r in answers] == [200] * len(answers), answers[0].text[:300]
+
+    def save(name: str, fields: dict[str, Any]) -> Any:
+        return space.ask("namespace.register_ontology", kind="entity_type", name=name, **fields)
+
+    answers: list[Any] = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        # One term's two saves at once: each waits for the other alone. A queue of saves of
+        # the namespace could keep one waiting past the claim's 5 s on a slow server.
+        for name in names:
+            both = [
+                pool.submit(save, name, {"usage_notes": "Counted in cents."}),
+                pool.submit(save, name, {"aliases": [f"{name} account"]}),
+            ]
+            answers += [f.result() for f in both]
+    refused = [r.text[:300] for r in answers if r.status_code != 200]
+    assert refused == []
     listed = {
         e["name"]: e
         for e in space.ok("namespace.list_ontology", kind="entity_type", names=names)["entries"]

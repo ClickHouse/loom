@@ -475,6 +475,36 @@ async def test_a_seed_inverse_sent_empty_with_no_other_field_is_refused_again(
     assert [r["name"] for r in table.ch.inserted("namespace_ontology")] == ["causes"]
 
 
+async def test_a_seed_spelling_in_a_field_the_save_leaves_out_is_refused_as_the_seeds(
+    table: Ontology, fleet: list[int]
+) -> None:
+    # A first save of `fixes` that sends only aliases, as `loom ontology set --add-alias`
+    # does, takes the seed's inverse `fixed_by`, which the caller never sent.
+    await _register(name="fixed_by")
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="fixes", aliases=["resolves"])
+    assert refused.value.message == (
+        "Not registered: fixes takes the inverse fixed_by from the seed, and fixed_by would be "
+        "stored as the same verb as the relation fixed_by; retire fixed_by, or give fixes an "
+        "inverse of its own ('' for none)."
+    )
+    assert refused.value.extra["field"] == "inverse"
+    # The same spelling sent is the caller's own.
+    taken = (
+        "Not registered: fixed_by would be stored as the same verb as the relation fixed_by; "
+        "choose another spelling."
+    )
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="fixes", aliases=["resolves"], inverse="fixed_by")
+    assert refused.value.message == taken
+    assert (await _register(name="fixes", aliases=["resolves"], inverse="")).written
+    # A restore takes the inverse its retired entry stores, not the seed's, equal as they are.
+    await _register(name="fixes", inverse="fixed_by", status="tombstoned")
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="fixes", status="accepted")
+    assert refused.value.message == taken
+
+
 async def test_a_memory_verb_keeps_registering_without_relation_fields(
     table: Ontology, fleet: list[int]
 ) -> None:
@@ -2952,6 +2982,33 @@ async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
         "watches; choose another spelling."
     )
     assert sorted(r["name"] for r in table.final()) == ["member_of", "watches"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "said"),
+    [
+        ({"name": "is"}, "is would be stored as ''. Use instance_of or kind_of."),
+        (
+            {"name": "has"},
+            "has would be stored as '', and a stored verb needs two characters or more.",
+        ),
+        (
+            {"name": "tags", "aliases": ["x"]},
+            "x would be stored as 'x', and a stored verb needs two characters or more.",
+        ),
+    ],
+    ids=["copula", "auxiliary", "one-character-alias"],
+)
+async def test_an_unstorable_spelling_names_instance_of_only_for_a_copula(
+    table: Ontology, fleet: list[int], fields: dict[str, Any], said: str
+) -> None:
+    # instance_of and kind_of say what a copula (`is_a`) says; a spelling that is only short
+    # once stored gets no advice that does not fit it.
+    with pytest.raises(ValidationError) as refused:
+        await _register(**fields)
+    assert refused.value.message == f"Not registered: {said}"
+    assert refused.value.extra["reason"] == "relation_name_unstorable"
+    assert table.ch.inserted("namespace_ontology") == []
 
 
 async def test_a_collision_stored_before_the_check_blocks_no_edit_and_a_restore_is_checked(

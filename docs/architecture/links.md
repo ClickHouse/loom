@@ -283,25 +283,32 @@ its aliases) belongs to one relation in a namespace: a registration that spells 
 another relation of any status spells, a seed relation included, or that lists its own
 inverse as an alias, is refused `relation_alias_conflict`, naming the other relation.
 
-The grammar and the spelling checks apply only to an entry with relation fields, its
-own or, for a seed name, the seed's it takes, so a memory verb may keep a name outside
-that grammar. A memory verb, an entry with no relation fields, claims no spelling in the
-registry: its name reads as the verb only where no relation with fields spells it.
+The name grammar and `relation_alias_conflict` apply only to an entry with relation
+fields, its own or, for a seed name, the seed's it takes, so a memory verb may keep a name
+outside that grammar. A memory verb, an entry with no relation fields, claims no spelling
+in the relation map, which reads facts: its name reads as the verb only where no relation
+with fields spells it. The stored-form check below covers memory verbs on both sides: a
+memory verb's name is checked when it is saved, and a live memory verb's name keeps a
+relation from a spelling stored in the same form.
 
 Facts store a verb in the form the namespace's relation map gives it, so each stored
 form belongs to one verb. A registration of a spelling, a name, an alias or an inverse,
 that another accepted or pending relation of the namespace stores (a memory verb's name
 included) is refused `relation_spelling_taken`, naming that relation and the role the
 spelling has there; one stored as one character or none is refused
-`relation_name_unstorable`. A spelling the stored entry already has is not checked again,
-and a retire checks nothing, so a collision stored before the check blocks no edit. A
-live memory verb `fixed_by` keeps `fixes` from storing `fixed_by` as its inverse until it
-is retired: an override that names it, and the first save of `fixes` that sends no
-relation field, which takes the seed's inverse. That refusal says the spelling comes from
-the seed and names both ways out, retiring `fixed_by` or giving `fixes` an inverse of its
-own. A seed relation whose inverse is its only relation field, as `caused_by`, follows the
-seed again when saved with an empty inverse and no other relation field, so its refusal
-asks for another inverse unless another relation field is set.
+`relation_name_unstorable`, which suggests `instance_of` or `kind_of` for a spelling that
+starts with a form of "be", as `is_a`. A spelling the stored entry already has is not
+checked again, and a retire checks nothing, so a collision stored before the check blocks
+no edit. A live memory verb `fixed_by` keeps `fixes` from storing `fixed_by` as its
+inverse until it is retired: an override that names it, and a first save of `fixes` that
+does not send `inverse`, such as one that sends only a description or only aliases, which
+takes the seed's inverse. A refusal over a spelling the save takes from the seed, in a
+field it does not send, says the spelling comes from the seed and names both ways out,
+retiring `fixed_by` or giving `fixes` an inverse of its own; a spelling the save sends is
+refused as its own, even when it equals the seed's. A seed relation whose inverse is its
+only relation field, as `caused_by`, follows the seed again when saved with an empty
+inverse and no other relation field, so its refusal asks for another inverse unless
+another relation field is set.
 
 ```bash
 loom call namespace.register_ontology --data @relation.json

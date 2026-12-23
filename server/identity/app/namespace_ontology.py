@@ -182,6 +182,10 @@ _TEXT = {
         "would be stored as the same verb as {holder}; retire {other}, or {way}."
     ),
     "relation_name_unstorable": (
+        "Not registered: {spelling} would be stored as '{stored}', and a stored verb needs two "
+        "characters or more."
+    ),
+    "relation_name_copula": (
         "Not registered: {spelling} would be stored as '{stored}'. Use instance_of or kind_of."
     ),
     "ontology_entry_moved": (
@@ -194,6 +198,9 @@ _HOLDER_WORDS = {
     "alias": "{spelling}, an alias of {verb}",
     "inverse": "{spelling}, the inverse of {verb}",
 }
+# The forms of "be": a spelling that starts with one, as `is_a`, names a parent type, and
+# the triple writer drops the copula; instance_of and kind_of say the same in a verb it keeps.
+_COPULAS = frozenset({"am", "are", "be", "been", "being", "is", "was", "were"})
 # How a seed relation's save leaves out a spelling it takes from the seed, by its role;
 # "bare" when the spelling is the seed's only relation field, as the inverse of `caused_by`:
 # a save left with no relation field follows the seed again (`relations.inherited`).
@@ -271,7 +278,7 @@ async def _guarded_write(
     _precondition(input, stored, refs.view)
     if relation:
         _check_definition(candidate, layers.defs, attributes_sent="attributes" in sent)
-        _check_spellings(candidate, stored, layers.defs)
+        _check_spellings(candidate, stored, layers.defs, sent)
         _check_count(input, stored, layers.rows)
     _check_names(input, stored, candidate if relation else None, layers)
     await store.insert_entry(row)
@@ -1061,15 +1068,20 @@ def _definition_refusal(
 
 
 def _check_spellings(
-    candidate: RelationDef, stored: Mapping[str, Any] | None, defs: list[RelationDef]
+    candidate: RelationDef,
+    stored: Mapping[str, Any] | None,
+    defs: list[RelationDef],
+    sent: Mapping[str, Any],
 ) -> None:
     """A relation verb whose name, inverse or alias the triple writer would store as one
     character, as another accepted or pending verb's spelling, or as one form read from
     both ends is refused: neither verb would read that form. A spelling the stored term
     already spells is not checked again, so a collision stored before this check never
     blocks an edit; one restored from retired is checked whole. A retire checks nothing.
-    An inverse or alias a seed relation's save takes from the seed is checked too, and its
-    refusal says so: the first save of `fixes` stores the seed's `fixed_by`."""
+    An inverse or alias a seed relation's save takes from the seed, in a relation field
+    the save does not send (`sent`) or in every field of a save left following the seed,
+    is checked too, and its refusal says so: the first save of `fixes` that sends no
+    inverse, as one of a description or aliases alone, stores the seed's `fixed_by`."""
     if candidate.status == "tombstoned":
         return
     before = _served_relation(stored) if stored and stored["status"] != "tombstoned" else None
@@ -1081,15 +1093,22 @@ def _check_spellings(
         return
     words: dict[str, Any] = {"spelling": hit.spelling, "stored": hit.stored}
     if hit.reason == "relation_name_unstorable":
-        text = _TEXT[hit.reason].format(**words)
+        copula = relations.fold(hit.spelling).partition("_")[0] in _COPULAS
+        text = _TEXT["relation_name_copula" if copula else hit.reason].format(**words)
         raise ValidationError(text, reason=hit.reason, field=hit.field, **words)
     holder = _HOLDER_WORDS[hit.role or "name"].format(verb=hit.other, spelling=hit.other_spelling)
     if hit.other == candidate.name:  # two of its own spellings, read from both ends
         holder = f"{hit.other_spelling}, its own {hit.role}"
     text = _TEXT[hit.reason].format(holder=holder, **words)
-    if served is not candidate and hit.field != "name":
-        # The spelling is the seed's, which the request never sent: say where it comes from
-        # and how to store the term without it.
+    # The spelling is the seed's, which the request never sent, when the save leaves the
+    # entry following the seed, or leaves out the field that holds it and takes the fields
+    # it leaves out from the seed: say where it comes from and how to store the term
+    # without it.
+    field_name = hit.field.partition("[")[0]  # `aliases[2]` is in the field `aliases`
+    seeded = served is not candidate or (
+        field_name not in sent and _takes_seed(candidate.name, stored)
+    )
+    if field_name != "name" and seeded:
         role, way = _seed_way_out(served, hit)
         text = _TEXT["relation_spelling_seed"].format(
             name=candidate.name, role=role, holder=holder, other=hit.other, way=way, **words
@@ -1105,20 +1124,32 @@ def _check_spellings(
     )
 
 
-def _seed_way_out(seed: RelationDef, hit: Collision) -> tuple[str, str]:
-    """The role of the seed spelling `hit` refuses in a save that takes `seed`'s relation
-    fields, and how that save leaves the spelling out: by its own value of the field, or,
-    when the seed has no other relation field, by another spelling or another field, since
-    a save left with none follows the seed again."""
+def _takes_seed(name: str, stored: Mapping[str, Any] | None) -> bool:
+    """Whether a save of the relation `name` takes each relation field it does not send
+    from the seed (`_candidate`): a seed name with no stored entry, or with one that has no
+    relation field of its own."""
+    if relations.seed_entry(name) is None:
+        return False
+    if stored is None:
+        return True
+    held = relations.from_row(stored)
+    return held is not None and not held.has_relation_fields()
+
+
+def _seed_way_out(served: RelationDef, hit: Collision) -> tuple[str, str]:
+    """The role of the seed spelling `hit` refuses in `served`, the relation a save stores,
+    and how that save leaves the spelling out: by its own value of the field, or, when
+    `served` has no other relation field, by another spelling or another field, since a
+    save left with none follows the seed again."""
     if hit.field == "inverse":
-        role, left = "inverse", replace(seed, inverse="")
+        role, left = "inverse", replace(served, inverse="")
     else:
         role, left = (
             "alias",
-            replace(seed, aliases=tuple(a for a in seed.aliases if a != hit.spelling)),
+            replace(served, aliases=tuple(a for a in served.aliases if a != hit.spelling)),
         )
     way = _SEED_WAY_OUT[role if left.has_relation_fields() else "bare"]
-    return role, way.format(name=seed.name, spelling=hit.spelling, role=role)
+    return role, way.format(name=served.name, spelling=hit.spelling, role=role)
 
 
 def _check_count(

@@ -1225,6 +1225,49 @@ describe("StructureTab team vocabulary", () => {
     expect(screen.getByRole("radio", { name: "Retired and rejected" })).toBeChecked();
   });
 
+  // Fails if Reload draws the row from the list as first read: a term retired since is not
+  // listed under Retired, so the focus falls to the heading.
+  it("reloads a term retired after the list was read at its Restore, and reads the list again", async () => {
+    const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
+    const retired = { ...customer, status: "tombstoned" as const, sha256: "b".repeat(64) };
+    listed(customer);
+    vi.mocked(api.registerOntologyTerm).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "Customer changed since it was read",
+        detail: {
+          reason: "ontology_entry_moved",
+          current_sha256: retired.sha256,
+          changed_by: "ann@acme.com",
+          changed_at: new Date(Date.now() - 60_000).toISOString(),
+        },
+      }),
+    );
+    vi.mocked(api.listOntologyNames).mockResolvedValueOnce([retired]);
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await openButton("Customer"));
+    const dialog = await screen.findByRole("dialog", { name: "Entity type Customer" });
+    await userEvent.type(within(dialog).getByLabelText("Description"), "A paying account.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    const reload = await within(dialog).findByRole("button", { name: "Reload" });
+    await waitFor(() => expect(reload).toBeEnabled());
+    // The list read again answers only once the row has taken the focus.
+    let reread: (list: ReturnType<typeof vocabulary>) => void = () => {};
+    vi.mocked(api.listOntology).mockReturnValueOnce(new Promise((resolve) => (reread = resolve)));
+    const reads = vi.mocked(api.listOntology).mock.calls.length;
+    await userEvent.click(reload);
+    // The row is drawn as the dialog read it.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Restore Customer" })).toHaveFocus());
+    expect(screen.getByRole("radio", { name: "Retired and rejected" })).toBeChecked();
+    expect(api.listOntology).toHaveBeenCalledTimes(reads + 1);
+    // The list read again keeps the row, and the focus on it.
+    reread(vocabulary(retired, term("entity_type", "Old", { status: "tombstoned" })));
+    expect(await screen.findByRole("button", { name: "Restore Old" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Restore Customer" })).toHaveFocus();
+  });
+
   // Fails if the accepted term's row is not drawn when the dialog closes: its dialog opens
   // with no opener, and the focus is lost when it closes. A Find that matches it stays.
   it.each([

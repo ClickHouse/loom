@@ -1016,13 +1016,26 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     [identity, refresh, settle],
   );
 
-  // "Open {other}" in the dialog's name check: an accepted or pending term opens in the
-  // dialog, a retired or rejected one is shown with the focus on Restore. Either row is
-  // drawn, so it can take the focus: under the filter that lists it, with a Find that would
-  // hide it cleared, and even past Show more.
+  // "Open {other}" in the dialog's name check, or Reload after a save refused because the
+  // term changed: an accepted or pending term opens in the dialog, a retired or rejected one
+  // is shown with the focus on Restore. Either row is drawn, so it can take the focus: as
+  // the dialog read it, which can be after the list was (a retire since), under the filter
+  // that lists it, with a Find that would hide it cleared, and even past Show more. The
+  // rest of the list is read again, as it may have changed too.
   const opened = useRef<OntologyEntry | null>(null);
   const openOther = (other: OntologyEntry) => {
     opened.current = other;
+    const key = termKey(other);
+    setData(
+      (all) =>
+        all && {
+          ...all,
+          entries: all.entries.some((x) => termKey(x) === key)
+            ? all.entries.map((x) => (termKey(x) === key ? other : x))
+            : [...all.entries, other],
+        },
+    );
+    refresh();
     changeFilter(other.status === "tombstoned" ? "retired" : "live");
     if (!found(other, findable(find.trim()))) setFind("");
     setReveal(termKey(other));
