@@ -20,6 +20,7 @@ from server.cli import okf as cli_okf
 from server.core.errors import AuthInsufficientError, LoomServerError
 from server.core.hashing import sha256_value
 from server.memory.api.models_crud import MemoryGetOutput, _MemoryListEntry
+from server.memory.app import pin_guard
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
@@ -1930,12 +1931,56 @@ def test_an_edited_body_adds_the_file_it_names(tmp_path: Path, loom: _FakeLoom) 
     assert loom.writes() == []
 
 
-def test_pinned_concepts_are_written_last(tmp_path: Path, loom: _FakeLoom) -> None:
-    # A pinned row refuses a later write of its key by another agent that does not pin.
-    rows = [_entry("a", agent="first", pinned=True), _entry("a", agent="second"), _entry("b")]
+def test_pins_are_written_after_other_rows_and_before_duplicates(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    # A pinned row refuses a later write of its key by another agent that does not pin, and
+    # a duplicate written before it would take its place.
+    rows = [
+        _entry("a", status="duplicate"),
+        _entry("b", agent="first", pinned=True),
+        _entry("b", agent="second"),
+        _entry("c"),
+    ]
     assert _run(_bundle(tmp_path / "b", rows), agent=None) == 0
-    pins = [b.get("pinned", False) for op, b in loom.calls if op == "memory.set"]
-    assert pins == [False, False, True]
+    sent = [(b["memory_key"], b["agent"]) for op, b in loom.calls if op == "memory.set"]
+    assert sent == [("b", "second"), ("c", "writer-a"), ("b", "first"), ("a", "writer-a")]
+
+
+@pytest.mark.parametrize(
+    ("status", "edited", "counted"),
+    [
+        ("duplicate", False, "0 failed, 1 merged into another key"),
+        ("duplicate", True, "1 failed ("),
+        ("active", False, "1 failed ("),
+    ],
+)
+def test_a_duplicate_a_pin_refuses_is_a_failure_only_once_edited(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: str,
+    edited: bool,
+    counted: str,
+) -> None:
+    serve = loom.post
+
+    async def refuses(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "memory.set":
+            raw = json.dumps({"detail": pin_guard.pinned_refusal("a", "").detail}).encode()
+            raise cli_okf._OpRefused(f"{op} → HTTP 409 PINNED_CONFLICT", raw)
+        return await serve(op, body)
+
+    monkeypatch.setattr(loom, "post", refuses)
+    value = "Retries stop after 3 attempts."
+    entry = _entry("a", value=value, content_sha256=sha256_value(value), status=status)
+    root = _bundle(tmp_path / "b", [entry])
+    if edited:
+        concept = root / "semantic" / "a.md"
+        concept.write_text(concept.read_text().replace("3 attempts", "5 attempts"))
+    assert _run(root) == ("1 failed" in counted)
+    assert f"0 written, 0 unchanged, {counted}" in capsys.readouterr().out
 
 
 def test_a_concept_with_a_source_is_written_on_every_run(tmp_path: Path, loom: _FakeLoom):

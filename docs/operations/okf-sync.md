@@ -19,10 +19,10 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
 - **Nothing, when nothing changed.** The import reads the live rows and pending proposals
   under its identity first and skips a concept whose row already holds the same value,
   type, tags, confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the
-  declared class, else `imported`), and the entities when the bundle carries them. Tags
-  `memory.set` adds itself (`sensitivity:`, `attribute:`) are not a difference, nor are
-  the [tags the server owns](../concepts/memory.md#how-the-state-is-stored)
-  (`kind-status:`, `set-aside:`, `decision:owner:`, `decision:maker:` and their
+  declared class, else `imported`), and the entities, the pin and the files when the
+  bundle carries them. Tags `memory.set` adds itself (`sensitivity:`, `attribute:`) are
+  not a difference, nor are the
+  [tags the server owns](../concepts/memory.md#how-the-state-is-stored) (`kind-status:`, `set-aside:`, `decision:owner:`, `decision:maker:` and their
   companions), which the public Loom drops from a write, nor the `semantic` type it stores
   a `procedural` concept under when the value is not a procedure body. It skips an edge
   that is already live. When several concepts in the bundle share a key (rows of different
@@ -31,7 +31,8 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   every run. A concept with `sources:` is the exception: it is written on every run,
   because the reads the import makes do not return the source it links to. So is a concept
   the target merges into another key's row: each run sends it again and reinforces that
-  row, and the last line counts it as merged. A concept the public Loom stores as a
+  row, and the last line counts it as merged. A duplicate at the source that a pinned copy
+  refuses is sent again and counted the same way. A concept the public Loom stores as a
   proposal is sent once: while the proposal is pending and holds the concept, each run
   counts it as unchanged and names its key among the writes that wait for an
   administrator, and a concept that changed is sent to it as a proposal, whoever runs the
@@ -43,6 +44,11 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   `derived` or `external` keeps that class; every other row is stored as `imported`,
   which the server derives from the `okf:` trace. With the same org and namespace on both
   sides the copy carries no `origin:` tags.
+- **A pin, and never its removal.** The copy of a pinned memory is pinned, and stays pinned
+  when the source unpins it. When that memory's text then changes at the source, the public
+  Loom refuses the new text (409 `PINNED_CONFLICT`): the copy keeps the earlier text, and each run
+  counts the concept as failed and exits 1 until an admin of the public namespace runs
+  `memory.unpin` on the copy. The job's writer token cannot.
 - **One `memory.delete_version` per pruned row.** `--prune` deletes only rows under the
   import's `--agent`, written by its token, whose `source_trace` starts with `okf:` and
   whose key is no longer in the bundle, a pending proposal among them: it is withdrawn
@@ -116,6 +122,10 @@ names no org with no `--org`, or an agent's run without a token.
 - A target replica too old to know `memory.delete_version` answers 404 and deletes
   nothing; the prune counts the failure and the import exits 1. A rolling upgrade of
   either Loom needs no pause.
+- Upgrade the public Loom before the job's CLI. When a bundle carries `loom.files` and the
+  target already holds one of its rows, the import reads `files` with `memory.bulk_get`. A
+  replica too old to serve that field answers 422, and the run exits 1 before any write; a
+  later run against an upgraded replica writes the changes.
 - A link is retracted only from a bundle whose `index.md` carries
   `loom.links_complete: true`, which the export writes when it marked the bundle complete
   and read every typed edge: not with `--no-links`, and not when a page of edges was

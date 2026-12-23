@@ -7,11 +7,12 @@ stay; a link removed at the source leaves the target with the import's own row o
 while another author's row of that link, a link made by hand and a link between rows of
 another agent stay); every namespace into one folder and back under each row's writer; a bundle
 coming home to the namespace it was exported from; a pinned row with files and an older
-row of its key, copied to another namespace; a copy deleted at the target, which stays
-deleted and fails no run, beside a rejected one, which is written again; a raw chunk that
-quotes the deleted copy, which is left out while the chunk beside it is written; rows the
-target stores with other tags or another type than the bundle sends, which are written
-once; and the commands with no token on a server without sign-in, as Loom Lite runs."""
+row of its key, copied to another namespace, and one beside its duplicates; a copy deleted
+at the target, which stays deleted and fails no run, beside a rejected one, which is
+written again; a raw chunk that quotes the deleted copy, which is left out while the chunk
+beside it is written; rows the target stores with other tags or another type than the
+bundle sends, which are written once; and the commands with no token on a server without
+sign-in, as Loom Lite runs."""
 
 from __future__ import annotations
 
@@ -443,6 +444,40 @@ def test_pins_and_files_reach_the_other_namespace(
         ("claude", True, [path])
     ]
     assert "0 written, 2 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
+
+
+def test_a_pin_reaches_the_copy_beside_its_duplicates(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A pinned row and two duplicates of it whose files sort before its own, one with its
+    text and one in other words: the copy holds the pinned row, live and pinned, and each
+    run counts the duplicates as merged, whether the target folds or refuses them."""
+    url, org = control_plane_url, unique_org("okfdups")
+    src, dst = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in ("dups", "dups-copy"))
+    token = mint_test_token(org=org, namespaces=[src, dst], subject="copier")
+    # Long enough, under keys close enough, that a word left out is still a duplicate.
+    rule = (
+        "Never raise the retry attempts of the upload queue above 3: the provider blocks the "
+        "account for an hour, and every tenant behind it waits until the block ends."
+    )
+    reworded = rule.replace("raise the retry", "raise retry")
+    pinned = {"agent": "claude", "memory_key": "rules/retry-limit"}
+    fact = {"namespace": src, **pinned, "value": rule}
+    _op(url, token, org, "memory.set", fact)
+    for key, value in (("notes/retry-limit", rule), ("chats/retry-limit", reworded)):
+        row = {"agent": "claude", "memory_key": key, "value": value, "run_id": "another-run"}
+        stored = _op(url, token, org, "memory.set", {"namespace": src, **row})
+        assert stored["status"] == "duplicate"
+    _op(url, token, org, "memory.pin", fact)
+
+    bundle = str(tmp_path / "bundle")
+    _loom(url, token, "export", "--org", org, "--namespace", src, "--out", bundle)
+    to = ["--org", org, "--namespace", dst]
+    for written, unchanged in ((1, 0), (0, 1)):
+        ran = _loom(url, token, "import", bundle, *to)
+        assert f"{written} written, {unchanged} unchanged, 0 failed, 2 merged into" in ran
+        got = _op(url, token, org, "memory.get", {"namespace": dst, **pinned})
+        assert (got["value"], got["pinned"], got["status"]) == (rule, True, "active")
 
 
 def test_a_bundle_coming_home_writes_only_the_edit_and_leaves_a_later_revision(

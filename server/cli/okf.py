@@ -1473,11 +1473,14 @@ async def _import_concepts(
     apply); `--verify` re-attests human-verified concepts as the caller. A write the
     server stored as a proposal is counted apart from the written ones and its key joins
     `waiting`, as does the key of a pending proposal that already holds the concept. A
-    changed concept whose row is a pending proposal is written as one (`_set_body`). Pinned
-    concepts go last: a pinned row refuses a later write of its key or of a close text that
-    does not pin, so the bundle's own pins would keep its other rows out."""
+    changed concept whose row is a pending proposal is written as one (`_set_body`).
+
+    Pinned concepts go after the others: a pinned row refuses a later write of a close text,
+    and one of its key that does not pin, so the bundle's own pins would keep its other rows
+    out. The source's duplicates go after the pins: one written first would take the place of
+    the pinned row it repeats."""
     n: Counter[str] = Counter()
-    for c, payload in sorted(planned, key=lambda p: "pinned" in p[1]):
+    for c, payload in sorted(planned, key=lambda p: (_is_duplicate(p[0]), "pinned" in p[1])):
         bundle_actor = okf.human_verified_actor(c)
         row = live.get(_row_of(payload))
         if row is not None and _unchanged(payload, row, _exported_sha256(c)):
@@ -1505,25 +1508,7 @@ async def _import_concepts(
         try:
             res = await client.post("memory.set", _set_body(payload, row))
         except RuntimeError as e:
-            if (
-                isinstance(e, _OpRefused)
-                and e.code == "VALIDATION_FAILED"
-                and e.detail.get("reason") == "forgotten"
-            ):
-                # A previous deletion at the target intentionally refuses this text.
-                n["forgotten"] += 1
-                print(f"  skipped {c.path}: refused by a previous deletion")
-                continue
-            n["failed"] += 1
-            refusal = _suite_refusal(e)
-            if refusal:
-                n["checks_required"] += 1
-                print(f"  ✗ {c.path}: {refusal}", file=sys.stderr)
-            else:
-                if isinstance(e, _OpRefused) and e.code == "KEY_HOLDS_FACT":
-                    # A failure counted apart; the server's line names the remedy.
-                    n["over_fact"] += 1
-                print(f"  ✗ {c.path}: {e}", file=sys.stderr)
+            n.update(_refusal_counts(e, c))
             continue
         verdict = res.get("conflict_verdict")
         if verdict == "merge":
@@ -1543,6 +1528,30 @@ async def _import_concepts(
         if args.verify and bundle_actor:
             n[await _verify(client, org, args, payload, c)] += 1
     return n
+
+
+def _is_duplicate(c: okf.Concept) -> bool:
+    """Whether the source held the concept as a duplicate of another row."""
+    return str(c.loom.get("status") or "") == "duplicate"
+
+
+def _refusal_counts(e: RuntimeError, c: okf.Concept) -> list[str]:
+    """The summary counts a refused write adds to; it prints the concept's line."""
+    code, detail = (e.code, e.detail) if isinstance(e, _OpRefused) else ("", {})
+    if code == "VALIDATION_FAILED" and detail.get("reason") == "forgotten":
+        # A previous deletion at the target intentionally refuses this text.
+        print(f"  skipped {c.path}: refused by a previous deletion")
+        return ["forgotten"]
+    if code == "PINNED_CONFLICT" and _is_duplicate(c) and _exported_sha256(c):
+        # In the source's own words it adds nothing to the pinned row it repeats; a refused
+        # edit of it would be lost, so that one is a failure.
+        return ["merged"]
+    suite = _suite_refusal(e)
+    print(f"  ✗ {c.path}: {suite or e}", file=sys.stderr)
+    if suite:
+        return ["failed", "checks_required"]
+    # A failure counted apart; the server's line names the remedy.
+    return ["failed", "over_fact"] if code == "KEY_HOLDS_FACT" else ["failed"]
 
 
 def _set_body(payload: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any]:
@@ -2035,8 +2044,9 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
         async with _Client(args, token) as client:
             live_edges: set[tuple[str, str, str]] = set()
             try:
-                with_files = any("files" in payload for _, payload in planned)
-                live = await _live_rows(client, org, args, keep, with_files=with_files)
+                live = await _live_rows(
+                    client, org, args, keep, with_files=any("files" in p for _, p in planned)
+                )
                 if links and not args.no_links:
                     edges, _ = await _fetch_edges(client, org, args.namespace)
                     live_edges = {_edge_key(e) for e in edges}

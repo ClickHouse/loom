@@ -202,13 +202,22 @@ no import wrote.
 
 An import adds pins and never removes one. `loom.pinned: true` pins the row it writes; a
 file without that mark leaves a pinned row pinned, and when its text differs from the
-row's, the target refuses it (409 `PINNED_CONFLICT`) and the run counts it as failed.
-Concepts that pin are written last, because a
-[pinned row refuses](../memory/conflicts-and-refusal.md#pinned-facts) another writer's row
-of its key. `loom.files` replaces the row's files, and `[]` clears them; without it, a
-write takes the files the text names, or keeps the row's when it names none. When the body
-was edited after the export, the files its text names are added to the list, so to drop a
-file, edit `loom.files`.
+row's, the target refuses it (409 `PINNED_CONFLICT`) and the run counts it as failed. A
+memory unpinned and then edited at the source fails that way on every run until an admin
+runs `memory.unpin` on the copy.
+
+Concepts that pin are written after the others, because a
+[pinned row refuses](../memory/conflicts-and-refusal.md#pinned-facts) an unpinned row of
+its key and a close text under another key. The source's duplicates
+(`loom.status: duplicate`) are written after the pins, so that none takes the place of the
+pinned row it repeats: the target merges a duplicate with the pinned row's text into that
+row and refuses one in other words. The run counts both as merged. A refused duplicate
+whose text was edited since the export counts as failed.
+
+`loom.files` replaces the row's files, and `[]` clears them; without it, a write takes the
+files the text names, or keeps the row's when it names none. When the body was edited after
+the export, the files its text names are added to the list, so to drop a file, edit
+`loom.files`.
 
 The import skips edges that are
 already live, and counts and skips a self link (both ends one key), which `memory.link`
@@ -223,6 +232,8 @@ them:
   makes do not return its source;
 - a concept the target merges into another key, which is sent again on every run and
   reinforces that row (counted as merged);
+- a duplicate at the source that a pinned row at the target refuses, which is sent again on
+  every run (counted as merged);
 - a concept whose [text was deleted at the target](#a-text-deleted-at-the-target), which
   is sent again on every run and refused.
 
