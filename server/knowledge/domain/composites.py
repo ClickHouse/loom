@@ -53,7 +53,8 @@ STRINGS_PARAM_MAX: Final = 100  # not a setting: items of a `strings` parameter
 COMPOSITES_PER_NAMESPACE_MAX: Final = 200  # not a setting: names one namespace holds
 # The address a declaration's check puts where a part's answer will bind addresses.
 PLACEHOLDER_ADDRESS: Final = "doc://composite/placeholder"
-# Supplied from the caller's call, never declared: identity, tenancy and budgets.
+# Supplied from the caller's call, never declared: identity, tenancy, budgets and the
+# per-item scope the transport binds for the call (`server.core.per_item_scope`).
 RESERVED_FIELDS: Final = frozenset(
     {
         "org",
@@ -65,6 +66,7 @@ RESERVED_FIELDS: Final = frozenset(
         "run_id",
         "deadline_ms",
         "reply_chars",
+        "include_per_item",
     }
 )
 # A live part is one named-operation call: no ad hoc statement, paging or estimate.
