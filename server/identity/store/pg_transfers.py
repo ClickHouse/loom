@@ -47,11 +47,11 @@ _RECENT = (
     "AS payload FROM loom.jobs WHERE org = $1 AND kind = $2 AND state <> 'cancelled' "
     "ORDER BY created_at DESC LIMIT $3"
 )
-# The absorb transfers queued or running, oldest first.
+# The absorb transfers that apply, queued or running, oldest first.
 _OPEN_ABSORBS = (
     "SELECT id, payload->>'source' AS source FROM loom.jobs WHERE org = $1 AND kind = $2 "
     "AND state IN ('ready', 'running') AND payload->>'kind' = 'absorb' "
-    "AND payload->>'status' IN ('queued', 'running') "
+    "AND payload->>'apply' = 'true' AND payload->>'status' IN ('queued', 'running') "
     "ORDER BY created_at"
 )
 # Every transfer whatever its state, a page in id order after `$3`, each without its result.
@@ -238,7 +238,8 @@ async def recent(limit: int) -> list[dict[str, Any]]:
 
 
 async def open_absorbs() -> list[dict[str, Any]]:
-    """The absorb transfers queued or running here, as `instance_transfers.open_absorbs`."""
+    """The absorb transfers that apply, queued or running here, as
+    `instance_transfers.open_absorbs`."""
     found = await pg.fetch(_OPEN_ABSORBS, ORG, KIND)
     return [{"id": str(r["id"]), "source": r["source"] or ""} for r in found]
 

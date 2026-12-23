@@ -5,6 +5,7 @@ in-memory ledger of `test_instance_transfers`."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import re
@@ -20,7 +21,12 @@ from server.cli import consolidate_ch as cc
 from server.cli import instance_absorb as ia
 from server.cli import instance_jobs, move_ch
 from server.core import absorbs_here
-from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.paths import MIGRATIONS_DIR, REPO_ROOT
 from server.core.secrets_at_rest import unseal
 from server.identity.api.models_instance import (
@@ -40,6 +46,15 @@ from tests.unit.principals import acting_as, principal
 from tests.unit.test_instance_transfers import _pass, _Store, ledger  # noqa: F401 — the fixture
 
 URL = "https://loom@ch.team-a:8443/loom"
+
+
+@pytest.fixture(autouse=True)
+def _first_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each pass here runs with no abandon of it begun and no org of the source taken by an
+    absorb into another deployment; the cases of those two set them, and
+    `test_absorb_tables` runs both on real rows."""
+    monkeypatch.setattr(cc, "abandon_begun", lambda client, database, absorb_id: False)
+    monkeypatch.setattr(ia, "_refuse_absorbed_elsewhere", lambda checked, orgs: None)
 
 
 @pytest.fixture
@@ -131,6 +146,40 @@ def test_a_named_absorb_whose_source_holds_only_its_orgs_finds_its_landing(
     request = ia.Request(clickhouse="http://source:8123", orgs=["acme"], dry_run=True)
     assert ia.absorb(request, say=lines.append).orgs == ["acme"]
     assert lines[-1] == "✓ acme were absorbed here already"
+
+
+def test_a_pass_refuses_under_an_abandon_begun_or_orgs_an_absorb_elsewhere_took(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before it reads its record, `absorb` refuses while an abandon of the absorb began here
+    and did not end, whose units may be gone before what they copied, and refuses orgs an
+    absorb into another deployment took from the source."""
+    monkeypatch.setattr(ia, "_checked", lambda request, say: _checked())
+    monkeypatch.setattr(ia, "_absorb_key", lambda checked, orgs: "absorb:d:acme")
+    monkeypatch.setattr(cc, "recorded", lambda *args: pytest.fail("the record was read"))
+    marked: list[str] = []
+    monkeypatch.setattr(cc, "abandon_begun", lambda client, db, key: not marked.append(key))
+    request = ia.Request(clickhouse="http://source:8123", orgs=["acme"])
+    with pytest.raises(
+        ia.AbsorbRefused,
+        match=re.escape(
+            "an abandon of the absorb absorb:d:acme began here and did not end: finish it "
+            "with `loom instance absorb --abandon absorb:d:acme`, then absorb again"
+        ),
+    ):
+        ia.absorb(request)
+    assert marked == ["absorb:d:acme"]
+    monkeypatch.setattr(cc, "abandon_begun", lambda client, db, key: False)
+    asked: list[list[str]] = []
+
+    def elsewhere(checked: Any, orgs: list[str]) -> None:
+        asked.append(orgs)
+        raise ia.AbsorbRefused("taken elsewhere")
+
+    monkeypatch.setattr(ia, "_refuse_absorbed_elsewhere", elsewhere)
+    with pytest.raises(ia.AbsorbRefused, match="^taken elsewhere$"):
+        ia.absorb(request)
+    assert asked == [["acme"]]
 
 
 def _departed(
@@ -760,36 +809,104 @@ async def test_an_abandon_is_queued_for_an_absorb_begun_here_and_run_with_no_cre
     assert await _pass() == 0
 
 
-async def test_an_abandon_and_a_pass_are_never_queued_beside_each_other(
+async def test_a_pass_or_abandon_that_applies_runs_alone_and_a_plan_beside_one(
     fleet: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each replica's worker runs a transfer of its own: an abandon queued while a pass is
-    queued or running is refused, as is a pass while an abandon is, until the other ends."""
+    """A worker runs a pass or an abandon that applies holding the absorb lease
+    (`instance_absorb.ABSORB_LEASE`); while a CLI run or another replica's worker holds it,
+    the run is refused, as two requests on two replicas may both pass the queue's check. A
+    plan takes no lease, and runs beside one."""
+    from server.core import leases
+
+    async def begun(ch: Any) -> list[absorbs_here.Unlanded]:
+        return [absorbs_here.Unlanded("absorb:d:*", ("acme",), "")]
+
+    taken: list[str] = []
+    take = leases.take
+
+    async def taking(name: str, **options: Any) -> Any:
+        taken.append(name)
+        return await take(name, **options)
+
+    ran: list[tuple[str, bool]] = []
+
+    def absorb(request: ia.Request, say: Any, stop: Any) -> ia.Outcome:
+        ran.append(("pass", request.dry_run))
+        return ia.Outcome(["acme"])
+
+    def abandon(key: str, *, dry_run: bool, say: Any) -> ia.Outcome:
+        ran.append(("abandon", dry_run))
+        return ia.Outcome(["acme"])
+
+    monkeypatch.setattr(absorbs_here, "begun", begun)
+    monkeypatch.setattr(leases, "take", taking)
+    monkeypatch.setattr(ia, "absorb", absorb)
+    monkeypatch.setattr(ia, "abandon", abandon)
+    fleet.held.add(ia.ABSORB_LEASE)
+    queued = [
+        await h.handle_absorb(InstanceAbsorbInput(from_clickhouse=URL, orgs=["acme"])),
+        await h.handle_absorb(InstanceAbsorbInput(abandon="absorb:d:*")),
+        await h.handle_absorb(InstanceAbsorbInput(from_clickhouse=URL, orgs=["acme"], apply=True)),
+    ]
+    assert [await _pass() for _ in range(4)] == [1, 1, 1, 0]
+    assert sorted(ran) == [("abandon", True), ("pass", True)]
+    assert taken.count(ia.ABSORB_LEASE) == 1
+    plan, plan_abandon, refused = [
+        await h.handle_get(TransferGetInput(transfer_id=t.id)) for t in queued
+    ]
+    assert plan.status == plan_abandon.status == "done"
+    assert (refused.status, refused.error) == (
+        "failed",
+        "another absorb pass or abandon runs in this deployment: run this once it ends",
+    )
+    fleet.held.clear()
+    ran.clear()
+    t = await h.handle_absorb(InstanceAbsorbInput(abandon="absorb:d:*", apply=True))
+    assert await _pass() == 1
+    assert ran == [("abandon", False)] and taken.count(ia.ABSORB_LEASE) == 2
+    assert (await h.handle_get(TransferGetInput(transfer_id=t.id))).status == "done"
+
+
+async def test_one_absorb_pass_or_abandon_that_applies_is_queued_at_a_time(
+    fleet: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each replica's worker runs a transfer of its own, and one absorb pass or abandon
+    applies at a time here: one that applies, asked for while another is queued or running,
+    is refused with a 409 until it ends. A plan reads only, and is neither refused nor
+    counted."""
 
     async def begun(ch: Any) -> list[absorbs_here.Unlanded]:
         return [absorbs_here.Unlanded("absorb:d:*", ("acme",), "")]
 
     monkeypatch.setattr(absorbs_here, "begun", begun)
-    first = await h.handle_absorb(InstanceAbsorbInput(from_clickhouse=URL, apply=True))
-    second = await h.handle_absorb(InstanceAbsorbInput(from_clickhouse=URL, apply=True))
+    a_pass = InstanceAbsorbInput(from_clickhouse=URL, apply=True)
     abandon = InstanceAbsorbInput(abandon="absorb:d:*", apply=True)
-    for running in (first, second):
-        fleet.rows[running.id]["status"] = "running"
-        with pytest.raises(ValidationError) as refused:
-            await h.handle_absorb(abandon)
-        assert str(refused.value.message) == (
-            f"an absorb pass is queued or running here (transfer {running.id}): abandon once it ends"
-        )
-        fleet.rows[running.id]["status"] = "done"
+    plans = (InstanceAbsorbInput(from_clickhouse=URL), InstanceAbsorbInput(abandon="absorb:d:*"))
+    for plan in plans:
+        await h.handle_absorb(plan)
+    first = await h.handle_absorb(a_pass)
+    for status in ("queued", "running"):
+        fleet.rows[first.id]["status"] = status
+        for plan in plans:
+            await h.handle_absorb(plan)
+        for second, then in ((a_pass, "queue the pass"), (abandon, "abandon")):
+            with pytest.raises(PreconditionFailedError) as refused:
+                await h.handle_absorb(second)
+            assert str(refused.value.message) == (
+                f"an absorb pass is queued or running here (transfer {first.id}): {then} "
+                "once it ends"
+            )
+    fleet.rows[first.id]["status"] = "done"
     queued = await h.handle_absorb(abandon)
-    with pytest.raises(ValidationError) as refused:
-        await h.handle_absorb(InstanceAbsorbInput(from_clickhouse=URL, apply=True))
-    assert str(refused.value.message) == (
-        f"the abandon of an absorb is queued or running here (transfer {queued.id}): queue "
-        "the pass once it ends"
-    )
+    for second, then in ((a_pass, "queue the pass"), (abandon, "abandon")):
+        with pytest.raises(PreconditionFailedError) as refused:
+            await h.handle_absorb(second)
+        assert str(refused.value.message) == (
+            f"the abandon of an absorb is queued or running here (transfer {queued.id}): "
+            f"{then} once it ends"
+        )
     fleet.rows[queued.id]["status"] = "failed"
-    await h.handle_absorb(InstanceAbsorbInput(from_clickhouse=URL, apply=True))
+    await h.handle_absorb(a_pass)
 
 
 async def test_every_org_of_the_source_is_named_before_a_row_of_it_lands(
@@ -1378,6 +1495,7 @@ class _Here:
         )
         monkeypatch.setattr(cc, "held_rows", self.held_rows)
         monkeypatch.setattr(cc, "drop_orgs", self.drop_orgs)
+        monkeypatch.setattr(cc, "mark_abandon", lambda dst, db, key: self.steps.append("mark"))
         monkeypatch.setattr(cc, "forget_units", lambda dst, db, key: self.steps.append("units"))
         monkeypatch.setattr(cc, "forget_absorb", self.forget)
         monkeypatch.setattr(ia, "_forget_move", lambda c, db, key: self.steps.append("move row"))
@@ -1411,11 +1529,11 @@ class _Here:
 def test_an_abandon_deletes_what_the_absorb_copied_here_then_its_record_and_its_claim(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
-    """acme's check passed, and its passes copied rows of it: the abandon deletes its
-    units, then those objects, rows and the vector state derived from them, then the move
-    row, the record and, last, the claim. sandbox is claimed alone, its check refused: its
-    rows here are another's and stay. A dry run deletes nothing, and once abandoned the
-    absorb is gone."""
+    """acme's check passed, and its passes copied rows of it: the abandon marks the absorb
+    abandoned, deletes its units, then those objects, rows and the vector state derived
+    from them, then the move row, the record and mark and, last, the claim. sandbox is
+    claimed alone, its check refused: its rows here are another's and stay. A dry run
+    deletes nothing, and once abandoned the absorb is gone."""
     own = "absorb:d:*"
     records = _Records(monkeypatch)
     records.begin(own, ["acme"])
@@ -1434,6 +1552,7 @@ def test_an_abandon_deletes_what_the_absorb_copied_here_then_its_record_and_its_
     lines.clear()
     assert ia.abandon(own, dry_run=False, say=lines.append) == ia.Outcome(["acme", "sandbox"])
     assert here.steps == [
+        "mark",
         "units",
         "objects s3://b/r/acme",
         "rows loom acme",
@@ -1468,7 +1587,7 @@ def test_an_abandon_of_a_claim_a_stopped_first_pass_left_deletes_no_row(
         "deployment's bucket"
     )
     ia.abandon("absorb:d:sandbox", dry_run=False, say=lines.append)
-    assert here.steps == ["units", "objects ", "move row", "record, then claim"]
+    assert here.steps == ["mark", "units", "objects ", "move row", "record, then claim"]
     assert records.claims == {}
 
 
@@ -1507,11 +1626,79 @@ def test_loom_instance_absorb_abandon_takes_the_absorb_alone(
     monkeypatch.setattr(ia, "absorb", lambda *a, **k: pytest.fail("absorbed"))
     with pytest.raises(SystemExit, match=re.escape(refused)):
         ia._cli(p.parse_args(["absorb", *argv]))
-    ran: list[tuple[str, bool]] = []
-    monkeypatch.setattr(ia, "abandon", lambda key, *, dry_run: ran.append((key, dry_run)))
+    ran: list[tuple[str, bool, bool]] = []
+    held: list[bool] = []
+
+    def alone(work: Any, *, why: str) -> Any:
+        held.append(True)
+        try:
+            return work(lambda: False)
+        finally:
+            held.pop()
+
+    monkeypatch.setattr(ia, "_run_alone", alone)
+    monkeypatch.setattr(
+        ia, "abandon", lambda key, *, dry_run: ran.append((key, dry_run, bool(held)))
+    )
+    # The dry run deletes nothing and takes no lease; the run that deletes holds it.
     for flags, dry_run in (([], True), (["--apply"], False)):
         assert ia._cli(p.parse_args(["absorb", "--abandon", "absorb:d:*", *flags])) == 0
-        assert ran.pop() == ("absorb:d:*", dry_run)
+        assert ran.pop() == ("absorb:d:*", dry_run, not dry_run)
+
+
+@pytest.mark.parametrize("fails", [None, "busy", "unavailable", "lost"])
+def test_a_cli_run_that_applies_holds_the_absorb_lease_while_it_works(
+    monkeypatch: pytest.MonkeyPatch, fails: str | None
+) -> None:
+    """`loom instance absorb` runs a pass or an abandon that applies in a thread, holding
+    `ABSORB_LEASE` on this deployment's stores until the thread ends. A lease another run
+    holds, a lease store that does not answer and a lease lost each end the command with
+    what to do, not a traceback."""
+    from server.cli import _ch
+    from server.core import leases
+
+    held: list[bool] = []
+
+    @contextlib.asynccontextmanager
+    async def cluster_lease(name: str, *, ttl_s: float, ch: Any) -> Any:
+        assert (name, ttl_s, ch) == (ia.ABSORB_LEASE, ia._LEASE_S, "stores")
+        if fails == "busy":
+            raise leases.LeaseBusy(name)
+        if fails == "unavailable":
+            raise leases.LeaseUnavailable("the lease store did not answer")
+        held.append(True)
+        try:
+            yield
+        finally:
+            held.pop()
+        if fails == "lost":
+            raise leases.LeaseLost(name)
+
+    def connected(go: Any, *, org_free: Any) -> Any:
+        return asyncio.run(go("stores"))
+
+    monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
+    monkeypatch.setattr(_ch, "run_control_connected", connected)
+    seen: list[tuple[bool, bool, bool]] = []
+
+    def work(stop: Any) -> str:
+        seen.append((bool(held), threading.current_thread() is threading.main_thread(), stop()))
+        return "done"
+
+    refusals = {
+        "busy": "another absorb pass or abandon runs in this deployment: run this once it ends",
+        "unavailable": "the lease that runs one absorb pass or abandon at a time cannot be "
+        "taken: the lease store did not answer",
+        "lost": "the run lost the lease that runs one absorb pass or abandon at a time: run "
+        "it again, which goes on from where it ended",
+    }
+    if fails is None:
+        assert ia._run_alone(work, why="copies") == "done"
+    else:
+        with pytest.raises(ia.AbsorbRefused, match=f"^{re.escape(refusals[fails])}$"):
+            ia._run_alone(work, why="copies")
+    assert seen == ([] if fails in ("busy", "unavailable") else [(True, False, False)])
+    assert held == []
 
 
 class _HeldSide:

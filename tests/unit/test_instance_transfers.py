@@ -124,7 +124,7 @@ class _Store:
         rows = [
             r
             for r in self.rows.values()
-            if r["kind"] == "absorb" and r["status"] in ("queued", "running")
+            if r["kind"] == "absorb" and r["apply"] and r["status"] in ("queued", "running")
         ]
         return [
             {"id": r["id"], "source": r["source"]}
@@ -1294,6 +1294,43 @@ async def test_the_index_read_takes_its_transfers_in_parts_that_each_fit_a_field
     assert len(ch.parts) > 1 and [i for part in ch.parts for i in part] == ids
     assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in ch.parts)
     assert named == {part[0]: {"acme", f"org-{n}"} for n, part in enumerate(ch.parts, 1)}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_the_open_absorbs_are_those_that_apply_queued_or_running(tmp_path: Path) -> None:
+    """`open_absorbs`, which keeps a second absorb pass or abandon from being queued beside
+    one (`instance_transfers._refuse_beside`), reads the absorb transfers that apply and
+    are queued or running, oldest first, each at its latest version: no plan, no transfer
+    that ended and no other kind."""
+    ch = KeptCH(tmp_path, ddl("instance_transfers"))
+    for tid, kind, apply, status, minute, version in (
+        ("a3", "absorb", True, "running", 3, 1),
+        ("a1", "absorb", True, "queued", 1, 1),
+        ("a2", "absorb", False, "queued", 2, 1),
+        ("a4", "absorb", True, "queued", 4, 1),
+        ("a4", "absorb", True, "done", 4, 2),
+        ("e1", "export", True, "queued", 0, 1),
+    ):
+        await ch.execute(
+            "INSERT INTO loom.instance_transfers (id, version, kind, status, requested_by, "
+            "apply, source, created_at, updated_at, expires_at) VALUES ({id:String}, "
+            "{v:UInt64}, {k:String}, {s:String}, 'root', {a:Bool}, {src:String}, "
+            "toDateTime64('2030-01-01 00:00:00', 3, 'UTC') + toIntervalMinute({m:UInt32}), "
+            "now64(3), toDateTime64('2099-01-01 00:00:00', 3, 'UTC'))",
+            {
+                "id": tid,
+                "v": version,
+                "k": kind,
+                "s": status,
+                "a": apply,
+                "src": f"{{{tid}}}",
+                "m": minute,
+            },
+        )
+    assert await store.open_absorbs(ch=ch) == [  # type: ignore[arg-type]
+        {"id": "a1", "source": "{a1}"},
+        {"id": "a3", "source": "{a3}"},
+    ]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")

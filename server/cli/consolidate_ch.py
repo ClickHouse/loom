@@ -80,6 +80,10 @@ ORGS_RECORD = ("", "orgs")
 # The row of an absorb's record that claims the orgs it brings, which other absorbs, imports
 # and org creates refuse (`server/core/absorbs_here.py`); never a unit of `recorded`.
 ORGS_CLAIM = absorbs_here.ORGS_CLAIM
+# The row an abandon writes before it deletes anything, which leaves with the record: while
+# it stands every pass refuses, as the abandon may have deleted the units before what they
+# copied (`forget_units`). Never a unit of `recorded`.
+ABANDON_MARK = ("", "abandon")
 # The crawl approval names the source's scope and signing authority: the source is
 # approved again here, so the value is cleared.
 CLEARED: Mapping[tuple[str, str], str] = {
@@ -1052,30 +1056,42 @@ def forget_claim(dst: Any, database: str, absorb_id: str) -> None:
     )
 
 
+def mark_abandon(dst: Any, database: str, absorb_id: str) -> None:
+    """Write the absorb's abandon mark (`ABANDON_MARK`), before the abandon deletes
+    anything: from then on no pass of it runs."""
+    _write_orgs(dst, database, absorb_id, ABANDON_MARK, (), None)
+
+
+def abandon_begun(client: Any, database: str, absorb_id: str) -> bool:
+    """Whether an abandon of the absorb began and has not ended (`ABANDON_MARK`), read as
+    another replica wrote it."""
+    rows = client.query(
+        f"SELECT count() FROM {move_ch.quoted(database)}.{move_ch.PARTITIONS_TABLE} FINAL "
+        "WHERE move_id = {m:String} AND table_name = {t:String} AND partition_id = {i:String}",
+        parameters={"m": absorb_id, "t": ABANDON_MARK[0], "i": ABANDON_MARK[1]},
+        settings=dict(FRESH_READS),
+    ).result_rows
+    return bool(rows and rows[0][0])
+
+
 def forget_units(dst: Any, database: str, absorb_id: str) -> None:
-    """Delete an abandoned absorb's units, before what they copied: a pass run after an
-    abandon that stopped then copies each unit again rather than skip one whose rows are
-    gone (`_Unit.absorb`). Its orgs (`ORGS_RECORD`) and its claim stay, so the abandon
-    run again finds what to delete."""
+    """Delete an abandoned absorb's units, before what they copied: what they copied is
+    deleted whatever a unit says, and a unit left would name rows no longer here. Its orgs
+    (`ORGS_RECORD`), its abandon mark and its claim stay, so the abandon run again finds
+    what to delete, and no pass runs before it does."""
     dst.command(
         f"DELETE FROM {move_ch.quoted(database)}.{move_ch.PARTITIONS_TABLE} WHERE move_id = "
-        "{m:String} AND NOT (table_name = {rt:String} AND partition_id = {ri:String}) "
-        "AND NOT (table_name = {ct:String} AND partition_id = {ci:String})",
-        parameters={
-            "m": absorb_id,
-            "rt": ORGS_RECORD[0],
-            "ri": ORGS_RECORD[1],
-            "ct": ORGS_CLAIM[0],
-            "ci": ORGS_CLAIM[1],
-        },
+        "{m:String} AND table_name != ''",
+        parameters={"m": absorb_id},
         settings={"lightweight_deletes_sync": 2},
     )
 
 
 def forget_absorb(dst: Any, database: str, absorb_id: str) -> None:
-    """Delete an abandoned absorb's record, any unit left and its orgs (`ORGS_RECORD`),
-    then its claim, once what it copied here is deleted. The claim goes last: an abandon that
-    stops part way is still listed (`absorbs_here.unlanded_in`), and runs again."""
+    """Delete an abandoned absorb's record, any unit left, its orgs (`ORGS_RECORD`) and its
+    abandon mark, then its claim, once what it copied here is deleted. The claim goes last:
+    an abandon that stops part way is still listed (`absorbs_here.unlanded_in`), and runs
+    again."""
     dst.command(
         f"DELETE FROM {move_ch.quoted(database)}.{move_ch.PARTITIONS_TABLE} WHERE move_id = "
         "{m:String} AND NOT (table_name = {t:String} AND partition_id = {i:String})",
@@ -1087,7 +1103,8 @@ def forget_absorb(dst: Any, database: str, absorb_id: str) -> None:
 
 def recorded(client: Any, database: str, absorb_id: str) -> dict[tuple[str, str], Done]:
     """What the absorb's passes recorded: each unit they copied, and the orgs whose checks
-    passed (`ORGS_RECORD`); empty until a pass's checks passed. The claim is no unit."""
+    passed (`ORGS_RECORD`); empty until a pass's checks passed. Neither the claim nor an
+    abandon mark is a unit."""
     rows = client.query(
         f"SELECT table_name, partition_id, source_parts, rows, checksum FROM "
         f"{move_ch.quoted(database)}.{move_ch.PARTITIONS_TABLE} FINAL WHERE move_id = {{m:String}}",
@@ -1096,7 +1113,7 @@ def recorded(client: Any, database: str, absorb_id: str) -> dict[tuple[str, str]
     return {
         (str(t), str(p)): Done(str(s), int(n), int(c))
         for t, p, s, n, c in rows
-        if (str(t), str(p)) != ORGS_CLAIM
+        if (str(t), str(p)) not in (ORGS_CLAIM, ABANDON_MARK)
     }
 
 

@@ -599,17 +599,28 @@ def test_an_absorb_refuses_while_a_first_boot_step_is_open_on_either_side(
 ) -> None:
     """Under the Postgres authority the copy carries the source's Postgres rows as its
     one-time steps left them, a record head half built say, and this deployment ran its own
-    once: the absorb refuses before it reads the orgs while a step is open on either side."""
+    once: the absorb refuses before it reads the orgs while a step is open on either side.
+    The source's Postgres was checked against its ClickHouse before, and the source's
+    stores against moves and absorbs that took it away."""
+    from server.settings import settings
 
     def unread(*args: object) -> list[str]:
         raise AssertionError("the orgs were read before the steps were checked")
 
+    clients: list[object] = []
+
+    def connect(endpoint: object) -> object:
+        clients.append(object())
+        return clients[-1]
+
+    asked: list[tuple[object, ...]] = []
     monkeypatch.setattr(instance_absorb, "_refuse_this_deployment", lambda request: True)
-    monkeypatch.setattr(move_ch, "connect", lambda endpoint: object())
+    monkeypatch.setattr(move_ch, "connect", connect)
     monkeypatch.setattr(move_ch, "refuse_rebuilding", lambda client, database: None)
     monkeypatch.setattr(instance_absorb, "_source_checks", lambda client, database, pg: "d1")
     monkeypatch.setattr(instance_absorb, "_check_versions", lambda *args: None)
-    monkeypatch.setattr(instance_absorb, "_refuse_moved_away", lambda *args: None)
+    monkeypatch.setattr(instance_absorb, "_refuse_other_postgres", lambda *a: asked.append(a))
+    monkeypatch.setattr(instance_absorb, "_refuse_moved_away", lambda *a: asked.append(a))
     monkeypatch.setattr(instance_absorb, "_held_there", unread)
     monkeypatch.setattr(instance_absorb._PgSide, "mode_state", lambda self: (there, here, True))
     request = instance_absorb.Request(
@@ -617,6 +628,10 @@ def test_an_absorb_refuses_while_a_first_boot_step_is_open_on_either_side(
     )
     with pytest.raises(instance_absorb.AbsorbRefused, match=re.escape(words)):
         instance_absorb.source_orgs(request)
+    src, dst = clients
+    (src_pg, database, side), moved = asked
+    assert (src_pg, database, type(side)) == (src, "loom", instance_absorb._PgSide)
+    assert moved == (src, "loom", dst, settings.ch_database)
 
 
 @pytest.mark.parametrize(("sealed", "refused"), [(False, True), (True, False)])
@@ -640,6 +655,7 @@ def test_an_absorb_refuses_a_source_whose_plain_rows_wait_for_its_seal(
     monkeypatch.setattr(move_ch, "refuse_rebuilding", lambda client, database: None)
     monkeypatch.setattr(instance_absorb, "_source_checks", lambda client, database, pg: "d1")
     monkeypatch.setattr(instance_absorb, "_check_versions", lambda *args: None)
+    monkeypatch.setattr(instance_absorb, "_refuse_other_postgres", lambda *args: None)
     monkeypatch.setattr(instance_absorb, "_refuse_moved_away", lambda *args: None)
     monkeypatch.setattr(instance_absorb, "_check_roll_ups", past)
     monkeypatch.setattr(instance_absorb._PgSide, "mode_state", lambda self: ([], [], sealed))
@@ -655,6 +671,71 @@ def test_an_absorb_refuses_a_source_whose_plain_rows_wait_for_its_seal(
     else:
         with pytest.raises(Past):
             instance_absorb.source_orgs(request)
+
+
+@pytest.mark.parametrize(
+    "held",
+    [("d1", 3), ("d2", 3), ("d1", 2), ("", 0)],
+    ids=["same", "another deployment", "another epoch", "none"],
+)
+def test_an_absorb_refuses_a_source_postgres_its_clickhouse_does_not_name(
+    held: tuple[str, int],
+) -> None:
+    """The source's Postgres records the deployment and epoch its ClickHouse does, as a
+    boot checks that pair: another deployment's Postgres, or one a move of the Postgres
+    alone left behind, holds heads its servers no longer write beside these rows."""
+
+    class Source:
+        def query(self, sql: str, **_: Any) -> Any:
+            assert "`loom`.storage_authority FINAL" in sql
+            return type("Result", (), {"result_rows": [("d1", 3)]})
+
+    class Side:
+        def deployment(self) -> tuple[str, int]:
+            return held
+
+    if held == ("d1", 3):
+        instance_absorb._refuse_other_postgres(Source(), "loom", Side())  # type: ignore[arg-type]
+        return
+    with pytest.raises(
+        instance_absorb.AbsorbRefused,
+        match=re.escape(
+            f"the source's Postgres records deployment {held[0] or 'none'} epoch {held[1]}, "
+            "its ClickHouse deployment d1 epoch 3: name the Postgres the source's servers "
+            "use now"
+        ),
+    ):
+        instance_absorb._refuse_other_postgres(Source(), "loom", Side())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("row", [{"deployment_id": "d1", "epoch": 3}, None])
+def test_the_source_postgres_deployment_is_read_on_the_postgres_named(
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None
+) -> None:
+    """`_PgSide.deployment` reads `loom.authority` on the source's DSN, not this
+    deployment's; one that records none reads as no deployment."""
+    from server.cli import move_pg
+
+    there, here = "postgres://loom@there/loom", "postgres://here/loom"
+
+    class Conn:
+        def __init__(self, dsn: str) -> None:
+            self.dsn = dsn
+
+        async def fetchrow(self, sql: str) -> dict[str, Any] | None:
+            assert sql == "SELECT deployment_id, epoch FROM loom.authority"
+            assert self.dsn == there, "this deployment's authority was read"
+            return row
+
+        async def close(self) -> None:
+            pass
+
+    async def connect(dsn: str, password: str | None = None) -> Conn:
+        return Conn(dsn)
+
+    monkeypatch.setattr(move_pg, "connect", connect)
+    side = instance_absorb._PgSide(there, None, here)
+    assert side.deployment() == (("d1", 3) if row else ("", 0))
 
 
 @pytest.mark.parametrize("fails", ["connect", "work", "close"])

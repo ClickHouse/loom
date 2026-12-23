@@ -255,22 +255,20 @@ def absorb_egress_refusal(clickhouse: str, postgres: str | None) -> str:
 
 
 async def _refuse_beside(*, abandon: bool) -> None:
-    """Refuse an abandon while an absorb pass is queued or running here, and a pass while
-    an abandon is: each replica's worker runs a transfer of its own, and an abandon that
-    deletes what a pass copies and records beside it leaves rows no claim names, or a
-    source fenced whose orgs no deployment serves."""
+    """Refuse an absorb pass or abandon that applies while another is queued or running
+    here: one applies at a time in a deployment (`instance_absorb.ABSORB_LEASE`, which its
+    run holds), and an abandon queued behind a pass, or a pass behind an abandon, would run
+    on what the other left. A plan reads only, and is neither refused nor counted. The read
+    is no lock: two requests on two replicas may both pass it, and the lease refuses the
+    second run."""
     rows = await (pg_transfers.open_absorbs() if pg.enabled() else store.open_absorbs())
-    for row in rows:
-        try:
-            other = bool(json.loads(row["source"] or "{}").get("abandon"))
-        except (ValueError, AttributeError):
-            other = False
-        if other != abandon:
-            what = "the abandon of an absorb" if other else "an absorb pass"
-            raise ValidationError(
-                f"{what} is queued or running here (transfer {row['id']}): "
-                f"{'abandon' if abandon else 'queue the pass'} once it ends"
-            )
+    if rows:
+        other = bool(json.loads(rows[0]["source"] or "{}").get("abandon"))
+        what = "the abandon of an absorb" if other else "an absorb pass"
+        raise PreconditionFailedError(
+            f"{what} is queued or running here (transfer {rows[0]['id']}): "
+            f"{'abandon' if abandon else 'queue the pass'} once it ends"
+        )
 
 
 async def handle_absorb(inp: InstanceAbsorbInput) -> Transfer:
@@ -318,7 +316,8 @@ async def handle_absorb(inp: InstanceAbsorbInput) -> Transfer:
             "not every replica serves absorbs yet; retry once the rollout is done",
             retry_after_s=30,
         )
-    await _refuse_beside(abandon=False)
+    if inp.apply:
+        await _refuse_beside(abandon=False)
     secrets = {
         "clickhouse": ch_password or inp.clickhouse_password,
         "postgres": pg_password or inp.postgres_password,
@@ -364,7 +363,8 @@ async def _queue_abandon(inp: InstanceAbsorbInput, actor: str) -> Transfer:
             "not every replica serves absorbs yet; retry once the rollout is done",
             retry_after_s=30,
         )
-    await _refuse_beside(abandon=True)
+    if inp.apply:
+        await _refuse_beside(abandon=True)
     source = {"clickhouse": "", "postgres": "", "live": False, "abandon": inp.abandon}
     orgs = list(absorb.orgs)
     row = _new_row("absorb", "queued", actor, orgs=orgs, apply=inp.apply, source=json.dumps(source))

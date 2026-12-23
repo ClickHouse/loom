@@ -448,7 +448,7 @@ function AbsorbDialog({ onClose }: { onClose: () => void }) {
   });
   // A transfer refused for good (deleted, the role gone) stops being read: its last answer
   // stays shown, and each step can run again with what was typed.
-  const [current, started, error, setError, running] = useTransfer();
+  const { current, started, error, setError, running } = useTransfer();
   const [sending, setSending] = useState(false);
   const field = (name: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [name]: value }));
   const run = async (step: AbsorbStep) => {

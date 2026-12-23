@@ -307,6 +307,48 @@ async def test_the_orgs_scim_tokens_land_revoked_ones_too(
     assert [tuple(r) for r in await _fetch(target, read + " ORDER BY 2")] == held
 
 
+async def test_the_orgs_label_sets_and_removals_land_column_for_column(
+    pair: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow's label sets, each a bigint holding ClickHouse's unsigned id and a text
+    array of its input namespaces, and a target's removals land as the source holds them,
+    a removed set and a cleared removal too; another org's stay behind."""
+    source, target = pair
+    await _seed(source, SOURCE_ROOT)
+    label_set = (
+        "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces, actor, "
+        "removed) VALUES ($1, 'team', $2, $3, 'alice', $4)"
+    )
+    removal = (
+        "INSERT INTO loom.label_removals (org, namespace, removed_namespace, incarnation, "
+        "rule, est_rows, cleared, actor) VALUES ($1, 'team', $2, $3, 'sensitive', $4, $5, "
+        "'alice')"
+    )
+    await _execute(
+        source,
+        # An unsigned id past 2^63 is the negative bigint of the same 64 bits.
+        (label_set, (ORG, -(2**63) + 7, ["team", "hr"], False)),
+        (label_set, (ORG, 42, ["team"], True)),
+        (label_set, ("other", 42, ["team"], False)),
+        (removal, (ORG, "hr", 3, 120, False)),
+        (removal, (ORG, "legal", 1, 0, True)),
+        (removal, ("other", "hr", 3, 5, False)),
+    )
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
+    resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
+    report = await absorb_postgres(
+        source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
+    )
+    assert (report.tables["label_sets"], report.tables["label_removals"]) == (2, 2)
+    for read in (
+        "SELECT * FROM loom.label_sets ORDER BY org, label_set_id",
+        "SELECT * FROM loom.label_removals ORDER BY org, removed_namespace",
+    ):
+        held = [tuple(r) for r in await _fetch(source, read) if r["org"] == ORG]
+        assert len(held) == 2
+        assert [tuple(r) for r in await _fetch(target, read)] == held
+
+
 async def test_the_orgs_record_heads_land_one_for_each_writer_with_their_fields(
     pair: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

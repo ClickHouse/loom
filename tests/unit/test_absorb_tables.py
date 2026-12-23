@@ -404,11 +404,13 @@ def test_a_last_pass_refuses_until_every_replica_runs_the_absorb_migration(
     monkeypatch.setattr(provider_command, "model_command", enrolled)
     ran: list[instance_absorb.Request] = []
 
-    def absorb(request: instance_absorb.Request) -> instance_absorb.Outcome:
+    def absorb(request: instance_absorb.Request, stop: Any = None) -> instance_absorb.Outcome:
         ran.append(request)
         return instance_absorb.Outcome(["globex"])
 
     monkeypatch.setattr(instance_absorb, "absorb", absorb)
+    # The lease a pass that copies holds (`test_instance_absorb_op`).
+    monkeypatch.setattr(instance_absorb, "_run_alone", lambda work, *, why: work(lambda: False))
     args = argparse.Namespace(
         from_clickhouse="https://h",
         from_postgres=None,
@@ -873,6 +875,8 @@ def _resumed(
     )
     records = {k: {cc.ORGS_RECORD: cc.Done(json.dumps(v), len(v), 0)} for k, v in begun.items()}
     monkeypatch.setattr(instance_absorb, "_checked", lambda request, say: checked)
+    monkeypatch.setattr(cc, "abandon_begun", lambda client, db, key: False)
+    monkeypatch.setattr(instance_absorb, "_refuse_absorbed_elsewhere", lambda checked, orgs: None)
     monkeypatch.setattr(cc, "recorded", lambda client, db, key: records.get(key, {}))
     monkeypatch.setattr(
         cc,
@@ -1775,8 +1779,8 @@ class _KeptClient:
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_an_abandon_deletes_the_absorbs_own_records_and_no_others(tmp_path: Path) -> None:
     """On clickhouse-local: `forget_units` deletes the absorb's units alone, so an abandon
-    run again finds its orgs; `forget_absorb` its record and its claim, and `_forget_move`
-    its move row here. Another absorb's rows stay, and the abandoned one is listed no
+    run again finds its orgs and its mark; `forget_absorb` its record, its mark and its
+    claim, and `_forget_move` its move row here. Another absorb's rows stay, and the abandoned one is listed no
     more."""
     kept = KeptCH(
         tmp_path,
@@ -1799,12 +1803,20 @@ def test_an_abandon_deletes_the_absorbs_own_records_and_no_others(tmp_path: Path
         "absorb:d2:beta",
         "absorb:d:*",
     ]
+    # The mark, written first, is no unit, and every pass of the absorb refuses while it
+    # stands; another absorb is not marked.
+    cc.mark_abandon(client, "loom", "absorb:d:*")
+    assert set(cc.recorded(client, "loom", "absorb:d:*")) == {("memory", "all"), cc.ORGS_RECORD}
+    assert cc.abandon_begun(client, "loom", "absorb:d:*")
+    assert not cc.abandon_begun(client, "loom", "absorb:d2:beta")
     cc.forget_units(client, "loom", "absorb:d:*")
     assert set(cc.recorded(client, "loom", "absorb:d:*")) == {cc.ORGS_RECORD}
+    assert cc.abandon_begun(client, "loom", "absorb:d:*")
     assert cc.begun_absorbs(client, "loom", "absorb:d:") == {"absorb:d:*": ["acme", "sandbox"]}
     instance_absorb._forget_move(client, "loom", "absorb:d:*")
     cc.forget_absorb(client, "loom", "absorb:d:*")
     assert cc.recorded(client, "loom", "absorb:d:*") == {}
+    assert not cc.abandon_begun(client, "loom", "absorb:d:*")
     assert absorbs_here.unlanded_in(client, "loom") == [
         absorbs_here.Unlanded("absorb:d2:beta", ("beta",), "http://team-b:8123/loom")
     ]
@@ -1813,33 +1825,91 @@ def test_an_abandon_deletes_the_absorbs_own_records_and_no_others(tmp_path: Path
     assert set(cc.recorded(client, "loom", "absorb:d2:beta")) == {("memory", "all"), cc.ORGS_RECORD}
 
 
+_MOVE_ROW = (
+    "INSERT INTO loom.deployment_moves (move_id, role, target, state, updated_at) VALUES "
+    "('{key}', '{role}', 'http://team-{to}:8123/loom', '{state}', '2030-01-0{day} 00:00:00')"
+)
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_an_absorb_refuses_stores_their_deployment_moved_away_from(tmp_path: Path) -> None:
     """On clickhouse-local: stores `loom deployment move` moved away from hold the copy of
-    the move's time, so an absorb from them is refused, naming where the deployment went.
-    A move whose source was released since, and the row an absorb's last pass wrote, refuse
-    nothing here."""
-    moved = (
-        "INSERT INTO loom.deployment_moves (move_id, role, target, state, updated_at) VALUES "
-        "('move-1', 'source', 'http://team-c:8123/loom', '{state}', '2030-01-0{day} 00:00:00')"
-    )
-    kept = KeptCH(
-        tmp_path,
-        ddl("deployment_moves"),
-        "INSERT INTO loom.deployment_moves (move_id, role, target, state, updated_at) VALUES "
-        "('absorb:d:*', 'source', 'http://team-a:8123/loom', 'moved', '2030-01-01 00:00:00')",
-    )
-    client = _KeptClient(kept)
-    instance_absorb._refuse_moved_away(client, "loom")
-    client.command(moved.format(state="moved", day=2))
+    the move's time, so an absorb from them is refused, naming where the deployment went;
+    a move whose source was released since refuses nothing. So is a source whose every org
+    an absorb into another deployment took, unless that absorb landed here, where
+    `_refuse_taken_on` judges it."""
+    source = _KeptClient(KeptCH(tmp_path / "source", ddl("deployment_moves")))
+    here = _KeptClient(KeptCH(tmp_path / "here", ddl("deployment_moves")))
+    instance_absorb._refuse_moved_away(source, "loom", here, "loom")
+    source.command(_MOVE_ROW.format(key="absorb:d:*", role="source", to="b", state="moved", day=1))
+    with pytest.raises(
+        instance_absorb.AbsorbRefused,
+        match=r"^an absorb into http://team-b:8123/loom took every org of the source at "
+        r"2030-01-01 00:00:00: its stores hold their copy of that time, and that deployment "
+        r"serves them. Absorb from that deployment's stores$",
+    ):
+        instance_absorb._refuse_moved_away(source, "loom", here, "loom")
+    here.command(_MOVE_ROW.format(key="absorb:d:*", role="target", to="b", state="moved", day=1))
+    instance_absorb._refuse_moved_away(source, "loom", here, "loom")
+    source.command(_MOVE_ROW.format(key="move-1", role="source", to="c", state="moved", day=2))
     with pytest.raises(
         instance_absorb.AbsorbRefused,
         match=r"^the source moved to http://team-c:8123/loom at 2030-01-02 00:00:00: its "
         "stores hold its copy of that time. Absorb from the stores it moved to$",
     ):
-        instance_absorb._refuse_moved_away(client, "loom")
-    client.command(moved.format(state="released", day=3))
-    instance_absorb._refuse_moved_away(client, "loom")
+        instance_absorb._refuse_moved_away(source, "loom", here, "loom")
+    source.command(_MOVE_ROW.format(key="move-1", role="source", to="c", state="released", day=3))
+    instance_absorb._refuse_moved_away(source, "loom", here, "loom")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_an_absorb_refuses_orgs_an_absorb_into_another_deployment_took(tmp_path: Path) -> None:
+    """On clickhouse-local: an absorb into team-b took acme from the source, which serves
+    its other orgs (its row there reads `copied`), so team-b serves acme: a pass naming it
+    is refused, one of the source's other orgs is not. An absorb of every org that left
+    some behind took those the source suspended in its directory. An absorb that landed
+    here refuses nothing."""
+    source = _KeptClient(KeptCH(tmp_path / "source", ddl("deployment_moves"), ddl("org_directory")))
+    here = _KeptClient(KeptCH(tmp_path / "here", ddl("deployment_moves")))
+    held = ["acme", "globex", "initech"]
+    checked = instance_absorb._Checked(
+        (source, argparse.Namespace(database="loom")),
+        (here, argparse.Namespace(database="loom")),
+        None,
+        "d",
+        held,
+        instance_absorb._Telemetry(None, None),
+    )
+    source.command(
+        "INSERT INTO loom.org_directory (org, state, created_at, updated_at, version) VALUES "
+        "('globex', 'active', now64(3), now64(3), 1), "
+        "('initech', 'suspended', now64(3), now64(3), 1)"
+    )
+    instance_absorb._refuse_absorbed_elsewhere(checked, held)
+    source.command(
+        _MOVE_ROW.format(key="absorb:d:acme", role="source", to="b", state="copied", day=1)
+    )
+    instance_absorb._refuse_absorbed_elsewhere(checked, ["globex", "initech"])
+    with pytest.raises(
+        instance_absorb.AbsorbRefused,
+        match=r"^an absorb into http://team-b:8123/loom took acme from the source at "
+        r"2030-01-01 00:00:00, and that deployment serves them: absorb them from its stores, "
+        r"or name the source's other orgs with --org$",
+    ):
+        instance_absorb._refuse_absorbed_elsewhere(checked, ["acme", "globex"])
+    source.command(_MOVE_ROW.format(key="absorb:d:*", role="source", to="b", state="copied", day=2))
+    instance_absorb._refuse_absorbed_elsewhere(checked, ["globex"])
+    with pytest.raises(
+        instance_absorb.AbsorbRefused,
+        match=r"^an absorb into http://team-b:8123/loom took the orgs the source suspended "
+        r"at 2030-01-02 00:00:00, and that deployment serves them: leave initech out with "
+        r"--org naming the source's other orgs, or absorb them from that deployment's "
+        r"stores$",
+    ):
+        instance_absorb._refuse_absorbed_elsewhere(checked, ["globex", "initech"])
+    for key in ("absorb:d:acme", "absorb:d:*"):
+        here.command(_MOVE_ROW.format(key=key, role="target", to="b", state="moved", day=3))
+    instance_absorb._refuse_absorbed_elsewhere(checked, held)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")

@@ -17,7 +17,7 @@ import { STATUS_STATE, useTransfer } from "./useTransfer";
  * committed. `onClose` says whether the abandon ran.
  */
 export function AbandonDialog({ absorb, onClose }: { absorb: DeploymentAbsorb; onClose: (done: boolean) => void }) {
-  const [current, started, error, setError, running] = useTransfer();
+  const { current, started, error, setError, running } = useTransfer();
   const [sending, setSending] = useState(false);
   const orgs = absorb.orgs.join(", ") || "no org";
   const run = async (apply: boolean) => {

@@ -13,6 +13,7 @@ which stops between partitions once the pass is cut off, and saves its report as
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -553,7 +554,10 @@ async def _absorb(row: dict[str, Any], run: _LedgerRun | _JobRun) -> dict[str, A
         # The request keeps naming none: every org the source holds is one absorb across
         # its passes, the orgs read again by each.
         await store.index_orgs(row["id"], orgs, row["expires_at"])
-        out = await _saving(row, run, lines, lambda stop: ia.absorb(request, lines.append, stop))
+        async with ia.alone() if row["apply"] else contextlib.nullcontext():
+            out = await _saving(
+                row, run, lines, lambda stop: ia.absorb(request, lines.append, stop)
+            )
         if appeared := sorted(set(out.orgs) - set(orgs)):
             await store.index_orgs(row["id"], appeared, row["expires_at"])
     except ia.AbsorbRefused as e:
@@ -576,12 +580,13 @@ async def _abandon(
     lines: list[str] = []
     result = {"lines": lines, "rows": 0, "landed": False, "owed": {}}
     try:
-        out = await _saving(
-            row,
-            run,
-            lines,
-            lambda _stop: ia.abandon(absorb_id, dry_run=not row["apply"], say=lines.append),
-        )
+        async with ia.alone() if row["apply"] else contextlib.nullcontext():
+            out = await _saving(
+                row,
+                run,
+                lines,
+                lambda _stop: ia.abandon(absorb_id, dry_run=not row["apply"], say=lines.append),
+            )
     except ia.AbsorbRefused as e:
         return {"status": "failed", "error": str(e)[:2000], "result": json.dumps(result)}
     return {"status": "done", "orgs": out.orgs, "result": json.dumps(result)}

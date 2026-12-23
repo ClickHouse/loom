@@ -430,11 +430,13 @@ merge`.
   (`instance_absorb.abandon`; `instance.absorb` with `abandon`, a transfer that holds no
   credential; **Abandon** on the dashboard's deployment page) undoes an absorb begun here
   that has not landed, which `deployment.status` lists by its claim
-  (`absorbs_here.begun`). It deletes by the record alone: the objects in this deployment's
-  bucket that the recorded orgs' rows name, those rows in every table the absorb copies,
-  the SLI roll-up's included, under the Postgres authority the vector state this
-  deployment's workers derived from them, then the absorb's `copying` row in
-  `deployment_moves`, its units and its record, and its claim last
+  (`absorbs_here.begun`). It first writes its abandon mark
+  (`consolidate_ch.ABANDON_MARK`), which every pass of the absorb refuses until the
+  abandon ends, then deletes its units, then, by the record alone, the objects in this
+  deployment's bucket that the recorded orgs' rows name, those rows in every table the
+  absorb copies, the SLI roll-up's included, under the Postgres authority the vector state
+  this deployment's workers derived from them, then the absorb's `copying` row in
+  `deployment_moves`, its record and its mark, and its claim last
   (`consolidate_ch.forget_absorb`), so no other absorb, import or create takes the orgs
   before their rows are gone. These rows are the absorb's own, as for a later pass that
   copies their units again. A claim that no record joined, which a first pass that stopped
@@ -567,6 +569,12 @@ merge`.
   their flags, which a build before the flags leaves out of a bot's tokens
   (`instance_absorb._refuse_before_rollout`); a pass with `--live` or `--dry-run` lands no
   bot and reads no fleet.
+  One pass or abandon that applies runs at a time in a deployment, from the CLI or any
+  replica's worker: each holds the lease `instance.absorb`
+  (`instance_absorb.ABSORB_LEASE`) while it runs, and another is refused while it is held,
+  so two passes of one absorb never land a unit twice and an abandon never deletes what a
+  pass copies. `instance.absorb` also refuses to queue a pass or an abandon that applies
+  while one is queued or running; a plan is neither refused nor counted.
 - **Originals and offloads in a bucket.** An original the source's catalog names as an
   object (`document_blobs` under the ClickHouse authority, `document_catalog` under the
   Postgres one) is copied, inside the store, into this deployment's bucket under its own
@@ -593,27 +601,33 @@ merge`.
   pass that listed it first would fail to copy. A replaced row still in an unmerged part
   lands naming a place here that no read serves, as a read takes a key's newest row.
 - **What it refuses.** Two deployments of different types or versions, a source whose
-  switch to Postgres has begun and not finished (`migrating`), an org name that names no
-  tenant, or one the source holds no namespace of and no earlier pass of the absorb copied
-  (a typo would key a record no absorb of every org finds, and the cutover would suspend
-  it on the source), originals in a bucket this deployment has no bucket to copy into,
-  cannot read, or shares keys with through either root, its originals' or its offloads'
-  beside it (an erasure deletes an org's objects by prefix under both), and an org or
-  namespace with retention of its own, whose rows this deployment's TTLs would expire by
-  its defaults until its reconcile installed the source's values. Under the Postgres
-  authority that check reads the source's Postgres: its ClickHouse keeps no org retention
-  past the upgrade's copy and mirrors its namespaces a delivery behind. Under that
-  authority it also refuses while a one-time step of the first Postgres-mode boot has not
-  passed on either side (`_check_mode_steps`, the steps `loom`'s commands refuse on): the
-  copy carries the source's Postgres rows as those steps left them, and no step runs again
-  over the copied rows. It refuses too while no boot of this build sealed the source's
-  memory rows stored plain (`content_keys.SEALED_MARK` on the source), which
-  `loom migrate` does not: the seal runs once, at a boot, so rows copied plain would stay
-  plain once a boot here sealed, which may come between two passes, and a source sealed
-  after a pass no longer matches what the pass copied. A source of this build that has
-  served is sealed. The Postgres copy carries the org's retention row (`org_retention`)
-  with its other settings, and its own SCIM tokens (`org_scim_tokens`, hashes, revoked
-  ones too) with its sign-in connection.
+  switch to Postgres has begun and not finished (`migrating`), a source whose stores
+  `loom deployment move` moved away or whose every org an absorb into another deployment
+  took (its `deployment_moves` row as source reads `moved`), the orgs an absorb into
+  another deployment took while the source kept others (`copied`), which that deployment
+  serves, a source Postgres whose `loom.authority` names another deployment or epoch than
+  the source's ClickHouse, as a boot refuses that pair, a pass of an absorb whose abandon
+  began and did not end, an org name that names no tenant, or one the source holds no
+  namespace of and no earlier pass of the absorb copied (a typo would key a record no
+  absorb of every org finds, and the cutover would suspend it on the source), originals in
+  a bucket this deployment has no bucket to copy into, cannot read, or shares keys with
+  through either root, its originals' or its offloads' beside it (an erasure deletes an
+  org's objects by prefix under both), and an org or namespace with retention of its own,
+  whose rows this deployment's TTLs would expire by its defaults until its reconcile
+  installed the source's values. Under the Postgres authority that check reads the
+  source's Postgres: its ClickHouse keeps no org retention past the upgrade's copy and
+  mirrors its namespaces a delivery behind. Under that authority it also refuses while a
+  one-time step of the first Postgres-mode boot has not passed on either side
+  (`_check_mode_steps`, the steps `loom`'s commands refuse on): the copy carries the
+  source's Postgres rows as those steps left them, and no step runs again over the copied
+  rows. It refuses too while no boot of this build sealed the source's memory rows stored
+  plain (`content_keys.SEALED_MARK` on the source), which `loom migrate` does not: the
+  seal runs once, at a boot, so rows copied plain would stay plain once a boot here
+  sealed, which may come between two passes, and a source sealed after a pass no longer
+  matches what the pass copied. A source of this build that has served is sealed. The
+  Postgres copy carries the org's retention row (`org_retention`) with its other settings,
+  and its own SCIM tokens (`org_scim_tokens`, hashes, revoked ones too) with its sign-in
+  connection.
 - **Token revocations** (`server/cli/absorb_revocations.py`). `loom.revoked_tokens` has no
   org column, so the absorb reads which org a key names as the source's own listing does
   (an end user's `<org>/user:<id>` under its own key, an operator cutoff's or SCIM's, an
