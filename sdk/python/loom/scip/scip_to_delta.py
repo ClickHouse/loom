@@ -1589,7 +1589,7 @@ def _project_root(data: bytes, scip_pb2: Any) -> Path | None:
     records before the first document merge into one message, as the protobuf
     parser merges a repeated singular message; one that does not decode is a
     ValueError, as an index whose records do not."""
-    from google.protobuf.message import DecodeError  # type: ignore[import-untyped]
+    from google.protobuf.message import DecodeError
 
     md = scip_pb2.Metadata()
     for field, payload in _top_level_records(data):

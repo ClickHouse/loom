@@ -17,7 +17,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -156,20 +156,19 @@ def test_a_failed_apply_and_one_not_waited_for(
     assert (done.status, server.asked) == ("pending", [])
 
 
-class _SlowServer(_Server):
-    """Answers `code.scip_status` only after `delay` seconds, noting when each status
-    request started (time.monotonic)."""
+class _SlowServer:
+    """`_Server`, answering `code.scip_status` only after `delay` seconds and noting when
+    each status request started (time.monotonic)."""
 
     def __init__(self, delay: float, *statuses: dict[str, Any]) -> None:
-        super().__init__(*statuses)
-        self.delay = delay
+        self.server, self.delay = _Server(*statuses), delay
         self.started: list[float] = []
 
-    async def __call__(self, request: httpx.Request) -> httpx.Response:  # type: ignore[override]
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/code.scip_status":
             self.started.append(time.monotonic())
             await asyncio.sleep(self.delay)
-        return super().__call__(request)
+        return self.server(request)
 
 
 @pytest.mark.parametrize(
@@ -183,9 +182,10 @@ def test_the_wait_bounds_the_whole_polling_phase(
     at the deadline ends the wait as pending."""
     delta = tmp_path / "delta.json"
     delta.write_text("{}")
-    server = _wired(monkeypatch, tmp_path, _SlowServer(delay, APPLIED))
+    server = _SlowServer(delay, APPLIED)
+    _wired(monkeypatch, tmp_path, cast(Any, server))  # MockTransport awaits an async handler
     began = time.monotonic()
-    done = asyncio.run(_upload(server, delta, wait_s=wait_s, poll_s=10))
+    done = asyncio.run(_upload(server.server, delta, wait_s=wait_s, poll_s=10))
     assert done.status == status and time.monotonic() - began < min(wait_s, 5) + 0.3
     assert len(server.started) == 1 and server.started[0] - began < wait_s
 
