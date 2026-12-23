@@ -4947,20 +4947,20 @@ settings:
   # 'rejected', excluded from search). 0 = off: negatives stay audit-only. [restart]
   # memory_negative_demote_threshold: 0
 
-  # Recall-equivalents one `used` event (run.complete memories_used, memory.outcome
-  # "used") adds to search-side reinforcement; the boost follows use, not exposure. 0 =
-  # recorded, not reinforcing. [restart]
+  # What one `used` event (run.complete memories_used, memory.outcome "used") adds to a
+  # memory's reinforcement count, where a positive memory.outcome adds 1 and being
+  # returned adds nothing. 0 = recorded, not reinforcing. [restart]
   # memory_used_reinforcement_weight: 2
 
-  # Recall-equivalents one `harm` event (a relied-on row in a run that ended badly)
-  # subtracts. Floored at the write-time base: harm cancels earned reinforcement, never
-  # ranks below cosine and never deletes. None = the `used` weight; 0 = counted in
-  # memory.health, not charged. [restart]
+  # What one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored
+  # at the write-time base: harm cancels earned reinforcement, never ranks below cosine
+  # and never deletes. None = the `used` weight; 0 = counted in memory.health, not
+  # charged. [restart]
   # memory_harm_reinforcement_weight: null
 
-  # Recall-equivalents one `used_cited` event (memory.ask crediting the keys its answer
-  # cited) adds; `used` stays for labels an agent wrote. None = the `used` weight; 0 =
-  # recorded, not ranking. [restart]
+  # What one `used_cited` event (memory.ask crediting the keys its answer cited) adds;
+  # `used` stays for labels an agent wrote. None = the `used` weight; 0 = recorded, not
+  # ranking. [restart]
   # memory_used_cited_reinforcement_weight: null
 
   # Days a consumer's closer keeps its run-less reads credited. [restart]
@@ -6392,9 +6392,9 @@ settings:
   # default stays "rrf"; planner shape rules still apply on top. [live]
   # memory_search_default_mode: "semantic"
 
-  # Weight of the decayed-reinforcement rank term (recalls and positive memory.outcome
-  # signals, fading with time since last reinforcement). 0 disables; the term is capped
-  # below relevance. [live]
+  # Weight of the decayed-reinforcement rank term (reported use, citations and positive
+  # memory.outcome signals, fading with time since the last one), in every search mode
+  # but semantic. 0 disables; the term is capped below relevance. [live]
   # memory_search_reinforcement_weight: 0.15
 
   # Additive penalty on rows tagged `sensitivity:medium|high` unless the query has

@@ -87,6 +87,7 @@ class World:
                 tags=(TAG,),
                 status="active",
                 live=True,
+                pinned=False,
                 reinforcement_count=0,
                 updated_at=datetime(2026, 12, 1, tzinfo=UTC),
             )
