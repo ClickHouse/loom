@@ -79,6 +79,7 @@ server/code/app/index/packs.py::_reviews_for::1                                 
 server/code/app/index/packs.py::_tracker_lines::1                                      logged_only_nonanswer  # the ingest's PR pack
 server/code/app/index/pr_overlay.py::_file_edges::1                                    noted_by_caller  # returns the failure: _note_left_out counts it in overlay_note
 server/code/app/index/pr_overlay.py::_index_head::1                                    cache_fallback  # the names are read, nothing kept
+server/code/app/index/pr_overlay.py::_merged_files::1                                  noted_by_caller  # leaves the file out of what it returns: _merge_index marks its calls failed, which _note_left_out counts in overlay_note
 server/code/app/index/pr_overlay.py::_parsed_facts::1                                  noted_by_caller  # returns the failure: _note_left_out counts it in overlay_note
 server/code/app/index/pr_overlay.py::_state_generation::1                              cache_fallback  # the names are read, nothing kept
 server/code/app/index/registry.py::ensure_registered::1                                write
@@ -308,6 +309,7 @@ server/knowledge/app/source_notices.py::namespace_title::1                      
 server/knowledge/app/source_passages.py::CheckedPassages._fallback::1                  noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
 server/knowledge/app/source_passages.py::CheckedPassages.current::1                    fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_passages.py::collect::1                                    noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
+server/knowledge/app/source_profile.py::known_numbers::1                               write  # a link derive's read of the highest number stored under a container prefix: unread, the range check of its items abstains (range_unchecked), the links are stored, and the failure is logged once a call
 server/knowledge/app/source_push.py::_stop_channels::1                                 write  # provider channel cleanup on renewal; expiry and polling recover a failed stop
 server/knowledge/app/source_retirements.py::_expire_unverified::1                      logged_only_nonanswer  # the source-retirement worker's copy age scan; a failed read is counted and expires nothing
 server/knowledge/app/source_retirements.py::_in_request::1                             write  # knowledge.source.remove's own retirement or removal for good of a source's copies; the removal is committed and documents_pending counts what is live
@@ -464,6 +466,7 @@ server/memory/app/chunk_context.py::contextualize_chunks.one::1                 
 server/memory/app/chunk_projection.py::_embed_chunks::1                                full_answer_fallback
 server/memory/app/chunk_projection.py::_embed_chunks::2                                write
 server/memory/app/chunk_projection.py::write_memory_chunks::1                          write
+server/memory/app/clean_up.py::_read::1                                                noted_by_caller  # returns the group unread, kept for KEEP_FAILED_S: handle_memory_clean_up notes each unread group with degradations.partial
 server/memory/app/code_grounding.py::_authorized_code_target::2                        write
 server/memory/app/code_link_cursors.py::_drop_queue_view::1                            logged_only_nonanswer
 server/memory/app/code_link_deps.py::follow_dependencies::1                            logged_only_nonanswer  # the code-link pass, run by its worker and by code.refresh's settle, which answers for the index alone: callees not followed are noted on the pass, and the next pass resumes them

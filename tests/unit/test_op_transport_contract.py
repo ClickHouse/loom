@@ -221,6 +221,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "delegation.revoke": {"consent_id": "a" * 32},
     # A group is named `group:<id>`.
     "identity.members_in": {"group": "group:probe"},
+    # An evidence pack's window is two times with an offset.
+    "compliance.export": {"since": "2020-01-01T00:00:00Z", "until": "2020-01-02T00:00:00Z"},
 }
 
 

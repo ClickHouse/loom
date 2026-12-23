@@ -16,6 +16,7 @@ from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.core.ratelimit import op_class_for
+from server.core.read_envelope import RESUME_ARGS
 from server.identity.domain.read_scope import NARROW_REFUSED_OPS
 from server.knowledge.api.models_worker_setup import (
     WorkerCapabilitiesInput,
@@ -175,8 +176,8 @@ def test_the_op_is_a_viewer_read_that_is_never_replayed() -> None:
     assert op_class_for(op.name) == "knowledge.read"
     status = WorkerCapabilitiesOutput.model_fields["status"].annotation
     assert set(get_args(status)) == PRIVATE_STATUSES
-    # The request's fields, and the reply budget every read takes.
-    assert set(WorkerCapabilitiesInput.model_fields) == {*_body(), "reply_chars"}
+    # The request's fields, and the reply budget and the resume fields every read takes.
+    assert set(WorkerCapabilitiesInput.model_fields) == {*_body(), "reply_chars", *RESUME_ARGS}
     assert list(WorkerCapabilitiesOutput.model_fields) == ["status", *_WORDS]
 
 
