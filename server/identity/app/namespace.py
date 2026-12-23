@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import identity_index, namespace_rows
+from server.auth import fail_closed, identity_index, namespace_rows
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -1278,21 +1278,26 @@ async def _listed_in_clickhouse(
 
 
 async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutput:
-    from server.auth.context import readable_collections, restricted_namespaces_hidden_from
+    from server.auth.context import listing_hidden_from, readable_collections
     from server.code.domain.index.repos import derived_once
 
     # A restricted namespace shows only to whom its gate admits at viewer, org and
-    # platform admins included. Asked first, so with the restricted set unread nothing
-    # else is read.
+    # platform admins included, and one with a default label to nobody. Asked first, so
+    # with the restricted set unread nothing else is read.
     with derived_once():  # the gate is asked of each restricted namespace
-        hidden = await restricted_namespaces_hidden_from(input.org)
+        hidden = await listing_hidden_from(input.org)
     if hidden == ["*"]:
         # The answer lists no namespace; the note tells it from a filter nothing matches.
         degradations.partial("identity", "restricted_unread")
         return NamespaceListOutput(rows=[])
     # A collection shows only to whom its grants reach, org admins included;
-    # a platform admin sees every one.
-    readable = await readable_collections(input.org)
+    # a platform admin sees every one. A failed read leaves only the caller's own
+    # collection: the rest is listed, noted `collections_unread` and counted as the
+    # server's failure, as `restricted_unread` is.
+    readable, cut = await fail_closed.noting_failures(readable_collections(input.org))
+    if cut:
+        fail_closed.note_answered_unverified()
+        degradations.partial("identity", "collections_unread")
     scope = ("namespace.list", input.org, str(input.active_only), *input.tags)
     after = decode_bound_key(input.cursor, scope) if input.cursor else None
     if pg.enabled():
@@ -1580,14 +1585,19 @@ async def owner_reads(auth: Any, op_name: str, org: str | None, namespace: str |
     of (org, namespace)'s live row (`owner_completes`), calling an op that reads it. Asked
     once the role gate refused; the token must still pass the gate on the org alone at
     the viewer role, as `namespace.register` does, so every refusal but the namespace's
-    stands (another org, an ended subject, an end user). An unread row admits nobody, and
-    the refusal is counted as the server's (`fail_closed.note_unreadable`)."""
+    stands (another org, an ended subject, an end user). The row is read for that owner
+    alone, so under an audience that narrows the request (`server.auth.reach`) the
+    refusal stands too. An unread row admits nobody, and the refusal is counted as the
+    server's (`fail_closed.note_unreadable`)."""
+    from server.auth import reach
     from server.auth.authz import check_authorized
     from server.auth.fail_closed import note_unreadable
     from server.auth.gateway import is_end_user
     from server.core.errors import IdentityIncompleteError
 
     if auth is None or not org or not namespace or op_name not in OWNER_READ_OPS:
+        return False
+    if reach.narrowed():
         return False
     # Only a token its principal uses itself (`owners_complete`), asked of `auth` itself.
     if auth.org != org or not auth.subject or is_end_user(auth) or not auth.principal_own:
@@ -1702,7 +1712,12 @@ async def handle_namespace_delete(
         # It goes with its user's erasure, which also takes the user's id off its row.
         raise ValidationError("a personal collection goes only with its user's erasure")
     if is_collection(input.namespace):
-        raise ValidationError("a collection is deleted with collection.delete, with what it holds")
+        # MCP serves this op and not collection.delete: the text names where a person asks.
+        raise ValidationError(
+            "a collection is deleted with what it holds: an admin of the collection picks "
+            "Delete collection in its menu on the dashboard's Documents page, or sends "
+            "collection.delete over HTTP, with an SDK or with `loom call`"
+        )
     return await delete_namespace(input.org, input.namespace, record=True)
 
 

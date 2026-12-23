@@ -4676,7 +4676,7 @@ async def test_a_second_checkout_of_one_directory_name_asks_for_the_namespace_of
     assert detail["code"] == "REPO_EXISTS"
     assert detail["message"] == (
         f"the namespace code-widgets that {path_repo_name(str(other))} @ main would get is "
-        "taken in this org"
+        "taken in this org; give the index another name"
     )
     assert (first.repo, first.namespace) == (path_repo_name(str(source)), "code-widgets")
     assert (second.repo, second.namespace, second.remote_head) == (

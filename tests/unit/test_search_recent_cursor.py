@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.fanout import Fanout
 from server.core import errors
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import parse_iso_dt
@@ -120,8 +121,8 @@ class _Corpus:
 def _paged(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> tuple[RecordingCH, Any]:
     """The handler over `rows` (`_Corpus`), reading the namespaces `n` and `m`."""
 
-    async def fan_out(*_a: Any, **_k: Any) -> tuple[list[str], list[str]]:
-        return ["n", "m"], []
+    async def fan_out(org: str, *_a: Any, **_k: Any) -> Fanout:
+        return Fanout(org=org, namespaces=("n", "m"), cap=8)
 
     async def named(org: str, namespace: str, names: list[str]) -> list[str]:
         return list(dict.fromkeys([namespace, *names]))
@@ -135,7 +136,7 @@ def _paged(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> tuple
     monkeypatch.setattr(search_app, "_default_client", lambda: ch)
     monkeypatch.setattr(ks, "get_embedder", _Embedder)
     monkeypatch.setattr(ks, "readable_namespaces", named)
-    monkeypatch.setattr(ks, "namespaces_to_search", fan_out)
+    monkeypatch.setattr(ks.fanout, "resolve_fanout", fan_out)
     monkeypatch.setattr(ks.gaps_app, "record_miss", lambda **_k: None)
     return ch, corpus
 
@@ -681,6 +682,35 @@ def test_a_copy_older_than_the_ordinary_stop_waits_for_its_page() -> None:
     assert cut_page([between], 3, both, lambda h: h) == ([], stop)
 
 
+def test_a_page_a_later_step_left_hits_of_continues_from_no_hit_it_left_out() -> None:
+    """A permission recheck took hits off a cut page: the page continues from the last
+    hit it serves, and a page left with none from a boundary between two seconds, above
+    its last hit's second when its first hit is newer, else below it. Fails when the
+    position names a hit left out, moves past a row the next page must read again, or,
+    every hit of the page sharing one second, stays where the next page reads the same
+    hits again."""
+
+    def at(hour: int) -> datetime:
+        return datetime(2024, 3, 1, hour)
+
+    new, mid, old = (at(11), "n", "c", 1), (at(10), "n", "b", 1), (at(9), "n", "a", 1)
+    page = [new, mid, old]
+    cut = old
+
+    def through(served: list[Any], hits: list[Any] = page) -> Any:
+        return search_cursor.served_through(hits, served, cut, lambda h: h)
+
+    assert through(page) == old
+    assert through([new, old]) == old
+    assert through([new, mid]) == mid
+    assert through([]) == (at(9).replace(second=1), "", "", 0)
+    one_second = [(at(9), "n", "c", 1), (at(9), "n", "b", 1)]
+    assert through([], one_second) == (at(9), "", "", 0)
+    # No document follows, or the page held none: the position `cut_page` gave stands.
+    assert search_cursor.served_through(page, [], None, lambda h: h) is None
+    assert search_cursor.served_through([], [], cut, lambda h: h) == cut
+
+
 async def test_the_mirrored_pass_continues_after_the_position(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -722,7 +752,9 @@ async def test_the_mirrored_pass_continues_after_the_position(
 
         yield rows()
 
-    async def check(batch: list[dict[str, Any]], *, chunks: bool) -> list[Admitted]:
+    async def check(
+        batch: list[dict[str, Any]], *, chunks: bool, live: bool = True
+    ) -> list[Admitted]:
         return [Admitted("docs", row, {"version": 1}) for row in batch]
 
     monkeypatch.setattr(source_search.store, "candidates", candidates)
@@ -790,8 +822,13 @@ def _mirrored(
 
         yield rows()
 
-    async def check(batch: list[dict[str, Any]], *, chunks: bool = False) -> list[Admitted]:
+    async def check(
+        batch: list[dict[str, Any]], *, chunks: bool = False, live: bool = True
+    ) -> list[Admitted]:
         return [Admitted("n", row, {"version": 1}) for row in batch]
+
+    async def confirm(items: list[Admitted]) -> list[Admitted]:
+        return items  # no source sets a recheck age
 
     plan = SimpleNamespace(
         org="o",
@@ -805,6 +842,7 @@ def _mirrored(
         failed=False,
         unread=False,
         check=check,
+        confirm=confirm,
         current=lambda _item: True,
         discoverable=lambda _item: True,
         counting=nullcontext,

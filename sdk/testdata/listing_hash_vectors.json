@@ -1,0 +1,12 @@
+[
+  {
+    "name": "a listing whose schemas hold floats and text past ASCII",
+    "text": "{\"tools\":[{\"name\":\"loom_memory_set\",\"description\":\"Store a fact about the caf\\u00e9 \\u2014 one key, one value.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"memory_key\":{\"type\":\"string\",\"maxLength\":256},\"confidence\":{\"type\":\"number\",\"minimum\":0.0,\"maximum\":1.0,\"default\":0.5},\"decay\":{\"type\":\"number\",\"exclusiveMinimum\":1e-07}},\"required\":[\"memory_key\"]}},{\"name\":\"loom_search\",\"description\":\"Search \\\"notes\\\" and documents.\\nOne query a call.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"minLength\":1},\"top_k\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":50,\"default\":10},\"weight\":{\"type\":\"number\",\"maximum\":5.0,\"default\":-2.5}},\"required\":[\"query\"]},\"annotations\":{\"readOnlyHint\":true}}]}",
+    "sha256": "f54c17c6c52545ac731aa13b90a74b94cd00af8239226a6c89a0da729bd2c2d2"
+  },
+  {
+    "name": "a listing as a server prints it with spaces and characters as they are",
+    "text": "{\"tools\": [{\"name\": \"loom_fetch\", \"description\": \"Read documents by source URI, such as docs/naïve.md ✓.\", \"inputSchema\": {\"type\": \"object\", \"properties\": {\"source_uri\": {\"type\": \"string\", \"maxLength\": 512}, \"ratio\": {\"type\": \"number\", \"minimum\": 0.0, \"maximum\": 100.0}}}}]}",
+    "sha256": "1381aa41e95be31f236dc817056851fe981e6d52321205f61a1f8bd891601577"
+  }
+]

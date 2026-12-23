@@ -48,8 +48,11 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
       `wrap_up_trigger`, the budget that asked ('' for none); `recoverable_codes`, each
       code its calls were refused with as the model could correct and how often
       (`CODE:n`, comma-joined in code order); `repeats`, how many of its calls repeated
-      an earlier one; and, once it read its catalogue, `catalogue_read`, `ok` or
-      `failed`, which tells a failed read from a namespace without a corpus.
+      an earlier one; `effort`, the reasoning effort its turns were sent with ('' for
+      none); `reasoning_tokens`, their reasoning tokens ('' unless every turn reported a
+      count: unknown, never 0); once it read its catalogue, `catalogue_read`, `ok` or
+      `failed`, which tells a failed read from a namespace without a corpus; and, once
+      it fitted the caller's history, `history_used` as `read/left_out/cut`, counts alone.
     - With `searched`: `searched_count`, how many distinct sets of search filters it used.
     - With a coverage block: `coverage_complete` and `coverage_legs` as a search's own
       row has them (`event_args.coverage_columns`): leg states and reasons, never a
@@ -69,8 +72,12 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
         codes = Counter(c.code for c in state.calls if c.outcome == "recoverable")
         out["recoverable_codes"] = ",".join(f"{code}:{n}" for code, n in sorted(codes.items()))
         out["repeats"] = str(sum(c.outcome == "repeat" for c in state.calls))
+        out["effort"] = state.effort
+        out["reasoning_tokens"] = "" if state.reasoning is None else str(state.reasoning)
         if state.catalogue is not None:
             out["catalogue_read"] = "failed" if state.catalogue.failed else "ok"
+        if (used := state.history_used) is not None:
+            out["history_used"] = f"{used.read}/{used.left_out}/{used.cut}"
     if (searched := answer.get("searched")) is not None:
         out["searched_count"] = str(len(searched))
     if (coverage := answer.get("coverage")) is not None:

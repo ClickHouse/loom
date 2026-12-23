@@ -472,6 +472,10 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
+      - name: Install Pillow build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev
       - name: Install Loom from uv.lock (dev, code, local-embedder extras)
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
@@ -486,6 +490,80 @@ jobs:
         env:
           LOOM_TEST_REQUIRE_LOCAL_MODEL: "1"
         run: pytest tests/unit/test_windows_fit_embedder.py tests/unit/test_local_models.py -m local_model -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+
+  no-network:
+    needs: [validate-ref, clickhouse]
+    name: no network (a fenced server from source writes, indexes a checkout and searches)
+    runs-on: ubuntu-24.04
+    # Past the script's own bounds (a start, a first index, each 10 minutes at most), so
+    # a wait that ends says which one in the log.
+    timeout-minutes: 45
+    # The server and the check run in a group whose packets the runner's firewall rejects
+    # and counts unless they stay on loopback (scripts/gates/no_network_fence.sh). The
+    # address is a literal one: reaching ClickHouse looks no name up.
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+      LOOM_CH_HOST: 127.0.0.1
+      LOOM_CH_PORT: "8123"
+      LOOM_CH_USER: loom
+      LOOM_CH_PASSWORD: loomdev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Pillow build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev
+      - name: Install Loom from uv.lock (dev, code, local-embedder extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code --extra local-embedder
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # A checkout added by its path is cloned inside the repository-job sandbox. prlimit
+      # and setpriv come with util-linux. Ubuntu 24.04 restricts unprivileged user
+      # namespaces through AppArmor; the sandbox needs them.
+      - name: Install bubblewrap and allow user namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap util-linux
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --ro-bind / / true
+      - name: Start ClickHouse (loom config + lemmagen dictionary)
+        run: bash dev/ci_start_clickhouse.sh
+      # Fetched on every run, before the fence: no start inside it fetches a file.
+      - name: Fetch the local embedding model
+        run: LOOM_LOCAL_EMBEDDING_MODEL_DIR="$RUNNER_TEMP/models" python -m server.embedding.local_models fetch bge-small
+      # Nothing after this step reaches the network from the fenced group, and the probe
+      # shows it: a lookup and two connects fail, and each IPv4 rule and the two DNS rules
+      # of IPv6 count an attempt. The third IPv6 rule, for what does not leave through
+      # `lo`, is installed and not shown to count: a runner with no IPv6 route sends it
+      # nothing.
+      - name: Fence a group off the network
+        id: fence
+        run: |
+          bash scripts/gates/no_network_fence.sh up
+          bash scripts/gates/no_network_fence.sh probe "$PWD/.venv/bin/python"
+      # The server applies the migrations as it starts, under the embedder the check names.
+      - name: Write, index a checkout and search inside the fence
+        run: |
+          gid=$(bash scripts/gates/no_network_fence.sh gid)
+          bash scripts/gates/no_network_fence.sh run "$PWD/.venv/bin/python" \
+            scripts/gates/no_network_smoke.py --server source \
+            --work "$RUNNER_TEMP/no-network" --models "$RUNNER_TEMP/models" --fence-gid "$gid"
+      # After a check that failed too: what a failed run sent is read the same way.
+      - name: The fence rejected no packet of its group
+        if: ${{ always() && steps.fence.outcome == 'success' }}
+        run: bash scripts/gates/no_network_fence.sh assert-clean
 
   schema-check:
     name: schema.sql in sync with migrations
@@ -1059,6 +1137,9 @@ jobs:
       LOOM_MEMORY_WEBHOOK_ALLOW_HTTP: "true"
       LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS: "1"
+      # The read parity test registers a live source on this job's ClickHouse, on the
+      # loopback address (tests/integration/test_read_op_parity.py).
+      LOOM_LIVE_PRIVATE_HOSTS: "127.0.0.1"
       # A pure web replica: tests that exercise a worker call its `run_pass`
       # in-process against their own namespace. A live supervisor's workers
       # have no namespace filter and would drain those tests' rows.
@@ -1130,7 +1211,7 @@ jobs:
           LOOM_PROVIDER_STAGING_LIVE_TEST: "1"
         run: >-
           pytest -q
-          tests/integration/test_provider_cache_live_ch.py
+          tests/integration/test_provider_empty_twins_live_ch.py
           tests/integration/test_provider_coordination_live_ch.py
           tests/integration/test_provider_cleanup_live_ch.py
           tests/integration/test_provider_index_live_ch.py
@@ -1199,9 +1280,10 @@ jobs:
           done
           curl -sf http://127.0.0.1:5000/ >/dev/null
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
-      # Split ordinary integration cases over the parts. Signed mirror HTTP cases run in the
-      # authenticated isolation step below on every pull request, and the two
-      # tenant-isolation files in the tenant-isolation job.
+      # Split ordinary integration cases over the parts. Signed mirror HTTP cases and the
+      # evidence pack's role cases, which an auth-off server answers for any caller as for a
+      # platform admin, run in the authenticated isolation step below on every pull request,
+      # and the two tenant-isolation files in the tenant-isolation job.
       - name: pytest (this part of tests/integration)
         if: matrix.part != 'isolation'
         env:
@@ -1215,6 +1297,7 @@ jobs:
           --ignore=tests/integration/test_usage_meter_requests.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
+          --ignore=tests/integration/test_compliance_export.py
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
@@ -1341,6 +1424,8 @@ jobs:
           tests/integration/test_analysis_isolation.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
+          tests/integration/test_token_toolset.py
+          tests/integration/test_plugin_context_session.py
           tests/integration/_sdk_handoff_ci.py
           tests/integration/test_onboard_tenant.py
           tests/integration/test_session_briefs.py
@@ -1389,6 +1474,7 @@ jobs:
           tests/integration/test_cost_summary.py::test_by_model_org_wide_reads_only_the_tokens_namespaces
           tests/integration/test_egress_allowlist.py
           tests/integration/test_cost_measures.py::test_a_token_of_another_namespace_or_org_reads_no_measure_of_team_a
+          tests/integration/test_compliance_export.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -1474,6 +1560,7 @@ jobs:
       LOOM_MEMORY_WEBHOOK_ALLOW_HTTP: "true"
       LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS: "1"
+      LOOM_LIVE_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_BACKGROUND_WORKERS: "off"
       LOOM_INSTANCE_LABEL: "ci:integration"
       LOOM_CODE_ORG: ci
@@ -1778,6 +1865,7 @@ jobs:
           tests/integration/test_person_indexes_pg.py
           tests/integration/test_person_aliases.py
           tests/integration/test_grant_cache_spellings.py
+          tests/integration/test_grants_resolve.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py
@@ -1837,6 +1925,7 @@ jobs:
           tests/integration/test_living_documents_built_from_pg.py
           tests/integration/test_document_suite_requirement.py
           tests/integration/test_document_drafts.py::test_a_publish_and_a_user_erasure_under_the_postgres_authority
+          tests/integration/test_document_drafts.py::test_the_postgres_name_rewrite_runs_in_pages_and_a_rerun_waits_out_a_stopped_run
           tests/integration/test_restored_memory_ids.py
           tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py
@@ -1864,6 +1953,8 @@ jobs:
           tests/integration/test_memory_delete_list.py
           tests/integration/test_governance_outbox.py
           tests/integration/test_governance_outbox_pg.py
+          tests/integration/test_governance_journal_pg.py
+          tests/integration/test_governance_journal_outage.py
           tests/integration/test_memory_conflicts.py
           tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
@@ -1872,6 +1963,7 @@ jobs:
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_context_injection.py
           tests/integration/test_upstream_notes.py
           tests/integration/test_search_heads_pg.py
           tests/integration/test_write_statement_shapes.py
@@ -1905,6 +1997,7 @@ jobs:
           tests/integration/test_suites_postgres.py
           tests/integration/test_source_states_postgres.py
           tests/integration/test_erasure.py
+          tests/integration/test_erasure_memory_principals.py
           tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_erasure_ledger_fences_pg.py
           tests/integration/test_erasure_compaction_pass_ch.py
@@ -2100,6 +2193,7 @@ jobs:
           tests/integration/test_vector_search_option.py
           tests/integration/test_vector_method_slots.py
           tests/integration/test_erasure_chunk_vectors.py
+          tests/integration/test_chunk_ivf_rows.py
           tests/integration/test_chunk_terms_worker_ch.py
           tests/integration/test_instance_transfers_pg.py
           tests/integration/test_code_scip_jobs_pg.py
@@ -2331,7 +2425,8 @@ jobs:
       # two concurrent-save cases run here as well. The org limit routes refuse an org admin
       # only under auth, and only this authority counts an org's documents against its limit.
       # A completed answer's turn key marker is a sealed row of this authority's idempotency
-      # table, so the turn key file runs here too.
+      # table, so the turn key file runs here too. A plugin session on the read listing writes
+      # memory with a person's agent token, so its file runs here as well.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -2346,6 +2441,7 @@ jobs:
           tests/integration/test_session_brief_concurrent.py::test_two_concurrent_saves_keep_both_histories
           tests/integration/test_session_brief_concurrent.py::test_a_brief_save_reads_its_head_again_under_the_claim
           tests/integration/test_token_mint.py
+          tests/integration/test_plugin_context_session.py
           tests/integration/_sdk_handoff_ci.py
           tests/integration/test_mcp_session_run_scope.py
           tests/integration/test_onboard_tenant.py
@@ -2420,6 +2516,8 @@ jobs:
       LOOM_AUTH_REQUIRED: "true"
       LOOM_JWT_SECRET: ci-only-jwt-secret
       LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
+      # The caller the acting-for and ceiling cases send as, as the integration jobs trust it.
+      LOOM_TRUSTED_CALLERS: gateway
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
       LOOM_BASE_URL: http://localhost:7777

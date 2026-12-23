@@ -11,7 +11,6 @@ waits for the count first, so both read the same sets.
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -31,35 +30,9 @@ PRIVATE_KEY, PRIVATE_NAME = "channel:p", "plans"
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
-    """The real operations, gates, handlers and request tail, over HTTP and MCP, on a
-    server that requires a token, in this process, beside this process's ClickHouse
-    client; every replica runs this build's migrations."""
-    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    import httpx
-    from fastapi import FastAPI
-
-    from server.auth import machines, revocation
-    from server.auth.context import set_current_auth
-    from server.settings import settings
-    from server.transport import http as http_transport
-    from server.transport import mcp as mcp_transport
-
-    monkeypatch.setattr(settings, "auth_required", True)
-    monkeypatch.setattr(settings, "identity_provider", "")
-
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
-    async with _in_process.stores():
-        await revocation.refresh()
-        app = FastAPI()
-        http_transport.attach(app)
-        mcp_transport.attach(app)
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    set_current_auth(None)
+    """The server in this process (`_in_process.served`)."""
+    async with _in_process.served(monkeypatch) as client:
+        yield client
 
 
 async def post(client: Any, bearer: str, body: dict[str, Any]) -> Any:
@@ -71,23 +44,45 @@ async def post(client: Any, bearer: str, body: dict[str, Any]) -> Any:
     )
 
 
-async def mcp(client: Any, bearer: str, tool: str, arguments: dict[str, Any], query: str) -> Any:
-    """The structured answer of one MCP `tools/call`, answered without an error."""
-    r = await client.post(
-        f"/mcp{query}",
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": tool, "arguments": arguments},
-        },
-        headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json"},
-        timeout=60.0,
-    )
-    assert r.status_code == 200 and "error" not in r.json(), r.text[:500]
+async def mcp(
+    client: Any,
+    bearer: str,
+    tool: str,
+    arguments: dict[str, Any],
+    query: str,
+    *,
+    session: str = "",
+) -> Any:
+    """The structured answer of one MCP `tools/call`, answered without an error, in the
+    MCP session `session` when one is given."""
+    params = {"name": tool, "arguments": arguments}
+    r = await mcp_request(client, bearer, "tools/call", params, query, session=session)
     result = r.json()["result"]
     assert result["isError"] is False, str(result)[:500]
     return dict(result["structuredContent"])
+
+
+async def mcp_request(
+    client: Any,
+    bearer: str,
+    method: str,
+    params: dict[str, Any],
+    query: str,
+    *,
+    session: str = "",
+) -> Any:
+    """One MCP request, answered without a protocol error."""
+    headers = {"Authorization": f"Bearer {bearer}", "Accept": "application/json"}
+    if session:
+        headers["Mcp-Session-Id"] = session
+    r = await client.post(
+        f"/mcp{query}",
+        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+        headers=headers,
+        timeout=60.0,
+    )
+    assert r.status_code == 200 and "error" not in r.json(), r.text[:500]
+    return r
 
 
 def person(org: str, ns: str, subject: str, role: str) -> str:
@@ -105,19 +100,46 @@ def person(org: str, ns: str, subject: str, role: str) -> str:
     )
 
 
-async def private_channel(org: str, ns: str, member: str) -> _mirrored_copy.MirroredCopy:
+async def private_channel(
+    org: str, ns: str, member: str, *, chat: str = ""
+) -> _mirrored_copy.MirroredCopy:
     """A mirrored source `private` of `ns` with a current listing, and its catalogue rows
     in the mirror: the private item `PRIVATE_KEY`, named `PRIVATE_NAME`, counted 4
     documents under an access list that admits `member` and 9 under one that admits only
-    another person, and its four clocks current. The source's copy."""
+    another person, and its four clocks current. With `chat`, a chat source whose private
+    channels are read for their members, its channel item `p` named `chat` in its sync
+    state under the mirror and in its item row; else a folder-store source. The source's
+    copy."""
     from server.knowledge.domain.access_list import AccessList, to_json
     from server.knowledge.domain.catalog_card import access_digest
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.knowledge.store import catalog as store
+    from server.knowledge.store import sources
 
+    chat_kind: dict[str, Any] = {
+        "kind": "slack",
+        "item": {"type": "channel", "id": "p"},
+        "kind_options": {"private_channels": {"access": "members"}},
+    }
     copy = await _mirrored_copy.install(
-        org, ns, "a private plan", AccessList(owner=member), name="private", actor=SYNC_WORKER_ACTOR
+        org,
+        ns,
+        "a private plan",
+        AccessList(owner=member),
+        name="private",
+        actor=SYNC_WORKER_ACTOR,
+        **(chat_kind if chat else {}),
     )
+    if chat:
+        # A mirrored source's channels live in its own state under the mirror.
+        await sources.write_state(
+            org,
+            copy.mirror,
+            copy.source,
+            source_id=copy.source,
+            state_value="",
+            detail={"slack_channels": {"p": {"name": chat, "status": "ok"}}},
+        )
     at = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
 
     def row(kind: Any, **columns: Any) -> Any:
@@ -149,7 +171,7 @@ async def private_channel(org: str, ns: str, member: str) -> _mirrored_copy.Mirr
             row(
                 "item",
                 item_key=PRIVATE_KEY,
-                item_name=PRIVATE_NAME,
+                item_name=chat or PRIVATE_NAME,
                 item_private=True,
                 follow_state="ok",
                 confirmation="confirmed",

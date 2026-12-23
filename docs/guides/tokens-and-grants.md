@@ -174,7 +174,9 @@ To check what the current token can access, call
 It lists readable namespaces and the token's highest role in each.
 For a wildcard token, `wildcard_role` gives the default role on standard
 namespaces covered by the wildcard. Restricted namespaces and collections
-have separate access rules.
+have separate access rules. When a read the list needs (a grant, the collections the
+token reads) fails without an outage, it answers 503 `BACKEND_UNAVAILABLE`, retryable,
+rather than a shorter list.
 
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a
@@ -259,7 +261,9 @@ others at their next revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`
 default). Its next sign-in carries only its own grants.
 `org.admin.remove` refuses the org's last org admin (409 `PRECONDITION_FAILED`,
 `reason: "last_org_admin"`); a platform admin's `remove_org_admin` does not. Each change is
-audited.
+audited. `org.admin.add` and `org.admin.remove` answer `changed`, which the audit row
+records: false when the account already was an org admin, or an earlier call had removed
+it.
 
 The reach holds on the token its principal uses itself: a password, dashboard or
 `loom login` sign-in. A delegated or scoped token minted from it, a token used for another
@@ -391,6 +395,7 @@ token's claim goes no further than it.
 | `grants.cancel_invite`  | admin              | Withdraw an open invitation.                                                                                                                                                                                                                                                                                                                                                                   |
 | `grants.revoke`         | admin              | Remove a grant; on a restricted namespace the grants of tokens the subject minted there go too.                                                                                                                                                                                                                                                                                                |
 | `grants.list`           | viewer             | The namespace's grants.                                                                                                                                                                                                                                                                                                                                                                        |
+| `grants.resolve`        | admin              | For each login handle, email or service account sent, the live grant on the namespace that admits the person, or `null` ([reconcile with an external directory](#reconcile-grants-with-an-external-directory)).                                                                                                                                                                                |
 | `grants.approve`        | admin              | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.                                                                                                                                                                                                                                                                        |
 | `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`).                                                                                                                                                                                                          |
 
@@ -460,16 +465,20 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 
 ### List every grant
 
-`grants.list` answers one row per person, newest grant first: a login handle and the
-verified email tied to it fold into one row, the other spelling in `also`. A person with an
-active grant reads `active` at their highest active role, with any request of theirs in
-`pending_role`. A page holds up to `limit` rows (default 100, at most 500). When more people
-follow, the answer carries `truncated: true` and a `next_cursor`; send it back as `cursor`,
-with the same `org` and `namespace`, until `next_cursor` is null. A person is folded before
-the page is cut, so no page splits one. The cursor names the namespace it was issued for
-under a MAC keyed by `LOOM_JWT_SECRET`: on another namespace, edited, or after the secret is
-rotated, it is refused with 422. `agent.grants.list` in the Python SDK walks every page, up
-to `max_pages`.
+`grants.list` answers one row per person, newest grant first: a login handle, the verified
+email tied to it and an address the person holds as a
+[verified alias](../features/knowledge.md#a-persons-email-aliases) fold into one row, the
+other spellings in `also`. A person with an active grant reads `active` at their highest
+active role, with any request of theirs in `pending_role`. The gate admits nobody by a row
+stored under an alias's address before the person proved it, since it ties accounts alone:
+such a row sets no role and stays in `also`, and a person with no other row is listed by
+it, under the address. A page holds up to `limit` rows (default 100, at most 500). When
+more people follow, the answer carries `truncated: true` and a `next_cursor`; send it back
+as `cursor`, with the same `org` and `namespace`, until `next_cursor` is null. A person is
+folded before the page is cut, so no page splits one. The cursor names the namespace it
+was issued for under a MAC keyed by `LOOM_JWT_SECRET`: on another namespace, edited, or
+after the secret is rotated, it is refused with 422. `agent.grants.list` in the Python SDK
+walks every page, up to `max_pages`.
 
 - **A cursor is a place in the list, not a snapshot.** A grant written during a walk (a new
   grant, a role change, an approval) moves to the front of the list, which the walk has
@@ -480,19 +489,112 @@ to `max_pages`.
   joins, not even listed in `also`, and a tie removed can list them twice. Everyone else
   comes back exactly once; a walk started after the change sees it.
 - **A failed read fails the call.** The answer is 503 `BACKEND_UNAVAILABLE` when ClickHouse
-  is unreachable and 504 `BACKEND_TIMEOUT` past the read deadline, never a list with people
-  unfolded. Retry with the same cursor: it holds only a position.
+  is unreachable, 503 `OVERLOADED` with a `Retry-After` header when it is short of memory
+  or every pooled connection is busy, and 504 `BACKEND_TIMEOUT` past the read deadline,
+  never a list with people unfolded. Retry with the same cursor: it holds only a position.
 - **A server without paging cannot say the list is whole.** An answer without `truncated`,
   or one that names `cursor` in `ignored_args`, comes from a server that does not page
   `grants.list`; a client walking the pages stops there with an error, as the SDK does.
-- **Every page reads the whole namespace.** A page groups all of the namespace's live grants
-  and scans the org's account directory for their ties, so a late page costs what the first
-  does.
+- **Every page reads the whole namespace.** A page groups all of the namespace's live grants,
+  scans the org's account directory for their ties and reads the verified aliases at every
+  address ever granted there, so a late page costs what the first does: two statements, and
+  a third when an alias is found.
 
 `grants.list_invites`, `admin.users`, `namespace.list` and `erasure.list` page the same
 way: send `next_cursor` back as `cursor` with the same filters until it is null. A cursor
 issued under other filters is refused with 422. The [operations
 reference](../reference/operations.md) gives each list's order.
+
+### Reconcile grants with an external directory
+
+A program that keeps a namespace's grants in step with a list of people kept elsewhere, such
+as an identity provider group or a code host team, asks `grants.resolve` which of them a
+live grant on the namespace already covers, and grants only the rest. Matching the rows of
+`grants.list` against the emails it holds does not work: a grant made to a verified email,
+or to a person's verified alias, is stored under the account's login handle, and
+`grants.create` answers the spelling the request used.
+
+```bash
+curl -s "$LOOM_BASE_URL/v1/grants.resolve" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"org":"acme","namespace":"team-shared","subjects":["alice@example.com","bob@example.com"]}'
+```
+
+```json
+{
+  "rows": [
+    {
+      "asked": "alice@example.com",
+      "subject": "alice",
+      "role": "admin",
+      "status": "active",
+      "granted_at": "2026-03-02T09:15:00",
+      "granted_by": "carol"
+    },
+    {
+      "asked": "bob@example.com",
+      "subject": null,
+      "role": null,
+      "status": null,
+      "granted_at": null,
+      "granted_by": null
+    }
+  ]
+}
+```
+
+The program grants a person whose entry has `subject: null`, `status: "pending"`, or a
+`role` ranked below the one it wants (`viewer` ranks below `writer`, `writer` below
+`admin`), and leaves the rest. Here it grants `bob@example.com` with `grants.create` and
+leaves `alice` alone, so it neither writes her grant again nor meets 409
+`GRANT_WOULD_DOWNGRADE` for an admin it meant to add as a viewer. `agent.grants.resolve([...])`
+in the Python SDK sends the same call.
+
+- **A spelling folds as `grants.list` folds a person's rows, and is answered as the gate
+  reads them.** A login handle, a verified email of an active account and a person's
+  verified alias fold onto that person, the one `grants.create` writes a grant to the
+  spelling for and `grants.revoke` of the spelling reaches; anything else folds onto itself
+  in any case. An unverified email or an alias not yet proved ties nothing: it is covered
+  only by a row stored under it. Only the rows the gate reads answer for a person: a row
+  stored under an address before the person proved it as an alias admits nobody, so it
+  covers no spelling of theirs, the address included, and the grant the program then makes
+  to the address is written under the login handle.
+- **An email two active accounts verify names neither**, so it is answered `null`. A row
+  stored under such an email folds onto the account whose handle sorts first, as
+  `grants.list` lists it, though the gate admits both accounts by it, so the other
+  account's handle is answered `null` too. `grants.create` of the email writes the grant
+  under one of the two handles and the next call answers the email `null` again, so a
+  program that sends the email grants it again on every run. For such a person, send the
+  login handle.
+- **One entry per spelling sent**, in the order sent, a repeat answered each time.
+  `subject` names the person's row as `grants.list` lists them; `role` is their highest
+  active role there, or, with `status: "pending"`, the role a request not yet approved
+  asks for. `subject: null`, with every other field but `asked` null, means no live row on
+  the namespace that the gate reads covers the spelling.
+- **The namespace's own grants.** The call reads the rows on the namespace named, as
+  `grants.list` lists them, not a grant on a parent collection that reaches it.
+- **1 to 500 spellings a call**, each at most 320 characters, read in statements that see a
+  grant or an alias written a moment before through any server: under ClickHouse at most
+  three (the verified aliases at the emails sent and at the addresses ever granted on the
+  namespace, the admission of an alias found, and the namespace's grants folded), under
+  the Postgres authority at most five (those, with the granted subjects and their
+  accounts read apart). Send a longer list in batches.
+- **It reaches no further than writing does.** The call needs the admin role on the
+  namespace, as `grants.create` does, and a caller without it gets the refusal
+  `grants.create` gets. A bot registered `--grants-only` may call it, as it calls
+  `grants.list`, and `granted_by` names it by its `sa:` subject on the grants it gave. The
+  answer names only the spellings sent and the subjects `grants.list` already lists on
+  that namespace; a spelling with no live row there is `null` whatever account holds it,
+  so the call is no directory of the org's accounts. It does show which listed subject an
+  email folds onto, which an admin also learns by granting the email and listing the
+  namespace.
+- **A failed read fails the call.** When the grants or the account directory cannot be
+  read, the answer is 503 `BACKEND_UNAVAILABLE` with `reason: "grant_directory_unread"`
+  and `retryable: true`. A ClickHouse that is unreachable answers 503
+  `BACKEND_UNAVAILABLE` without that reason, one short of memory or of free connections
+  503 `OVERLOADED` with a `Retry-After` header, and a read past its deadline 504
+  `BACKEND_TIMEOUT`. None of them is a `null` for a person whose grants went unread:
+  resend the call.
 
 ## One token for every use
 
@@ -549,12 +651,41 @@ and a delegated token reads a collection only when its claim lists it. _Only wha
 choose_ lists three groups: **Namespaces**, **Collections** and **Repositories
 (read-only)**. A collection is offered by its title and the collections it sits in
 (`Documents › Papers`, its `col-…` name in its tooltip), and only where the person holds a
-grant on it directly, the grant the mint accepts; one read through a parent, a group or
-everyone is not offered. **Saves memories to** never lists a collection.
+grant on it directly; one read through a parent, a group or everyone is not offered.
+**Saves memories to** never lists a collection.
 
 Blank names become `token-<day>-<hex>`. Every token the person made is listed with what it
 reads and, when it records one, where it saves, and revoking it there ends it in every
 tool at once; a collection there is named by its title.
+
+### Toolset
+
+The setups a new token comes with mount an MCP listing, its toolset
+([choosing a toolset](../features/integrations/mcp-clients.md#choosing-a-toolset)). The
+**Toolset** choice of the dialog that shows a new token, under **Connect**, sets it for the
+setup shown, and `loom token create --toolset` and `create_token(toolset=...)` for the
+answer's `mcp_url` and `clients`:
+
+| Choice                             | `?toolset=`      | The client lists                                                                         |
+| ---------------------------------- | ---------------- | ---------------------------------------------------------------------------------------- |
+| Client default                     | none             | the `coding` tools in a coding agent, the server's default listing in any other client   |
+| Read only (`context`)              | `context`        | `loom_search`, `loom_fetch`, `loom_query` and `loom_op`, which serve reads only over MCP |
+| Memory and read (`core+context`)   | `core+context`   | the `core` memory tools beside the read tools                                            |
+| Coding and read (`coding+context`) | `coding+context` | the `coding` tools beside the read tools                                                 |
+
+A toolset is a setup, not a grant: it is not stored with the token, and the token's grants
+are the same on any URL, so another choice never needs a new token. The dashboard keeps the
+last choice for the next token and does not send it with the mint. A mint that names one
+gets it back as `toolset`, in the spelling the listing uses (`Coding context` is
+`coding+context`); a name that is no listing is a 422 and makes no token. A server a release
+behind makes the token without it and answers no `toolset`: `loom token create` prints the
+token, then `not applied by this server: toolset`, and exits 1, and the SDKs raise
+`NotAppliedError` with the token in its `answer`. Add `?toolset=<name>` to that token's MCP
+URL by hand.
+
+The Claude Code plugin's step keeps the coding tools it is built for: it takes Client
+default or Coding and read, and installs the plugin on the `coding` toolset under any other
+choice, which still applies to the `claude mcp add` command below it.
 
 ## Delegated tokens
 
@@ -575,10 +706,13 @@ what was asked for, cut to what the caller's token allows and to the caller's li
   `admin/token.mint` at most three `roles` entries. `loom mint-token` trims each name
   and refuses `-` with exit 2;
 - on each named namespace, at most the person's live grant; a namespace without one is
-  refused (403 naming it). A per-namespace child of a sign-in token (or of a flat
-  `loom mint-token` token) takes that grant, as the gate admits the token there on its
-  grant alone. A flat child, a child of a delegated or per-namespace token, and a child on
-  a restricted namespace also stay inside the caller's token role there;
+  refused (403 naming it). On a collection that grant is the one the person reads it by:
+  their own, a group's or `everyone`'s, on the collection or on one above it, or a
+  `public` grant on the collection itself at `viewer`. A per-namespace child of a sign-in
+  token (or of a flat `loom mint-token` token) takes that grant, as the gate admits the
+  token there on its grant alone. A flat child, a child of a delegated or per-namespace
+  token, and a child on a restricted namespace also stay inside the caller's token role
+  there;
 - `*` only from a sign-in token or a delegated `*` token, and it means "wherever the person
   holds a grant", at the caller's token role; from a narrower token it becomes that token's
   own namespace list, at the lowest role the narrower token holds on it (a role per
@@ -653,6 +787,25 @@ It names one namespace with the `writer` role, the caller administers that names
 server requires sign-in, and a captured token cannot issue another; a token it delegates
 carries no origin. A token whose `capture_origin` claim names another integration, or that
 is not a service account's, is refused.
+
+### My coding agent token
+
+A **My coding agent** token acts as you, for your own coding agent on any machine: its
+sessions count as yours, as when you sign in, and it reads mirrored documents as you
+([reader identity](#personal-agent-reader-identity)). Make one from **Settings → Tokens**
+(the **Credential type** of the **New token** form), with `loom token create --personal`
+after `loom login`, or with `create_token(personal=True)` on the session `loom.login()`
+stores. A token from `LOOM_API_KEY`, a file or a `/me#token=` link cannot make one.
+
+Its code reads follow the rule of every [delegated token](#delegated-tokens): it reads
+every repository the org may read, and any other repository you joined whatever
+namespaces it lists. A restricted repository is read only when the token names it, as
+every restricted namespace is.
+
+```bash
+loom login
+loom token create --personal --toolset coding+context --namespace app --namespace app-notes
+```
 
 ### Personal-agent reader identity
 
@@ -860,7 +1013,10 @@ classification cannot be read, access is denied.
   unlike the memberships `admin.users` leaves out, a registration is the operator's
   configuration and admits no bot there by itself. `/v1/admin/bots.list` lists a platform
   admin the bots of the orgs that admit it, and `loom bot list` an operator on the host
-  the bots of every org.
+  the bots of every org. An org admin's `/v1/admin/bots.list` lists its own org's bots
+  with each role, mapping and use cut to its view, so a restricted namespace it cannot
+  read is not named; the dashboard reads a bot's delegations from `delegation.list`
+  (scope `org`), cut the same way.
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever
@@ -1045,19 +1201,29 @@ another org grants nothing there.
 A [bot](../operations/sso.md#bots-and-ci) can be registered with a flag that narrows
 every token it gets, at `loom bot create` or `/v1/admin/bots.create`:
 
-| Flag                             | API field                             | What the bot's token may do                                                                                                                                                                                                                                                                                                                     |
-| -------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--read-only`                    | `read_only`                           | Hold every role at viewer on each namespace it is registered on, whatever role the registration names: every call that needs writer or above is refused, a repository member's own team-rule write included. A call open to a viewer that records something, such as a seen-marker or a removal request, is still served.                       |
-| `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its reads are answered as for a namespace that does not exist; every other call is refused 403 `grants_only`. |
-| `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                   |
+| Flag                             | API field                             | What the bot's token may do                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--read-only`                    | `read_only`                           | Hold every role at viewer on each namespace it is registered on, whatever role the registration names: every call that needs writer or above is refused, a repository member's own team-rule write included. A call open to a viewer that records something, such as a seen-marker or a removal request, is still served.                                                                                                                                                                                                                                                                                                 |
+| `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.resolve`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its op calls that answer content (a write such as `memory.set` included) are answered as for a namespace that does not exist, but the person erasure's preview and export; those, every other op and every route outside the op endpoint, the download and the watch stream among them, are refused 403 `grants_only`. `/v1/whoami` and `/v1/health` stay open to it. |
+| `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `--require-audience`             | `require_audience`                    | Name who will read the answer on every call that answers content (a write such as `memory.set` included), by the `audience` argument, the `X-Loom-Audience` header or a token bound to an audience ([reading for an audience](./audience-scoped-retrieval.md)). One that names none is refused 400 `audience_required`, and the watch stream, which takes no audience, 403 `audience_unsupported`; a bot that is grants-only too is refused as grants-only first on both.                                                                                                                                                 |
 
 A bot is read-only or grants-only, not both, and a platform-admin bot takes none of them.
 A grants-only bot reads no content, so it cannot also read as consenting people
 (`--delegation consented`, [below](#letting-a-bot-read-as-a-person)).
 The flags are set only once every replica enforces them: until then `ops.capabilities`
 and `/v1/whoami` report `bot_flags: pending`, and a registration that sets one is refused
-(422, or exit 2 from the CLI) naming the migration every replica must run. The bot's flags
+(422, or exit 2 from the CLI) naming the migration every replica must run.
+`--require-audience` waits for a later migration of its own, named the same way. The bot's flags
 show in `loom bot list`, `/v1/admin/bots.list` and the bot's own `/v1/whoami`.
+
+A bot can also be registered with audience groups, `--audience-groups <group>`
+(`audience_groups`), repeatable, up to 64 `group:<id>` principals: the groups whose members
+it may check with its own token (`identity.members_in`,
+[choosing an audience](./audience-scoped-retrieval.md#choosing-an-audience)). They narrow
+nothing and are never in a token: each call reads them from the bot's row, so a
+registration that sets them waits for no migration. Neither a platform-admin bot nor an
+`--agent-claim` trust takes audience groups.
 
 A change of flags is a replace (`--replace`, `replace: true`), which ends the bot's earlier
 tokens, its delegation tokens included. A replace names every flag the bot keeps: one that
@@ -1084,10 +1250,20 @@ namespace, so the bot reads only what that person may read, within its own roles
 revoked grant ends it at the next grant read. The one exception is a code repository open
 to the whole org: inside the bot's roles, its read needs no grant, as for anyone in the
 org. A namespace outside either answers as one that does not exist, with no hint about
-joining it, and mirrored sources read as for no one. `/v1/whoami` with the header reports
+joining it, and mirrored sources read as for no one. `/v1/whoami` with the header, or
+`loom whoami --on-behalf-of <subject>` with the bot's token, reports `act` (the bot),
 `acting_for_mode` (`attribution` or `strict`) and `ceiling`, the roles that bound every
-call. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to act for anyone;
-`loom bot create` warns when it is not.
+call, and `holds_own_grant`: whether the person holds a grant of their own (not through a
+group, `everyone` or a public grant) of at least viewer on a namespace of the caller's
+token, or on a collection above one; null when a read it needs fails. It names none of
+the person's groups or grants. A trusted caller also gets `acted_for_active`, whether a
+call for the person passes the acted-for check (false once they are revoked or
+deprovisioned; 503 when the check cannot be read), and with `?ceiling_access=true`,
+`ceiling_access`: for each namespace of its own roles that it may read, whether it is open
+to everyone and whether a person or a group holds a grant there
+([chat app identity](../architecture/security.md#chat-app-identity)).
+A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to act for anyone; `loom bot
+create` warns when it is not.
 
 ## Act for a service's end users
 
@@ -1299,9 +1475,38 @@ the bot for a new link. The person must be the one the link was made for: their 
 email, an alias of theirs or their login name. A person whose sign-in Loom has revoked,
 outright or by a cutoff after the sign-in, gets 403 with `reason: revoked`, and nothing is
 recorded. A link's state is at most 2048 characters, which a sign-in at an identity provider
-can carry, and the `platform_user_hint`, the return URL and the `client_state` share it:
-`delegation.consent_link` answers 422 with `reason: link_too_long` when the three make it
-longer.
+can carry, and the `platform_user_hint`, the return URL, the `client_state` and the
+audiences share it: `delegation.consent_link` answers 422 with `reason: link_too_long` when
+they make it longer, with `field: audiences` when the link fits without the audiences.
+
+### A consent bound to audiences
+
+A bot whose answers for the person reach others too (a team channel, a public thread) asks
+for those audiences in the link: `audiences`, at most 8, each `group:<id>` of the org,
+`everyone` or `public`. A person (`user:...`) answers 422 `consent_audience_kind`, and a
+group the org does not have or that has no member yet, or another spelling,
+`audience_unresolved`, as a read under such a group is. The page tells the person who may
+see what the bot reads for them, a group by its display name, and the approval binds every
+token of the consent to one of the audiences (the `aud_principal` claim): each content read
+with it is answered for that audience, and a request naming another is refused 403
+`audience_bound`. A consent of several audiences needs the bot to name one in the
+`aud_principal` form field of the redemption or exchange, which the answer echoes:
+
+```bash
+loom call delegation.consent_link platform_user_hint=ada@example.com \
+  return_url=https://helpdesk.example.com/loom/callback code_challenge=<S256 challenge> \
+  'audiences:=["group:support", "everyone"]'
+# later, for a reply in the support channel
+curl -s https://loom.example.com/oauth/token ... -d aud_principal=group:support
+```
+
+Without the field, a consent of several answers `invalid_request` with `reason:
+audience_ambiguous`; an audience the consent does not name, or any audience for a consent
+that names none, answers `invalid_target` with `reason: audience_not_permitted`, and a code
+sent with it stays unspent. A consent that names no audience binds none: its tokens read as
+the person, and each request may name an audience of its own. Until every replica binds
+such tokens, a link that asks for audiences answers 503 `rollout_incomplete` and an
+exchange that would bind one 503 `temporarily_unavailable` with `Retry-After: 30`.
 
 ### Tokens that read as the person
 
@@ -1370,14 +1575,15 @@ expiry, answers 400 with `reason` beside the OAuth error:
 }
 ```
 
-`consent_link` is a fresh consent link for the same person. The server cannot make up the
-PKCE challenge or the return URL a link needs, so it signs one only when the exchange sends
-them: `consent_code_challenge` (the S256 challenge of a verifier the bot keeps for the
-person), `consent_return_url` (one of the bot's registered redirect URIs) and optionally
-`consent_client_state`. Without them the refusal carries `reason` alone, and the bot asks
-`delegation.consent_link` itself. A malformed challenge, an unregistered return URL or a
-state over 512 characters answers `invalid_request` naming the field. The SDK helper below
-always sends them.
+`consent_link` is a fresh consent link for the same person, asking for the audiences the
+lapsed consent bound. The server cannot make up the PKCE challenge or the return URL a link
+needs, so it signs one only when the exchange sends them: `consent_code_challenge` (the
+S256 challenge of a verifier the bot keeps for the person), `consent_return_url` (one of
+the bot's registered redirect URIs) and optionally `consent_client_state`. Without them the
+refusal carries `reason` alone, and the bot asks `delegation.consent_link` itself, as it
+does when those audiences would make the link longer than a sign-in carries. A malformed
+challenge, an unregistered return URL or a state over 512 characters answers
+`invalid_request` naming the field. The SDK helper below always sends them.
 
 The exchange also answers `invalid_grant`, with no `reason`, for a code that is spent,
 expired, another bot's or sent with another verifier or return URL, and for a refresh grant
@@ -1434,16 +1640,20 @@ loom call delegation.list scope=org bot=helpdesk
 loom call delegation.list scope=org person=ada@example.com
 ```
 
-Each row names the consent's `consent_id`, the bot, the person, the namespaces,
-`granted_at`, `expires_at`, `last_used_at` (when a token was last issued under it, or null
-for none in 30 days) and `renewable` (it ends within the renewal notice; the bot asks the
-person again first). A page holds `limit` rows (50 by default, at most 200); pass the
-answer's `next_cursor` as `cursor` for the next. The namespaces are cut to the caller's own
-view of the org: one the person can no longer read, or a restricted namespace an org admin
-holds no grant on, is not named, a row cut this way answers `last_used_at` null, and a
-consent the caller's view reaches none of is not listed. When the last uses cannot be read
-within 150 ms, which an org with millions of exchanges in 30 days can take,
-`last_use_unread` is true and every row answers null.
+Each row names the consent's `consent_id`, the bot, the person, the namespaces, the
+`audiences` (each token of the consent is bound to one of them; empty binds none, so its
+tokens read as the person and each request may name an audience), `audience_names` (each of
+them in words, a group by its display name), `granted_at`, `expires_at`, `last_used_at`
+(when a token was last issued under it, or null for none in 30 days) and `renewable` (it
+ends within the renewal notice; the bot asks the person again first). A page holds `limit`
+rows (50 by default, at most 200); pass the answer's `next_cursor` as `cursor` for the
+next. The namespaces are cut to the caller's own view of the org: one the person can no
+longer read, or a restricted namespace an org admin holds no grant on, is not named, a row
+cut this way answers `last_used_at` null, and a consent the caller's view reaches none of
+is not listed. When the last uses cannot be read within 150 ms, which an org with millions
+of exchanges in 30 days can take, `last_use_unread` is true and every row answers null.
+When the group names cannot be read, each group is named `a group whose name could not be
+read`, and the rows are still listed.
 
 Both ops answer only a sign-in session of the person, an MCP client's included, or an org
 admin; a token a bot holds to read as the person gets 403 `AUTH_INSUFFICIENT`.
@@ -1455,8 +1665,110 @@ refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by default): the bot's ne
 under the consent is refused within it on every replica, and its next exchange answers
 `delegation_required`.
 
+### Group consent by an org admin
+
+An org admin can consent once for every member of a group, so a bot reads as any of them
+with no approval page: in the dashboard, **Users → Bots**, the bot's **Details** →
+**Group consent**, or from the CLI:
+
+```bash
+# GNU date: 30 days from today, within the range the paragraph below gives.
+loom call delegation.admin_consent.set bot=helpdesk group=support-team \
+  expires_at="$(date -u -d '+30 days' +%Y-%m-%dT00:00:00Z)"
+loom call delegation.admin_consent.list bot=helpdesk
+loom call delegation.admin_consent.revoke bot=helpdesk group=support-team
+```
+
+`group` is the group's id as group grants name it, without `group:`. The consent records
+the bot's roles when it is set, each namespace at the bot's role there, and ends at
+`expires_at`, which must be after now and at most `LOOM_AUTH_DELEGATION_MAX_DAYS` ahead; a
+second `set` for the same bot and group takes the new expiry and roles and keeps the admin
+who created it (`created: false`). The
+three ops answer an org admin of the org on a token they use themselves: a token another
+minted for them, a bot reading as them, an impersonated token or a service account gets
+403 `AUTH_INSUFFICIENT` with `reason: person_required`, and anyone who is no org admin of
+the org gets 403. `set` answers 422 with `reason` `not_delegation_bot` for a bot
+not registered with `--delegation consented`, `no_ceiling` for one that reads no namespace,
+`expires_at` for an end out of range, `group_unknown` for an id no group with members holds,
+and `too_many_group_consents` when the org holds 1000 live group consents; 403
+`delegation_disabled` while `LOOM_AUTH_DELEGATION_ENABLED` is off; and 503
+`rollout_incomplete` until every replica runs the release that stores group consents. `revoke` works with the
+setting off and for a disabled bot, so an admin can always end one, and answers `revoked:
+false` when none was live. The listing pages by `limit` (100 by default, at most 500) and
+`next_cursor`, cuts each consent's namespaces to the admin's own view, and leaves out one
+the view reaches none of.
+
+The bot asks for a token with a person assertion in place of a refresh grant: a JWT signed
+by one of its registered keys, with header `typ: loom-person+jwt` and claims `iss` the bot's
+name, `sub` the person's email address, `aud` the token endpoint, `iat`, `exp` at most five
+minutes after it, and `jti`. Each assertion is taken once.
+
+```bash
+curl -s https://loom.example.com/oauth/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange -d client_id=helpdesk \
+  -d subject_token=<person assertion> \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:jwt \
+  -d actor_token=<a fresh assertion signed with the bot's key> \
+  -d actor_token_type=urn:ietf:params:oauth:token-type:jwt
+```
+
+The person is found by that address in the bot's org, and the group consents that cover
+them are those whose group holds them, as their group grants read it. The token reads as
+the person, as a personal consent's does, and also names the group: every request checks
+that the person is still in it, and a person removed from the group gets 401
+`delegation_inactive` within the group cache's poll (`LOOM_ACL_WATERMARK_POLL_SECONDS`, 1 s
+by default). An address that names no person, a person no live group consent of the bot
+covers, and a member who opted out all get the same answer, 400 `invalid_grant` with
+`reason: delegation_required` and, when the exchange sent the consent fields, a
+`consent_link` for that address: the bot cannot tell them apart. A personal consent of the
+same person and bot is served through its refresh grant first, so it outranks the group. An
+org admin's group consent names no audience, so the exchange refuses any `aud_principal`
+with 400 `invalid_target` and `reason: audience_not_permitted`, before it spends the
+assertion or reads the person, and answers every person alike. A person whose own live
+consent to the bot names audiences gets the `delegation_required` answer, with a link that
+asks for those audiences: a group consent's token would read wider than they consented to.
+Their approval of such a consent ends the group-consent tokens the bot holds for them
+within the revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by default):
+the revocation is written before the approval spends the link and holds 1265 s, about 21
+minutes: the longest token lifetime, the JWT leeway's cap, the time the consent's write may
+take to land and the replicas' clock skew. Should their own consent end within that time or
+be approved again without audiences, or the approval not land (a spend answered 503 and not
+sent again, a link already spent, a consent write that failed after the spend), the exchange
+answers them `delegation_required` until the revocation lapses.
+No renewal link is answered for a group consent: its org admin renews it. Until every
+replica runs the release that checks the group on each request, the exchange answers 503
+`temporarily_unavailable` with `Retry-After: 30` before either assertion is spent.
+
+### Opting out of a group consent
+
+A member's own listing (`delegation.list` with `scope=own`, Connected accounts → Bots that
+read as you) shows each group consent that holds them with `kind: admin_group`, its `group`,
+and `opted_out`. Their `delegation.revoke` of that consent's id opts them out of the bot
+reading as them through any group (`opted_out: true`, `revoked: false`): the consent stands
+for everyone else, the person's group-consent tokens are refused within
+`effective_within_s`, and the bot's next exchange for them answers `delegation_required`.
+Opting out again writes nothing. There is no op to take an opt-out back: a person who wants
+the bot again approves it on the page its consent link opens, which records a personal
+consent the opt-out does not touch. An org admin who names a group consent that does not
+hold them gets 422 `reason: use_admin_consent_revoke`; anyone else gets the 404 of an
+unknown id.
+
 ## Where to use it
 
+- `delegation.admin_consent.list`
+  ([reference](../reference/operations/delegation.md#delegationadmin_consentlist)): in the
+  dashboard, Users → Bots → Group consent for an org admin;
+  `loom call delegation.admin_consent.list`; over MCP through `loom_op`.
+- `delegation.admin_consent.revoke`
+  ([reference](../reference/operations/delegation.md#delegationadmin_consentrevoke)): in the
+  dashboard, Users → Bots → Group consent for an org admin;
+  `loom call delegation.admin_consent.revoke bot=<bot> group=<group>`; not served over MCP,
+  because only an org admin decides.
+- `delegation.admin_consent.set`
+  ([reference](../reference/operations/delegation.md#delegationadmin_consentset)): in the
+  dashboard, Users → Bots → Group consent for an org admin;
+  `loom call delegation.admin_consent.set bot=<bot> group=<group> expires_at=<time>`; not
+  served over MCP, because only an org admin decides.
 - `delegation.consent_link`
   ([reference](../reference/operations/delegation.md#delegationconsent_link)): a bot calls it
   with its own token, with `loom call delegation.consent_link`, or over MCP through
@@ -1470,8 +1782,13 @@ under the consent is refused within it on every replica, and its next exchange a
   `loom call delegation.list` with `scope=own`, or `scope=org` for an org admin; over MCP
   through `loom_op`.
 - `delegation.revoke` ([reference](../reference/operations/delegation.md#delegationrevoke)):
-  in the dashboard, Revoke on Connected accounts → Bots that read as you;
-  `loom call delegation.revoke` with `consent_id=<id>`; over MCP through `loom_op`.
+  in the dashboard, Revoke, or Opt out on a group row, on Connected accounts → Bots that read
+  as you; `loom call delegation.revoke` with `consent_id=<id>`; over MCP through `loom_op`.
+- `grants.resolve` ([reference](../reference/operations/grants.md#grantsresolve)): a
+  program that keeps a namespace's grants in step with an external directory calls it with
+  an admin's token, or `loom call grants.resolve 'subjects:=["alice@example.com"]'`, or
+  `agent.grants.resolve` in the Python SDK; over MCP through `loom_op`; no dashboard page
+  calls it.
 
 ## Related
 

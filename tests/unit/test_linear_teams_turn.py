@@ -1141,3 +1141,40 @@ def test_a_turn_that_cannot_read_the_classification_looks_up_no_customer_request
     # Only the team turned private reached it: it goes to the privacy removal.
     assert uri not in world.docs and [c["uris"] for c in removals] == [[uri]]
     assert "rescope" not in _teams(world)[ops]
+
+
+APP = '{"client_id": "app-client-id", "client_secret": "app-client-secret"}'
+
+
+def _app_source(*items: dict[str, Any]) -> KnowledgeSource:
+    """A team source whose credential is an app's client id and secret."""
+    sealed = seal("knowledge_sources.credential", APP)
+    return dataclasses.replace(_teams_source(*items), credential_enc=sealed)
+
+
+def test_an_app_s_token_is_minted_once_across_turns_and_sent_as_a_bearer(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    world.sources = [_app_source(_team(eng))]
+    _sync()
+    tracker.issues[uid(1)]["updatedAt"] = at(30)
+    result = _sync()
+    assert result.changed == 1 and _detail(world)["status"] == "ok"
+    assert tracker.mints == 1
+    assert {r["authorization"] for r in tracker.requests} == {"Bearer app-token-1"}
+
+
+def test_a_refused_mint_ends_the_turn_with_the_credential_invalid(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.mint_status = 401
+    world.sources = [_app_source(_team(eng))]
+    result = _sync()
+    detail = _detail(world)
+    assert detail["status"] == "credential_invalid" and result.changed == 0
+    assert tracker.requests == [] and world.docs == {}
+    assert "app-client-secret" not in str(detail)

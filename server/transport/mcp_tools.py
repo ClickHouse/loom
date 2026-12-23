@@ -157,7 +157,8 @@ def _name_ops_in_fields(schema: Any, listed: Set[str], *, writes: bool) -> Any:
 
 # The hand-written tools of every listing but `assistant` and the listing of
 # code tools alone (which leaves them callable by name); the builder below makes
-# one descriptor for each. A plugin connection lists no `loom_activate` (`_listing`).
+# one descriptor for each. A plugin connection lists no `loom_activate` (`_listing`),
+# and in code mode a toolset with a `context` part keeps `loom_search` and `loom_op`.
 SYNTHETIC_TOOL_NAMES = frozenset(
     {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME, _LOOM_ACTIVATE_TOOL_NAME}
 )
@@ -606,14 +607,18 @@ def assistant_connection(requested: str | None) -> bool:
 def _context_description(op_name: str) -> str:
     """A `context` tool's text with its LIMITS line filled from the live bounds, as the
     listing reads every setting: the same bytes for every caller of the deployment. Only
-    the two placeholders are replaced, so the shared sentences and the EXAMPLE JSON the
-    text holds keep their braces as written."""
+    the placeholders are replaced, so the shared sentences and the EXAMPLE JSON the text
+    holds keep their braces as written. A call's byte bound is named in whole MiB, at
+    least 1, which the setting's floor keeps."""
     from server.settings import settings
 
     return (
         CONTEXT_TOOL_DESCRIPTIONS[op_name]
         .replace("{top_k_max}", str(settings.search_top_k_max))
         .replace("{items_max}", str(settings.knowledge_fetch_max_items))
+        .replace("{calls_max}", str(settings.live_query_max_calls))
+        .replace("{result_mib}", str(settings.live_result_max_bytes // 2**20))
+        .replace("{handle_ttl_s}", str(settings.live_handle_ttl_s))
     )
 
 
@@ -702,15 +707,25 @@ def _tool_names(ops: list[Operation], resolved: str) -> set[str]:
 def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation], set[str]]:
     """The registry ops a `tools/list` on a resolved toolset describes, and every
     tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
-    the code tools alone, `memory` every tool but those. ``plugin`` is its
+    the code tools alone, `memory` every tool but those, whichever part holds them.
+    The `context` tools alone stay in either plane: on a toolset with a `context` part
+    `code` keeps them, `loom_search` and `loom_op` among them. ``plugin`` is its
     `plugin_listing`: the `coding` roster without the ops the plugin's hooks run, and
     no `loom_activate`, whose profile the `initialize` instructions carry. `context`
     alone lists no `loom_activate` either: it has no memory loop to activate, and a
     union with it keeps its other part's."""
     ops = listed_ops(resolved, hook_ops=PLUGIN_HOOK_OPS if plugin else frozenset())
     if plane == "code":
-        ops = [op for op in ops if op.name.startswith("code.")]
-        return ops, {op.mcp_tool_name for op in ops}
+        context = has_context(resolved)
+        ops = [
+            op
+            for op in ops
+            if op.name.startswith("code.") or (context and op.name in _MCP_CONTEXT_OPS)
+        ]
+        names = {op.mcp_tool_name for op in ops}
+        if context:
+            names |= {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME}
+        return ops, names
     if plane == "memory":
         ops = [op for op in ops if not op.name.startswith("code.")]
     names = _tool_names(ops, resolved)
@@ -861,10 +876,11 @@ def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
     repository whose URL asks for the compact profile, and a plugin connection in
     code mode, bound or not. `memory`, every tool but the code tools: a plugin
     connection in memory mode. A plugin's mode counts on a toolset with a `coding`
-    part, where its profile's own instructions do. ``schema_profile`` is the URL's
-    own value: a compact profile that is only the deployment's default keeps every
-    tool listed, since the client did not ask for the narrower listing. Every other
-    tool stays callable by name."""
+    part, where its profile's own instructions do, and narrows every part but
+    `context`: on a toolset with a `context` part the `context` tools stay in either
+    plane (`_listing`). ``schema_profile`` is the URL's own value: a compact profile that
+    is only the deployment's default keeps every tool listed, since the client did not
+    ask for the narrower listing. Every other tool stays callable by name."""
     from server.settings import settings
 
     if lists_follow_code_scope(toolset, schema_profile):
@@ -875,7 +891,8 @@ def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
 
 
 def code_only_listing(toolset: str | None, schema_profile: str | None) -> bool:
-    """Whether this connection lists the code tools alone (`listing_plane`)."""
+    """Whether this connection lists the code plane (`listing_plane`): the code tools
+    alone, and on a toolset with a `context` part the `context` tools beside them."""
     return listing_plane(toolset, schema_profile) == "code"
 
 
@@ -940,6 +957,22 @@ def _base_input_schema(op: Operation, *, context: bool) -> dict[str, Any]:
                 # Line endpoints fit a JavaScript integer and need numeric bounds.
                 pair["items"]["type"] = "integer"
     return input_schema
+
+
+def _name_ops_in_descriptors(
+    descriptors: list[dict[str, Any]], listed: Set[str], *, writes: bool, full: bool
+) -> None:
+    """Render the ops each descriptor's text and field descriptions name for the listing
+    (`name_ops_for_listing`). ``full``: the profile sends output schemas, whose fields
+    are rendered too."""
+    schemas = ("inputSchema", "outputSchema") if full else ("inputSchema",)
+    for d in descriptors:
+        if d["name"] == LOOM_OP_TOOL_NAME:  # built for this listing already
+            continue
+        d["description"] = name_ops_for_listing(d["description"], listed, writes=writes)
+        for schema in schemas:
+            if schema in d:
+                d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)
 
 
 async def _tools_descriptor(
@@ -1026,7 +1059,7 @@ async def _tools_descriptor(
         if profile == "full":  # the one profile that sends it
             descriptor["outputSchema"] = structured_output_schema(op.output_model)
         descriptors.append(descriptor)
-    if not is_assistant(toolset) and not code_only:
+    if not is_assistant(toolset) and (not code_only or context):
         descriptors.extend(
             _synthetic_tool_descriptors(toolset, listed, writes=writes, full=profile == "full")
         )
@@ -1036,15 +1069,7 @@ async def _tools_descriptor(
         descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
     )
     _with_result_size_hints(descriptors)
-    # only the full profile sends output schemas
-    schemas = ("inputSchema", "outputSchema") if profile == "full" else ("inputSchema",)
-    for d in descriptors:
-        if d["name"] == LOOM_OP_TOOL_NAME:  # built for this listing already
-            continue
-        d["description"] = name_ops_for_listing(d["description"], listed, writes=writes)
-        for schema in schemas:
-            if schema in d:
-                d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)
+    _name_ops_in_descriptors(descriptors, listed, writes=writes, full=profile == "full")
     return apply_schema_profile(descriptors, profile)
 
 
@@ -1480,7 +1505,8 @@ def _applied_line(applied: Sequence[Mapping[str, Any]]) -> str:
 
 def _cut_line(cut: SearchCut) -> str:
     """The line of a cut answer: what bound it, the hits it left out and clipped, and the
-    call that reads the rest or the fields that narrow the call."""
+    calls that read the rest (the live results through their own) or the fields that
+    narrow the call."""
     reply = cut.cut
     bound = (
         "the transport ceiling mcp_reply_max_chars"
@@ -1490,10 +1516,12 @@ def _cut_line(cut: SearchCut) -> str:
     dropped, clipped = int(reply.get("dropped") or 0), int(reply.get("clipped") or 0)
     line = f"Cut to fit {bound}: {dropped} hit{'' if dropped == 1 else 's'} left out"
     line += f", {clipped} clipped." if clipped else "."
-    steps = []
-    resume = reply.get("next")
-    if isinstance(resume, dict) and resume.get("tool"):
-        steps.append(f"read the rest with {resume['tool']} {json.dumps(resume.get('arguments'))}")
+    reads = [
+        f"{what} with {call['tool']} {json.dumps(call.get('arguments'))}"
+        for what, key in (("the rest", "next"), ("the live results left out", "next_live"))
+        if isinstance(call := reply.get(key), dict) and call.get("tool")
+    ]
+    steps = [f"read {' and '.join(reads)}"] if reads else []
     if cut.narrow:
         steps.append(
             f"narrow the call with {' or '.join(NARROW_HINTS.get(n, n) for n in cut.narrow)}"
@@ -1766,11 +1794,11 @@ def search_answer(
     cut: SearchCut | None = None,
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
-    summary clients read first — the tracker verdict, the counts, the reply budget's cut,
-    the options served otherwise than sent, a line for each name a person marked not an
-    entity, then each section's hits, those of documents followed by a line when
-    `knowledge.cut.next` lists more — and the lean structured result. `payload` is the
-    op's output as the handler assembled it;
+    summary clients read first — the tracker verdict, the counts, the audience the answer
+    was read for, the reply budget's cut, the options served otherwise than sent, a line
+    for each name a person marked not an entity, then each section's hits, those of
+    documents followed by a line when `knowledge.cut.next` lists more — and the lean
+    structured result. `payload` is the op's output as the handler assembled it;
     `namespace` the one it addressed; `instructions` whether a reader block is preceded
     by the full reading rule rather than its pointer (`reading_rule_due`: the caller marks
     the session once the answer is sent); `reviewed_only` the validated input's flag, which
@@ -1797,6 +1825,9 @@ def search_answer(
         reviewed_only=reviewed_only,
         left_out=cut.left_out if cut is not None else {},
     )
+    # Who the answer was kept to read for; the coverage block counts what that withheld.
+    if audience := payload.get("audience"):
+        lines.append(f"audience: {audience}")
     if cut is not None:
         lines.append(_cut_line(cut))
     if applied := _applied_line(payload.get("applied") or ()):

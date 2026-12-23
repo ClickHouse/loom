@@ -15,6 +15,7 @@ import pytest
 
 from server.core import pg, pg_grants
 from server.core.errors import ValidationError
+from server.core.principals import PUBLIC
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "schemas" / "pg_migrations" / "115_namespace_grants.sql"
@@ -406,8 +407,9 @@ async def test_a_one_spelling_subject_reads_its_grant_map_from_postgres_alone(
         found = await grant_cache._read("acme", subject)
         assert found.ranks == {"ns": 2} and found.held == (subject,)
         assert found.spellings == frozenset([subject])
-        # One statement, whose registry part does not run (`human` false).
-        assert fetch.sent[-1][1] == ("acme", subject, False)
+        # One statement, whose registry part does not run (`human` false); `$4` is the
+        # public principal, which ranks a tied `public` row only for itself.
+        assert fetch.sent[-1][1] == ("acme", subject, False, PUBLIC)
     assert len(fetch.sent) == 4
 
 
@@ -434,9 +436,10 @@ async def test_the_people_map_reads_the_registry_and_links_heads_in_one_statemen
         return accounts
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    found, persons = await grants._persons("acme", ["ns"])
+    found, (persons, stranded) = await grants._persons("acme", ["ns"], {})
     assert found == subjects
     assert persons == ["ann", "ann", "bob", "agent:bot", "carol@x.io"]
+    assert stranded == [False] * 5
     (_, people), (sql, args) = sent
     assert people == ("acme", ["ns"])
     assert "loom.sso_links" in sql and "loom.namespaces" in sql

@@ -37,7 +37,6 @@ from server.core.ch import get_client, probe_reader_user
 from server.core.errors import classified
 from server.core.logging_config import configure_logging
 from server.insights.app.provider_barrier import participant_lifespan
-from server.knowledge.app.extractors import capabilities_refresh_loop
 from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
 from server.memory.app import embedder_calibration, pg_lanes
 from server.observability import get_emitter, loop_lag
@@ -358,8 +357,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     await boot.probe_providers(ch)
     track(asyncio.create_task(refresh_loop(), name="provider-configuration-refresh"))
-    # The hidden-text capability snapshot; with no extractor configured it holds none.
-    track(asyncio.create_task(capabilities_refresh_loop(), name="extractor-capabilities"))
+    for task in boot.start_health_snapshots():
+        track(task)
     # SIGTERM: not ready first, the port closes LOOM_SHUTDOWN_READY_DELAY_S later.
     boot.install_drain_on_sigterm()
 
@@ -647,9 +646,13 @@ app.include_router(_org_admin_router)
 app.include_router(_cell_admin_router)
 app.include_router(_provider_router)
 
+from server.identity.app.admin_account_routes import (  # noqa: E402
+    org_router as _account_org_router,
+)
 from server.identity.app.admin_account_routes import router as _account_admin_router  # noqa: E402
 
 app.include_router(_account_admin_router)
+app.include_router(_account_org_router)
 
 # The caller API (/v1/me/*); the dashboard page itself attaches last, below.
 from server.identity.app import me_routes as _me_handlers  # noqa: E402
@@ -666,6 +669,7 @@ from server import health as _health  # noqa: E402
 from server.assistant.app import routes as _assistant_routes  # noqa: E402
 from server.auth import routes as _auth_routes  # noqa: E402
 from server.auth import security_events as _security_events  # noqa: E402
+from server.insights.app import compliance_routes as _compliance_routes  # noqa: E402
 from server.knowledge.app import download_routes as _knowledge_download  # noqa: E402
 from server.knowledge.app import source_push_routes as _source_push  # noqa: E402
 from server.knowledge.app import upload_routes as _knowledge_upload  # noqa: E402
@@ -674,6 +678,7 @@ _assistant_routes.attach(app)
 _auth_routes.attach(app)
 # The security event receiver answers 404 until a transmitter is configured.
 _security_events.attach(app)
+_compliance_routes.attach(app)
 _health.attach(app)
 _knowledge_download.attach(app)
 _knowledge_upload.attach(app)

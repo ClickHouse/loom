@@ -60,11 +60,11 @@ from server.code.app.spans import (
 )
 from server.code.domain import deadline as code_deadline
 from server.code.domain.extract.chunker import continuation_prefixes
-from server.code.domain.index.grep_plan import ascii_lower
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import estimate_json_tokens
 from server.code.store.index import CodeRepo
+from server.core.ascii_case import ascii_lower
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import caller_shaped, class_timeout_s
 from server.core.errors import ValidationError

@@ -67,7 +67,7 @@ async def test_counts_use_the_list_projection_on_both_authorities(
     counts = await documents.current_document_counts("o", ["col-a", "col-empty"], ch=ch)
     assert counts == {"col-a": 7, "col-empty": 0}
     assert len(ch.calls) == 1
-    assert ch.calls[0].params == {"org": "o", "ns": ["col-a", "col-empty"], "lim": 2}
+    assert ch.calls[0].params == {"org": "o", "lim": 4, "ls_g0": ["col-a", "col-empty"]}
     assert "superseded_at IS NULL" in ch.calls[0].sql
     assert "GROUP BY namespace" in ch.calls[0].sql
     assert await documents.current_document_counts("o", [], ch=ch) == {}

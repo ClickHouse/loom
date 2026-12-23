@@ -8,7 +8,8 @@ private one answers `missing_scope` (`groups:read`), as Slack does for a token w
 private-channel scope, unless the token's scopes hold `groups:read` and `groups:history`
 (`PRIVATE_SCOPES`). Such a token is answered `channel_not_found` for a private channel the
 app is not in, as Slack answers a bot token: as if the channel did not exist.
-`members[channel]` answers conversations.members, paged
+conversations.list pages the workspace's public channels, the app in them or not,
+`page_size` at a time. `members[channel]` answers conversations.members, paged
 `page_size_members` at a time. `queue(method, response)` answers the next request of `method`
 with `response` instead.
 
@@ -48,7 +49,7 @@ class FakeSlack:
     channels: dict[str, dict[str, Any]] = field(default_factory=dict)
     requests: list[httpx.Request] = field(default_factory=list)
     answers: dict[str, list[httpx.Response]] = field(default_factory=dict)
-    # users.conversations: channels a page holds.
+    # users.conversations and conversations.list: channels a page holds.
     page_size: int = 1000
     messages: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     threads: dict[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)
@@ -108,6 +109,8 @@ class FakeSlack:
             return self._info(params["channel"], self._private(request))
         if method == "users.conversations":
             return self._app_channels(params.get("cursor", ""), params["types"])
+        if method == "conversations.list":
+            return self._public_channels(params)
         if method == "conversations.members":
             return self._members(params)
         if method == "conversations.history":
@@ -218,6 +221,19 @@ class FakeSlack:
             if c["is_member"] and c["is_private"] == private and not c.get("is_mpim")
         ]
         start = int(cursor or 0)
+        page = held[start : start + self.page_size]
+        more = start + self.page_size < len(held)
+        meta = {"next_cursor": str(start + self.page_size) if more else ""}
+        return httpx.Response(200, json={"ok": True, "channels": page, "response_metadata": meta})
+
+    def _public_channels(self, params: httpx.QueryParams) -> httpx.Response:
+        archived = params.get("exclude_archived") != "true"
+        held = [
+            c
+            for c in self.channels.values()
+            if not c["is_private"] and not c.get("is_mpim") and (archived or not c["is_archived"])
+        ]
+        start = int(params.get("cursor") or 0)
         page = held[start : start + self.page_size]
         more = start + self.page_size < len(held)
         meta = {"next_cursor": str(start + self.page_size) if more else ""}

@@ -237,6 +237,25 @@ def test_a_person_filter_an_older_server_ignored_raises() -> None:
     assert _post("erasure.list", {"status": "done"}, unsent) == unsent
 
 
+def test_an_import_end_an_older_server_dropped_raises() -> None:
+    """Fails when an import answer without `valid_to_written` reaches the caller as one
+    that stored the ends its entries named: a server a release behind drops a field of
+    each entry without naming it and writes the entries with no end. An import naming
+    no end, and the answer of a server that read the field, are returned."""
+    ended = {"entries": [{"value": "a"}, {"value": "b", "valid_to": "2024-06-01T10:00:00Z"}]}
+    older = {"totals": {"written": 2}, "results": []}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("memory.import", ended, older)
+    err = raised.value
+    assert (err.fields, err.stored) == (("valid_to",), True)
+    assert str(err) == (
+        "memory.import: this server does not support valid_to; it stored the write without it"
+    )
+    assert _post("memory.import", {"entries": [{"value": "a"}]}, older) == older
+    applied = {**older, "valid_to_written": 1}
+    assert _post("memory.import", ended, applied) == applied
+
+
 def test_an_audience_header_the_answer_does_not_echo_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -252,6 +271,169 @@ def test_an_audience_header_the_answer_does_not_echo_raises(
     echoed = {"results": [], "audience": ["group:g1"]}
     assert _post("memory.search", {"query": "q"}, echoed, hook_headers=header) == echoed
     assert _post("memory.search", {"query": "q"}, {"results": []}) == {"results": []}
+
+
+# What a build before audiences answers a search that names one: the field named, no echo.
+N1_AUDIENCE = {"results": [], "ignored_args": ["audience"]}
+N_AUDIENCE = {"results": [], "audience": "group:g"}
+
+
+def _audience_server(
+    monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]
+) -> list[httpx.Request]:
+    """Every request an Agent built after this sends, each answered with `answer`."""
+    seen: list[httpx.Request] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json=answer)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    return seen
+
+
+def _agent(**options: Any) -> Agent:
+    return Agent("acme", "docs", "a", base_url="http://loom.test", api_key="k", **options)
+
+
+async def test_an_agent_audience_is_sent_on_every_call_and_its_echo_required(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an Agent built with an audience leaves it off a call, or takes a content
+    answer that does not echo it as one kept to the audience. An op that answers no
+    content carries the header and needs no echo."""
+    seen = _audience_server(monkeypatch, N_AUDIENCE)
+    async with _agent(audience=" group:g ") as a:
+        assert await a.call("search.query", query="q") == N_AUDIENCE
+        await a.call("ops.capabilities")
+    assert [r.headers.get("X-Loom-Audience") for r in seen] == ["group:g", "group:g"]
+    _audience_server(monkeypatch, {"results": []})
+    async with _agent(audience="group:g") as a:
+        await a.call("ops.capabilities")
+        with pytest.raises(NotAppliedError) as raised:
+            await a.call("search.query", query="q")
+    assert (raised.value.fields, raised.value.stored) == (("audience",), False)
+
+
+@pytest.mark.parametrize(
+    ("env", "given", "sent"),
+    [
+        ("everyone", None, "everyone"),
+        ("everyone", "", None),
+        ("everyone", "group:g", "group:g"),
+        (None, None, None),
+    ],
+)
+async def test_loom_audience_is_the_agent_default(
+    monkeypatch: pytest.MonkeyPatch, env: str | None, given: str | None, sent: str | None
+) -> None:
+    if env is None:
+        monkeypatch.delenv("LOOM_AUDIENCE", raising=False)
+    else:
+        monkeypatch.setenv("LOOM_AUDIENCE", env)
+    seen = _audience_server(monkeypatch, {"results": [], "audience": sent})
+    async with _agent(audience=given) as a:
+        await a.call("search.query", query="q")
+    assert seen[0].headers.get("X-Loom-Audience") == sent
+
+
+@pytest.mark.parametrize("by", ["field", "header"])
+async def test_an_audience_an_older_server_ignored_raises(
+    monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """Fails when a search a build before audiences answered, which names `audience` in
+    `ignored_args` and echoes none, reaches the caller: that answer was kept to the caller
+    alone, not to who will read it. The current build's echo returns."""
+    options: dict[str, Any] = {"audience": "group:g"} if by == "header" else {}
+    body = {"query": "q", **({"audience": "group:g"} if by == "field" else {})}
+    _audience_server(monkeypatch, N1_AUDIENCE)
+    async with _agent(**options) as a:
+        with pytest.raises(NotAppliedError) as raised:
+            await a.call("search.query", body)
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("audience",), False, "NOT_APPLIED")
+    _audience_server(monkeypatch, N_AUDIENCE)
+    async with _agent(**options) as a:
+        assert await a.call("search.query", body) == N_AUDIENCE
+
+
+def _download_server(monkeypatch: pytest.MonkeyPatch, echo: str | None) -> list[httpx.Request]:
+    """Every request an Agent built after this sends, each answered with the file's bytes
+    and, unless `echo` is None, the audience echo a current server's download sets."""
+    seen: list[httpx.Request] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        headers = {"X-Request-Id": "rid-d"} | ({"X-Loom-Audience": echo} if echo else {})
+        return httpx.Response(200, content=b"# Notes\n", headers=headers)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    return seen
+
+
+async def test_a_download_with_an_audience_requires_its_echo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a download sent with an audience returns the file of a server that does
+    not echo it, which served the file for the caller alone, or when a download sent with
+    none needs an echo."""
+    seen = _download_server(monkeypatch, "group:g")
+    async with _agent(audience="group:g") as a:
+        assert await a.knowledge.download("repo://a.md") == b"# Notes\n"
+    assert seen[0].headers.get("X-Loom-Audience") == "group:g"
+    _download_server(monkeypatch, None)
+    async with _agent(audience="group:g") as a:
+        with pytest.raises(NotAppliedError) as raised:
+            await a.knowledge.download("repo://a.md")
+    err = raised.value
+    assert (err.fields, err.stored, err.request_id, err.status) == (
+        ("audience",),
+        False,
+        "rid-d",
+        200,
+    )
+    assert str(err) == (
+        "knowledge.download: this server does not support audience; it answered without it"
+    )
+    _download_server(monkeypatch, None)
+    async with _agent(audience="") as a:
+        assert await a.knowledge.download("repo://a.md") == b"# Notes\n"
+
+
+async def test_an_audience_goes_to_no_route_that_answers_no_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an Agent built with an audience sends it to a route outside the op
+    registry that answers no content, which refuses the header, or leaves it off the
+    download."""
+    seen = _download_server(monkeypatch, "group:g")
+    async with _agent(audience="group:g") as a:
+        await a.transport.request("GET", "/v1/me/default-namespace")
+        await a.transport.request("POST", "/v1/knowledge.upload", content=b"x")
+        await a.knowledge.download("repo://a.md")
+    assert [r.headers.get("X-Loom-Audience") for r in seen] == [None, None, "group:g"]
+
+
+@pytest.mark.parametrize("audience", ["group:a\nb", "group:\u00e9"])
+def test_an_audience_that_is_no_header_text_is_refused_when_built(
+    monkeypatch: pytest.MonkeyPatch, audience: str
+) -> None:
+    """Fails when a value no header can carry is taken, or its refusal leaves out
+    `LOOM_AUDIENCE`, which an Agent given no audience reads."""
+    refused = r"^Transport: audience \(or LOOM_AUDIENCE\) must be printable ASCII"
+    with pytest.raises(LoomError, match=refused):
+        Transport("http://loom.test", audience=audience)
+    monkeypatch.setenv("LOOM_AUDIENCE", audience)
+    with pytest.raises(LoomError, match=refused):
+        _agent()
 
 
 def test_not_applied_keeps_sent_order() -> None:
@@ -480,6 +662,38 @@ async def test_a_document_or_unified_search_whose_tag_filter_an_older_server_ign
     assert (unified.value.fields, unified.value.stored) == (("tags_every",), False)
 
 
+async def test_a_search_whose_recheck_an_older_server_ignored_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `knowledge.search` or `search.query` takes an answer that names a sent
+    `recheck_permissions` in `ignored_args` as a rechecked one: that server served every
+    hit as last synced. A search that sends no recheck passes."""
+    sent: list[dict[str, Any]] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        ignored = ["recheck_permissions"] if "recheck_permissions" in body else []
+        return httpx.Response(200, json={"results": [], "ignored_args": ignored})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "docs", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        await a.knowledge.search("deploy window")
+        with pytest.raises(NotAppliedError) as document:
+            await a.knowledge.search("deploy window", recheck_permissions=3)
+        with pytest.raises(NotAppliedError) as unified:
+            await a.client.search.query({"query": "deploy window", "recheck_permissions": 3})
+    assert ["recheck_permissions" in body for body in sent] == [False, True, True]
+    assert document.value.fields == ("recheck_permissions",)
+    assert unified.value.fields == ("recheck_permissions",)
+
+
 async def test_a_document_check_an_older_server_answered_unfiltered_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -505,6 +719,37 @@ async def test_a_document_check_an_older_server_answered_unfiltered_raises(
             await a.audit.list(document="https://drive.google.com/file/d/1AbC/view")
     err = raised.value
     assert (err.fields, err.stored, err.code) == (("document",), False, "NOT_APPLIED")
+
+
+async def test_a_term_read_sends_the_term_and_an_older_servers_answer_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `audit.list` sends the term under another key or unasked, or takes a page
+    that names it in `ignored_args` as the term's rows: that server answered every row of
+    the namespace."""
+    sent: list[dict[str, Any]] = []
+    ignored: list[list[str]] = [[], [], ["term_kind", "term_name"]]
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json={"rows": [], "ignored_args": ignored.pop(0)})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "legal", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        await a.audit.list(term_kind="entity_type", term_name="Sales/Order")
+        await a.audit.list(event_type="namespace.register_ontology")
+        with pytest.raises(NotAppliedError) as raised:
+            await a.audit.list(term_kind="entity_type", term_name="customer")
+    assert (sent[0]["term_kind"], sent[0]["term_name"]) == ("entity_type", "Sales/Order")
+    assert not {"term_kind", "term_name"} & sent[1].keys()
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("term_kind", "term_name"), False, "NOT_APPLIED")
 
 
 def _call_answers(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, answer: dict[str, Any]) -> None:

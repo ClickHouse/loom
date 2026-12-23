@@ -63,6 +63,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "knowledge.draft_decide",
         # A collection's document rules hold agents' writes: a person sets them.
         "collection.document_rules_set",
+        # Deleting a collection erases the namespace it removes, and over MCP an erasure
+        # reaches one session at most (erasure.request there serves that scope alone).
+        "collection.delete",
         # A person lets held documents go: a release runs deferred deletions.
         "knowledge.legal_hold.update",
         "knowledge.legal_hold.release",
@@ -104,6 +107,10 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Only the person approves a bot reading as them, signed in on the page the bot's
         # link opens: an agent holding the link must not approve it.
         "delegation.grant",
+        # Only an org admin lets a bot read as a group's members, or ends it, on the
+        # dashboard page that names both: an agent holding an admin's token must not.
+        "delegation.admin_consent.set",
+        "delegation.admin_consent.revoke",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -220,6 +227,12 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "erasure.status",
         # Audit + cost dashboards.
         "audit.list",
+        # A paged browse of read receipts: an admin reads them on the dashboard or with
+        # the CLI. A placement for the browse, not an access rule.
+        "audit.reads",
+        # An evidence pack is a file an admin downloads and keeps: exported on the
+        # dashboard or with the CLI, outside the chat. A placement, not an access rule.
+        "compliance.export",
         "cost.summary",
         "ops.health",
         # The repair queue of failed projections: an org-wide operator view that carries
@@ -269,7 +282,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
-        # Nor retire a whole repository in one call: a person does that in the dashboard.
+        # Nor retire a branch index or a whole repository: each erases the namespaces it
+        # removes, which a person does in the dashboard.
+        "code.repo.remove",
         "code.repo.remove_all",
         # Group edits are a maintainer's action with loom repo-group; code.repo_group.list
         # stays callable by name.
@@ -483,7 +498,7 @@ _MCP_ATOMIC_OPS: frozenset[str] = frozenset(
 # keeps this order, with `loom_op` last. It joins any curated roster, and `core+context`
 # and `coding+context` keep their parent's tools and route writes by role.
 CONTEXT_TOOLSET = "context"
-_MCP_CONTEXT_OPS: tuple[str, ...] = ("search.query", "knowledge.get")
+_MCP_CONTEXT_OPS: tuple[str, ...] = ("search.query", "knowledge.get", "live.query")
 # The toolsets whose `loom_op` routes read ops only: a connection routes writes when any
 # part of its toolset is not one of them.
 READ_ONLY_TOOLSETS: frozenset[str] = frozenset({"readonly", CONTEXT_TOOLSET})
@@ -822,6 +837,20 @@ def canonical_toolset(toolset: str | None) -> str:
     """The value as the listing names it: parts lower-cased, de-duplicated,
     joined with `+` (`Coding+Tracker+coding` → `coding+tracker`)."""
     return "+".join(toolset_parts(toolset))
+
+
+# The longest toolset value a token mint or a declared header takes: a union of every
+# curated roster is shorter.
+# not a setting: the input bound of a token's `toolset`
+TOOLSET_MAX_CHARS = 64
+
+
+def named_toolset(value: object) -> str:
+    """`value` as the listing names it (`coding context` is `coding+context`) when it is
+    a string of at most TOOLSET_MAX_CHARS that names a listing, else ''."""
+    if isinstance(value, str) and len(value) <= TOOLSET_MAX_CHARS and is_toolset(value):
+        return canonical_toolset(value)
+    return ""
 
 
 def is_curated(toolset: str) -> bool:

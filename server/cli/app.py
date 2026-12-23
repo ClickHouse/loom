@@ -13,6 +13,7 @@ from server.cli._apply import add_apply_flags
 from server.cli.access import _add_mint_token_parser, _add_revoke_token_parser, _cmd_claim_release
 from server.cli.authority_migrate import add_parser as _add_authority_parser
 from server.cli.cell import _add_cell_parser
+from server.cli.compliance_chain import add_parser as _add_compliance_parser
 from server.cli.dispatch import run_parsed
 from server.cli.doctor import (
     _DOCTOR_HELP,
@@ -22,13 +23,19 @@ from server.cli.doctor import (
     _cmd_report,
     _version,
 )
+from server.cli.governance_journal import _add_governance_journal_parser
 from server.cli.hygiene import _add_namespace_hygiene_parsers, _add_namespaces_adopt_parser
 from server.cli.import_brain import _add_brain_import_parser
 from server.cli.import_clickgap import _add_clickgap_import_parser
 from server.cli.import_native_memory import _add_native_import_parser
 from server.cli.import_recall import _add_recall_import_parser
 from server.cli.install import _INSTALL_HELP, _add_install_flags, _cmd_install
-from server.cli.login import SDK_COMMANDS, add_login_parsers, run_sdk_command
+from server.cli.login import (
+    VERIFY_CHAIN,
+    add_login_parsers,
+    run_sdk_command,
+    runs_sdk_command,
+)
 from server.cli.maintenance import (
     _add_activity_trivia_parser,
     _add_memory_repair_parsers,
@@ -323,9 +330,11 @@ def _add_sso_parsers(sub: Any) -> None:
 
 # Every subcommand `main` registers, in `loom --help` order (the order the
 # parsers are added is the order argparse lists them).
-# The SDK's commands (`SDK_COMMANDS`) come first in `loom --help`; the server package's
-# client and operator commands follow.
+# The server's `compliance` family comes first, so an SDK command of that name keeps the
+# server's parser (`add_login_parsers` skips it); the SDK's commands (`SDK_COMMANDS`)
+# follow, then the server package's client and operator commands.
 _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
+    _add_compliance_parser,
     add_login_parsers,
     _add_module_parsers,
     _add_reembed_parser,
@@ -346,6 +355,7 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_namespace_hygiene_parsers,
     _add_reconcile_parser,
     _add_restore_cleanup_parser,
+    _add_governance_journal_parser,
     _add_authority_parser,
     _add_org_usage_parser,
     _add_router_parser,
@@ -362,15 +372,20 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
 
 def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else argv
-    if raw and raw[0] in SDK_COMMANDS:
+    if runs_sdk_command(raw):
         # Before the checkout's .env, which describes the server and would
         # otherwise override the user's own session (LOOM_API_KEY, LOOM_BASE_URL).
         return run_sdk_command(raw)
+    if raw[:2] == VERIFY_CHAIN:
+        # Parsed alone, without building every server command's parser.
+        from server.cli import compliance_chain
+
+        return compliance_chain.main(raw[2:])
     parser = argparse.ArgumentParser(
         prog="loom",
-        description="Loom — vendor-neutral agent memory plane on ClickHouse. The SDK's "
-        "commands, from `login`, come first; the server package's client and operator "
-        "commands follow.",
+        description="Loom — vendor-neutral agent memory plane on ClickHouse. `compliance` "
+        "and the SDK's commands, from `login`, come first; the server package's client and "
+        "operator commands follow.",
     )
     parser.add_argument("--version", action="version", version=f"loom {_version()}")
     sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")

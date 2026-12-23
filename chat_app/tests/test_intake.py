@@ -15,7 +15,9 @@ from loom_chat_app.adapters import testing
 from loom_chat_app.adapters.base import PlatformError, PlatformEvent
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.config import ChatAppConfig, ConfigError
-from loom_chat_app.store.base import Store, turn_id
+from loom_chat_app.loom_client import LoomClient
+from loom_chat_app.store.base import Store, StoreUnavailable, turn_id
+from loom_chat_app.store.embedded import EmbeddedStore
 
 embedded = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
@@ -65,6 +67,26 @@ async def test_a_replica_refuses_an_adapter_that_names_itself_otherwise(
     monkeypatch.setattr(testing, "factory", lambda cfg: MemoryPlatform(name="elsewhere"))
     with pytest.raises(ConfigError, match="unknown_adapter at platform.adapter"):
         await app.main(make_config())
+
+
+async def test_a_store_that_does_not_open_ends_the_replica_with_the_loom_client_closed(
+    make_config: Callable[..., ChatAppConfig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[LoomClient] = []
+    close = LoomClient.close
+
+    async def counted(self: LoomClient) -> None:
+        closed.append(self)
+        await close(self)
+
+    async def unreachable(self: EmbeddedStore) -> None:
+        raise StoreUnavailable("the database cannot be reached")
+
+    monkeypatch.setattr(LoomClient, "close", counted)
+    monkeypatch.setattr(EmbeddedStore, "open", unreachable)
+    with pytest.raises(StoreUnavailable):
+        await app.main(make_config())
+    assert len(closed) == 1
 
 
 class AckRefused(MemoryPlatform):

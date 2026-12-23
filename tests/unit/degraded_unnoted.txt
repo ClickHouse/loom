@@ -165,6 +165,7 @@ server/knowledge/app/catalog_probe.py::_run_noted::1                            
 server/knowledge/app/catalog_probe.py::_fields_noted::1                                logged_only_nonanswer  # the fields read beside a complete listing, past the turn's record; logged, and the next complete listing reads them
 server/knowledge/app/catalog_section.py::_refresh_noted::1                             logged_only_nonanswer  # the index refresh started after a card or source write, which answered already; logged, and the governance pass refreshes the namespace
 server/knowledge/app/catalog_section.py::search::1                                     noted_by_caller  # an embed that fails serves the exact names alone; CatalogSection.run answers the catalog leg partial with the error's code
+server/knowledge/app/chunk_writes.py::_read_replicas::1                                fail_closed  # the replica list the vector copy's gate reads; unread, the gate stays closed: the write takes no copy row, or refuses once the copy has started
 server/knowledge/app/chunk_writes.py::reset_after_erasure::1                           write  # the index reset or partition drop after an erased write; the write's own answer stands and the erasure step resets too
 server/knowledge/app/connected_accounts.py::_revoke::timeout::1                        write  # the provider revoke after local inactivation; the disconnect is already durable
 server/knowledge/app/connected_accounts.py::token_for::2                               write  # cleanup of the refresh reservation inside a handler that re-raises the failure
@@ -190,6 +191,8 @@ server/knowledge/app/document_effects.py::_with_sources::1                      
 server/knowledge/app/document_effects.py::_write_effects::1                            write  # other documents' marks after a stored write (pages built from it, marks its replaces edges close): the write stands and the links leg repairs them
 server/knowledge/app/document_effects.py::guarded::1                                   write  # a move's or restore's carried code state: the write stands, the failure is counted deferred and its effects anchor afresh
 server/knowledge/app/document_removals.py::_after_removals::1                          write  # the removal requests waiting on the records settle later; the removal stands
+server/knowledge/app/document_removals.py::record_org::1                               logged_only_nonanswer  # the purge passes' key rewrite of an org: none of the run's records is written, they stay removed for the next pass
+server/knowledge/app/document_removals.py::record_org::2                               logged_only_nonanswer  # one purged batch's record write: its records stay removed for the next pass
 server/knowledge/app/drafts.py::_dry_run::1                                            write  # the draft is stored without its publish dry run; its publish closes no part and anchors at the tip
 server/knowledge/app/drafts.py::_token_creator::1                                      telemetry  # the decision's audit row names no token creator when the service-account registry is unread
 server/knowledge/app/extractors.py::capabilities_refresh_loop::1                       logged_only_nonanswer  # the hidden-text snapshot's refresh loop: a failed refresh is logged, and health and ops.capabilities keep the last snapshot
@@ -234,6 +237,11 @@ server/knowledge/app/removal_requests.py::release_for_erasure::1                
 server/knowledge/app/reports.py::_settled::1                                           write  # the taken version is written and answered; a finishing hook or the next resolve settles the request
 server/knowledge/app/restore.py::_erasure_found::1                                     write  # the undo after a failed restore; the row goes back retired and the failure answers
 server/knowledge/app/revalidation.py::run_phase::1                                     logged_only_nonanswer  # the sync turn's revalidation pass; recorded as its error, the rotation kept, retried next turn
+server/knowledge/app/revocation_purge.py::_clean_released::1                           logged_only_nonanswer  # the revocation leg's page of released entries: noted on the governance pass; the next pass reads it again
+server/knowledge/app/revocation_purge.py::_clean_released::2                           logged_only_nonanswer  # one released entry's receipt deletes: noted on the governance pass; the entry stays as it was for the next pass
+server/knowledge/app/revocation_purge.py::_walk_queue::1                               logged_only_nonanswer  # the revocation leg: one entry's failure is noted on the governance pass and the entry stays pending
+server/knowledge/app/revocation_purge.py::is_rolling::1                                fail_closed  # an unread mode is no proof the source is not rolling: queue writes the entry and the leg keeps it pending, deleting nothing
+server/knowledge/app/revocation_purge.py::run_leg::1                                   logged_only_nonanswer  # the revocation leg: one entry's finish failing is noted on the governance pass and the entry stays pending
 server/knowledge/app/rolling_release.py::rolling_expired::1                            logged_only_nonanswer  # the release leg's rolling evaluator: unread heads keep the records deferred for the next pass
 server/knowledge/app/rolling_sweep.py::run_once::1                                     logged_only_nonanswer  # the governance worker's rolling leg; one source's failure is noted on the pass
 server/knowledge/app/screening.py::HeldWrite.undo::1                                   write  # taking back the held rows of a write whose document row did not land; the write answers with its own error
@@ -252,7 +260,7 @@ server/knowledge/app/source_access.py::_connected_eligible::1                   
 server/knowledge/app/source_access.py::_eligible_sources::1                            fail_closed  # an unverifiable crawl authority admits no mirror leg, as a refused one
 server/knowledge/app/source_access.py::_reader_own_subject::1                          fail_closed  # a reader without standing owns no worker source, so no copy is admitted
 server/knowledge/app/source_access.py::_worker_copy_eligible::1                        fail_closed  # unverifiable worker authority admits no copy, as a refused one
-server/knowledge/app/source_access.py::current_access_admits::1                        fail_closed  # access evidence that cannot be read admits nobody: the fresh read answers no_access
+server/knowledge/app/source_access.py::current_access_admits::1                        fail_closed  # access evidence that cannot be read admits nobody: the fresh read answers unavailable
 server/knowledge/app/source_controls.py::_after_controls_change::1                     write  # the governance row's counts after knowledge.source.set_retention, whose answer carries none; the next governance pass writes them
 server/knowledge/app/source_corpus.py::load::1                                         fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_documents.py::chunks::1                                    fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
@@ -359,9 +367,9 @@ server/knowledge/app/vector_reuse.py::_lookup::1                                
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
-server/llm/anthropic.py::AnthropicLLMClient.complete::1                                telemetry  # cost and content capture of the call
-server/llm/anthropic.py::_refusal::1                                                   noted_by_caller  # None sends the 400 on: AnthropicLLMClient.complete raises it in _raise_for_status
+server/llm/anthropic.py::_refusal::1                                                   noted_by_caller  # None sends the 400 on: AnthropicLLMClient._read raises it in _raise_for_status
 server/llm/bedrock.py::_record::1                                                      telemetry  # cost and content capture of the call
+server/llm/billing.py::Billed.add::1                                                   telemetry  # the ledger entry of one request of the call
 server/llm/cache.py::CachedLLMClient._get::1                                           cache_fallback  # a failed cache read calls the provider
 server/llm/cache.py::CachedLLMClient._put._bg::1                                       write  # a lost cache write costs one provider call later
 server/llm/cache.py::CachedLLMClient._put::1                                           telemetry  # the stage label of the cache row
@@ -372,8 +380,7 @@ server/llm/cache.py::wrap_scoped::1                                             
 server/llm/fallback.py::FallbackLLMClient.complete::1                                  full_answer_fallback  # the secondary model answers in full; complete notes fallback_model_answered once it has
 server/llm/fallback.py::FallbackLLMClient.complete::2                                  telemetry  # the fallback metric; the answer and its note stand
 server/llm/identity.py::_kept_read::1                                                  full_answer_fallback  # the kept copy names the same identity; both change only on re-registration
-server/llm/openai.py::_report::1                                                       telemetry  # cost and content capture of the call
-server/llm/openai.py::learn_from_refusal::1                                            noted_by_caller  # False sends the 400 on: OpenAILLMClient._read raises it in _raise_for_status
+server/llm/openai.py::_error_body::1                                                   noted_by_caller  # None sends the 400 on: OpenAILLMClient._read raises it in _raise_for_status
 server/memory/app/amend.py::_mirror_start::1                                           write
 server/memory/app/apply.py::_mirror::1                                                 write
 server/memory/app/apply.py::apply_one::1                                               write
@@ -576,6 +583,7 @@ server/memory/app/kind_edges.py::link_structural::1                             
 server/memory/app/kind_records.py::record_kind::1                                      write  # the closing tombstone of the kind's record; the row and record are written
 server/memory/app/kind_status.py::after_erased_user::1                                 write
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
+server/memory/app/loom_search/parked.py::park_live::1                                  noted_by_caller  # reply_budget._fitted names live_handle_unstored in the reply's degraded when no handle is returned
 server/memory/app/loom_search/plan.py::_prepare_knowledge::1                           noted_by_caller  # the knowledge section raises it, and note_dropped() notes the leg
 server/memory/app/loom_search/plan.py::_tracker::1                                     noted_by_caller  # the tracker section raises it, and note_dropped() notes the leg
 server/memory/app/move.py::_redirect_source::1                                         write

@@ -732,6 +732,49 @@ WHERE lower(subject) = 'public' AND revoked_at IS NULL AND status = 'active';
 Under the Postgres memory authority, run the same two statements in Postgres, without
 `FINAL`.
 
+## The public principal and content audiences
+
+From this release `public` is the public principal, which every caller holds, and a
+content read may name the audience of its answer
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
+Migration 347 gives every live grant row stored under `public` a revoked version, as
+`grants.revoke` does, and under the Postgres memory authority Postgres migration 150
+revokes the same rows on its head: such a row was the grant of an older account whose
+login handle is `public`, and would otherwise open its collection to every caller. Run
+the listing statements in [the reserved subject `public`](#the-reserved-subject-public)
+first, and give each such person an account under another handle with the grants the
+rows held. A rollback does not restore the revoked rows.
+
+The ledger's `bot` column now names the bot each request ran as, and a bot's
+`daily_cost_usd` quota counts its spend from those rows. Until this release no row named
+a bot, so the quota counted nothing; from it every request the bot is behind counts, the
+assistant chat route's answers included, and a bot past its quota in a rolling 24 hours
+is refused 429 `RATE_LIMITED` with reason `bot_daily_cost`. Before upgrading, list the
+bots whose quota sets `daily_cost_usd` (`/v1/admin/bots.list`) and raise or clear a
+bound such a bot would pass (`/v1/admin/ratelimit.set`); `cost.summary` grouped by `bot`
+shows their spend from the upgrade on.
+
+While a replica of the previous build serves, a read sent with `audience` may reach it:
+that build names the field in `ignored_args`, does not read the `X-Loom-Audience`
+header, and answers for the caller alone, with no `audience` echo. `ops.capabilities`
+reports `audience: pending` until every live process runs this release, then
+`enforced`. A client that posts answers to an audience waits for `enforced`, or checks
+the echo on every answer.
+
+Before a rollback below this release:
+
+1. Revoke every live grant under `public`: `grants.revoke` with `subject` `public` takes
+   the rows under `public` alone, and the second statement in
+   [the reserved subject `public`](#the-reserved-subject-public) lists them. The
+   previous build reads such a row as the grant of an account whose login handle is
+   `public`, which opens the collection and every collection below it to that account's
+   verified email.
+2. Once `ops.capabilities` reports `audience: enforced`, this release records a person
+   audience in the ledger by login handle (`user:<handle>`). The previous build's user
+   erasure matches a ledger audience only as `user:<user id>`, so an erasure it runs by
+   email leaves those rows: once this release serves again, run again each user erasure
+   the previous build completed after the rollback.
+
 ## The sealing root
 
 From this release stored credentials, signing keys and the audit key open only under the
@@ -793,6 +836,45 @@ first roll back to 1.5.0 with the sealing root still set, then, on its build, se
 replicas and run `loom secrets reseal`, which moves every value back under
 `LOOM_JWT_SECRET`.
 
+## Derived namespace names and labels
+
+From this release a name that ends in `~derived` after at least one character is
+reserved for a namespace's derived rows ([labels](../architecture/labels.md)): the gate
+refuses it as it refuses a mirror's name, and org-wide reads and exports leave it out. A
+new namespace's name never holds `~`, but an older namespace may. Once this release serves,
+no request reaches such a namespace, and an erasure of the name before `~derived` erases it
+too. Migration 350 therefore refuses to run while a namespace of the form is registered or
+holds live rows in ClickHouse, and names up to ten of them with their tables. With the
+previous build, move what each holds to a namespace of another name, erase it
+(`erasure.request`), remove its code repository (`code.repo.remove`) and delete it
+(`namespace.delete`), then migrate again
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 671).
+
+Migration 350 adds the label columns to the head and dependent tables and creates the
+label state tables, and Postgres migration 151 adds their Postgres twins and the
+working-memory columns. While a replica of the previous build serves, it writes version
+rows without the columns; no build writes a label yet, so nothing is lost.
+`ops.capabilities` reports `write_labels: pending`. An op that is not read-only refuses an
+unknown `dry_run` or `preview_sha256` argument with 422 `UNKNOWN_ARGUMENT` and changes
+nothing, so a dry run sent to a replica that does not know it is never run for real.
+
+## Repository audience grants
+
+From this release a repository names, in `audience_grants`, the groups and `public`
+that read it under an audience
+([audience grants](../features/code-index/repositories.md#audience-grants)). Migration
+354 adds the table that holds them. A replica of the previous build names the field in
+`ignored_args` and stores nothing, and under an audience serves only the org-readable
+repositories, which is narrower: set the grants once every replica runs this release.
+
+An operator entry's `audience_grants` is applied from a newer configuration generation
+than the one stored (`LOOM_CONFIG_GENERATION`; the chart's `configGeneration`, or the
+release revision with `configGenerationFromRevision`, which restarts every web and
+workers pod at each `helm upgrade`). Raise it with every change to the entries: at an
+equal generation another value applies only what both values allow, and the
+`code_audience_config_unversioned` problem and `loom doctor` say so. A pod still on the
+older configuration during the rollout writes nothing over a newer one.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -800,9 +882,6 @@ release, never in the release that first carries this notice
 ([removing something](./supported-versions.md#removing-something)). Its other scopes stay as they
 are. In that release:
 
-- MCP refuses the `speaker` scope, naming the dashboard's Erasures tab and
-  `loom erasure speaker erase`; the `user_id`, `namespace`, `namespace_list` and `session`
-  scopes stay callable over MCP.
 - A request carries the preview's `preview_id`, a `selection` holding only the documents left out
   and the names deselected, `mirrors`, which includes or leaves each source line of mirrored items
   the preview lists, and `added_left_out`; `preview_turns` is ignored and named in `ignored_args`.
@@ -873,6 +952,49 @@ is a turn's own:
   old one.
 - A turn writes its listed items newest first, so a backfill's newest documents are
   searchable first and an item edited during it is stored at its new revision.
+
+## The governance journal on the document bucket
+
+From this release a deployment whose originals go to S3 (`document_object_store: s3`) keeps
+its [governance journal](./backup-and-recovery.md#governance-journal-store) on the document
+bucket, unless `governance_journal_store` names Postgres. The journal's objects are written
+under compliance-mode object lock, which a bucket without object lock refuses. On such a
+bucket the first append, the journal's genesis, is refused as soon as a workers process of
+this release takes the journal's lease, and until the bucket has object lock:
+
+- readiness lists `governance_journal` as failing, not required, so every replica stays in
+  rotation, and `ops.health` and `loom doctor` fail the check, from the first refused pass;
+- `LoomGovernanceJournalFailing` fires once an outbox row has waited 60 seconds, at once
+  when the outbox keeps an older row, and keeps firing;
+- the outbox keeps every row, as it did before this release, and the drainer journals each
+  one once the bucket takes its writes.
+
+Before the upgrade, give the document bucket object lock, with no default retention rule:
+
+1. Turn on versioning, which object lock needs, if the bucket does not have it:
+
+   ```bash
+   aws s3api put-bucket-versioning --bucket acme-loom-documents \
+     --versioning-configuration Status=Enabled
+   ```
+
+2. Enable object lock on the bucket, with no default rule:
+
+   ```bash
+   aws s3api put-object-lock-configuration --bucket acme-loom-documents \
+     --object-lock-configuration '{"ObjectLockEnabled": "Enabled"}'
+   ```
+
+3. Add the bucket policy and the noncurrent-version lifecycle [the store's
+   setup](./backup-and-recovery.md#governance-journal-store) lists, then check the bucket
+   with `loom doctor`: its `governance_journal` line names each part of the journal's
+   setup, and its `document_bucket_lifecycle` line the lifecycle rule.
+
+A store that cannot enable object lock on the bucket, or does not refuse a second
+create-if-absent write (`If-None-Match: *`), cannot hold the journal. Under the Postgres
+authority, set `governance_journal_store: postgres` to keep it in Postgres. With ClickHouse
+alone there is no other store for it: the alert keeps firing, and the outbox keeps every
+row, until the originals move to a bucket that can hold it.
 
 ## Upgrade procedure
 
@@ -1452,15 +1574,16 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 
    With cells, a 1.4 router refused only two cells' prefixes that nest in a bucket of the
    same name, and the new build's cells also write under `<prefix>-scip/` and
-   `<prefix>-offloads/`. List the pairs that then share objects, against the router's
-   database:
+   `<prefix>-offloads/`, and with the governance journal on the bucket under
+   `<prefix>-governance-journal/`. List the pairs that then share objects, against the
+   router's database:
 
    ```sql
    SELECT a.cell, a.is_first, a.state, a.placed, a.bucket_prefix,
           b.cell, b.is_first, b.state, b.placed, b.bucket_prefix
    FROM loom_router.cells a
    JOIN loom_router.cells b ON a.bucket = b.bucket AND a.cell <> b.cell
-   CROSS JOIN unnest(ARRAY['-scip', '-offloads']) AS s(suffix)
+   CROSS JOIN unnest(ARRAY['-scip', '-offloads', '-governance-journal']) AS s(suffix)
    WHERE a.bucket <> ''
      AND (a.bucket_prefix = b.bucket_prefix || s.suffix
           OR starts_with(a.bucket_prefix, b.bucket_prefix || s.suffix || '/'))
@@ -1478,16 +1601,17 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    routers, or a cell and a deployment outside its router) pair the same way when one's
    prefix equals, or lies under, the other's `<prefix>-scip` or `<prefix>-offloads`, unless
    both run ClickHouse-only, which lists and writes neither root until it moves to the
-   Postgres authority. Which of the two can then delete the other's objects depends on the
-   case and on each one's document store; treat every such pair as sharing objects, though
-   not every one does. Check those by hand. Back out a later cell of such a pair that is
-   still `attaching` with no placement, as above, and prepare it again under a prefix that
-   pairs with no other deployment (a first cell's prefix holds its deployment's objects,
-   which a new prefix does not move). Otherwise, keep the deployment whose `<prefix>-scip`
-   or `<prefix>-offloads` holds the other's prefix on 1.4, and for a cell its router and
-   that router's cells. The other may upgrade: 1.4 writes nothing under either root, so the
-   new build's sweeps, erasures and lifecycle rules find nothing of the deployment kept on
-   1.4 there.
+   Postgres authority, or the other's `<prefix>-governance-journal` while that one keeps its
+   governance journal on the bucket. Which of the two can then delete the other's objects
+   depends on the case and on each one's document store; treat every such pair as sharing
+   objects, though not every one does. Check those by hand. Back out a later cell of such a
+   pair that is still `attaching` with no placement, as above, and prepare it again under a
+   prefix that pairs with no other deployment (a first cell's prefix holds its deployment's
+   objects, which a new prefix does not move). Otherwise, keep the deployment whose
+   `<prefix>-scip`, `<prefix>-offloads` or `<prefix>-governance-journal` holds the other's
+   prefix on 1.4, and for a cell its router and that router's cells. The other may upgrade:
+   1.4 writes nothing under any of those roots, so the new build's sweeps, erasures and
+   lifecycle rules find nothing of the deployment kept on 1.4 there.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
@@ -1875,12 +1999,13 @@ build without that hold stores such a write as an ordinary active row when its t
 rows stay served. This procedure lists them in one namespace after an upgrade.
 
 No store holds the `proposed` argument as a column. A request event keeps a digest of the
-whole argument object (`args['_sha256']`, `server/observability/event_args.py`), which
-proves the argument only for a write whose arguments can be rebuilt exactly. So the
-statements list candidates: the served rows of those kinds that a write of such a build
-created. They read keys, ids, types, labels and writers, never a value, and write nothing.
-They are an operator's read on the database, outside Loom's API and its tenant check: bind
-`org` and `ns` every time.
+argument object without its identity fields and without an argument that carries a
+credential or could be one under another name (`args['_sha256']`,
+`server/observability/event_args.py`), which proves the argument only for a write whose
+arguments can be rebuilt exactly. So the statements list candidates: the served rows of
+those kinds that a write of such a build created. They read keys, ids, types, labels and
+writers, never a value, and write nothing. They are an operator's read on the database,
+outside Loom's API and its tenant check: bind `org` and `ns` every time.
 
 ### Which builds hold every proposal
 
@@ -2059,6 +2184,11 @@ for them to exit before starting the previous build. Keep adds paused until only
 previous build serves. A fleet check can miss an older writer that starts after the
 check. That writer claims only its own namespace and could register the same branch
 twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
+
+Before rolling back to a build without the coded copy of document vectors, stop every
+process of the newer build and run `TRUNCATE TABLE loom.chunk_ivf`: an erasure the older
+build runs does not reach the copy's rows
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 694).
 
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
@@ -2241,6 +2371,12 @@ previous build completes meanwhile leaves its pages, upstream rows and the calls
 them, and reports no residue: that build's erasure has no step for the table. Request each
 such erasure again once the newer build serves alone
 ([live broker](../architecture/live-broker.md#rolling-upgrades), rule 591).
+Do not roll back past the build that adds the label columns (migration 350) while a row
+carries a label or a `reach_removed` entry, or a namespace's label settings name a default
+label: an older build rewrites such rows without the columns and serves the namespace
+([labels](../architecture/labels.md#rolling-upgrades)). This release writes neither;
+`SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
+answers 0 while no setting names one.
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the
@@ -2384,8 +2520,8 @@ do not roll back yet: that build serves such a bot without its flags. Disable ea
 then roll back. A rollback to the release that added the flags, or a later one, needs no
 check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's calls itself,
 and a newer replica still serving reads every role of a read-only bot's token that build
-issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598 and
-600).
+issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598, 600
+and 663).
 
 Before rolling back to a build older than the release that issues delegation tokens, set
 `auth_delegation_enabled` to false and wait 15 minutes, the longest a delegation token
@@ -2403,6 +2539,46 @@ the longest `max_access_token_s` of a bot that sends DPoP proofs (at most a day)
 and the older build would serve a bound token as a bearer token, without its proof
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 629). Bots keep working
 across the rollback: they get bearer tokens again.
+
+Before rolling back to a build older than the release that issues tokens under an org
+admin's group consent, end every group consent (`delegation.admin_consent.list`, then
+`delegation.admin_consent.revoke` for each), or set `auth_delegation_enabled` to false and
+wait 15 minutes. That build reads every consent row as a person's own: it would list a live
+group consent as a consent of no person, and serve a group-consent token after the person
+left the group. A revoked group consent's tokens are refused through the revocation list,
+which every build reads. That build reads a member's opt-out as a consent of theirs with no
+namespace, which grants nothing; a disable of the bot there, or the member's own approval
+of it there, ends the opt-out, and the member opts out again after the roll forward. While
+it is still live, a newer build refuses a new group consent or opt-out with 503
+`rollout_incomplete` and answers each person-assertion exchange 503 with `Retry-After`,
+and the bot retries ([rolling upgrades](../architecture/rolling-upgrades.md), rule 675).
+
+Before rolling back to a build older than the release that binds delegation tokens to an
+audience, set `auth_delegation_enabled` to false, and keep it off until the older build
+serves alone and an hour has passed. That build mints the tokens of a consent that names
+audiences with no audience, so they read as the person for any audience the bot names, and
+it approves a link the newer build signed with audiences as one that names none. An hour
+is the longest a consent link lives, whatever `auth_delegation_link_ttl_s` (at most 3600
+seconds) was when it was signed, and longer than the 15 minutes a delegation token lives.
+With the setting off, no build signs or approves a link or mints a token, so once the hour
+has passed no link that asks for audiences is left to approve. Revoking such consents
+before then is not enough: a person can still approve a link the newer build signed. Once
+the older build serves alone and the hour has passed, list the live consents that name an
+audience:
+
+```sql
+SELECT org, consent_id, bot_id, person_id, audiences FROM loom.delegation_consents FINAL
+WHERE NOT revoked AND notEmpty(audiences) AND expires_at > now64(3)
+```
+
+Revoke each consent it returns as an org admin of its org, or have its person revoke it:
+
+```bash
+loom call delegation.revoke org=<org> consent_id=<consent_id>
+```
+
+Then turn the setting on again, or keep it off while that build serves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 683).
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

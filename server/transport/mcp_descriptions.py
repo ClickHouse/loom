@@ -180,7 +180,8 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "table: each section's hits as columns, rows and constants; default objects."
     ),
     ("loom_search", "live"): (
-        "Also search the asker's connected sources, storing none of their results; default false."
+        "Also search the asker's connected sources, storing only hits a cut drops, briefly, "
+        "for cut.next_live; default false."
     ),
     (
         "loom_fetch",
@@ -204,6 +205,20 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("loom_fetch", "fields"): (
         "Only these answer fields; each answer keeps found, its address and the span it holds."
     ),
+    ("loom_fetch", "links"): "Also the document's links, in graph.",
+    ("loom_query", "calls"): "Operations to run at once, each as a catalogue hit names it.",
+    ("loom_query", "handle"): (
+        "A stored result to page, as a call's next or a search's cut.next_live names it."
+    ),
+    ("loom_query", "offset"): "With handle: the page's first row, default 0.",
+    ("loom_query", "limit"): "With handle: the most rows of the page, default 1000.",
+    ("loom_query", "format"): (
+        "With handle: objects (the default), table (one array per row) or csv."
+    ),
+    ("loom_query", "reduce"): (
+        "With handle: group and aggregate every stored row instead of a page; not with offset "
+        "or limit."
+    ),
 }
 
 
@@ -215,6 +230,12 @@ EMPTY_RESULT_RULE = f"{ABSENCE_SENTENCE} Read coverage.summary before saying not
 # is its extraction report, with no summary to point at, so the rule names `found` instead.
 FOUND_FALSE = "found: false means missing or not readable by you."
 FETCH_ABSENCE_RULE = f"{ABSENCE_SENTENCE} {FOUND_FALSE}"
+
+# What the live read tool's description says of an empty answer: a call holds every row
+# only when it answered and neither a cut nor a read bound left rows out (`truncated`).
+QUERY_ABSENCE_RULE = (
+    f"{ABSENCE_SENTENCE} A call holds every row only with status ok and truncated false."
+)
 
 # How a document hit without `next` is read. The lean pass leaves out a hit's `next` that
 # reads its whole document wherever the connection's profile sends this sentence, so every
@@ -389,8 +410,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHICH REMOVAL: one key is this tool; many saved memories by filter or "
         "search is memory.apply with action=delete; refusing later writes on a "
         "topic is blacklist.add; every memory of an agent or user is "
-        "memory.clear, for an admin; a user's request to erase all their data is "
-        "erasure.request.\n"
+        "memory.clear, for an admin; one session's raw turns is erasure.request; "
+        "an admin erases a user's data.\n"
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
@@ -525,17 +546,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "returning it immediately; the row is preserved for audit.\n"
         "WHEN: Explicit, unambiguous user request — 'delete the X "
         "doc', 'remove the lease from my library'.\n"
-        "WHEN NOT: Never as cleanup, never on inferred intent. For "
-        "erasing a user's data, use erasure.request — that cascades "
-        "across external systems too.\n"
+        "WHEN NOT: Never as cleanup, never on inferred intent. Erasing a "
+        "user's data is an admin's request, outside the chat.\n"
         "ARGS: `source_uri`; `expected_revision` deletes only that live revision."
     ),
     "erasure.request": (
-        "Erase the rows about a user or namespace (the audit trail is kept). "
-        "DESTRUCTIVE — only call on an explicit, unambiguous request to erase "
-        "a user's or namespace's data. Deprecated for scope_type speaker: a later minor "
-        "release refuses that scope over MCP (its other scopes stay), and a person confirms "
-        "that erasure on the dashboard's Erasures tab or with `loom erasure speaker erase`."
+        "Erase one session's raw turns and queued extraction in one namespace (the audit "
+        "trail is kept; the memories extracted from it stay). DESTRUCTIVE — only call on an "
+        "explicit, unambiguous request to erase that session. Pass scope_type 'session' and "
+        'scope_value \'{"namespace": "<ns>", "session_id": "<id>"}\'. Any other scope_type (a '
+        "user, a namespace, a namespace list, a speaker) is refused here: an admin asks for "
+        "it outside the chat."
     ),
     "erasure.export": (
         "Export the rows about a user, a namespace or a list of namespaces, each section "
@@ -761,6 +782,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "List active grants on a namespace — who has access, at which "
         'role. Call when the user wants to audit membership: "who can '
         'see X", "list everyone with access to Y".'
+    ),
+    "grants.resolve": (
+        "For each login handle, email or service account given, the live grant on a "
+        "namespace that admits that person, named as grants.list names them, or null. Call "
+        "before grants.create when keeping a namespace's grants in step with a list of "
+        "people, so a person granted under another spelling is not granted again. Caller "
+        "must be admin on the namespace."
     ),
     "grants.revoke": (
         "Remove a subject's grant on a namespace. Call when the user "
@@ -3092,8 +3120,9 @@ def every_tag_to_document_search(text: str) -> str:
 # The typed tools' texts on a listing with a `context` part, by op: WHAT, WHEN, WHEN NOT,
 # RETURNS, LIMITS and EXAMPLE, one line each. WHAT and WHEN fit in the 280 characters the
 # compact and plugin profiles keep, so the purpose and the empty-result rule survive
-# there. The LIMITS placeholders (`{top_k_max}`, `{items_max}`) are filled from the live
-# bounds. No text names a value of the caller's, so every caller reads the same listing.
+# there. The LIMITS placeholders (`{top_k_max}`, `{items_max}`, `{calls_max}`,
+# `{result_mib}`, `{handle_ttl_s}`) are filled from the live bounds. No text names a value
+# of the caller's, so every caller reads the same listing.
 CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "search.query": (
         "WHAT: Search the team's memory, documents, past conversations, issues and source "
@@ -3115,6 +3144,18 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "budget deferred.\n"
         "LIMITS: items at most {items_max}; past the reply budget, follow cut.next.\n"
         'EXAMPLE: {"source_uri": "docs/runbook.md", "lines": {"start": 1, "end": 40}}'
+    ),
+    "live.query": (
+        "WHAT: Run a namespace's approved live operations for current rows. "
+        f"{QUERY_ABSENCE_RULE}\n"
+        "WHEN: A catalogue hit names a live operation; a next or cut.next_live names a handle.\n"
+        "WHEN NOT: Stored documents, memory and issues: search.query, then knowledge.get.\n"
+        "RETURNS: Each call in order with its status, a refusal's reason and rewrite, and its "
+        "rows read at as_of; cite the operation and as_of with a figure.\n"
+        "LIMITS: calls at most {calls_max}; a call's rows at most {result_mib} MiB; a handle "
+        "lasts at most {handle_ttl_s} s; past the reply budget, follow a call's cut.next.\n"
+        'EXAMPLE: {"calls": [{"op": "analytics/events/errors_by_service", "params": '
+        '{"start": "now-1d"}}]}'
     ),
 }
 
@@ -3319,7 +3360,8 @@ TOOL_DESCRIPTIONS["live.query"] = (
     "sources. Each call names one operation as `<namespace>/<live source>/<operation>`, "
     "exactly as a catalogue hit shows it, with `params` matching its typed parameters "
     "(relative times such as `now-1h` are accepted), or `source` "
-    "`<namespace>/<live source>` with one `sql` statement where ad hoc SQL is on. "
+    "`<namespace>/<live source>` with one `sql` statement, or one `promql` query on a "
+    "PromQL source, where ad hoc text is on. "
     "Calls in one request run in parallel and answer in request order, each with its "
     "own `status`. A refused call says why in `reason` and how to fix it in `rewrite`: "
     "`unknown_operation` lists close matches you can read, `param_invalid` names the "

@@ -405,7 +405,9 @@ def _request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
     """The op a command calls and the body its flags and tokens make. Raises
     `FieldError` for a field set by a flag and by a token."""
     if args.memory_command == "consolidations":
-        # The op has no other field its handler reads, so the command takes no token.
+        # No field token: the command lists the whole namespace, as the dashboard's Health
+        # page does, with the `*` agent and `-` user the session sends; `loom call
+        # consolidations.list agent=NAME` keeps the list to one agent.
         return RUNS_OP, {"limit": PAGE if args.limit is None else args.limit}
     if args.memory_command == "health":
         window, listing = args.window_days, args.out_of_date or None

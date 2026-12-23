@@ -7,6 +7,12 @@ account has no password (an SSO account) or is linked to it in `loom.sso_links`.
 A password account's unverified email only caps. A deactivated account's pair,
 and a released account's `released_aliases`, still tie the spellings, but only
 to cap: their revoked rows cap a token's claim, their live grants never admit it.
+
+A row under `public` is the public principal's grant, which every caller holds: for a
+person whose older account's handle is `public` it ranks 0 and stays in the map, and the
+public principal reads no tie, so it holds none of that person's rows. The grant listing
+names the two apart, a revoke of either takes its own row alone, and the audience gate's
+migration revokes each live row stored under `public` once.
 """
 
 from __future__ import annotations
@@ -20,7 +26,9 @@ from typing import Any
 import pytest
 
 from server.core import grant_cache, pg
+from server.core.paths import REPO_ROOT
 from server.core.repo_base import _default_client
+from server.identity.store import grants as grants_repo
 from server.settings import settings
 from tests.integration._pg_database import own_database
 
@@ -85,6 +93,8 @@ def _accounts(org: str) -> list[dict[str, Any]]:
         account("m1", "m", "m@x"),
         account("m2", "m", "m2@x", password_hash="x"),
         account("m3", "", "", active=False, released_aliases=["m", "m-old@x"]),
+        # An older account whose handle is `public`, with a verified email.
+        account("pub", "public", "p@x"),
     ]
 
 
@@ -104,7 +114,14 @@ def _grants(org: str) -> list[tuple[str, str, bool]]:
     spellings = ("h@x", "d@x", "r@x", "admin@x", "u@x", _linked(org))
     shared = [(ns, s, ns == "gone") for s in spellings for ns in ("live", "gone")]
     own = [("m-held", "m@x", False), ("m-capped", "m2@x", False), ("m-released", "m-old@x", False)]
-    return shared + own
+    # The public principal's grants, one on a collection beside the tied person's.
+    public = [
+        ("col-pub", "public", False),
+        ("col-two", "public", False),
+        ("col-two", "p@x", False),
+        ("m-ns", "p@x", False),
+    ]
+    return shared + own + public
 
 
 def _expected(
@@ -232,3 +249,100 @@ async def test_under_postgres_a_spelling_tied_in_one_org_is_not_tied_in_another(
 ) -> None:
     assert (await grant_cache._read(f"{pg_org}-other", "h")).ranks == {}
     assert (await grant_cache._read(f"{pg_org}-other", "h@x")).ranks == {"live": 2}
+
+
+# ── the public principal ──────────────────────────────────────────────────
+
+# The audience gate's statements: ClickHouse's, and the Postgres head's.
+_GATE = REPO_ROOT / "schemas/migrations/347_audience_gate.sql"
+_PG_GATE = REPO_ROOT / "schemas/pg_migrations/150_audience_gate.sql"
+
+
+def _statement(path: Any) -> str:
+    """The migration's one statement, without its comments and its closing `;`."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return "\n".join(line for line in lines if not line.startswith("--")).strip().rstrip(";")
+
+
+async def _check_the_public_principal(org: str) -> None:
+    tied = await grant_cache._read(org, "p@x")
+    assert tied.ranks["col-pub"] == 0, "a row under a tied `public` never admits the person"
+    assert tied.ranks["m-ns"] == 2 and "public" in tied.held
+    principal = await grant_cache._read(org, "public")
+    assert principal.ranks == {"col-pub": 2, "col-two": 2}, "it holds no row of the person"
+    listed = await grants_repo.people_page(org, "col-two", after=None, limit=10, held={})
+    assert sorted(p.subject for p in listed) == ["p@x", "public"]
+
+
+async def _check_each_revoke_takes_its_own(org: str) -> None:
+    """The rows `grants.revoke` takes on the collection both hold a row on: the person's
+    alone for the person, the public principal's alone for `public`."""
+    from server.identity.app import grants
+
+    person, _ = await grants._live_grant_rows(org, "col-two", "p@x")
+    assert [s for s, _ in person] == ["p@x"], "a revoke of the person leaves the public row"
+    principal, _ = await grants._live_grant_rows(org, "col-two", "public")
+    assert [s for s, _ in principal] == ["public"], "a revoke of public leaves the person's"
+
+
+async def _check_revoked(org: str) -> None:
+    assert not any((await grant_cache._read(org, "public")).ranks.values())
+    assert (await grant_cache._read(org, "p@x")).ranks["col-two"] == 2, "the person's row stays"
+
+
+@clickhouse_authority
+async def test_a_tied_public_row_belongs_to_the_public_principal(org: str) -> None:
+    await _check_the_public_principal(org)
+
+
+async def test_under_postgres_a_tied_public_row_belongs_to_the_public_principal(
+    pg_org: str,
+) -> None:
+    await _check_the_public_principal(pg_org)
+
+
+@clickhouse_authority
+async def test_a_revoke_of_the_person_or_of_public_takes_its_own_row(org: str) -> None:
+    await _check_each_revoke_takes_its_own(org)
+
+
+async def test_under_postgres_a_revoke_of_the_person_or_of_public_takes_its_own_row(
+    pg_org: str,
+) -> None:
+    await _check_each_revoke_takes_its_own(pg_org)
+
+
+@clickhouse_authority
+async def test_the_gate_revokes_each_live_row_under_public_once(org: str) -> None:
+    """The statement, held to this org: the live rows under `public` read revoked, none
+    is live after it, and a second run writes no row."""
+    client = _default_client()
+    gate = f"{_statement(_GATE)} AND org = {{org:String}}"
+    versions = (
+        "SELECT count() AS n FROM loom.namespace_grants"
+        " WHERE org = {org:String} AND lowerUTF8(subject) = 'public'"
+    )
+    live = (
+        "SELECT count() AS n FROM loom.namespace_grants FINAL WHERE org = {org:String}"
+        " AND lowerUTF8(subject) = 'public' AND revoked_at IS NULL"
+    )
+    await client.execute(gate, params={"org": org})
+    await _check_revoked(org)
+    assert (await client.query_one(live, params={"org": org}))["n"] == 0
+    written = (await client.query_one(versions, params={"org": org}))["n"]
+    await client.execute(gate, params={"org": org})
+    assert (await client.query_one(versions, params={"org": org}))["n"] == written
+
+
+async def test_under_postgres_the_gate_revokes_each_live_row_under_public_once(
+    pg_org: str,
+) -> None:
+    import asyncpg
+
+    conn = await asyncpg.connect(settings.pg_dsn)
+    try:
+        assert await conn.execute(_statement(_PG_GATE)) == "UPDATE 2"
+        assert await conn.execute(_statement(_PG_GATE)) == "UPDATE 0"
+    finally:
+        await conn.close()
+    await _check_revoked(pg_org)

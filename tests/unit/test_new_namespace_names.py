@@ -392,7 +392,7 @@ def test_an_upload_into_a_new_name_of_another_alphabet_is_refused(
         return None
 
     _ch().install(monkeypatch)
-    monkeypatch.setattr(upload_routes, "verify_bearer_header", AsyncMock(return_value=ALICE))
+    monkeypatch.setattr(upload_routes, "verify_request_bearer", AsyncMock(return_value=ALICE))
     monkeypatch.setattr(upload_routes, "check_authorized", _noop)
     monkeypatch.setattr(upload_routes, "check_acted_for", _noop)
     monkeypatch.setattr(upload_routes, "note_restricted_access", _noop)

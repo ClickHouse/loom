@@ -18,7 +18,7 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.fresh import Fresh, FreshUnavailableReason
 from server.core.read_envelope import NextCall
@@ -84,6 +84,9 @@ class Alternate(BaseModel):
     # Where the copy came from, for a copy a source wrote; null for any other.
     synced_from: SyncedFrom | None = None
     why: FoldReason
+    # The (namespace, address) of the mirror row the copy was served from; None for any
+    # other copy. Not served: a permission recheck takes off a copy of a revoked item.
+    _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 class TextRange(BaseModel):

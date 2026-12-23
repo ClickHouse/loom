@@ -345,13 +345,30 @@ workers off on an address no client is configured for, as above.
 
 ## Verifying the audit log after a restore
 
-`python dev/verify_audit_chain.py [--org X] [--ts-since YYYY-MM-DD] [--json]` recomputes
-every `audit_log` row's content hash and exits 1 on a mismatch, 2 when it could not
-verify (bad arguments, no target, a failed query), 0 otherwise (zero rows is a pass). A
-mismatch report names the row by partition, timestamp and request id, never its actor,
-subject or namespace. The `audit_verifier` worker runs the same per-row check on a
-schedule. The check is per-row tamper detection, not a hash chain over rows; the hourly
-checkpoints are chained separately ([audit](../features/observability/audit.md)).
+`loom compliance verify-chain [--from DATE] [--to DATE] [--all] [--json]` recounts every
+audit checkpoint window of the range (the audit rows and the read receipts), checks each
+signed note and link, and recomputes every `audit_log` row's content hash. It exits 1 on
+a break, 2 when it could not read the chain (bad arguments, no database, a failed query,
+an unreadable key history), 0 otherwise. It prints one state per window, never a count,
+digest, org, namespace or person. The `audit_verifier` worker runs the same checks on a
+schedule ([verifying offline](../features/observability/audit.md#verifying-offline)).
+The notes verify after a reseal restore: a reseal moves the audit key's private part and
+keeps every public part, retired keys included.
+
+After a ClickHouse restore the `audit_verifier` worker seals the windows after the
+restore point again. With a governance journal store configured, `loom reconcile
+--apply` ends by handing the governance outbox a `restore.reconciled` record, so the
+journal shows the restore before the checkpoint records of the windows sealed again
+([evidence records](../architecture/governance-journal.md#evidence-records)). The record
+names the store restored and its point, counts the erasures listed to run again, the open
+erasures left to the recovery worker and the redactions listed, counts those and the index
+reset that did not complete, and says whether every step completed. It is written however
+a run past its refusals ends, since the steps before the end may have changed a store:
+after a step that failed, stopped the run (a failed read of the code repository
+registry among them, which comes after the mirror steps) or raised too, with `completed`
+false and no listed counts when the run stopped before listing. The run exits 1 when the
+outbox refuses it. A dry run writes none, nor does a run refused before it changes
+anything ([restoring one store](#restoring-one-store)).
 
 ## Undoing changes inside a namespace
 
@@ -716,20 +733,25 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   whose text was written up to that second, and another writer's head that names the
   user with a name set up to that second; for a namespace's also a head first committed
   in the namespace up to that second whose text was written up to it. A commit that
-  stores no text (a metadata edit without `reindex`, a protection, a retag) moves the
+  stores no new text (a metadata edit with or without `reindex`, a write that sends the
+  text the document holds with no new original, `loom rechunk`, a protection, a retag)
+  moves the
   head's last commit: the writer, the text's time, the first commit and the time of
   every name it does not set stay, so
   a kept document the user wrote, or any of a namespace's, is recorded however often such
   a commit followed. A document whose text was written after that second gets no row,
   at an address the erasure kept too: one first written after the erasure, a text the
   user wrote after it over their own document or another writer's, whatever name of the
-  user it carries from before, and a text stored again unchanged after it (a metadata
-  edit with `reindex`, an unguarded write that sends the same text), which takes the
-  time of that write. A document that names the user only since after that second gets
+  user it carries from before, and a revision published from a draft after it, which
+  takes the time of its publish. A document that names the user only since after that second gets
   none, nor does one moved into an erased namespace after its erasure. Such a document
   stays once its hold is released, until an erasure requested after the release reaches
   it. Another writer's document that names the user since before is recorded whenever
-  its text was written: the release leg replaces the name and leaves the text. The
+  its text was written: the release leg replaces the name and leaves the text. Another
+  writer's document that does not name the user is recorded, whatever its times, where
+  ClickHouse stores a row of the user's at its address, or Postgres a delivery not yet
+  settled that the user wrote or that names the user: the release erases the user's
+  rows there and leaves the document. The
   cases with no row are for addresses the restored ClickHouse does not list. A document
   it lists is recorded whatever its head's times, and the release then erases at that
   address what the release of the scope erases there, a text written after the erasure
@@ -815,8 +837,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   emptied (step `originals`): relinks each catalog row that places its original's bytes in
   ClickHouse while ClickHouse holds none, the sweep having freed them after a move to the
   bucket the restore lost, to the object under its original's prefix, unless a write
-  restamped the row since; and refuses, changing nothing, while the restored Postgres has not passed the
-  first boot's `heads_copied:document_catalog` step and the bucket holds an object of an
+  restamped the row since. Before that, and before any other step changes anything (step
+  `originals_check`), it refuses while the restored Postgres has not passed the first
+  boot's `heads_copied:document_catalog` step and the bucket holds an object of an
   original no `loom.document_blobs` row holds, which the next boot would not copy and the
   bucket walk would then delete: restore a Postgres backup taken after that boot. The dry
   run counts both;
@@ -994,10 +1017,15 @@ erasure's scope, or its journal dropped a memory write of that scope committed t
 store, and must be issued again from the audit export. Both ledgers keep an erasure by when
 it was requested, so a point within the longest an erasure runs of that edge can miss one
 requested before the edge and completed after the point: keep backups younger than the
-ledger's days by that much. It reads the code repository registry before it writes, and
-refuses when that read fails. Every step it runs is idempotent, so a reconcile cut off, or
-one that exits 1, is run again whole before the deployment starts; the knowledge deliveries
-it held are listed as parked by `GET /v1/health?include=postgres` until a run completes.
+ledger's days by that much. An applied run reads the code repository registry after
+steps that write, the repository registry's mirror among them, and after a Postgres
+restore the originals relink, the lease rows, the source copies, the mirror latch and the
+code-link cursors. It stops with exit status 2 when that read fails, and with a governance
+journal store leaves its `restore.reconciled` record
+([verifying the audit log](#verifying-the-audit-log-after-a-restore)). Every step it runs
+is idempotent, so a reconcile cut off, or one that exits 1, is run again whole before the
+deployment starts; the knowledge deliveries it held are listed as parked by
+`GET /v1/health?include=postgres` until a run completes.
 An `--apply` run rebuilds the `namespaces` mirror from the registry head before the
 erasures. After a Postgres restore it rebuilds it again after them when the registry has a
 delivery owed or parked, as a replayed user erasure's rewrite of a registry row owes (the
@@ -1162,6 +1190,94 @@ Postgres authority `loom reconcile` runs again an erasure the other store record
 completed after the point, and after a Postgres restore copies its refusals back from
 ClickHouse first. On a ClickHouse-only server and on Lite, a backup from before the erasure
 brings the scope back until `erasure.request` is sent again with the same scope.
+
+## Governance journal store
+
+The [governance journal](../architecture/governance-journal.md#the-journal-store) is the
+signed, append-only copy of every removal and governance change, which a restore reads to
+take out again what a removal took out after the point. Its store has to survive what
+ClickHouse loses, so it lives on the document bucket or in Postgres, never in ClickHouse.
+`governance_journal_store` names it (`bucket`, `postgres`, or `''` for the bucket when
+originals go to S3, else Postgres under the Postgres authority, else none), and
+`governance_journal_failure_domain` declares where it runs: another zone or account for
+the bucket, another cluster for Postgres. With an empty failure domain or one named
+`clickhouse`, `ops.health` and `loom doctor` warn that the recovery target is not met, and
+readiness passes. With no store (Loom Lite, or ClickHouse alone with originals outside S3),
+they warn the same way, and readiness lists `governance_journal` as failing, not required,
+which `ops.incidents` shows as a standing `warn` incident.
+
+On the document bucket the journal writes beside the originals, under
+`<LOOM_DOCUMENT_S3_PREFIX>-governance-journal/`: `seq/` holds the notes, 64 to an object,
+`id/` one marker per record, `control/` one per genesis, coverage or key rotation note, and
+`keys/data/` the month data keys. The bucket needs:
+
+- object lock and versioning, which object lock needs. A new bucket takes both at
+  creation (`--object-lock-enabled-for-bucket`, below). An existing bucket, such as one
+  that already holds the originals, takes versioning first and then object lock
+  ([upgrade step](upgrades.md#the-governance-journal-on-the-document-bucket));
+- no default retention rule, which would lock document originals an erasure must delete.
+  Each object under `seq/`, `id/` and `control/` is written once, create-if-absent, under a
+  compliance-mode retention of `governance_journal_object_lock_days` (400 by default; at
+  least the longest backup retention);
+- a bucket policy that lets only the server's identity put or delete objects under the
+  journal's prefix: `seq/`, `id/` and `control/`, whose lock a delete marker would hide,
+  and `keys/`, where any other writer could replace or destroy a month's data key;
+- the one-day noncurrent-version lifecycle on the document prefixes, with delete-marker
+  replication on a replicated bucket ([above](#the-portable-dump));
+- `keys/` outside the lock: a month's data key seals the person fields of that month's
+  records, so destroying the key leaves the notes whole and their person fields unreadable.
+  `loom secrets reseal` seals each key again under the current root, writing it only over
+  the version it read, and deletes its earlier versions.
+
+```bash
+aws s3api create-bucket --bucket acme-loom-documents --object-lock-enabled-for-bucket
+```
+
+A bucket without object lock refuses each locked write, the journal's first record
+included. Until it has object lock, `loom doctor` and `ops.health` fail the
+`governance_journal` check, and `LoomGovernanceJournalFailing` fires once the oldest
+outbox row is older than 60 seconds and keeps firing. The outbox keeps every row
+meanwhile, and the drainer journals each one once the bucket takes its writes. A store
+that cannot hold object lock, or does not refuse a second create-if-absent write, cannot
+hold the journal: under the Postgres authority, set `governance_journal_store` to
+`postgres`; with ClickHouse alone, move the originals to a bucket that can.
+
+In Postgres the journal is `loom.governance_journal`, with its head and the month data keys
+beside it. Triggers refuse every update, delete and truncate. An owner can disable them, so
+give the journal table to a role the server does not run as, and grant the server's role
+what it needs on it:
+
+```sql
+ALTER TABLE loom.governance_journal OWNER TO loom_journal_owner;
+GRANT SELECT, INSERT ON loom.governance_journal TO loom_server;
+```
+
+The head and the month data keys stay the server role's. The chain ends at the journal
+table's last row, so a head row moved off it fails verification, the drainer's passes and
+the health check. A later migration that changes the journal table runs as its owner.
+`loom doctor` warns while the server's role owns the table and fails while that role lacks a
+privilege it needs on any of the three tables. A Postgres store covers restores of
+ClickHouse only: a restore of that Postgres to an earlier point takes the journal back with
+it, and replays none of it.
+
+`loom doctor` prints a `governance_journal` line: the store, its genesis and coverage
+start, the declared failure domain, then the store's setup (object lock with no default
+retention, versioning and the create-if-absent refusal on a bucket; both triggers, the
+journal table's owner and the server role's privileges in Postgres), once the store
+answers. `FAIL` when the store is unreachable or misset, `WARN` when the recovery target is
+not met. Its `document_bucket_lifecycle` line checks the lifecycle rule.
+
+`loom reconcile` verifies the journal before any step: the key history whole, then each
+note from the last one appended an hour before the point, less the write margin, through
+the head. On the bucket an object of that range with a second version or a delete marker
+fails it too (`overwritten`), whatever its current version says. A journal that does not
+verify exits 4 and names the record and the fault, with the bucket object or the head row
+that shows a fault of the store; one that cannot be read exits 2; in both cases nothing is
+applied.
+
+`loom governance-journal export --out DIR` verifies the chain from record 1, then writes
+each note to `DIR/seq/<n>` and each audit key of the key history to `DIR/keys/<kid>.vkey`,
+so a third party checks the journal offline with a standard signed-note verifier.
 
 ## The Postgres journal and a ClickHouse restore
 

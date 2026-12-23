@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LoomClient } from "./client.js";
 import { LoomError, NotAppliedError, OlderReplicaError } from "./errors.js";
 import { OP_BY_NAME } from "./generated/ops.js";
 import { checkApplied, notApplied, sentFields } from "./not-applied.js";
@@ -174,5 +175,84 @@ describe("an answer that did not apply a sent field", () => {
     expect(sentFields(checked, { expected_revision: 0 })).toEqual(["expected_revision"]);
     expect(sentFields(checked, { entries: [{}, { expected_revision: 2 }] })).toEqual(["entries[].expected_revision"]);
     expect(sentFields(checked, { expected_revision: null, entries: [{ x: 1 }] })).toEqual([]);
+  });
+});
+
+describe("an answer audience", () => {
+  // What a build before audiences answers a search that names one: the field named, no echo.
+  const N1 = { results: [], ignored_args: ["audience"] };
+  const N = { results: [], audience: "group:g" };
+
+  // A client whose every request is answered with `answer`; the audience header of each.
+  function client(answer: unknown, audience?: string) {
+    const sent: Array<string | undefined> = [];
+    const fetch = async (_url: string, init: RequestInit) => {
+      sent.push((init.headers as Record<string, string>)["X-Loom-Audience"]);
+      return new Response(JSON.stringify(answer), { status: 200 });
+    };
+    const c = new LoomClient({ baseUrl: "http://loom.test", apiKey: "k", fetch, retry: { maxAttempts: 1 }, audience });
+    return { c, sent };
+  }
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is sent on every call, and a content answer without its echo throws", async () => {
+    vi.stubEnv("LOOM_AUDIENCE", "");
+    const echoed = client(N, " group:g ");
+    expect(await echoed.c.callRaw("search.query", { query: "q" })).toEqual(N);
+    await echoed.c.callRaw("ops.capabilities", {});
+    expect(echoed.sent).toEqual(["group:g", "group:g"]);
+    const bare = client({ results: [] }, "group:g");
+    await bare.c.callRaw("ops.capabilities", {});
+    const err = await bare.c.callRaw("search.query", { query: "q" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotAppliedError);
+    expect([(err as NotAppliedError).fields, (err as NotAppliedError).stored]).toEqual([["audience"], false]);
+  });
+
+  it.each(["field", "header"])("one an older server ignored, sent in the %s, throws; the echo returns", async (by) => {
+    vi.stubEnv("LOOM_AUDIENCE", "");
+    const audience = by === "header" ? "group:g" : undefined;
+    const body = by === "field" ? { query: "q", audience: "group:g" } : { query: "q" };
+    const err = await client(N1, audience)
+      .c.callRaw("search.query", body)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotAppliedError);
+    expect([(err as NotAppliedError).fields, (err as NotAppliedError).code]).toEqual([["audience"], "NOT_APPLIED"]);
+    expect(await client(N, audience).c.callRaw("search.query", body)).toEqual(N);
+  });
+
+  it("is sent to no route outside the op registry, which answers no content", async () => {
+    vi.stubEnv("LOOM_AUDIENCE", "");
+    const { c, sent } = client({ rows: [] }, "group:g");
+    await c.transport.get("me/service_accounts");
+    await c.transport.postBytes("knowledge.upload", { namespace: "docs" }, new Uint8Array([1]));
+    expect(sent).toEqual([undefined, undefined]);
+  });
+
+  it("is sent to MCP in no header, and named for a tool call's argument", async () => {
+    vi.stubEnv("LOOM_AUDIENCE", "");
+    const { c, sent } = client({}, "group:g");
+    await c.transport.request("POST", "/mcp", { json: {} });
+    expect(sent).toEqual([undefined]);
+    expect(c.transport.audience).toBe("group:g");
+    const viaHeaders = new Transport({ baseUrl: "http://loom.test", headers: { "x-loom-audience": " everyone " } });
+    expect([viaHeaders.audience, client({}, "").c.transport.audience]).toEqual(["everyone", ""]);
+  });
+
+  it("defaults to LOOM_AUDIENCE, which the option overrides", async () => {
+    vi.stubEnv("LOOM_AUDIENCE", "everyone");
+    const env = client({ ...N, audience: "everyone" });
+    await env.c.callRaw("search.query", { query: "q" });
+    const given = client(N, "group:g");
+    await given.c.callRaw("search.query", { query: "q" });
+    const none = client({ results: [] }, "");
+    await none.c.callRaw("search.query", { query: "q" });
+    expect([env.sent, given.sent, none.sent]).toEqual([["everyone"], ["group:g"], [undefined]]);
+  });
+
+  it.each(["group:a\nb", "group:\u00e9"])("an audience that is no header text is refused when built", (audience) => {
+    expect(() => new Transport({ baseUrl: "http://loom.test", apiKey: "k", audience })).toThrow(
+      /audience \(or LOOM_AUDIENCE\) must be printable ASCII/,
+    );
   });
 });

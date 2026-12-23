@@ -20,7 +20,7 @@ import json
 import math
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError, _set_sdk_class, from_response
 from loom.transport import merge_caller_headers
@@ -131,7 +131,8 @@ class AssistantCompletion:
     `ok`, `ok_partial`, `ok_unsupported`, `no_answer` or `needs_choice`.
     `turn_key_checked` is whether the request's turn key was checked: False when the
     server could not check it and answered anyway, None when the request sent no key or
-    the server does not read keys."""
+    the server does not read keys. `effort_applied` is whether a model turn was sent with a
+    reasoning effort (False from an older server)."""
 
     cost_usd: float | None
     cost_status: str
@@ -145,6 +146,19 @@ class AssistantCompletion:
     request_id: str
     outcome: str
     turn_key_checked: bool | None = None
+    effort_applied: bool = False
+
+
+@dataclass(frozen=True)
+class AssistantHistoryUsed:
+    """What the answer did with the earlier messages sent in `history` to fit the
+    server's history budget: how many the model read, whole or cut (`read`), how many
+    were left out, and how many of those read were cut. The counts cover the messages
+    that hold text; one with none is dropped and in no count."""
+
+    read: int = 0
+    left_out: int = 0
+    cut: int = 0
 
 
 @dataclass(frozen=True)
@@ -197,7 +211,11 @@ class AssistantAnswer:
     `wrapped_up`: the answer was asked to finish from what it held before a budget ran
     out, so its reading stopped early; `not_checked` lists the calls it asked for after
     that, which were not sent (`AssistantNotChecked`). False and empty from an older
-    server."""
+    server.
+
+    `history_used`: what the answer did with the earlier messages to fit its history
+    budget (`AssistantHistoryUsed`); None from a server that predates fitting, which
+    reads no `name` or `speaker` and refuses a history over its context bound."""
 
     text: str
     run_id: str
@@ -215,6 +233,7 @@ class AssistantAnswer:
     ignored_args: tuple[str, ...] = ()
     wrapped_up: bool = False
     not_checked: tuple[AssistantNotChecked, ...] = ()
+    history_used: AssistantHistoryUsed | None = None
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -240,6 +259,7 @@ class _Reading:
     ignored_args: tuple[str, ...] = ()
     wrapped_up: bool = False
     not_checked: tuple[AssistantNotChecked, ...] = ()
+    history_used: AssistantHistoryUsed | None = None
 
     def answer(self) -> AssistantAnswer:
         return AssistantAnswer(
@@ -259,6 +279,7 @@ class _Reading:
             self.ignored_args,
             self.wrapped_up,
             self.not_checked,
+            self.history_used,
         )
 
 
@@ -365,6 +386,7 @@ def _completion(raw: Any) -> AssistantCompletion | None:
         request_id=str(raw.get("request_id") or ""),
         outcome=str(raw.get("outcome") or ""),
         turn_key_checked=checked if isinstance(checked, bool) else None,
+        effort_applied=raw.get("effort_applied") is True,
     )
 
 
@@ -377,8 +399,33 @@ def _cut_off(what: str, request_id: str) -> LoomError:
     return err
 
 
-def _messages(question: str, history: Sequence[dict[str, str]] | None) -> list[dict[str, str]]:
-    return [*(history or []), {"role": "user", "content": question}]
+def _history_used(raw: Any) -> AssistantHistoryUsed | None:
+    """The counts `loom.citations` carried; None when it holds none."""
+    if not isinstance(raw, dict):
+        return None
+    return AssistantHistoryUsed(
+        _int(raw.get("read")), _int(raw.get("left_out")), _int(raw.get("cut"))
+    )
+
+
+def _messages(question: str, history: Sequence[Mapping[str, str]] | None) -> list[dict[str, str]]:
+    return [*(dict(m) for m in history or []), {"role": "user", "content": question}]
+
+
+def _options(
+    answer_chars: int | None,
+    turn_key: str | None,
+    history_budget_chars: int | None,
+    effort: str,
+) -> dict[str, Any]:
+    """The answer's options the request sets, for its `loom` object."""
+    named = {
+        "answer_chars": answer_chars,
+        "turn_key": turn_key,
+        "history_budget_chars": history_budget_chars,
+        "effort": effort or None,
+    }
+    return {k: v for k, v in named.items() if v is not None}
 
 
 class AssistantClient:
@@ -402,10 +449,12 @@ class AssistantClient:
         self,
         question: str,
         *,
-        history: Sequence[dict[str, str]] | None = None,
+        history: Sequence[Mapping[str, str]] | None = None,
         namespace: str | None = None,
         answer_chars: int | None = None,
         turn_key: str | None = None,
+        history_budget_chars: int | None = None,
+        effort: Literal["", "low", "medium", "high"] = "",
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -413,16 +462,23 @@ class AssistantClient:
         progress: bool = False,
     ) -> AsyncIterator[AssistantText | AssistantProgress | AssistantTextRetry | AssistantAnswer]:
         """The answer to `question` about `namespace` (default: this agent's), with
-        the earlier turns in `history` (`{"role": "user" | "assistant", "content"}`):
+        the earlier turns in `history` (`{"role": "user" | "assistant", "content"}`,
+        each with an optional display `name` of at most 64 characters and a `speaker`:
+        `asker`, `person` or `bot` for a user message, `assistant` for an assistant
+        one; both are labels the model reads as data, never identity or authority):
         an `AssistantText` for each piece as it is written, then one `AssistantAnswer`.
-        `answer_chars`: about how many characters the answer should be, a hint the
-        model is told, never a cut. `turn_key`: the client's key for this question (1 to
-        128 of A-Z, a-z, 0-9, `.`, `_`, `:` and `-`); a second request with it while the
-        answer runs, or within the server's window after it completed, raises
-        `AnswerAlreadyStarted` with that answer's `run_id`. A refusal before the answer
-        starts raises its typed error; a failure once it has started (The native
-        assistant failing, the answer limit) raises the same way, after the text written
-        so far.
+        The server fits `history` into a budget counted in UTF-8 bytes, keeping the
+        first user message and the newest whole ones (`AssistantAnswer.history_used`);
+        `history_budget_chars` lowers that budget, in bytes. `answer_chars`: about how
+        many characters the answer should be, a hint the model is told, never a cut.
+        `effort`: how hard the model reasons (`low`, `medium` or `high`) where its
+        provider takes an effort; '' uses the deployment's effort, and a request may ask
+        more or less. `turn_key`: the client's key for this question (1 to 128 of A-Z,
+        a-z, 0-9, `.`, `_`, `:` and `-`); a second request with it while the answer runs,
+        or within the server's window after it completed, raises `AnswerAlreadyStarted`
+        with that answer's `run_id`. A refusal before the answer starts raises its typed
+        error; a failure once it has started (The native assistant failing, the answer
+        limit) raises the same way, after the text written so far.
 
         `request_id` is sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`,
         `_` or `-`, else a new uuid is. `on_behalf_of` names the person a trusted caller
@@ -437,12 +493,7 @@ class AssistantClient:
         The pieces yielded before a retry still came as `AssistantText`; the answer's
         `text` holds only the text written after the last retry."""
         body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
-        options: dict[str, Any] = {}
-        if answer_chars is not None:
-            options["answer_chars"] = answer_chars
-        if turn_key is not None:
-            options["turn_key"] = turn_key
-        if options:
+        if options := _options(answer_chars, turn_key, history_budget_chars, effort):
             body["loom"] = options
         reading = _Reading()
         complete = False
@@ -488,10 +539,12 @@ class AssistantClient:
         self,
         question: str,
         *,
-        history: Sequence[dict[str, str]] | None = None,
+        history: Sequence[Mapping[str, str]] | None = None,
         namespace: str | None = None,
         answer_chars: int | None = None,
         turn_key: str | None = None,
+        history_budget_chars: int | None = None,
+        effort: Literal["", "low", "medium", "high"] = "",
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -504,6 +557,8 @@ class AssistantClient:
             namespace=namespace,
             answer_chars=answer_chars,
             turn_key=turn_key,
+            history_budget_chars=history_budget_chars,
+            effort=effort,
             read_timeout_s=read_timeout_s,
             request_id=request_id,
             on_behalf_of=on_behalf_of,
@@ -532,6 +587,7 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.coverage = coverage if isinstance(coverage, dict) else None
         reading.wrapped_up = event.get("wrapped_up") is True
         reading.not_checked = _not_checked(event.get("not_checked"))
+        reading.history_used = _history_used(event.get("history_used"))
         return ""
     if kind == "loom.text_retry":
         # The corrected text follows: no earlier piece is part of the answer.
@@ -594,6 +650,7 @@ __all__ = [
     "AssistantCitation",
     "AssistantClient",
     "AssistantCompletion",
+    "AssistantHistoryUsed",
     "AssistantProgress",
     "AssistantStep",
     "AssistantText",

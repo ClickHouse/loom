@@ -534,12 +534,9 @@ async def _chat(
 ) -> str:
     """One user-turn completion through `achat`: a claude-* model on the Messages API,
     any other on the OpenAI-compatible endpoint."""
-    text, used = await achat(client, model, prompt, max_tokens=max_tokens, json_object=json_mode)
-    if usage is not None:
-        usage["tin"] += used["prompt_tokens"]
-        usage["tout"] += used["completion_tokens"]
-        usage["calls"] += 1
-    return text
+    return await achat(
+        client, model, prompt, max_tokens=max_tokens, json_object=json_mode, usage=usage
+    )
 
 
 async def _judge_chat(
@@ -573,8 +570,10 @@ async def score_answer(
     """BEAM's grade of one answer: the mean rubric score, one UNIFIED_JUDGE_PROMPT call
     per rubric item, and for event ordering (unless `order_alignment` is off) the
     Kendall-τ_b × F1 through ORDER_ALIGN_PROMPT. Each call retries a provider failure;
-    one that keeps failing raises, and `usage` (the caller's) still counts the calls
-    that answered. Returns (rubric score, {"rubric_n", "event_ordering", "usage"})."""
+    one that keeps failing raises. `usage` (the caller's) counts every reply the judge
+    was billed for as `achat` reads it, and one call per attempt that read one: an
+    attempt whose re-send failed counts its starved reply and its call. Returns (rubric
+    score, {"rubric_n", "event_ordering", "usage"})."""
     usage = {"tin": 0, "tout": 0, "calls": 0} if usage is None else usage
     verdicts: list[dict[str, Any] | None] = []
     for item in q.rubric:

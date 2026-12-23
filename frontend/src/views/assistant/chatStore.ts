@@ -109,16 +109,18 @@ const MAX_HISTORY = 50;
 
 /** The messages a new question goes with: the turns shown, but a question refused before
  *  any answer (it was never answered, and the person asks again) and no empty answer; the
- *  newest `MAX_HISTORY`, each cut to `MAX_MESSAGE_CHARS`. Each question is sent as it was
- *  asked: with the context line it carried. A starter chosen without asking the assistant
- *  (its card alone) was never asked. */
+ *  newest `MAX_HISTORY`, each cut to `MAX_MESSAGE_CHARS` and labelled with who said it (the
+ *  server fits them into its history budget). Each question is sent as it was asked: with
+ *  the context line it carried. A starter chosen without asking the assistant (its card
+ *  alone) was never asked. */
 export function conversation(turns: Turn[], question: string, context: AskContext | null = null): ChatMessage[] {
   const history: ChatMessage[] = [];
   for (const t of turns) {
     if (t.state === "refused" || t.state === "card") continue;
-    const sent = sentQuestion(t.question, t.withSources);
-    history.push({ role: "user", content: withContext(sent, t.context).slice(0, MAX_MESSAGE_CHARS) });
-    if (t.answer.trim()) history.push({ role: "assistant", content: t.answer.slice(0, MAX_MESSAGE_CHARS) });
+    const sent = withContext(sentQuestion(t.question, t.withSources), t.context);
+    history.push({ role: "user", content: sent.slice(0, MAX_MESSAGE_CHARS), speaker: "asker" });
+    if (t.answer.trim())
+      history.push({ role: "assistant", content: t.answer.slice(0, MAX_MESSAGE_CHARS), speaker: "assistant" });
   }
   return [...history.slice(-MAX_HISTORY), { role: "user", content: withContext(question, context) }];
 }

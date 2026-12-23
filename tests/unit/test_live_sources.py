@@ -51,7 +51,7 @@ from server.live.api.models_sources import (
 )
 from server.live.app import broker, cards, checklist, engines, registrations
 from server.live.app import sources as handlers
-from server.live.domain import checks
+from server.live.domain import checks, hop_grant
 from server.live.domain.model import LegFailure, Limits, SourceRow
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
@@ -1202,6 +1202,25 @@ async def test_a_card_a_released_hold_kept_goes_with_the_next_remove(
     assert stored == {"live-card:other:db.t"}
     last = await handlers.handle_remove(_remove(apply=True))
     assert last.summary == "No live source named events in team; nothing was removed."
+    # The audit row of the remove that retired the card tells it from the one that found
+    # nothing, and a dry run from an applied remove.
+    found_nothing = {
+        "org": "acme",
+        "namespace": "team",
+        "name": "events",
+        "removed": False,
+        "dry_run": False,
+        "operations": 0,
+        "cards_retired": 0,
+        "cards_kept": 0,
+    }
+    for answer, row in (
+        (last, found_nothing),
+        (again, found_nothing | {"cards_retired": 1}),
+        (dry, found_nothing | {"cards_retired": 1, "dry_run": True}),
+    ):
+        asked = _remove(apply=not answer.dry_run)
+        assert handlers.remove_audit_subject(asked, answer.model_dump(mode="json")) == row
 
 
 async def test_add_and_rotate_schedule_a_cards_run(store: Store) -> None:
@@ -1657,5 +1676,184 @@ def test_the_checklist_target_is_where_and_as_whom() -> None:
         cluster_reads=False,
         limits=Limits(),
     )
-    assert checklist.target(a) == ("clickhouse", "h", 1, True, "l", ("a", "b"))
+    assert checklist.target(a) == ("clickhouse", "service", True, "h", 1, "l", ("a", "b"))
     assert checklist.target(replace(a, objects=("db.x",), database="other")) == checklist.target(a)
+    assert checklist.target(replace(a, credential_mode="obo")) != checklist.target(a)
+    # The upstream is where an `obo` source's grants go: TLS and the mode leave it.
+    assert checklist.upstream(a) == ("h", 1, "l", ("a", "b"))
+    assert checklist.upstream(replace(a, secure=False, credential_mode="obo")) == (
+        "h",
+        1,
+        "l",
+        ("a", "b"),
+    )
+
+
+def _obo_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ClickHouse adapter taking `obo` too, its `needs_secret` still always true: the
+    handlers, not the adapter, keep a caller's secret out of an `obo` source."""
+    monkeypatch.setitem(
+        engines.ENGINES, "clickhouse", _adapter(modes=frozenset({"service", "obo"}))
+    )
+
+
+async def test_an_obo_source_holds_the_key_its_grants_are_signed_with(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    out = await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    added = store.rows[-1]
+    public = json.loads(added["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    private = hop_grant.private_key(unseal(PURPOSE, added["credential_enc"]))
+    assert hop_grant.public_pem(private.public_key()) == public
+    assert (out.hop_grant_public_key, out.hop_grant_issuer) == (public, hop_grant.issuer())
+    # A re-add keeps the key the upstream pinned.
+    again = await handlers.handle_add(_add(limits={"max_series": 7}))
+    assert store.rows[-1]["credential_enc"] == added["credential_enc"]
+    assert again.hop_grant_public_key == public
+    # The kept public half is read from the key, never from the stored options.
+    store.rows[-1]["engine_json"] = "{}"
+    again = await handlers.handle_add(_add(limits={"max_series": 8}))
+    assert store.rows[-1]["credential_enc"] == added["credential_enc"]
+    assert again.hop_grant_public_key == public
+    # An add after a remove makes a new key.
+    await handlers.handle_remove(_remove(apply=True))
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    assert json.loads(store.rows[-1]["engine_json"])[handlers.PUBLIC_KEY_FIELD] != public
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "new_key"),
+    [
+        ("host", "db2.example.com", True),
+        ("port", 9440, True),
+        ("login", "other", True),
+        ("replica_hosts", ["db2.example.com"], True),
+        # The same upstream verifies the grants with or without TLS.
+        ("secure", False, False),
+    ],
+)
+async def test_an_obo_source_gets_a_new_key_only_on_another_upstream(
+    store: Store, monkeypatch: pytest.MonkeyPatch, field: str, value: Any, new_key: bool
+) -> None:
+    _obo_engine(monkeypatch)
+    # A loopback upstream, which takes plain HTTP too.
+    store.addresses["db.example.com"] = "127.0.0.1"
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    before = store.rows[-1]
+    # No credential is sent, and none is asked for: the key stays with the old upstream,
+    # so a grant the new one is sent never verifies there.
+    out = await handlers.handle_add(_add(**{field: value}))
+    moved = store.rows[-1]
+    assert moved[field] == value != before[field]
+    public = json.loads(moved["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    assert (public != json.loads(before["engine_json"])[handlers.PUBLIC_KEY_FIELD]) is new_key
+    assert (moved["credential_enc"] != before["credential_enc"]) is new_key
+    private = hop_grant.private_key(unseal(PURPOSE, moved["credential_enc"]))
+    assert hop_grant.public_pem(private.public_key()) == public == out.hop_grant_public_key
+    assert moved["source_id"] == before["source_id"]
+
+
+async def test_an_obo_key_never_reaches_a_login_and_no_secret_replaces_it(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    # A sent credential is refused, never dropped: an `obo` source holds only its key.
+    e = await _refusal(handlers.handle_add(_first(credential_mode="obo")))
+    assert isinstance(e, ValidationError) and e.message == handlers._OBO_CREDENTIAL
+    assert store.rows == [] and store.connects == []
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    sealed = store.rows[-1]["credential_enc"]
+    hop_grant.private_key(unseal(PURPOSE, sealed))
+    e = await _refusal(handlers.handle_add(_add(credential="s3cret")))
+    assert isinstance(e, ValidationError) and e.message == handlers._OBO_CREDENTIAL
+    await handlers.recheck("acme", "team", "events", notify=False)
+    # The add and the check log in with no secret: the key is never a password.
+    assert [c["password"] for c in store.connects] == ["", ""]
+    e = await _refusal(handlers.handle_rotate(_rotate(credential="admin-secret")))
+    assert isinstance(e, ValidationError) and e.message == handlers._OBO_ROTATE
+    assert store.rows[-1]["credential_enc"] == sealed
+    # A move to `service` takes a secret of its own, never the stored key.
+    e = await _refusal(handlers.handle_add(_add(credential_mode="service")))
+    assert e.extra["reason"] == handlers.CREDENTIAL_REQUIRED
+    await handlers.handle_add(_add(credential_mode="service", credential="fresh"))
+    assert unseal(PURPOSE, store.rows[-1]["credential_enc"]) == "fresh"
+    assert store.connects[-1]["password"] == "fresh"
+
+
+async def test_an_obo_key_that_no_longer_opens_fails_its_check_and_no_re_add_replaces_it(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    # A key sealed under a root secret this server no longer holds.
+    store.seed(
+        **{k: v for k, v in store.rows[-1].items() if k != "version"}
+        | {"credential_enc": "sealed-under-a-retired-secret"}
+    )
+    unopened = store.rows[-1]
+    connects = len(store.connects)
+    row = await handlers.recheck("acme", "team", "events", notify=False)
+    assert row is not None and row["check_state"] == "refused"
+    [login] = json.loads(row["check_items"])
+    assert (login["code"], login["ok"]) == ("login", False)
+    assert login["sentence"].startswith(checks.CREDENTIAL_UNOPENED)
+    assert len(store.connects) == connects
+    # A re-add to the same upstream is refused before it connects and stores nothing: a
+    # replica that lacks the key's root would replace a key the others still open.
+    rows = len(store.rows)
+    e = await _refusal(handlers.handle_add(_add(limits={"max_series": 7})))
+    assert isinstance(e, ValidationError) and e.message == handlers._OBO_KEY_UNOPENED
+    assert (len(store.rows), len(store.connects)) == (rows, connects)
+    assert store.rows[-1]["credential_enc"] == unopened["credential_enc"]
+    # A remove and an add make the new key.
+    await handlers.handle_remove(_remove(apply=True))
+    out = await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    added = store.rows[-1]
+    private = hop_grant.private_key(unseal(PURPOSE, added["credential_enc"]))
+    public = json.loads(added["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    assert hop_grant.public_pem(private.public_key()) == public == out.hop_grant_public_key
+
+
+async def test_a_service_source_moved_into_obo_gets_a_new_key_never_its_password(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    store.seed()
+    password = store.rows[-1]["credential_enc"]
+    out = await handlers.handle_add(_add(credential_mode="obo"))
+    moved = store.rows[-1]
+    assert moved["credential_mode"] == "obo" and moved["credential_enc"] != password
+    private = hop_grant.private_key(unseal(PURPOSE, moved["credential_enc"]))
+    public = json.loads(moved["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    assert hop_grant.public_pem(private.public_key()) == public == out.hop_grant_public_key
+    # The move's checklist logs in with no secret: the stored password is never sent.
+    assert [c["password"] for c in store.connects] == [""]
+
+
+async def test_only_a_namespace_admin_sees_the_obo_key(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    [admin] = (
+        await handlers.handle_list(LiveSourceListInput(org="acme", namespace="team"))
+    ).sources
+    assert admin.hop_grant_public_key and admin.hop_grant_issuer == hop_grant.issuer()
+
+    async def viewer(org: str, ns: str, role: Any = None) -> bool | None:
+        return False
+
+    monkeypatch.setattr(authz, "row_reach", viewer)
+    [row] = (await handlers.handle_list(LiveSourceListInput(org="acme", namespace="team"))).sources
+    assert (row.hop_grant_public_key, row.hop_grant_issuer) == (None, None)
+    # The key is the server's: no add takes it, so an Edit never sends it back.
+    assert handlers.PUBLIC_KEY_FIELD not in LiveSourceAddInput.model_fields
+
+
+async def test_a_service_source_shows_no_obo_key(store: Store) -> None:
+    store.seed()
+    [admin] = (
+        await handlers.handle_list(LiveSourceListInput(org="acme", namespace="team"))
+    ).sources
+    assert (admin.hop_grant_public_key, admin.hop_grant_issuer) == (None, None)

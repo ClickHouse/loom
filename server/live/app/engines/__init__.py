@@ -10,15 +10,17 @@ statement in. The handlers name no engine: they read the adapter.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from server.live.api.models_sources import LiveSourceAddInput
+from server.live.api.models_sources import LiveSourceAddInput, PromqlOptions
 from server.live.app import checklist
 from server.live.app.checklist import Candidate
-from server.live.app.engines import clickhouse, postgres
+from server.live.app.engines import clickhouse, postgres, promql
+from server.live.domain import promql as promql_text
 from server.live.domain import spec
 from server.live.domain.checks import CheckResult
 from server.live.domain.model import Runner, Spec
@@ -42,9 +44,14 @@ def _no_option_fields(_: str) -> Mapping[str, Any]:
     return {}
 
 
+def _no_target(_: str) -> tuple[Any, ...]:
+    return ()
+
+
 @dataclass(frozen=True, slots=True)
 class EngineAdapter:
     engine: str
+    # The credential modes it takes.
     modes: frozenset[str]
     # The add fields the engine needs, and those it refuses when sent.
     required: frozenset[str]
@@ -61,14 +68,20 @@ class EngineAdapter:
     option_fields_of: Callable[[str], Mapping[str, Any]] = _no_option_fields
     # An engine whose credential mode follows from its options; None: the input's.
     mode_of: Callable[[LiveSourceAddInput], str] | None = None
+    # What of an `engine_json` decides where, and as whom, the stored secret goes, beside
+    # the host, port, TLS, login and replica hosts (`checklist.target`): a re-add that
+    # changes it sends the credential again and drops the golden check.
+    target_of: Callable[[str], tuple[Any, ...]] = _no_target
     # How a spec of the engine is parsed, and its golden check; None: the engine serves
     # no spec.
     parse_spec: SpecParser | None = None
     check_spec: SpecCheck | None = None
     # What runs one approved operation of a leg; None: the engine runs none.
     runner: Runner | None = None
-    # What runs one ad hoc statement that a reader wrote; None: the engine runs none.
-    sql_runner: Runner | None = None
+    # What runs one ad hoc statement or query that a reader wrote, and the call field
+    # that carries its text; `adhoc_runner` None: the engine runs none.
+    adhoc_runner: Runner | None = None
+    adhoc_field: str = "sql"
     # How the ad hoc guard reads a statement's text (`sqltext`).
     dialect: Dialect = "clickhouse"
     # Whether the database is where the login connects, so a re-add that changes it moves
@@ -82,25 +95,76 @@ def _always(_: Candidate) -> bool:
     return True
 
 
+def _promql_options(i: LiveSourceAddInput) -> str:
+    return (i.promql or PromqlOptions()).model_dump_json()
+
+
+def _promql_fields(engine_json: str) -> Mapping[str, Any]:
+    return {"promql": json.loads(engine_json or "{}")}
+
+
+def _promql_mode(i: LiveSourceAddInput) -> str:
+    return "none" if (i.promql or PromqlOptions()).auth == "none" else "service"
+
+
+def _promql_target(engine_json: str) -> tuple[Any, ...]:
+    """The path, the auth and the tenant a credential is sent to: another tenant behind
+    the same host is another target."""
+    o = promql.options_of(engine_json)
+    return (o.path_prefix, o.auth, o.tenant_header, o.tenant_value)
+
+
 ENGINES: dict[str, EngineAdapter] = {
     "clickhouse": EngineAdapter(
         "clickhouse",
         modes=frozenset({"service"}),
         required=frozenset({"host", "login", "objects"}),
-        refused=frozenset(),
+        refused=frozenset({"promql"}),
         needs_secret=_always,
         checklist=checklist.run_full,
         defaults=MappingProxyType({"port": 8443, "database": "default"}),
         parse_spec=spec.parse_spec,
         check_spec=checklist.check_spec,
         runner=clickhouse.run_operation,
-        sql_runner=clickhouse.run_sql_leg,
+        adhoc_runner=clickhouse.run_sql_leg,
+    ),
+    # A Prometheus-compatible query API: its mode follows its auth, and it reads no
+    # tables, so every table field, the cluster switch, a database and replica hosts are
+    # refused.
+    "promql": EngineAdapter(
+        "promql",
+        modes=frozenset({"service", "none"}),
+        required=frozenset({"host", "promql"}),
+        refused=frozenset(
+            {
+                "objects",
+                "attested_objects",
+                "required_filters",
+                "value_columns",
+                "cluster_reads",
+                "database",
+                "replica_hosts",
+            }
+        ),
+        needs_secret=promql.needs_secret,
+        checklist=promql.check,
+        defaults=MappingProxyType({"port": 443}),
+        options=_promql_options,
+        option_fields_of=_promql_fields,
+        mode_of=_promql_mode,
+        target_of=_promql_target,
+        parse_spec=promql_text.parse_spec,
+        check_spec=promql.check_spec,
+        runner=promql.run,
+        adhoc_runner=promql.run,
+        adhoc_field="promql",
     ),
     "postgres": EngineAdapter(
         "postgres",
         modes=frozenset({"service"}),
         required=frozenset({"host", "database", "login", "objects"}),
-        # ClickHouse's estimate, value index and cancel facts, which no Postgres path reads.
+        # ClickHouse's estimate, value index and cancel facts, which no Postgres path reads,
+        # and a metrics API's options.
         refused=frozenset(
             {
                 "cluster_reads",
@@ -108,6 +172,7 @@ ENGINES: dict[str, EngineAdapter] = {
                 "value_columns",
                 "attested_objects",
                 "replica_hosts",
+                "promql",
             }
         ),
         needs_secret=_always,
@@ -116,7 +181,7 @@ ENGINES: dict[str, EngineAdapter] = {
         parse_spec=postgres.parse_spec,
         check_spec=postgres.check_spec,
         runner=postgres.run,
-        sql_runner=postgres.run,
+        adhoc_runner=postgres.run,
         dialect="postgres",
         database_moves=True,
     ),

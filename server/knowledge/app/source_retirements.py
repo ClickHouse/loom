@@ -595,7 +595,7 @@ async def _deleted_page(
     Those `tag` marks, or for '' those of the source's key range."""
     prefix = "" if tag else assigned_prefix(src.source_id)
     with sequential_reads():  # and the records just written of the live copies
-        page = await store.deleted_copies(
+        page = await store.sync_copies(
             src.org, namespace, tag=tag, prefix=prefix, since=since, after=after, limit=n
         )
         records = await document_removals.removed_records_of(

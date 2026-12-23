@@ -126,7 +126,7 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
             moved.add(name)
     assert {name: values for name, values in asked.items() if values != {"False"}} == {
         "server/clients/_http.py": {"True", "False"},
-        "server/clients/linear.py": {"False if strict else httpx.USE_CLIENT_DEFAULT"},
+        "server/clients/linear.py": {"False", "False if strict else httpx.USE_CLIENT_DEFAULT"},
     }
     assert unread == {
         "server/clients/_http.py",

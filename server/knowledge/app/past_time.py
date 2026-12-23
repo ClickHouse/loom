@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AsOfAmbiguousError, PastTimeUnsupportedError, ValidationError
@@ -305,15 +305,23 @@ async def _exact(input: KnowledgeGetInput, head: DocumentRow, asked: _Asked) -> 
     )
 
 
+async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:
+    """Today's head of the document, a deleted one included, which a read at another
+    time names its title and metadata from. None for a withheld copy, which answers as
+    an address that holds nothing, and for a head the label condition leaves out, which
+    answers as missing at every time: an older ingestion is never served in its place."""
+    if await copy_freshness.hidden(org, ns, uri):
+        return None
+    head = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    if head is None or not await label_scope.admits_row(org, ns, head):
+        return None
+    return head
+
+
 async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput:
     # served: hidden_text.served
     org, ns, uri = input.org, input.namespace, input.source_uri
-    # A withheld document is not read: it answers as an address that holds nothing.
-    head = (
-        None
-        if await copy_freshness.hidden(org, ns, uri)
-        else await documents_repo.get_one(org, ns, uri, include_superseded=True)
-    )
+    head = await _head(org, ns, uri)
     if head is None:
         # Only the namespace's own document is read at a past time.
         return await _missing(input, asked, _Found(level="none", reason=_NO_ORDINARY_ROW))
@@ -338,11 +346,7 @@ async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput
 async def _get_revision(input: KnowledgeGetInput, revision: int) -> KnowledgeGetOutput:
     # served: hidden_text.served
     org, ns, uri = input.org, input.namespace, input.source_uri
-    head = (
-        None  # a withheld document, as in `_get_at`
-        if await copy_freshness.hidden(org, ns, uri)
-        else await documents_repo.get_one(org, ns, uri, include_superseded=True)
-    )
+    head = await _head(org, ns, uri)
     if head is None:
         return await _missing(input, _now(), _Found(level="none", reason=_NO_ORDINARY_ROW))
     if head.superseded_at is None and head.revision == revision:
@@ -467,22 +471,26 @@ async def passages_as_served(
     now, by the rules of a document read at a past time: a chunk an erasure stamped,
     a document an unfinished erasure may cover, and a copy of an assigned source nobody
     verified within the bound are not returned, and answer as passages never stored.
-    A retired ingestion is read: its text is what the run was served. The whole
-    document's text is not read: `knowledge.get(revision=...)` returns it.
+    A retired ingestion is read: its text is what the run was served. A document whose
+    head the label condition leaves out answers as one never stored, as at every time
+    (`_head`). The whole document's text is not read: `knowledge.get(revision=...)`
+    returns it.
 
     Under the Postgres authority the read starts once ClickHouse holds what the
     namespace committed, or answers 503 PROJECTION_BEHIND."""
     # served: hidden_text.served
-    uris = await copy_freshness.served(org, namespace, list(named))
-    passages = [(uri, v, idx) for uri in uris for v, idx in named[uri] if idx >= 0]
-    wholes = [(uri, v) for uri in uris for v, idx in named[uri] if idx < 0]
+    served = await copy_freshness.served(org, namespace, list(named))
     async with pg_validation.published_reads(org, [namespace]):
         with sequential_reads(), query_tag("knowledge.past_time.as_served"):
+            unseen = await documents_repo.label_hidden(org, namespace, served)
+            uris = [uri for uri in served if uri not in unseen]
+            passages = [(uri, v, idx) for uri in uris for v, idx in named[uri] if idx >= 0]
+            wholes = [(uri, v) for uri in uris for v, idx in named[uri] if idx < 0]
             rows = await store.passages_named(org, namespace, passages, wholes)
             retired = await store.retirements(
                 org, namespace, uris, sorted({v for _, v, _ in passages} | {v for _, v in wholes})
             )
-            heads = await documents_repo.revision_heads(org, namespace, uris)
+            heads = await documents_repo.revision_heads(org, namespace, uris, hidden=unseen)
     oldest: dict[str, datetime] = {}
     for r in rows:
         user = str(r["user_id"])
@@ -511,9 +519,9 @@ async def passages_as_served(
 def check_search(input: KnowledgeSearchInput) -> None:
     """Refuse what a search at a past time cannot honour: more than one namespace, an
     order by date (its page reads today's rows), live sources, the glossary (it reads
-    today's definitions), and a filter by source or by creation date, which its legs do
-    not apply. `search.query` runs it before any of its sections reads, so a refusal
-    answers the whole request."""
+    today's definitions), a filter by source or by creation date, which its legs do not
+    apply, and a recheck of access (it asks the source now). `search.query` runs it
+    before any of its sections reads, so a refusal answers the whole request."""
     refused = ""
     if input.namespaces:
         refused = "namespaces"
@@ -529,6 +537,8 @@ def check_search(input: KnowledgeSearchInput) -> None:
         refused = "sources or kinds"
     elif input.date == "created":
         refused = 'date "created"'
+    elif input.recheck_permissions:
+        refused = "recheck_permissions"
     if refused:
         raise PastTimeUnsupportedError(
             f"knowledge.search with known_as_of reads one namespace's stored passages in "
@@ -721,10 +731,10 @@ async def _kept(
     unread: bool = False,
 ) -> tuple[list[Any], dict[str, RevisionHead]]:
     """`hits` without the documents absent at the time asked (`restores`), deleted now,
-    withheld or fenced, and the live heads of the hits' documents. `model` is the
-    embedding model the search legs read. `unread` judges ingestions found under another
-    model (`_left_out`): one with chunks under `model` too is dropped, as the legs read
-    it."""
+    left out by the label condition now (as at every time, `_head`), withheld or fenced,
+    and the live heads of the hits' documents. `model` is the embedding model the search
+    legs read. `unread` judges ingestions found under another model (`_left_out`): one
+    with chunks under `model` too is dropped, as the legs read it."""
     org, ns = input.org, input.namespace
     # A source can pass the bound after the legs ranked its copies: such a hit has no
     # head here, so it leaves with the documents that have no row.

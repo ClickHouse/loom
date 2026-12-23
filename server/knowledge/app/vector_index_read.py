@@ -14,7 +14,10 @@ and the rows its indexes rescore for that many candidates stay under the bound. 
 filter is applied to the rows a graph returned, which gives short, wrong pages, and a
 source prefix is a sort-key range, which turns ClickHouse's index off: the scan filters
 before it ranks. The copies a read leaves out (`copy_freshness`) are such a filter, so a
-namespace that holds a withheld source, or whose stamps could not be read, is scanned.
+namespace that holds a withheld source, or whose stamps could not be read, is scanned; so
+is one whose rows the label condition leaves out for the caller (`LabelScope.leaves_out`),
+every namespace while the org's removals are unread. Both take the reason `filtered`, so
+a reader cannot tell rows hidden from it apart from a withheld copy.
 
 **The read.** The candidate statement returns the nearest index rows of the request's
 indexed namespaces with their exact distances, each flagged when its version is
@@ -44,6 +47,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from server.core import label_scope
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
@@ -60,6 +64,11 @@ from server.knowledge.store import vector_index as repo
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
+
+# The keys one keyed read of `page` takes.
+# not a setting: the statements the read of the namespaces an audience cut sends at once
+# are counted from it (`keyed_reads`).
+_KEYED_BATCH = 64
 
 
 @dataclass
@@ -153,11 +162,15 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return Plan((), dict.fromkeys(sorted(asked), vi.SKIP_UNVERIFIED))
-    # The term that leaves withheld documents out is a filter on the rows a graph
-    # returned: the namespaces it names, a withheld copy's or a native source's withheld
-    # past its deletion bound, are scanned. The leg's WHERE reads the same kept answers.
+    # The term that leaves withheld documents out, and the label condition's removals, are
+    # filters on the rows a graph returned: the namespaces they name, a withheld copy's, a
+    # native source's withheld past its deletion bound or one whose rows the label
+    # condition leaves out, are scanned. The leg's WHERE reads the same kept answers and the
+    # same scope.
     held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
-    narrowed = held.namespaces
+    label = await label_scope.scope(q.org, q.namespaces)
+    narrowed = set(held.namespaces)
+    narrowed.update(namespace for namespace in q.namespaces if label.leaves_out(namespace))
     skipped: dict[str, str] = {}
     indexed: list[str] = []
     # The state read for the search says which namespaces have the method now.
@@ -222,7 +235,11 @@ def record(plan: Plan, namespaces: tuple[str, ...]) -> None:
 
 
 async def _whole_page(
-    q: search.HybridSearchQuery, namespaces: tuple[str, ...], ch: search._CHClient, rows: int
+    q: search.HybridSearchQuery,
+    namespaces: tuple[str, ...],
+    ch: search._CHClient,
+    rows: int,
+    keys_only: bool,
 ) -> list[search.ChunkHit] | None:
     """The two statements of `page`: the live chunks among the nearest candidates,
     nearest first; None when they are not a whole page."""
@@ -241,22 +258,25 @@ async def _whole_page(
     if len(candidates) < min(count, rows):
         return None  # a partition was dropped since the builds counted `rows`
     nearest, more = nearest_unretired(candidates, limit + CANDIDATE_SPARE_KEYS)
-    where, params = await search._where(dataclasses.replace(q, namespaces=namespaces), ch)
+    scoped = dataclasses.replace(q, namespaces=namespaces)
+    # A read that counts and serves none takes every copy, whatever its state.
+    where, params = await (search.cut_where(scoped) if keys_only else search._where(scoped, ch))
     # The keyed read ranks nothing: it takes no query vector and no limit of the leg. The
     # rewrite leg's measures each chunk from the query.
     measured, bound = source_candidates.query_distance_column(q.measured_from)
     params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
     params.update(bound)
-    fields = source_candidates.HIT_FIELDS + measured
+    fields = "" if keys_only else source_candidates.HIT_FIELDS + measured
+    hit = search.cut_hit if keys_only else search.vector_hit
     keys = list(nearest)
     batches = await asyncio.gather(
         *(
-            source_candidates.chunks_at(keys[at : at + 64], fields, where, params, ch=ch)
-            for at in range(0, len(keys), 64)
+            source_candidates.chunks_at(keys[at : at + _KEYED_BATCH], fields, where, params, ch=ch)
+            for at in range(0, len(keys), _KEYED_BATCH)
         )
     )
     hits = [
-        search.vector_hit(row, nearest[source_candidates.chunk_key(row)[:4]])
+        hit(row, nearest[source_candidates.chunk_key(row)[:4]])
         for batch in batches
         for row in batch
     ]
@@ -267,16 +287,30 @@ async def _whole_page(
     return hits
 
 
+def keyed_reads(top_k: int) -> int:
+    """The keyed reads `page` sends at once for a page of `top_k` rows: one for each
+    `_KEYED_BATCH` of the candidate keys it reads."""
+    return -(-(top_k + CANDIDATE_SPARE_KEYS) // _KEYED_BATCH)
+
+
 async def page(
-    q: search.HybridSearchQuery, namespaces: tuple[str, ...], ch: search._CHClient, *, rows: int = 0
+    q: search.HybridSearchQuery,
+    namespaces: tuple[str, ...],
+    ch: search._CHClient,
+    *,
+    rows: int = 0,
+    keys_only: bool = False,
 ) -> list[search.ChunkHit] | None:
     """The request's page over `namespaces`, read through their indexes: the top-K
     live chunks by cosine distance, then by key. `rows` is what the builds counted
-    when they vouched for those indexes. None when a statement failed or passed its
-    time limit, or the page is not whole; the process then skips those namespaces'
-    indexes for `INDEX_SKIP_SECONDS`, and the caller scans."""
+    when they vouched for those indexes. `keys_only` reads each chunk's key and
+    distance alone, no text (`search.cut_hit`), under the scope of a read that counts the
+    chunks and serves none, whatever the state of their copies (`search.cut_where`).
+    None when a statement failed or passed its time limit, or the page is not whole; the
+    process then skips those namespaces' indexes for `INDEX_SKIP_SECONDS`, and the caller
+    scans."""
     try:
-        hits = await _whole_page(q, namespaces, ch, rows)
+        hits = await _whole_page(q, namespaces, ch, rows, keys_only)
     except Exception as e:  # noqa: BLE001 — a failed index read is answered by the scan
         log.warning(
             "vector index read failed for org %s; its namespaces are scanned: %s",

@@ -80,7 +80,11 @@ takes are the ones the repository is named and keyed by. An address with a zone
 When branch is blank, Loom follows the remote's symbolic `HEAD`; there is no `master`
 assumption. The namespace is `code-<name>` for a branch named `main` or `master`,
 whether or not it is the remote's default, and `code-<name>-<branch-slug>` for any other
-branch, the default included.
+branch, the default included. `<name>` is the last segment of the repository's path, or
+the `name` the add gives in its place
+([configure the entry](../../operations/code-index-operations.md#configure-the-entry)).
+The dashboard takes that name in **Index name**, under **Advanced** in **Add
+repository**, for a remote and for a path; every branch chosen in the same add takes it.
 
 The worker clones a bare mirror under `LOOM_CODE_REPOS_ROOT` (default
 `var/code_repos/self`): one per org and Git repository, shared by the repository's
@@ -120,11 +124,12 @@ chunks carry a vector; until then `code.search` answers lexically
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
-`code.repo.remote_branches`, `code.repo.add`, `code.repo.add_branch` and
-`code.repo.set_access` are not callable over MCP: a call answers `OP_NOT_ON_MCP`. Adding
-a repository clones it, stores and embeds its files and can run its build code, and its
-access setting decides who reads it. The four stay on HTTP with the roles above, for the
-dashboard, `loom call` and the SDKs.
+`code.repo.remote_branches`, `code.repo.add`, `code.repo.add_branch`,
+`code.repo.set_access`, `code.repo.remove` and `code.repo.remove_all` are not callable
+over MCP: a call answers `OP_NOT_ON_MCP`. Adding a repository clones it, stores and embeds
+its files and can run its build code, its access setting decides who reads it, and
+retiring an index erases its namespace. The six stay on HTTP with the roles above, for
+the dashboard, `loom call` and the SDKs.
 
 `code.repo.add` names no namespace, so the token's own role decides and no grant raises
 it. A token whose role is `viewer` adds no repository on any transport, so a coding-agent
@@ -141,7 +146,11 @@ Rules:
   `/v1/admin/tenant_quota.set` (unit `code_repos`; [org quotas](../../architecture/org-quotas.md)).
   An add past it answers 409 `REPO_QUOTA`. A branch already indexed, under any
   namespace, or whose namespace holds data or grants you do not administer, is refused
-  with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
+  with `REPO_EXISTS`; join an index instead, or, where only the namespace is taken, add
+  the repository with a `name`. An entry
+  [another Loom instance indexes](#an-index-another-loom-instance-builds) keeps the
+  namespace of the indexer's own entry, so both get the other name. A branch of an
+  operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
 - A branch takes what its entry holds when the branch is added, read at that moment: a
@@ -203,14 +212,41 @@ Rules:
   the repository has a remote `code.repo.add` takes, remove the entry and add it by that
   remote: `code.repo.remove` erases the entry's namespace, and the add builds the index
   again. Where it has none, as a repository whose path holds a square bracket has none,
-  keep the entry, which stays indexed over its remote, and ask the operator to list the
-  repository over a path on the server: such an entry takes a branch. User info that can
+  keep the entry, whose index stays readable and takes no further commit, since no clone
+  or fetch starts for it (the next rule), and ask the operator to list the repository
+  over a path on the server: such an entry takes a branch. User info that can
   be a credential has a sentence of its own: a user name under `https`, a password under
   `https` or `ssh`, an `@` in the authority of a `file` URL. Every other such remote is
   one `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one
   with a query or a fragment, one whose path holds a dot segment, and a `file` URL with
   a host, `localhost` included: a repository job mounts the text after `file://` as the
   path, so the operator writes the path.
+- A clone, a fetch or an `ls-remote` of an entry starts for a network remote only when
+  `code.repo.add` takes that remote. One more form starts a job, which an operator's
+  entry can hold: an `https://` URL that `code.repo.add` refuses for its user info
+  alone, and that URL is shown with its user info to the viewers of the entry's
+  namespace. For an entry whose network remote is any other, no clone and no fetch
+  starts, and the entry shows the fixed reason
+  `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
+  The remote is read as the entry holds it, and one that holds a character that does
+  not print, a tab among them, starts no job and shows the same reason.
+  `code.repo.add`, `code.repo.remote_branches` and `code.repo.add_branch` answer
+  `EGRESS_REFUSED` (503) with the same reason where the remote their job would start
+  for holds one, and store nothing.
+  An entry not indexed yet shows it as the detail of its stage (`error`). An entry
+  whose mirror the worker holds shows it as the failure of its `fetch` tier, kind
+  `egress`. An indexed entry on a worker without its mirror shows it in the worker log
+  and the mirror counts. The reason holds no part of the remote. A remote that is a
+  path on the server or a `file` URL is not asked this rule: an entry added by path
+  is cloned and fetched while
+  [the rule of its own](#a-checkout-on-a-single-user-server) holds. An entry no job
+  starts for stays listed, and what it indexed stays readable. Where the repository has a
+  remote `code.repo.add` takes, the entry's admin removes it and adds it by that remote:
+  `code.repo.remove` erases the entry's namespace, and the add builds the index again.
+  Where it has none, as a repository whose path holds a square bracket has none, ask the
+  operator to list the repository over a path on the server. An operator's entry is
+  rewritten by the operator
+  ([configure the entry](../../operations/code-index-operations.md#configure-the-entry)).
 - Where the deployment's git goes through a forward proxy, `code.repo.add` and
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
   repository's git presents to that proxy, from a platform admin only: the caller
@@ -1239,6 +1275,85 @@ The switch is off and disabled while something other than its value keeps the br
 apart from its trunk, such as its classification, its join rule or a trunk added after it:
 its line says why. Turning it on there answers 422 `inherit_not_allowed`.
 
+### Audience grants
+
+A read that names an audience
+([reading for an audience](../../architecture/sharing.md#reading-for-an-audience))
+serves only what both the caller and that audience read. Every audience of the org reads
+the org-readable repositories. Any other repository is served under an audience only when
+its `audience_grants` names it: `group:<id>` for that group and for each of its members,
+and `public` for every audience, since what anyone may read, a group, the whole org and
+each person may read too. `everyone`
+is not a grant, and `public` is never served from a restricted repository.
+
+The grants are set on the trunk, and a branch that takes its trunk's readers reads its
+trunk's. A branch that keeps its own readers has grants of its own, and is listed in
+`left_unchanged` when the trunk's change does not reach it. A grant is not a read grant:
+it never lets a caller read a repository the caller cannot read on their own grants.
+
+```bash
+loom call code.repo.set_access org=acme namespace=code-app 'audience_grants:=["group:eng"]'
+# adding public: a dry run, then the confirm with its hash
+loom call code.repo.set_access org=acme namespace=code-app \
+  'audience_grants:=["group:eng","public"]' dry_run:=true
+loom call code.repo.set_access org=acme namespace=code-app \
+  'audience_grants:=["group:eng","public"]' preview_sha256=<hash>
+```
+
+A call that sends `audience_grants` sends the whole list, at most 16 entries of at most
+140 characters each, and nothing of `classification`, `join_policy` or
+`inherits_trunk_access` (422 `audience_alone`). A longer list or entry fails the input
+model (422 `VALIDATION_FAILED`, with no reason). Spellings are case-folded and kept once.
+The refusals:
+
+| Answer                                                          | When                                                                                                                                                |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422 `audience_grants_spelling`, `audience_grants_everyone`      | an entry that is not `group:<id>` or `public`; `everyone`                                                                                           |
+| 422 `audience_grants_inherited`                                 | the call names a branch that takes its trunk's readers: set the trunk's                                                                             |
+| 422 `public_grant_restricted`                                   | `public` on a restricted repository                                                                                                                 |
+| 403 `AUTH_INSUFFICIENT`                                         | a group added to a restricted repository by anyone but an org admin who holds a direct admin grant on it; `public` added by anyone but an org admin |
+| 409 `PRECONDITION_FAILED`, reason `audience_grants_entry_owned` | an operator entry sets the repository's `audience_grants`; `entry` names it                                                                         |
+| 409 `PRECONDITION_FAILED`, reason `preview_changed`             | the confirm's `preview_sha256` is not the hash of the dry run taken again                                                                           |
+
+Removing a grant needs only the maintainer's own access. Adding `public` to a standard
+repository needs its dry run: the answer's `audience_preview` counts the chunks and files
+of the trunk and of each branch that takes its readers, and the rows written there for no
+one user (shared memories, records and documents), with a `preview_sha256` over the
+change, the repository's live grants and its current audience grants, never the counts.
+A call that adds `public` without the hash answers that preview and stores nothing.
+A call that leaves a repository restricted, or opens it, drops `public` from its grants,
+so an opening serves `public` again only after a new dry run. A value an operator entry
+sets has no dry run: it serves `public` again once the configuration is applied at a
+newer generation, and until then `loom doctor` names the entry. Every call is audited
+(`code.repo.set_access`, with the list sent and the lists before and after, which a dry
+run leaves equal), and every change journalled.
+
+`code.repos` lists each repository's `audience_grants` and `audience_grants_source`: `op`
+for a maintainer's value, `config` for an operator entry's, empty for none. A process
+picks up another process's change within `LOOM_ACL_WATERMARK_POLL_SECONDS`
+(`effective_within_s` in the answer).
+
+An operator entry may set the list itself, which its maintainers can then not change:
+
+```json
+{ "org": "acme", "namespace": "code-app", "repo": "acme/app", "audience_grants": ["group:eng"] }
+```
+
+The entry's value is narrowed at once on the process that reads it, and stored once per
+configuration change, at the first registry read: one process at a time, only when
+`LOOM_CONFIG_GENERATION` is newer than the generation stored, and audited with the actor
+`config:code_repos`. An equal generation with another value stores only what both values
+allow, and the `code_audience_config_unversioned` health problem, the
+`code_audience_config` readiness check and `loom doctor` say so: raise the generation
+with every change ([upgrades](../../operations/upgrades.md#repository-audience-grants)),
+and never lower it: an entry whose generation is below the stored one is never applied,
+which `loom doctor` reports too.
+Removing the key hands the repository back to its maintainers with no grants. An entry
+whose `audience_grants` cannot be used is served with none: the readiness check counts
+it, and the log names the entry and why (`audience_grants_spelling` for a value that is
+not a list of `group:<id>` and `public` entries, `audience_grants_everyone`,
+`audience_grants_too_many` for more than 16 entries, or `public` on a restricted entry).
+
 ## Repository groups
 
 The Repositories page lists the org's [repository groups](repository-groups.md) that hold
@@ -1350,7 +1465,17 @@ written alone whose owner holds a `:`
 (`acme:team/api`) has no host before that `:`, so it reads as a host and a path, or as
 a host and a port: name such a repository by its `host/owner/name`, its `repo:<id>` or
 its code namespace. The host part is read after its last `@`, since a host
-holds none: `first.last@corp.example@host:owner/name` names `host/owner/name`. A
+holds none: `first.last@corp.example@host:owner/name` names `host/owner/name`. The
+remote of a checkout is read by one rule more, in the coding-agent plugins and in the
+`loom` commands that read a checkout. A remote whose text before its host holds a `/`,
+a `[` or a `]`, written or percent-encoded (`%2F`, `%5B`, `%5D`, with hex digits in
+either case), names no repository: git reads the host of a remote by those characters.
+That text is, in a URL whose scheme is not `http` or `https`, the user info cut from it
+and the login the reduction drops after it: a run with no `/` up to an `@`, then, after
+any `/` that follows, the text up to the last `@` before the next `/`. In a remote with
+no scheme it is the text up to the last `@` that stands before its first `/`
+(`ssh://ci%2Fteam@git.example/acme/api.git`, `[2001:db8::1]@git.example:acme/api.git`).
+In such a checkout, pass `--repo`, or write the remote without that text. A
 remote-helper prefix (`<helper>::`) is no part of the reduction, so
 `helper::https://host/owner/name.git` names `host/owner/name`. A host written in
 brackets is one part with the `:` it holds, so
@@ -1574,7 +1699,8 @@ operation.
   dashboard, the Repositories page; `loom call code.repos`; over MCP through `loom_op`.
 - `code.repo.remove` ([reference](../../reference/operations/code.md#codereporemove)): in
   the dashboard, a branch's **Remove branch** and the Access tab's **Retire…**;
-  `loom call code.repo.remove`; over MCP through `loom_op`.
+  `loom call code.repo.remove`. Not served over MCP: a person retires an index, which
+  erases its namespace.
 - `code.repo.remove_all` ([reference](../../reference/operations/code.md#codereporemove_all)):
   in the dashboard, a repository's **Remove repository…** and the Access tab's
   **Retire every branch…**; `loom call code.repo.remove_all`. Not served over MCP: a person

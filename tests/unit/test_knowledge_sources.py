@@ -11,7 +11,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -52,9 +52,11 @@ from server.knowledge.app import source_gates, source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import rolling
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.source_profile import is_profile_kind
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
+from server.knowledge.store.revocation_queue import Revocation
 from server.observability import degradations
 from server.observability.event_args import bounded_error
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -98,6 +100,8 @@ class _Store:
         # removed (none: the worker removes them) and each notice to the administrators.
         self.changes: list[dict[str, Any]] = []
         self.removed_now = 0
+        # The revocation purge entries by source id.
+        self.revocations: dict[str, Revocation] = {}
         self.mailed: list[dict[str, Any]] = []
 
     async def inactive_namespaces(self, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
@@ -158,10 +162,8 @@ class _Store:
         details = {
             n: json.loads(s["detail"]) for n, s in (await self.read_states(org, ns, names)).items()
         }
-        return {
-            n: {m: d.get(m) or {} for m in ("slack_channels", "follow_confirmed", "slack_config")}
-            for n, d in details.items()
-        }
+        # The members the store answers, as its Postgres path takes them from `detail`.
+        return {n: store._follow_members(d) for n, d in details.items()}
 
     async def write_state(
         self, org: str, ns: str, name: str, *, source_id: str, state_value: str, detail: Any
@@ -240,6 +242,21 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     from server.erasure.app import ledger_reads
 
     monkeypatch.setattr(ledger_reads, "open_namespace_erasures", _open)
+
+    async def _revocations(org: str, ns: str, ids: list[str]) -> dict[str, Revocation]:
+        return {i: fake.revocations[i] for i in ids if i in fake.revocations}
+
+    monkeypatch.setattr(app.revocation_queue, "of_sources", _revocations)
+
+    async def _pending(org: str, ns: str, *, listed: list[str]) -> list[Revocation]:
+        found = (
+            e
+            for e in fake.revocations.values()
+            if e.state == "pending" and e.source_id not in listed
+        )
+        return sorted(found, key=lambda e: (e.name, e.key))
+
+    monkeypatch.setattr(app.revocation_queue, "pending_in", _pending)
     _removal_for_good(fake, monkeypatch)
     return fake
 
@@ -430,6 +447,144 @@ def test_a_folder_config_naming_docx_is_stored_in_the_table_s_order_and_probed(
     assert fake.probes[-1][1]["include"] == ["pdf", "docx"]
 
 
+def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source's revocation purge is left out of its sync block, when its
+    deferring holds are shown to a caller who is not an admin of the namespace, or when
+    a mirrored source's counts are shown to anyone but such an admin."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    src = fake.rows[(ORG, NS, "design-decks")]
+    learned = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
+    fake.revocations[src.source_id] = Revocation(
+        org=ORG,
+        namespace=NS,
+        name=src.name,
+        source_id=src.source_id,
+        kind="gdrive",
+        homes=(NS,),
+        tag="source:design-decks",
+        prefix="",
+        cause="credential_revoked",
+        learned_at=learned,
+        due_by=datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+        state="done",
+        removed=14,
+        purged=12,
+        deferred=2,
+        hold_ids=(3,),
+        done_at=datetime(2026, 4, 1, 9, 40, tzinfo=UTC),
+    )
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
+    for admin in (True, False):
+        monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=admin))
+        entry = asyncio.run(app.handle_knowledge_source_list(listed)).sources[0]
+        shown = asyncio.run(app.handle_knowledge_source_inspect(inspected))
+        for sync in (entry.sync, shown.sync):
+            assert sync.revocation is not None
+            got = sync.revocation.model_dump()
+            assert got == {
+                "state": "done",
+                "learned_at": "2026-04-01T09:00:00+00:00",
+                "due_by": "2026-04-01T10:00:00+00:00",
+                "done_at": "2026-04-01T09:40:00+00:00",
+                "removed": 14,
+                "purged": 12,
+                "deferred": 2,
+                "hold_ids": ["H-3"] if admin else None,
+            }
+    fake.rows[(ORG, NS, src.name)] = dataclasses.replace(src, access=domain.MIRRORED_ACCESS)
+    for admin, counts in ((False, (0, 0, 0)), (True, (14, 12, 2))):
+        monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=admin))
+        revocation = (
+            asyncio.run(app.handle_knowledge_source_list(listed)).sources[0].sync.revocation
+        )
+        assert revocation is not None
+        assert (revocation.removed, revocation.purged, revocation.deferred) == counts
+
+
+def test_a_connected_sources_revocation_purge_is_shown_to_its_admins_not_its_readers(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the revocation purge of a connected source, whose sync block only its
+    owner with standing is shown, is shown to a reader of the namespace who is neither
+    that owner nor an admin of the namespace."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    src = fake.rows[(ORG, NS, "design-decks")]
+    fake.rows[(ORG, NS, src.name)] = dataclasses.replace(
+        src, credential_mode="connected", owner_subject="someone-else"
+    )
+    learned = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
+    fake.revocations[src.source_id] = Revocation(
+        org=ORG,
+        namespace=NS,
+        name=src.name,
+        source_id=src.source_id,
+        kind="gdrive",
+        homes=(NS,),
+        tag="source:design-decks",
+        prefix="",
+        cause="credential_revoked",
+        learned_at=learned,
+        due_by=learned + timedelta(hours=1),
+    )
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
+    for admin in (False, True):
+        monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=admin))
+        entry = asyncio.run(app.handle_knowledge_source_list(listed)).sources[0]
+        shown = asyncio.run(app.handle_knowledge_source_inspect(inspected))
+        for sync in (entry.sync, shown.sync):
+            assert (sync.revocation is not None) is admin, admin
+
+
+def test_list_answers_the_pending_purge_of_a_source_it_no_longer_lists(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the pending revocation purge of a source no longer listed, such as a
+    connected source whose account was disconnected, is answered by no list, when a listed
+    source's entry is answered there too, or when a stopped source's entry is shown to a
+    reader who is not an admin of the namespace, but for an assigned source's."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    src = fake.rows[(ORG, NS, "design-decks")]
+    learned = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
+
+    def entry(name: str, source_id: str, **more: Any) -> Revocation:
+        fields: dict[str, Any] = {
+            "org": ORG,
+            "namespace": NS,
+            "name": name,
+            "source_id": source_id,
+            "kind": "gdrive",
+            "homes": (NS,),
+            "tag": domain.source_id_tag(source_id),
+            "prefix": "",
+            "cause": "credential_revoked",
+            "learned_at": learned,
+            "due_by": learned + timedelta(hours=1),
+        }
+        return Revocation(**(fields | more))
+
+    fake.revocations = {
+        src.source_id: entry(src.name, src.source_id),
+        "s-stopped": entry("old-drive", "s-stopped"),
+        "s-pages": entry("old-pages", "s-pages", tag="", prefix=assigned_prefix("s-pages")),
+    }
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    for admin, names in ((True, ["old-drive", "old-pages"]), (False, ["old-pages"])):
+        monkeypatch.setattr(app._WorkerViewer, "admin_in", AsyncMock(return_value=admin))
+        out = asyncio.run(app.handle_knowledge_source_list(listed))
+        assert [r.name for r in out.revoked_sources] == names
+        shown = out.revoked_sources[-1].revocation
+        assert (shown.state, shown.due_by, shown.hold_ids) == (
+            "pending",
+            "2026-04-01T10:00:00+00:00",
+            [] if admin else None,
+        )
+        assert out.sources[0].sync.revocation is not None
+
+
 def test_list_and_inspect_return_config_and_sync_never_the_credential(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -474,9 +629,11 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     counted = {"held_now", "failed_counts"}
     # Judged by the list from the stored state, as the org-wide list judges it.
     judged = {"health", "last_success_age_s", "lag_bound_s"}
-    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | judged
+    # Read from the revocation purge queue; null with no entry.
+    queued = {"revocation"}
+    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | judged | queued
     assert set(sync) == shown and sync["pending_extract"] == 1
-    assert not any(sync[field] for field in assigned_only | derived)
+    assert not any(sync[field] for field in assigned_only | derived | queued)
     # A source that is not assigned is in none of the list's counts.
     assert listed.copy_counts.model_dump() == {
         "expired_sources_week": 0,
@@ -559,6 +716,7 @@ def test_every_source_answer_states_its_access_rule(
             "limits": [],
             "permission_lag_bound_s": None,  # only a mirrored source has a bound
             "capped": False,
+            "recheck_after_s": None,  # only a source read per item takes one
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")
@@ -1924,12 +2082,16 @@ def test_check_refuses_a_worker_source_before_authorization(fake, monkeypatch):
 
 
 def test_the_call_ledger_keeps_no_credential() -> None:
-    # Only allow-listed argument names reach loom.agent_events (MCP and HTTP alike).
+    # Only allow-listed argument names reach loom.agent_events (MCP and HTTP alike), and
+    # the map is built through the op's input model: its digest covers no credential.
     from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, project_args
 
     assert "credential" not in IDENTIFIER_KEYS | TEXT_KEYS
-    args = project_args(_add().model_dump())
+    body = _add().model_dump()
+    args = project_args(body, KnowledgeSourceAddInput)
     assert "credential" not in args and SECRET not in json.dumps(args)
+    assert "_sha256" in args
+    assert args == project_args({**body, "credential": "another"}, KnowledgeSourceAddInput)
 
 
 def test_rotate_refuses_a_source_removed_and_added_again_during_its_probe(

@@ -20,6 +20,7 @@ from server.auth.jwt import AuthInfo
 from server.clients import forgejo, github
 from server.code.workers.pr_history import pr_rows
 from server.core import ttl_cache
+from server.core.ascii_case import ascii_lower
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
@@ -96,7 +97,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             if inside:
                 newest = max(inside, key=lambda r: r["last_at"])
                 active = sum(r["active"] for r in inside)
-                out.append({"sid": fact_scope.ascii_lower(s), **newest, "active": active})
+                out.append({"sid": ascii_lower(s), **newest, "active": active})
         return out
 
     def merges(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

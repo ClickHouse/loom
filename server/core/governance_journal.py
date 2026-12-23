@@ -85,9 +85,68 @@ BODY_PAGE_IDS: Final = 200
 TEXT_RECORD_MAX: Final = 4096
 # Keys that would carry memory or document text, refused at any depth of a body.
 CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query", "prompt"})
-# The namespace of the deterministic record ids: a widening change's, and a removal's that
-# may be recorded again (`stable_record_id`).
+# Keys whose values name a person, sealed at any depth of a record under the month key of
+# its append once the journal takes it (`governance_journal_store`): ids, the governance
+# tables' columns that name who made, holds or owns a row, an erasure's scope, a blacklist
+# pattern, and the person columns of a keep-out entry's row record. A person hash is salted
+# by the org alone, so a guessed email would reverse it; sealed, it reads only while its
+# month key exists.
+SEALED_KEYS: Final = frozenset(
+    {
+        "actor",
+        "user_id",
+        "subject",
+        "subjects",
+        "email",
+        "emails",
+        "contact_email",
+        "user_name",
+        "principal",
+        "person_id",
+        "members",
+        "owner",
+        "owner_email",
+        "owner_subject",
+        "created_by",
+        "accepted_by",
+        "granted_by",
+        "linked_by",
+        "placed_by",
+        "released_by",
+        "removed_by",
+        "revoked_by",
+        "updated_by",
+        "registrant_subject",
+        "worker_subject",
+        "sa_subject",
+        "scope_value",
+        "pattern",
+        "email_sha256",
+        "slack_id_sha256",
+        "name_sha256",
+        "title_token_sha256",
+        "uid_sha256",
+        "form_sha256",
+        "selected",
+    }
+)
+# A keep-out entry's columns that hold document and item address hashes, not a person's:
+# kept plain in the journal. A person-hash column of `loom.speaker_suppressions` is in one
+# of the two sets (tests/unit/test_governance_journal_notes.py reads the schema).
+PLAIN_ADDRESS_KEYS: Final = frozenset(
+    {"retitled_sha256", "kept_titles", "added_sha256", "unit_sha256"}
+)
+# The namespace of the deterministic record ids: a widening change's, a removal's that may
+# be recorded again, and an evidence record's (`stable_record_id`).
 OUTBOX_NS: Final = uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
+# The records that change nothing and are kept as evidence: a sealed audit checkpoint, an
+# evidence pack's manifest, an erasure's completion and an applied `loom reconcile`.
+# `evidence_change` builds each one `restrictive`, since it widens nothing, under a
+# `stable_record_id` that every attempt at it shares. A restore never applies one: it is
+# read when the journal is checked against what the stores hold.
+EVIDENCE_KINDS: Final = frozenset(
+    {"audit.checkpoint", "compliance.export", "erasure.receipt", "restore.reconciled"}
+)
 
 
 @dataclass(frozen=True)
@@ -144,6 +203,7 @@ _DOCUMENTS = frozenset(
         "loom.chunks",
         "loom.chunk_vectors",
         "loom.chunk_terms",
+        "loom.chunk_ivf",
         "pg:loom.knowledge_heads",
     }
 )
@@ -258,6 +318,14 @@ _PATHS: dict[str, PathRule] = {
     # rewrite that masks it, and the older versions of the value's row, which hold it
     # sealed; recorded by the document's address hash and the item id.
     "knowledge.source.held": _removal(_DOCUMENT_PURGE),
+    # The read receipts of the copies of a rolling source whose credential was revoked,
+    # by the copies' addresses or the source's id, in both receipt stores of each
+    # namespace that files them; recorded by the source and the addresses' hashes. Run by
+    # the source governance worker's revocation leg, and by its release leg for a copy a
+    # hold kept.
+    "knowledge.revocation_receipts": _removal(
+        frozenset({"loom.read_receipts", "loom.read_receipts_private"}), "worker"
+    ),
     "conversation.unsave": _removal(
         frozenset(
             {"loom.conversations", "loom.conversation_embeddings", "pg:loom.conversation_states"}
@@ -565,6 +633,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.chunks",
                 "loom.chunk_vectors",
                 "loom.chunk_terms",
+                "loom.chunk_ivf",
                 "loom.discussion_turns",
                 "loom.document_parses",
                 "loom.document_anchors",
@@ -924,7 +993,7 @@ def outbox_store() -> Literal["clickhouse", "postgres"] | None:
 _LONE_SURROGATE: Final = re.compile("[\ud800-\udfff]")
 
 
-def _dumps(value: Any) -> str:
+def dumps(value: Any) -> str:
     """`value` as JSON text: sorted keys, no spaces, UTF-8. A lone surrogate is written as
     its JSON escape, as a control character is, and reads back as itself."""
     text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -936,7 +1005,7 @@ def canonical(body: Mapping[str, Any]) -> str:
     depth, a list of more than BODY_MAX_IDS items and more than BODY_MAX_BYTES: a
     ValueError, a caller's bug, since bodies are built from ids."""
     _check_body(body)
-    text = _dumps(body)
+    text = dumps(body)
     if len(text.encode()) > BODY_MAX_BYTES:
         raise ValueError(f"a governance record body is over {BODY_MAX_BYTES} bytes")
     return text
@@ -966,11 +1035,11 @@ def paged(key: str, ids: Sequence[Any], **rest: Any) -> list[dict[str, Any]]:
 def _pages(items: Sequence[Any], shell: Any) -> list[list[Any]]:
     """`items` in pages of at most BODY_PAGE_IDS, each fitting BODY_MAX_BYTES with the
     bytes of `shell`, the body around its empty page."""
-    room = BODY_MAX_BYTES - len(_dumps(shell).encode())
+    room = BODY_MAX_BYTES - len(dumps(shell).encode())
     pages: list[list[Any]] = [[]]
     used = 0
     for item in items:
-        size = len(_dumps(item).encode()) + 1  # with its comma
+        size = len(dumps(item).encode()) + 1  # with its comma
         if pages[-1] and (len(pages[-1]) == BODY_PAGE_IDS or used + size > room):
             pages.append([])
             used = 0
@@ -983,7 +1052,7 @@ def text_field(key: str, value: str) -> dict[str, Any]:
     """A free-text value of a body (an erasure's scope, a blacklist pattern): `{key: value}`,
     or for one over TEXT_RECORD_MAX bytes as JSON, its SHA-256 and length in characters
     under `<key>_sha256` and `<key>_length`. JSON, since a control character takes six."""
-    if len(_dumps(value).encode()) <= TEXT_RECORD_MAX:
+    if len(dumps(value).encode()) <= TEXT_RECORD_MAX:
         return {key: value}
     digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
     return {f"{key}_sha256": digest, f"{key}_length": len(value)}
@@ -991,8 +1060,9 @@ def text_field(key: str, value: str) -> dict[str, Any]:
 
 def stable_record_id(kind: str, key: str) -> str:
     """The record id of a removal that may be recorded again, an erasure's saga run or an
-    org deletion's job pass: the same for every attempt at the removal `key` names, so the
-    outbox keeps one record of it."""
+    org deletion's job pass, and of an evidence record (`EVIDENCE_KINDS`): the same for
+    every attempt at the removal or evidence `key` names, so the outbox keeps one record
+    of it."""
     return str(uuid.uuid5(OUTBOX_NS, f"{kind}:{key}"))
 
 
@@ -1084,6 +1154,32 @@ def removal_change(
         user_id=user_id,
         session_id=session_id,
         record_id=record_id or str(uuid.uuid4()),
+    )
+
+
+def evidence_change(
+    kind: str,
+    key: str,
+    *,
+    body: Mapping[str, Any],
+    actor: str,
+    filed_on: FiledOn,
+    org: str = "",
+    namespace: str = "",
+) -> Change:
+    """The record of an evidence kind (`EVIDENCE_KINDS`) that `key` names: restrictive,
+    under the `stable_record_id` every attempt at it shares."""
+    if kind not in EVIDENCE_KINDS:
+        raise ValueError(f"not an evidence kind: {kind}")
+    return Change(
+        kind,
+        "restrictive",
+        org,
+        namespace,
+        filed_on,
+        body,
+        actor=actor,
+        record_id=stable_record_id(kind, key),
     )
 
 
@@ -1322,7 +1418,7 @@ def _fitted(fragment: Mapping[str, Any]) -> dict[str, Any]:
         if part in _BOUNDED_PARTS:
             out[part] = value
             continue
-        text = _dumps(value)
+        text = dumps(value)
         if len(text.encode()) <= TEXT_RECORD_MAX and _storable(value):
             out[part] = value
         else:
@@ -1352,7 +1448,7 @@ def _entries(key: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dict[str
         for side, members in fragment.items()
         if side in ("added", "removed")
     ]
-    fits = len(_dumps({"rows": [whole]}).encode()) <= BODY_MAX_BYTES
+    fits = len(dumps({"rows": [whole]}).encode()) <= BODY_MAX_BYTES
     if fits and all(len(members) <= BODY_PAGE_IDS for *_, members in lists):
         return [whole]
     paged_names = {name for name, *_ in lists}
@@ -1391,7 +1487,7 @@ def _changes(
     change_id = request_id_var.get() or uuid.uuid4().hex
     for (effect, filed, org, namespace), entries in by.items():
         for body in paged("rows", entries):
-            digest = hashlib.sha256(_dumps(body).encode()).hexdigest()
+            digest = hashlib.sha256(dumps(body).encode()).hexdigest()
             widening_id = f"{change_id}:{_kind(table)}:widening:{digest}"
             out[effect].append(
                 Change(

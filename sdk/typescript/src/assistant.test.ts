@@ -133,6 +133,7 @@ describe("loom.assistant.stream", () => {
         ignoredArgs: [],
         wrappedUp: false,
         notChecked: [],
+        historyUsed: null,
       },
     });
     expect(out).toHaveLength(3);
@@ -293,6 +294,7 @@ describe("loom.assistant.stream", () => {
       run_id: "chatcmpl-1",
       model: "m",
       request_id: "req-1",
+      effort_applied: true,
       outcome: "ok",
     };
     const done = { object: "loom.done", id: "chatcmpl-1", completion, ignored_args: ["loom.colour"] };
@@ -313,6 +315,7 @@ describe("loom.assistant.stream", () => {
       runId: "chatcmpl-1",
       model: "m",
       requestId: "req-1",
+      effortApplied: true,
       outcome: "ok",
     });
     expect(last?.type === "answer" && last.answer.ignoredArgs).toEqual(["loom.colour"]);
@@ -337,13 +340,29 @@ describe("loom.assistant.stream", () => {
     expect((await answerWith(0, "reported"))?.costUsd).toBe(0);
   });
 
-  it("sends the length hint in the loom object, and no loom object without one", async () => {
+  it("sends the length hint and the effort in the loom object, and no loom object without them", async () => {
     const { loom, sent } = client(() => new Response(body(ANSWER)));
     await collect(loom, { namespace: "handbook", question: "q", answerChars: 400 });
+    await collect(loom, { namespace: "handbook", question: "q", effort: "high" });
     await collect(loom, { namespace: "handbook", question: "q" });
-    const [hinted, plain] = sent.map(({ init }) => JSON.parse(String(init.body)));
+    await collect(loom, { namespace: "handbook", question: "q", answerChars: 400, historyBudgetChars: 5000 });
+    const [hinted, effort, plain, budgeted] = sent.map(({ init }) => JSON.parse(String(init.body)));
     expect(hinted.loom).toEqual({ answer_chars: 400 });
+    expect(effort.loom).toEqual({ effort: "high" });
     expect(plain).not.toHaveProperty("loom");
+    expect(budgeted.loom).toEqual({ answer_chars: 400, history_budget_chars: 5000 });
+  });
+
+  it("sends each turn's labels and reads what the answer did with the history", async () => {
+    const used = { object: "loom.citations", id: "chatcmpl-1", history_used: { read: 3, left_out: 2, cut: 1 } };
+    const { loom, sent } = client(() => new Response(body(sse(chunk("Seven."), used))));
+    const history: AssistantTurn[] = [
+      { role: "user", content: "hi", name: "Ada", speaker: "person" },
+      { role: "assistant", content: "Hello.", speaker: "assistant" },
+    ];
+    const last = (await collect(loom, { namespace: "handbook", question: "q", history })).at(-1);
+    expect(last?.type === "answer" && last.answer.historyUsed).toEqual({ read: 3, leftOut: 2, cut: 1 });
+    expect(JSON.parse(String(sent[0].init.body)).messages).toEqual([...history, { role: "user", content: "q" }]);
   });
 
   it("sends the turn key in the loom object beside the other options", async () => {

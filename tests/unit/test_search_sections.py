@@ -359,6 +359,8 @@ class _Reads:
     knowledge_skipped: list[str] = field(default_factory=list)
     # The coverage notes of the knowledge search whose hits the section serves.
     knowledge_notes: CoverageNotes = field(default_factory=CoverageNotes)
+    # The dumped hits the knowledge section serves.
+    knowledge_results: list[dict[str, Any]] = field(default_factory=list)
     # What an `all_mine` conversation search's own fan-out left unread.
     conversations_skipped: list[str] = field(default_factory=lambda: ["team-x", "team-y"])
     asked: list[str] = field(default_factory=list)
@@ -380,12 +382,12 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def namespaces(org: str, namespace: str, scope: str) -> tuple[list[str], list[str]]:
         return [namespace], ["team-x", "team-y"] if scope == "all_mine" else []
 
-    async def knowledge_namespaces(
-        org: str, namespace: str, scope: str, **_kinds: Any
-    ) -> tuple[list[str], list[str]]:
+    async def knowledge_fanout(org: str, scope: str, **_kinds: Any) -> auth_fanout.Fanout | None:
         """The knowledge fan-out the catalogue section reads: what the knowledge search
         left unread."""
-        return [namespace], list(got.knowledge_skipped) if scope == "all_mine" else []
+        if scope != "all_mine":
+            return None
+        return auth_fanout.Fanout(org=org, namespaces=tuple(got.knowledge_skipped), cap=0)
 
     async def memory(inp: Any, *, repo_namespace: str) -> MemorySearchOutput:
         got.asked.append("memory")
@@ -408,7 +410,10 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
         return "knowledge"
 
     async def published(*_args: Any) -> Any:
-        section = {"results": [], "namespaces_skipped": got.knowledge_skipped}
+        section = {
+            "results": list(got.knowledge_results),
+            "namespaces_skipped": got.knowledge_skipped,
+        }
         return fanout._Knowledge(section, None, got.knowledge_notes)
 
     async def profile(*_args: Any, **_kwargs: Any) -> list[Any]:
@@ -432,7 +437,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
 
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
     monkeypatch.setattr(catalog_section.catalog_store, "live_lines", catalog_lines)
-    monkeypatch.setattr(knowledge_search, "namespaces_to_search", knowledge_namespaces)
+    monkeypatch.setattr(knowledge_search.fanout, "fanout_to_search", knowledge_fanout)
     monkeypatch.setattr(catalog_section, "search", catalog)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
@@ -744,13 +749,15 @@ async def test_the_catalogues_namespace_bound_leaves_the_answer_complete_and_its
 
     fanned = [HOME, *(f"docs-{n:02}" for n in range(39))]
 
-    async def forty(org: str, namespace: str, scope: str, **_kinds: Any) -> Any:
-        return fanned, []
+    async def forty(org: str, scope: str, **_kinds: Any) -> Any:
+        return knowledge_search.fanout.Fanout(
+            org=org, namespaces=tuple(fanned), cap=len(fanned), named=True
+        )
 
     misses: list[dict[str, Any]] = []
     full = catalog_section.INDEX_LINES_MAX
     reads.catalog_lines = dict.fromkeys(fanned, full)
-    monkeypatch.setattr(knowledge_search, "namespaces_to_search", forty)
+    monkeypatch.setattr(knowledge_search.fanout, "fanout_to_search", forty)
     monkeypatch.setattr(gaps_app, "record_miss", lambda **kw: misses.append(kw))
     monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: True)
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
@@ -843,7 +850,8 @@ async def test_the_knowledge_section_hands_its_notes_to_the_answer(
     reads: _Reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the notes of the search the knowledge section serves miss the answer's
-    coverage, or a section that noted nothing adds a key to the block."""
+    coverage, a failed recheck of a hit the answer does not serve is named, or a section
+    that noted nothing adds a key to the block."""
     from server.memory.app.loom_search import handler
     from server.observability import capture_consent
     from server.settings import settings
@@ -860,8 +868,23 @@ async def test_the_knowledge_section_hands_its_notes_to_the_answer(
     assert not set(_NOTE_KEYS) & set(plain)
     wiki = SourceNote(name="Team wiki", namespace=HOME, link="https://loom.example.com/c")
     reads.knowledge_notes.add(
-        CoverageNotes(sources=[("connect_to_read", wiki)], rechecked=2, recheck_unavailable=["r1"])
+        CoverageNotes(
+            sources=[("connect_to_read", wiki)], rechecked=2, recheck_unavailable=["r1", "r2"]
+        )
     )
+    from server.knowledge.api.models_knowledge import _SearchHit
+
+    served = _SearchHit(
+        source_uri="doc://served",
+        content="deploy day",
+        chunk_idx=0,
+        tags=[],
+        distance=0.1,
+        similarity=0.9,
+        namespace=HOME,
+        ref="r1",
+    )
+    reads.knowledge_results = [served.model_dump(mode="json")]
     noted = (await handler.handle_search(search)).model_dump(mode="json")["coverage"]
     assert noted["connect_to_read"] == [wiki.model_dump()]
     assert (noted["rechecked"], noted["recheck_unavailable"]) == (2, ["r1"])

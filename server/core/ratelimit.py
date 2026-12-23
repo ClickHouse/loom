@@ -516,7 +516,7 @@ RateTier = Literal[
 ]
 # A shared-table key's first component (`_shared_key`), and the tier each names.
 _KeyPrefix = Literal[
-    "ns", "slot", "org", "actor", "subject", "group", "bot_rate", "bot_daily_requests"
+    "ns", "slot", "org", "actor", "subject", "group", "bot_rate", "bot_daily_requests", "named"
 ]
 _KEY_TIERS: dict[_KeyPrefix, RateTier] = {
     "ns": "namespace",
@@ -527,6 +527,8 @@ _KEY_TIERS: dict[_KeyPrefix, RateTier] = {
     "group": "trust_domain",
     "bot_rate": "bot_rate",
     "bot_daily_requests": "bot_daily_requests",
+    # A handler's own limit on one caller (`Limiter.check_named`).
+    "named": "subject",
 }
 
 
@@ -638,6 +640,8 @@ class Limiter:
         # its buckets, drawn in every op class and traffic class alike.
         self._bot_quotas: dict[tuple[str, str], BotQuota] = {}
         self._bot_buckets: dict[tuple[str, ...], TokenBucket] = {}
+        # (org, key): a handler's own limit, keyed as the handler names it (`check_named`).
+        self._named_buckets: dict[tuple[str, ...], TokenBucket] = {}
         # (org, op_class), keyed as the buckets are -> group -> when the group last made
         # an attempt, on the limiter's clock. This process's own record under both
         # backends, rebuilt from traffic: it sizes a share and admits nothing by itself.
@@ -953,10 +957,17 @@ class Limiter:
             org, op_class, traffic_class, self._group_active(org, group, op_class, traffic_class)
         )
         key = self._key(org, group, op_class, traffic_class=traffic_class)
-        bucket = _lru_get(self._group_buckets, key)
+        return self._sized_bucket(self._group_buckets, key, share)
+
+    def _sized_bucket(
+        self, buckets: dict[tuple[str, ...], TokenBucket], key: tuple[str, ...], share: Limit
+    ) -> TokenBucket:
+        """The bucket at `key`, sized to `share`: a new one full, else its fill kept and
+        capped at the new size."""
+        bucket = _lru_get(buckets, key)
         if bucket is None:
             bucket = TokenBucket(share, clock=self._clock)
-            _lru_put(self._group_buckets, key, bucket)
+            _lru_put(buckets, key, bucket)
         else:
             bucket.capacity, bucket.rate = share.capacity, share.rate
             bucket.tokens = min(bucket.tokens, bucket.capacity)
@@ -1284,6 +1295,25 @@ class Limiter:
             entries.append(self._group_entry(org, group, op_class, cls))
         return self._acquire_shared(store, entries)
 
+    def check_named(self, org: str, key: str, limit: Limit) -> CheckResult:
+        """One token from the bucket `key` names in `org`, sized at `limit` across the
+        deployment: each copy of the bucket (one a replica in the host-shared table when
+        it is active, else one a process) holds its share of the capacity and the rate,
+        never under one token. Raises when the limiter cannot be read: a handler whose
+        limit protects something refuses then, where `admit_route` admits."""
+        # Such a limit makes probing cost something, so its burst too is divided among the
+        # copies, never the whole limit at each: a caller whose calls all reach one copy is
+        # refused past that copy's share.
+        store = self._store()
+        if store is not None:
+            share = _scale_for_replicas(limit, "default", shared=True, divide_capacity=True)
+            return self._acquire_shared(store, [(_shared_key("named", org, key, cls=""), share)])
+        # The limit is a live setting and the replica count moves: the bucket is sized to
+        # both at every check.
+        share = _scale_for_replicas(limit, "default", divide_capacity=True)
+        bucket = self._sized_bucket(self._named_buckets, (org, key), share)
+        return self._acquire([("subject", bucket)])
+
     def _org_entry(self, org: str, op_class: str, cls: str) -> tuple[str, Limit]:
         return _shared_key("org", org, op_class, cls=cls), self._org_limit_for(org, op_class, cls)
 
@@ -1378,6 +1408,7 @@ class Limiter:
         self._actor_buckets.clear()
         self._subject_buckets.clear()
         self._group_buckets.clear()
+        self._named_buckets.clear()
         self._group_seen.clear()
         self._bot_buckets.clear()
         if self._shared is not None:
@@ -1391,6 +1422,7 @@ class Limiter:
         self._actor_buckets.clear()
         self._subject_buckets.clear()
         self._group_buckets.clear()
+        self._named_buckets.clear()
         self._group_seen.clear()
         self._bot_buckets.clear()
         self._ns_overrides.clear()

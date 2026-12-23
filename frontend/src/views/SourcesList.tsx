@@ -61,6 +61,7 @@ import {
   canReadAgain,
   channelName,
   channelStatusWords,
+  miningPending,
   slackChannelsOf,
   slackErrorShown,
   slackFollowLine,
@@ -75,6 +76,8 @@ import {
   retentionSummary,
   takesControls,
   typedCounts,
+  revocationLine,
+  revokedSourceLines,
   silentLine,
   sourceActions,
   SYNC_OFF,
@@ -219,6 +222,8 @@ type State =
       withheld: string;
       /** How many sources hold a retirement, in words; "" for none. */
       held: string;
+      /** The purges of sources no longer listed, a line each. */
+      revoked: string[];
     }
   | { kind: "absent" }
   | { kind: "refused" }
@@ -311,6 +316,7 @@ function SourceRow({
   // Its copies are still served: the line says for how long nobody verified them. The
   // withheld line says the same and more.
   const silent = assigned && !withheld ? silentLine(s.sync, s.created_at) : "";
+  const revocation = revocationLine(s.sync);
   // Its own rhythm is slower than a copy bound: every copy goes between two turns.
   const outside = assigned ? outsideBound(s.sync) : "";
   const privateSync = detailsHidden(s) || worker;
@@ -324,7 +330,7 @@ function SourceRow({
   // than 26 hours late. The follow times themselves are in its details.
   const limit = privateSync ? "" : rateLimitLine(s.sync);
   const slack = s.kind === "slack" && !privateSync;
-  const stoppedChannels = slack ? slackChannelsOf(s).filter((c) => c.status !== "ok") : [];
+  const stoppedChannels = slack ? slackChannelsOf(s).filter((c) => c.status !== "ok" && !miningPending(c)) : [];
   const channelLine = stoppedChannels.length
     ? `${channelStatusWords(stoppedChannels[0].status, channelName(stoppedChannels[0]))}${stoppedChannels.length > 1 ? ` +${stoppedChannels.length - 1} more` : ""}`
     : "";
@@ -581,6 +587,7 @@ function SourceRow({
         {withheld && <div className="text-xs text-text-muted break-words">{withheld}</div>}
         {outside && <div className="text-xs text-text-muted break-words">{outside}</div>}
         {silent && <div className="text-xs text-text-muted break-words">{silent}</div>}
+        {revocation && <div className="text-xs text-text-muted break-words">{revocation}</div>}
         {channelLine && <div className="text-xs text-text-muted break-words">{channelLine}</div>}
         {limit && <div className="text-xs text-text-muted break-words">{limit}</div>}
         {follow?.behind && <div className="text-xs text-warn break-words">{follow.text}</div>}
@@ -710,10 +717,11 @@ function ScopedSourcesList({
   useEffect(() => {
     if (connection) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
   }, [connection]);
-  // Details is a read: any reader may open it. `channels`: opened from "Read a channel
-  // again…", with the focus on the Channels heading.
+  // Details is a read: any reader may open it. Where its focus goes: `channels`, opened
+  // from "Read a channel again…", on the Channels heading; `waiting`, opened from the
+  // mining switch's answer, on the channels waiting for the mining notice.
   const [details, setDetails] = useState<string | null>(null);
-  const [detailsChannels, setDetailsChannels] = useState(false);
+  const [detailsFocus, setDetailsFocus] = useState<"" | "channels" | "waiting">("");
   // The person's own worker accounts, in the Library's section: the entry shows once the
   // server answered `ok` to a one-row read, whatever the caller may add here, since the
   // server decides who may hold an account. A refusal, a deployment with no source worker,
@@ -731,6 +739,13 @@ function ScopedSourcesList({
     setConnection(null);
     setReading(true);
     setNonce((n) => n + 1);
+  };
+  // Edit items closed: the list is read again, as its save may have changed the items.
+  const closeEdit = () => {
+    setActing(null);
+    setReloadingItems(true);
+    setItemsStale(true);
+    reload();
   };
 
   // Signing in again after an ended session reads the list again, so a read the session's
@@ -758,6 +773,7 @@ function ScopedSourcesList({
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
           held: absentHeldSourcesWords(r.sources),
+          revoked: revokedSourceLines(r.revoked_sources),
         });
       } catch (e) {
         if (!live()) return;
@@ -927,7 +943,7 @@ function ScopedSourcesList({
         label: "Read a channel again…",
         icon: "refresh",
         onSelect: () => {
-          setDetailsChannels(true);
+          setDetailsFocus("channels");
           setDetails(s.name);
         },
       });
@@ -1086,6 +1102,12 @@ function ScopedSourcesList({
         </p>
       )}
       {state.kind === "ready" && state.copyCounts && <p className="text-xs text-text-muted">{state.copyCounts}</p>}
+      {state.kind === "ready" &&
+        state.revoked.map((line) => (
+          <p key={line} className="text-xs text-text-muted break-words">
+            {line}
+          </p>
+        ))}
       {state.kind === "ready" && state.sources.length > 0 && (
         <ul
           ref={rows}
@@ -1103,7 +1125,7 @@ function ScopedSourcesList({
               admin={manageable}
               idle={!blocked}
               onOpen={() => {
-                setDetailsChannels(false);
+                setDetailsFocus("");
                 setDetails(s.name);
               }}
               onMenu={askPlacement}
@@ -1164,7 +1186,8 @@ function ScopedSourcesList({
               onExclusionsChanged?.();
             }}
             onShowDocuments={onShowDocuments}
-            focusChannels={detailsChannels}
+            focusChannels={detailsFocus === "channels"}
+            focusWaiting={detailsFocus === "waiting"}
             siblings={state.kind === "ready" ? state.sources.map((s) => s.name) : []}
             onClose={() => setDetails(null)}
           />
@@ -1240,14 +1263,14 @@ function ScopedSourcesList({
                 event.preventDefault();
                 listFocus.current?.focus();
               }}
-              onClose={() => {
-                setActing(null);
-                setReloadingItems(true);
-                setItemsStale(true);
-                reload();
-              }}
+              onClose={closeEdit}
               onUpdated={() => {
                 toast(`Updated ${acting.source.name}`, "ok");
+              }}
+              onShowWaiting={() => {
+                closeEdit();
+                setDetailsFocus("waiting");
+                setDetails(acting.source.name);
               }}
             />
           )}

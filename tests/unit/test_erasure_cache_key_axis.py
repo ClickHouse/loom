@@ -357,6 +357,12 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         redacted.append((key, mid, version, head))
         return [12]  # a later copy of the version's text on the key, scrubbed with it
 
+    traced: list[tuple[Any, ...]] = []
+
+    async def _copy_traces(key, mid, first, last):
+        traced.append((key, mid, first, last))
+        return {""}
+
     deleted: list[tuple[str, str, str]] = []
 
     async def _cache(org, key, *, ch=None):
@@ -408,6 +414,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", _profiles)
     monkeypatch.setattr(memory_repo, "shared_copies", _no_shared_copies)
     monkeypatch.setattr(memory_repo, "redact_versions", _redact_versions)
+    monkeypatch.setattr(memory_repo, "copy_traces", _copy_traces)
     monkeypatch.setattr(memory_repo, "next_version", _stamp)
     announced: list[tuple[str, int]] = []
 
@@ -439,6 +446,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     # transaction to recheck.
     key = ("o", "n", "a", "u", "s", "user_employer")
     assert redacted == [(key, inp.memory_id, 7, (_MEMORY, 9))]
+    assert traced == [(key, inp.memory_id, 12, 12)]  # the copy's trace, for a plan item
     assert announced == [("memory.redacted", 7), ("memory.redacted", 12)]
     # The stamp that bounds the search-row purge is taken before the head is read.
     assert events[:2] == ["stamp", "read"]
@@ -463,7 +471,7 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     from server.observability.event_args import IDENTITY_KEYS
 
     ch = _RecCH(count=5)
-    n = asyncio.run(memory_steps.scrub_events_by_user("o", "alice", ch=ch))
+    n = asyncio.run(memory_steps.scrub_events_by_user("o", "alice", ["alice"], ch=ch))
     assert n == 10
     *scrubs, (wait, _) = ch.commands  # then the spend rollup's wait, with no row to delete
     assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
@@ -486,14 +494,21 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
         ):
             assert f"'{key}'" in sql, key
         # A gateway's end user is named by its subject too, and a call answered to the
-        # user by its audience.
+        # user by its audience, under any of their spellings.
+        audience = (
+            "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
+        )
         assert (
             "WHERE (org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
-            "OR audience = {p:String}))" in sql
+            f"OR {audience}))" in sql
         )
         assert "subject = if(subject = {p:String}, '<erased>', subject)" in sql
-        assert "audience = if(audience = {p:String}, '<erased>', audience)" in sql
-        assert (params["uid"], params["p"]) == ("alice", "user:alice")
+        assert f"audience = if({audience}, '<erased>', audience)" in sql
+        assert (params["uid"], params["p"], params["spellings"]) == (
+            "alice",
+            "user:alice",
+            ["alice"],
+        )
     # the identity tuple never reaches args (event_args strips it); the scrub list is the rest
     assert not (set(memory_steps.ARGS_SCRUB_KEYS) & IDENTITY_KEYS)
     assert erasure_census.STEP_ONLY_TABLES["agent_events.scrub"] == (

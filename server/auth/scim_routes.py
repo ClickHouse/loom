@@ -27,9 +27,10 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from server.auth import org_host, org_scim_tokens, scim
-from server.auth.bearer import bearer_token
+from server.auth.bearer import audience_unsupported, bearer_token
 from server.auth.jwt import AuthUnavailable, TokenError
 from server.auth.public_url import own_origin
+from server.auth.reach import header_names_audience
 from server.core import admission, pg
 from server.core.ch import set_query_tag
 from server.core.datetimes import as_aware_utc
@@ -63,7 +64,8 @@ class ScimError(Exception):
 
 async def _authorized(request: Request) -> str:
     """The org whose users this request reads and writes: '' for the cell's token, the
-    host's org for a live token of its own. Refused (401) for any other bearer."""
+    host's org for a live token of its own. Refused (401) for any other bearer, and (403
+    `audience_unsupported`) for a request whose `X-Loom-Audience` names an audience."""
     set_query_tag(f"scim.{request.method.lower()}")  # these routes are not under the transports
     message = "a valid SCIM bearer token is required"
     # Counted apart from Loom's own bearers: a provider holding a rotated token
@@ -79,17 +81,41 @@ async def _authorized(request: Request) -> str:
     try:
         matched = scim.authorized(token)
     except AuthUnavailable as e:
-        raise ScimError(503, "SCIM tokens cannot be checked yet; retry") from e
+        raise unchecked(e) from e
     except TokenError as e:
         record_auth_refusal(e, transport="scim")
         raise ScimError(401, message) from None
-    if matched:
-        return ""
-    org = await org_scim_tokens.org_of(token)  # a store failure answers 503
+    org = "" if matched else await org_of_token(token)
     if org is None:
         record_auth_refusal(TokenError(reason="invalid"), transport="scim")
         raise ScimError(401, message)
+    if header_names_audience(request.headers):
+        raise audience_refused()
     return org
+
+
+def unchecked(e: AuthUnavailable) -> ScimError:
+    """The 503 for a SCIM token this process cannot check yet (`scim.authorized`)."""
+    record_auth_refusal(e, transport="scim")
+    return ScimError(503, "SCIM tokens cannot be checked yet; retry")
+
+
+async def org_of_token(token: str) -> str | None:
+    """`org_scim_tokens.org_of`. A failure, the store unread among them, leaves the token
+    unchecked: counted as `unavailable` and re-raised for `ScimRoute` to answer 503."""
+    try:
+        return await org_scim_tokens.org_of(token)
+    except Exception:  # re-raised: whatever failed, the token was not checked
+        record_auth_refusal(AuthUnavailable(), transport="scim")
+        raise
+
+
+def audience_refused() -> ScimError:
+    """The 403 for an audience, a token's or the `X-Loom-Audience` header's: no SCIM
+    answer is kept to one."""
+    unsupported = audience_unsupported()
+    record_auth_refusal(unsupported, transport="scim")
+    return ScimError(403, str(unsupported))
 
 
 def _answer(body: dict[str, Any], status: int = 200, **headers: str) -> JSONResponse:

@@ -118,6 +118,11 @@ def _entry(entry_id: str) -> Entry:
     return entry
 
 
+def var_names(entry_id: str) -> frozenset[str]:
+    """The vars the entry's template fills."""
+    return frozenset(_entry(entry_id).example)
+
+
 def document(entry_id: str, vars: Mapping[str, str]) -> ir.Document:
     """The entry with `vars` filled in."""
     entry = _entry(entry_id)

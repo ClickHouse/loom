@@ -22,6 +22,7 @@ from server.code.domain.index.state import (
     GIT_PROXY_REFUSAL,
     GIT_PROXY_REFUSED,
     UNCHECKED_NETWORK_REFUSAL,
+    UNREAD_REMOTE_REFUSAL,
     IndexState,
 )
 from server.core.datetimes import parse_iso_dt, to_naive_utc
@@ -316,10 +317,11 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             # a proxy's refusal in git's words, the fixed sentence a clone and the add's
             # ls-remote show for one by the operator's git proxy, Loom's own refusal of a
-            # job that cannot go through that proxy, and its refusal of a plain job under
-            # outbound_hosts_mode=enforce
+            # job that cannot go through that proxy, its refusal of a plain job under
+            # outbound_hosts_mode=enforce, and its refusal of the entry's remote
             rf"{_CONNECT_REFUSED.pattern}|{re.escape(GIT_PROXY_REFUSED)}"
-            rf"|{re.escape(GIT_PROXY_REFUSAL)}|{re.escape(EGRESS_REFUSAL)}",
+            rf"|{re.escape(GIT_PROXY_REFUSAL)}|{re.escape(EGRESS_REFUSAL)}"
+            rf"|{re.escape(UNREAD_REMOTE_REFUSAL)}",
             re.IGNORECASE,
         ),
     ),
@@ -583,6 +585,55 @@ _JVM_FIXES: dict[str, str] = {
 }
 
 
+# The fix for Loom's refusal of an entry's remote. Its advice for a row of the registry
+# is the one `code.repo.add_branch` gives for the same entry: a removal erases the
+# entry's namespace, and a repository whose path holds a square bracket has no remote an
+# add takes.
+_UNREAD_REMOTE_FIX = (
+    "Loom starts no clone or fetch for this entry: its remote is neither a path on the "
+    "server nor a remote code.repo.add takes. An entry added with code.repo.add or "
+    "code.repo.add_branch: where the repository has a remote code.repo.add takes, remove "
+    "the entry and add it by that remote, and where it has none ask the operator to list "
+    "it over a path on the server. An operator's entry: rewrite its git_remote as a path "
+    "on the server or as a remote code.repo.add takes, with no tab or other character "
+    "that does not print; the token goes in github_token."
+)
+
+
+def _egress_fix(text: str, at: str) -> str:
+    """The fix for a failure of kind `egress`, by who refused: Loom for the entry's
+    remote, Loom under outbound_hosts_mode=enforce, Loom for the operator's git proxy,
+    that proxy, or the sandbox's egress proxy. `at` names where, '' for a fix without."""
+    if UNREAD_REMOTE_REFUSAL in text:
+        return _UNREAD_REMOTE_FIX
+    if EGRESS_REFUSAL in text:
+        # Under LOOM_CODE_GIT_PROXY_URL the sandbox refuses network git, so there it is a
+        # remedy only for the job that names no remote.
+        sandbox = not settings.code_git_proxy_url or UNCHECKED_NETWORK_REFUSAL in text
+        return (
+            "Loom refused the job: outbound_hosts_mode is enforce, and without the sandbox "
+            "a job reaches only hosts on outbound_hosts_allowlist (the egress_refused "
+            "Health problem names the host) and no job that names no remote runs. List "
+            "the host" + (", or run the workers where the sandbox runs." if sandbox else ".")
+        )
+    if GIT_PROXY_REFUSAL in text:
+        return (
+            "Loom refused the job rather than connect without the operator's git proxy "
+            "(LOOM_CODE_GIT_PROXY_URL): the error names what the proxy setup lacks."
+        )
+    if settings.code_git_proxy_url or GIT_PROXY_REFUSED in text:
+        return (
+            f"The operator's git proxy (LOOM_CODE_GIT_PROXY_URL) refused the connection{at}. "
+            "A 407 means it did not take the identity (the entry's git_proxy_identity, else "
+            "LOOM_CODE_GIT_PROXY_IDENTITY) or the token in LOOM_CODE_GIT_PROXY_TOKEN_FILE; "
+            "any other answer is the proxy's own rule for that identity and repository."
+        )
+    return (
+        f"The sandbox's egress proxy refused the host{at}: it connects only to public "
+        "addresses on port 443, 22 or the remote's own port."
+    )
+
+
 def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     """The one fix for a failure of `kind`, naming what the error names; with
     `name_where=False` the same fix without the host, repository or submodule."""
@@ -614,33 +665,8 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             f"A pinned commit is gone upstream{at}: the submodule's history was rewritten. "
             "Point the pin at a commit that exists, or mirror the submodule."
         )
-    if kind == "egress" and EGRESS_REFUSAL in text:
-        # Under LOOM_CODE_GIT_PROXY_URL the sandbox refuses network git, so there it is a
-        # remedy only for the job that names no remote.
-        sandbox = not settings.code_git_proxy_url or UNCHECKED_NETWORK_REFUSAL in text
-        return (
-            "Loom refused the job: outbound_hosts_mode is enforce, and without the sandbox "
-            "a job reaches only hosts on outbound_hosts_allowlist (the egress_refused "
-            "Health problem names the host) and no job that names no remote runs. List "
-            "the host" + (", or run the workers where the sandbox runs." if sandbox else ".")
-        )
-    if kind == "egress" and GIT_PROXY_REFUSAL in text:
-        return (
-            "Loom refused the job rather than connect without the operator's git proxy "
-            "(LOOM_CODE_GIT_PROXY_URL): the error names what the proxy setup lacks."
-        )
-    if kind == "egress" and (settings.code_git_proxy_url or GIT_PROXY_REFUSED in text):
-        return (
-            f"The operator's git proxy (LOOM_CODE_GIT_PROXY_URL) refused the connection{at}. "
-            "A 407 means it did not take the identity (the entry's git_proxy_identity, else "
-            "LOOM_CODE_GIT_PROXY_IDENTITY) or the token in LOOM_CODE_GIT_PROXY_TOKEN_FILE; "
-            "any other answer is the proxy's own rule for that identity and repository."
-        )
     if kind == "egress":
-        return (
-            f"The sandbox's egress proxy refused the host{at}: it connects only to public "
-            "addresses on port 443, 22 or the remote's own port."
-        )
+        return _egress_fix(text, at)
     if kind == "network":
         return f"The host could not be reached{at}: check DNS, routes and the remote's status."
     if kind == "timeout":

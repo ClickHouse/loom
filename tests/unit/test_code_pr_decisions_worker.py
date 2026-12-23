@@ -339,6 +339,37 @@ async def test_no_model_waits_without_a_call(world: World) -> None:
     assert (aged["state"], aged["reason"]) == ("skipped", "no_model") and _blank(aged)
 
 
+@pytest.mark.parametrize("how", ["answered", "report", "raise"])
+async def test_none_applied_while_a_pr_is_read_counts_no_attempt(
+    world: World, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """LOOM_LLM_PROVIDER=none applied while a PR is read: it is read with the model it had,
+    or, refused as a report or by its client's raise, waits `no_model` with no attempt
+    counted; the next PR waits unread. Fails when a refusal counts an attempt or the
+    trunk's one check lets the next PR be read."""
+    from server.core.errors import LLMDisabledError
+    from server.settings import settings
+
+    def answer(n: int) -> ExtractReport:
+        monkeypatch.setattr(settings, "llm_provider", "none")
+        if how == "raise":
+            raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+        return _report("written") if how == "answered" else _report(error="no model")
+
+    world.answer = answer
+    world.queue.add(1)
+    world.queue.add(2)
+    result = await worker.run_pass()
+    (first,) = world.read
+    (other,) = {1, 2} - {first}
+    assert world.queue.marks_of(other) == [{"reason": "no_model"}]
+    if how == "answered":
+        assert world.queue.row(first).state == "read" and result.prs_skipped_no_model == 1
+    else:
+        assert world.queue.marks_of(first) == [{"reason": "no_model"}]
+        assert world.queue.row(first).state == "queued" and result.prs_skipped_no_model == 2
+
+
 async def test_failure_retries_then_retries_over(world: World) -> None:
     """Fails when a read whose report carries an error is marked read, counts no attempt,
     or is retried past 7 days."""

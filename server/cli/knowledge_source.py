@@ -14,14 +14,16 @@ update that adds channels, reads one again (`--read-again`), confirms the notice
 channel the follow item waits on (`--confirm-channel`) or widens the backfill window
 (`--backfill-days`, 0 to 3,650) needs `--members-notified`: without it the command prints
 the notice to post in each channel and the command that confirms it, and writes nothing.
-An add of a follow item alone needs none, since nothing of a followed channel is read
-before its notice is confirmed. `add --private-channels members|namespace` reads private
-channels on a restricted namespace, and `namespace` access needs `--audience-attested`;
-both are set when the source is added. A field an older server did not apply ends the command
-with 1. `add --retention-days` and `--retention-scope` set the retention a source starts
-with, `add --rule-json` the exclusion rules, and `--follow-store` makes a recording
-source delete what Zoom deleted, read back with `knowledge.source.inspect` after the add;
-the SDK CLI's `loom sources retention` and `loom sources rules` change them later.
+An add of follow and propose items alone needs none, since nothing of a followed or
+offered channel is read before its notice is confirmed, and an offered one is read once
+a person adds the app; Loom never joins a channel. `add --private-channels
+members|namespace` reads private channels on a restricted namespace, and `namespace`
+access needs `--audience-attested`; both are set when the source is added. A field an
+older server did not apply ends the command with 1. `add --retention-days` and
+`--retention-scope` set the retention a source starts with, `add --rule-json` the
+exclusion rules, and `--follow-store` makes a recording source delete what Zoom deleted,
+read back with `knowledge.source.inspect` after the add; the SDK CLI's `loom sources
+retention` and `loom sources rules` change them later.
 `update --pause` and `--resume` pause and resume a worker source, and `update
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
@@ -348,7 +350,8 @@ def _register_add(ssub: Any) -> None:
         p_add,
         "The file holding the source's read-only credential (slack: the app's xoxb- bot "
         'token, bare or as JSON; github: {"app_id", "installation_id", "private_key"} as '
-        "JSON, or the App flags instead); - reads it from stdin",
+        'JSON, or the App flags instead; linear: the API key, or an app\'s {"client_id", '
+        '"client_secret"} as JSON); - reads it from stdin',
     )
     p_add.add_argument(
         "--retention-days",
@@ -509,8 +512,9 @@ def _register_update(ssub: Any) -> None:
         help="Add and remove a source's items, read a Slack channel again, confirm the notice "
         "of its followed channels or change its backfill window, change its file kinds or "
         "turn its decision mining on or off, the added items probed with the stored "
-        "credential; pause or resume a worker source; set a source's card; or declare its "
-        "upstream rate (knowledge.source.update).",
+        "credential; pause or resume a worker source; set a source's card; declare its "
+        "upstream rate; or set the age past which its copies are rechecked live "
+        "(knowledge.source.update).",
         # A flag is spelled out: `--confirm` is no `--confirm-channel`, which starts reading.
         allow_abbrev=False,
     )
@@ -569,7 +573,23 @@ def _register_update(ssub: Any) -> None:
         "is N days old (kind_options.rolling_days)",
     )
     _rating(p_update, clears=True)
+    p_update.add_argument(
+        "--recheck-after-s",
+        type=_recheck_seconds,
+        default=None,
+        metavar="SECONDS",
+        help="A shared or connected source whose copies are read per item: once a copy's "
+        "access list is older than this, a read asks the source before serving it and "
+        "withholds it when the source gives no answer; 0 turns it off. Given alone.",
+    )
     p_update.set_defaults(func=_cmd_update)
+
+
+def _recheck_seconds(value: str) -> int:
+    """`--recheck-after-s`: a whole number of seconds; the server holds it to its bound."""
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError("the recheck age is a whole number of seconds")
+    return int(value)
 
 
 def _backfill_days(value: str) -> int:
@@ -1595,6 +1615,25 @@ def _waiting_line(args: argparse.Namespace, name: str, source: dict[str, Any]) -
     return [f"{_one_line(name)}: {said}; see: {inspect}"]
 
 
+def _proposed_line(args: argparse.Namespace, name: str, source: dict[str, Any]) -> list[str]:
+    """One line for a source whose propose item has offers: how many wait for a
+    confirmation, how many for the app and, the app in them, how many for a place under
+    the follow limit, and the `inspect` command that lists them and prints the command
+    that confirms them. A caller below admin is answered no count."""
+    propose = source.get("propose")
+    if not isinstance(propose, dict):
+        return []
+    counts = [propose.get(key) for key in ("proposed", "awaiting", "awaiting_place")]
+    proposed, awaiting, for_place = (n if isinstance(n, int) and n > 0 else 0 for n in counts)
+    if not proposed and not awaiting and not for_place:
+        return []
+    inspect = _again(args, "inspect", ["--name", name], notified=False)
+    said = f"{proposed} channel{'' if proposed == 1 else 's'} proposed, {awaiting} awaiting the app"
+    if for_place:
+        said += f", {for_place} awaiting a place under the follow limit"
+    return [f"{_one_line(name)}: {said}; see: {inspect}"]
+
+
 def _source_lines(
     out: dict[str, Any], lines_of: Callable[[dict[str, Any], dict[str, Any]], list[str]]
 ) -> list[str]:
@@ -1620,7 +1659,12 @@ def _slack_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
         name = str(source.get("name") or "")
         follow = _follow_line(_one_line(name), sync, now)
         lines = [follow] if follow else []
-        return lines + _channel_lines(args, name, source) + _waiting_line(args, name, source)
+        return (
+            lines
+            + _channel_lines(args, name, source)
+            + _waiting_line(args, name, source)
+            + _proposed_line(args, name, source)
+        )
 
     return _source_lines(out, lines_of)
 
@@ -2161,7 +2205,7 @@ def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) ->
 
 # Slack items that read nothing until each channel's notice is confirmed, so an add that
 # holds only these asks for no attestation.
-_NOTICE_FREE_ITEMS = frozenset({"follow"})
+_NOTICE_FREE_ITEMS = frozenset({"follow", "propose"})
 _WAITS_FOR_NOTICE = "Nothing is read until each channel's notice is confirmed."
 
 
@@ -2206,6 +2250,14 @@ _TELL_MEMBERS = (
     "Tell each channel's members that Loom reads it (notice below), then run again with "
     "--members-notified."
 )
+# What an update that turned mining on prints before the notice, with channels waiting.
+_TELL_MINING = (
+    "Tell each channel's members that a model reads it to find decisions (notice below), "
+    "then run the command after it."
+)
+# The status of a read channel waiting for a notice that names mining
+# (`slack.MINING_PENDING_NOTICE`); not imported, so `loom` starts without the domain.
+MINING_PENDING_NOTICE = "mining_pending_notice"
 # What a recording add or update whose config reads named people prints before the notice
 # without `--participants-notified`.
 _TELL_PARTICIPANTS = (
@@ -2748,6 +2800,7 @@ _UPDATE_CHANGES = (
     "rolling_days",
     "config",
     "participants_notified",
+    "recheck_after_s",
     *_RATE_OPTIONS,
 )
 # The dests of the card options of `update`, each None, [] or False when not given.
@@ -2993,9 +3046,22 @@ def _rate_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
+def _recheck_update(args: argparse.Namespace) -> int:
+    """`update --recheck-after-s`: the flag alone, as the server takes it."""
+    others = [d for d in _UPDATE_CHANGES if d != "recheck_after_s"]
+    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
+        print("--recheck-after-s is given alone, with no other change", file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name, "recheck_after_s": args.recheck_after_s}
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
     if _card_asked(args):
         return _card_update(args)
+    if args.recheck_after_s is not None:
+        return _recheck_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):
         return _rate_update(args)
     if args.paused is not None:
@@ -3055,10 +3121,42 @@ def _cmd_update(args: argparse.Namespace) -> int:
             "private_repositories_attested": True,
         }
     check = _AppliedCheck(body)
+
+    def show(out: dict[str, Any]) -> None:
+        check(out)
+        for line in _mining_lines(args, out):
+            print(line, file=sys.stderr)
+
     code = _call(
-        args, "knowledge.source.update", body, show=check, refused=_update_refusal, whole=True
+        args, "knowledge.source.update", body, show=show, refused=_update_refusal, whole=True
     )
     return check.exit_code(code)
+
+
+def _channel_label(channel: Mapping[str, Any]) -> str:
+    """`#name (id)` of an answer's channel, each on one line."""
+    name, cid = (_one_line(str(channel.get(k) or "")) for k in ("name", "id"))
+    return f"#{name} ({cid})"
+
+
+def _mining_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """After an update that turned a Slack source's mining on while read channels wait for
+    a notice that names it (the answer's `hint`): the hint, the first CONFIRM_CHANNELS of
+    those channels and how many more, the notice and the command that confirms them,
+    pinned to that notice; `inspect` prints the command for the rest. Nothing otherwise."""
+    hint = str(out.get("hint") or "")
+    channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
+    waiting = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
+    if not hint or not waiting:
+        return []
+    shown = waiting[:CONFIRM_CHANNELS]
+    lines = [hint, *(_channel_label(c) for c in shown)]
+    if len(waiting) > CONFIRM_CHANNELS:
+        lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more: inspect prints their command")
+    notice = str(out.get("notice") or "")
+    ids = [str(c.get("id") or "") for c in shown]
+    flags = ["--name", args.name, *_confirm_flags(args, ids, sha256_text(notice) if notice else "")]
+    return lines + _notice_lines(notice, _TELL_MINING, _again(args, "update", flags))
 
 
 def _update_config(args: argparse.Namespace) -> dict[str, Any] | None:

@@ -904,6 +904,31 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await preflight.oldest_replica_version(ch)
 
 
+async def _vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every copy row of `loom.chunk_ivf` written inside ClickHouse: those of a moved
+    revision's chunks, of a re-flagged revision's, and of a tag rewrite's."""
+    from server.knowledge.store import vector_copy as C
+    from server.knowledge.store.chunks import ChunkFlags, RevisionMove
+
+    stamp = (30, 365, 7)
+    flags = ChunkFlags(idx=(0, 1), reason=("", "hidden"), passage=("", "p"), hidden=(0, 1))
+    for f in (None, flags):
+        await C.copy_revision_rows(
+            ORG,
+            NS,
+            "doc://a",
+            revision=2,
+            upto_version=5,
+            to_namespace="n2" if f is None else NS,
+            to_version=7,
+            stamp=stamp,
+            flags=f,
+            ch=ch,
+        )
+    move = RevisionMove("doc://a", revision=2, upto_version=5, to_version=7, tags=["t"])
+    await C.copy_revisions_rows(ORG, NS, [move], stamp=stamp, ch=ch)
+
+
 # The index build's reads find one partition, one index row and one process below the
 # migration, so each statement after them renders; the delete's poll finds it done.
 _INDEX_BUILD_ROWS = rows_by_substring(
@@ -2050,7 +2075,7 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await grants_repo.active_admin_subjects(
         ORG, NS, excluding=["alice", "sa:nightly"], limit=4, ch=ch
     )
-    await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.member_count(ORG, ["col-a", "col-b"], held={}, ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
     await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
     await grants_repo.pending_to_decide(
@@ -2682,7 +2707,7 @@ async def _undecided_pr_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
     that `code.repos` shows a maintainer (`code_plane_reads.undecided_pr_decisions`)."""
     from server.memory.store import code_plane_reads
 
-    await code_plane_reads.undecided_pr_decisions([(ORG, NS), (ORG, "code-x")], ch=ch)
+    await code_plane_reads.undecided_pr_decisions(ORG, [NS, "code-x"], ch=ch)
 
 
 async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3031,12 +3056,13 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     documents per source tag and the namespace's own retention; what a release lets run
     (its groups, their addresses, those another hold keeps) and the erasures it lets
     finish (per erasure, and the addresses another hold keeps), the waiting deletions per
-    hold and per document, the erasures waiting per hold and the one each document waits
-    on, a source's held documents, the release leg's reads of hold versions and its delete
-    of a scrubbed hold's older versions, and the two reads the record of the holds is kept
-    level by: the recorded holds ClickHouse lacks or holds at an older version, and a page
-    of the walk that records them; and a document purge's read of the originals the stored
-    versions of held documents name, cut to the purge's hashes."""
+    hold and per document and those at a draft's document targets, the erasures waiting
+    per hold and the one each document waits on, a source's held documents, the release
+    leg's reads of hold versions and its delete of a scrubbed hold's older versions, and
+    the two reads the record of the holds is kept level by: the recorded holds ClickHouse
+    lacks or holds at an older version, and a page of the walk that records them; and a
+    document purge's read of the originals the stored versions of held documents name, cut
+    to the purge's hashes."""
     from server.knowledge.store import legal_holds as store
 
     other = "n2"
@@ -3079,6 +3105,8 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.waiting_erasure_of(ORG, [NS, other], ["kb://a.md", "kb://b.md"], ch=ch)
     await store.deferred_counts(ORG, [NS, other], ch=ch)
     await store.deferred_on_document_targets(ORG, [NS, other], ch=ch)
+    at = [(NS, "kb://a.md"), (other, "kb://b.md")]
+    await store.deferred_at(ORG, at, cause="credential_revoked", ch=ch)
     await store.deferred_causes(ORG, NS, ["0" * 64], ch=ch)
     await store.held_count_of_source(ORG, NS, "weekly", ch=ch)
     await store.holds_versions([(ORG, NS), (ORG, other)], ch=ch)
@@ -3369,7 +3397,7 @@ async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         shared_only=c["shared_only"],
         **filters,
     )
-    where, common = _common_where(query)
+    where, common = await _common_where(query)
     params = common | chunk_terms.token_params(tokens) | {"idfs": [1.0, 2.0], "avgdl": 10.0}
     scope: dict[str, Any] = {
         "tokens": len(tokens),
@@ -4234,6 +4262,7 @@ def cases() -> list[Case]:
             ),
         ),
         Case("vector_index", "server.knowledge.store.vector_index", _vector_index, {}),
+        Case("vector_copy", "server.knowledge.store.vector_copy", _vector_copy, {}),
         Case(
             "vector_index_build",
             "server.knowledge.store.vector_index",

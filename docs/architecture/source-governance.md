@@ -475,19 +475,20 @@ removal through the document funnel.
 ## The governance pass
 
 The `knowledge_source_governance` worker (every 15 minutes, a pass of at most 10 minutes)
-runs the sources leg first, then the rolling leg ([rolling sources](#rolling-sources)), then
-the release leg (what released legal holds let go), then the catalogue leg
-([card tags](#card-tags)), then the opt-out leg
-([attribution opt-out](#attribution-opt-out-leg)), and last the advice leg
+runs the revocation leg first, starting no entry past a quarter of the pass
+([revocation of a rolling source](#revocation-of-a-rolling-source)), then the sources leg,
+then the rolling leg ([rolling sources](#rolling-sources)), then the release leg (what
+released legal holds let go), then the catalogue leg ([card tags](#card-tags)), then the
+opt-out leg ([attribution opt-out](#attribution-opt-out-leg)), and last the advice leg
 ([mode advice](source-contract.md#mode-advice)), which starts no namespace in the pass's
 last 5 minutes. The sources leg starts no source past half the pass's deadline and the
-rolling leg none past 70% of it. A failed sources or rolling leg is noted on the pass and
-the release leg still runs; a failed catalogue, opt-out or advice leg is noted and the
-other legs' counts stand. A pass whose only failures are the advice leg's waits the
-worker's interval, not the sooner retry a failed pass gets: a namespace whose advice failed
-is due again a day later. Five deployment-wide reads (the active sources, the governance
-rows, the controls that can delete, the sources with an active exclusion rule, the due
-changes) decide which sources a pass takes, and why:
+rolling leg none past 70% of it. A failed revocation, sources or rolling leg is noted on
+the pass and the release leg still runs; a failed catalogue, opt-out or advice leg is
+noted and the other legs' counts stand. A pass whose only failures are the advice leg's
+waits the worker's interval, not the sooner retry a failed pass gets: a namespace whose
+advice failed is due again a day later. Five deployment-wide reads (the active sources,
+the governance rows, the controls that can delete, the sources with an active exclusion
+rule, the due changes) decide which sources a pass takes, and why:
 
 - work, every pass: a source with no governance row or one written for another source id,
   a due pending change, `unsettled` ids, removals the last visit left, or `blocked`
@@ -626,7 +627,10 @@ the documents its targets cover an exclusion rule deletes once no hold covers th
 the rule deferrals whose rule is still active on their live source. A deferral whose
 rule was removed is not counted, though the release removes it if another rule matches
 the copy then; that takes reading the copies, more than a count reads. The dashboard
-and the CLI warn with both before a hold is placed.
+and the CLI warn with both before a hold is placed. `conflicts.revocation_purge` counts
+the deferred records of cause `credential_revoked` the hold covers: copies whose purge a
+revoked credential asked for, a Slack source's once its token stayed revoked or a rolling
+source's ([revocation of a rolling source](#revocation-of-a-rolling-source)).
 
 ### Card tags
 
@@ -1238,6 +1242,166 @@ the reason, the requester sent (a principal, or an email address as its org-salt
 hash, `requester_person_sha256`, the form an erasure's audit row gives a person; none
 when the caller is the requester, whom the row names as its actor), what is left and the
 change id; the change row holds the requester in full.
+
+## Revocation of a rolling source
+
+A rolling source's copies are kept only while its owner's credential stands. When Loom
+learns that the credential was revoked, it removes and purges every copy derived from the
+source within `LOOM_ROLLING_REVOCATION_PURGE_S` (3600 s by default, at least 1800 s: one
+governance interval, one pass and the wait for the purge's deletes).
+
+Two triggers queue the source, each under the sources lease it already holds: a connected
+account stopped (a disconnect, a refused refresh, or a reconnect under another provider
+identity, which revokes the old credential with the provider; cause `credential_revoked`)
+and a source worker's report that its access was withdrawn (cause `access_revoked`). A
+refused refresh is the provider's 400 answer `invalid_grant`, a refresh token the owner
+revoked or that expired. A refresh that fails otherwise once its request went out (a
+timeout, a provider fault, a cancel, a failure of Loom's own) stops the account too, as
+the old refresh token may be spent, but queues no purge: the owner's grant still stands.
+Nor does a reconnect under the same provider identity, which stops the old account while
+its owner still grants the credential: the stopped sources keep their restorable
+retirement. Each trigger first queues the source's restorable retirement, and writes the
+revocation entry only when the source's card computes the rung `rolling`, or when its mode
+cannot be read. An entry already pending keeps its earlier time and its walk; a revocation
+from a newer registry row (the source assigned again since) moves the entry to that row
+and adds the homes that row reaches after the entry's own, so copies synced to a mirror
+since are walked too. The leg takes the same lease for each decision on an entry and each
+write of it, which it makes over the stored entry read again, so it keeps such a move: a
+home added while it walks is walked in the same pass, and one added after the walk ended
+leaves the entry pending for the next. A connected source the stop finds stopped already
+queues nothing: it learned of its revocation when it stopped, and a connected source is
+never active again (its sources are added anew after a reconnect). The entry is due
+`LOOM_ROLLING_REVOCATION_PURGE_S` after the moment Loom learned of the revocation, and the
+write leaves a `knowledge.source.revocation_learned` audit row whose actor is the
+trigger's principal.
+
+The queue is one `loom.code_index_state` row per source, keyed
+`knowledge_source_revocation:<source id>` under the source's registry namespace, under
+either memory authority. The retirement worker pages its own prefix alone, so no build
+without the queue reads an entry. A revocation such a build handles during a rolling
+upgrade is not purged: its disconnect or `access_revoked` report queues only the restorable
+retirement, and no catch-up queues the purge later, because that retirement entry reads the
+same as one a removal that keeps its copies leaves, which a purge must not delete. The
+entry holds the source's name and id, its kind, every namespace its copies can be in (the
+namespace or a mirrored source's mirror, and for a worker source both while its namespace
+has a mirror, since a switch of its access leaves its copies at the previous home), how
+they are found (a native source's tag, a worker source's address prefix), whether its mode
+read `rolling` when it was queued, the registry row's version then, the times to the
+second, the walk's and the receipts delete's positions and the counts: no document content.
+
+The governance pass runs the revocation leg first. It reads the pending entries in key
+order, 40 a page, and takes each page's entries in order of `due_by`. A row this build
+cannot read is skipped and counted, and the next page starts after it. Once the leg's
+share is spent it starts no more entries and counts what is left in one statement. Before
+each batch it purges, the leg reads whether a purged table has an unfinished mutation
+(another writer's, or one a replica has yet to apply), as the document purge worker does;
+when one has, it purges nothing more that pass and leaves the entries pending. An entry
+whose source read its upstream again after Loom learned of the revocation ends
+`cancelled`, with no copy walked: a turn of its worker ended without an error since (the
+sync state's `verified_at`) and no turn after it reported the access revoked, so the
+copies are the source's own again, as the release evaluator below decides for a deferral.
+A newer registry row is no such evidence: a pause or a discovery switch writes one, and a
+paused source takes no turn that would queue the purge again. A source assigned again
+syncs its copies again after the purge. For each other entry the leg reads the source's
+mode again: a source no longer rolling ends `not_rolling` and keeps its restorable
+retirement. A source whose mode or legal holds cannot be read keeps its entry and purges
+nothing. An entry whose registry row is gone or whose name a new registration now holds
+cannot be read again: the mode read when it was queued decides, and the copies are found
+by the entry's own fields. One whose mode was unread then, or whose copies carry the
+name's tag that a new registration's copies share, ends `not_rolling`. Otherwise the leg
+walks the copies the source's sync wrote at each of its homes, tombstoned ones included,
+200 addresses at a time (a document a member wrote, even at a copy's address, is the
+member's and is not walked). A walk by the name's tag leaves a copy deleted before the
+source was registered: the tag also marks what an earlier source of the name retired, and
+`add` refuses the name while one of those is live, as the removal for good bounds its
+restorable deletions. Each slice goes through `document_removals.privacy_remove` with
+cause `credential_revoked` and mechanism `revocation`, then
+`document_removals.purge_batch` purges its records with the vector window closing at the
+entry's `due_by`. After the walk, records a purge left `removed` are purged again.
+
+A held address gets a `deferred` record naming its holds, and the
+`("*", "credential_revoked")` release evaluator removes it when the last hold is released,
+unless the registration that wrote it read its upstream again after the record; a newer
+row, or a later registration of the same name, does not cancel it. A mirror holds no
+registry row, so a record there is judged by the row of the namespace the mirror serves,
+and a Slack source's by Slack's own evaluator. The held copy stayed live, and the receipts
+of its reads while the hold kept it would otherwise outlive it. Each pass of the leg reads
+the done entries that count deferred copies, 40 a page, and sends one probe for each:
+whether a record of the source at any of its homes changed state since the entry last
+looked (from the start of its finish on), one statement with no `FINAL` and a `LIMIT 1`,
+since a record's change time moves only with its state. Only after such a change does it
+read the counts, delete the receipts of each copy whose record is `removed` or `purged`
+since then (by address, as the finish below does), and write the entry's counts and holds
+again. While no hold lets a copy go, a pass reads one page of the queue and sends one
+probe per such entry. A failed delete leaves the entry as it was, so the next pass deletes
+them; a copy the release returned to its source keeps its receipts. A finish that a later
+pass resumes (its receipts delete cut by the share, a home added since its walk, a step
+that failed) deletes the same way the receipts of each copy released since the earlier
+pass began it: the finished entry looks for changes only from the start of the finish that
+wrote it. A revocation queued over a done entry that still counts deferred copies writes a
+new entry that takes over following their release: it keeps the done entry's homes, counts
+its deferred records from that entry's learned time and, as a resumed finish does, deletes
+the receipts of the copies released since that entry last looked.
+
+The records of what the leg purged are written once it has walked every entry it reached:
+under the Postgres memory authority after one rewrite of each org's content key partition
+for the whole pass, as the document purge worker writes its runs', so a source key a purge
+deleted is out of the partition's file before its address reads `purged`. An org whose
+rewrite fails writes none, a batch whose write fails none of its own, and the next pass
+purges those records again. Then the leg finishes each entry whose walk ended, none once
+its share is spent: those left are walked and recorded, and the next pass finishes them
+with nothing to purge. When no record of the source is left `removed`, the entry deletes
+the read receipts of each home's copies from both receipt tables, keeping its position on
+the entry: a delete the share cuts goes on from there in the next pass, and a retry of the
+finish deletes nothing again. First those of each copy its records name, by the copy's
+address whatever source they name, 1,000 addresses a statement: a recalled document's
+receipt (a search hit, a passage `memory.ask` gave the model) names its address and no
+source. A mirror's copy is also answered under the source's namespace at its address
+without the mirror's `#<source id>`, so the recalled documents' receipts at that address
+there go too, except where the namespace holds a document of its own at that address: such
+a receipt cannot say whether it read the copy or that document, and it is kept. Then those
+that name the source (a fetched or listed copy's, of a copy the walk did not reach too).
+The governance record of each delete names the source and, for one by address, the
+addresses' SHA-256. Each delete first writes the audit chain's `revoked` marker of every
+receipt it takes, under `<source id>@<learned_at>`, and is not sent when a marker cannot
+be written, so a sealed window's recount reads the removal as lawful
+([the audit chain](read-receipts.md#the-audit-chain)). Each home where a record was purged then has its vector purge window
+pulled in to close by the entry's `due_by`: the document purge worker takes `removed`
+records of every cause, and while an unfinished mutation held the leg back it can have
+purged some of the source's, its own window closing hours later. One
+`knowledge.source.copies_purged` audit row in the registry
+namespace is the receipt: the source, the cause, the mechanism, the counts, the times
+(`learned_at`, `due_by`, whether it ran `late`) and the holds that keep the deferrals it
+counted. The receipt is filed and the entry written `done` under the sources lease, unless
+a home was added since the walk ended. A pass cut anywhere is run again whole:
+`privacy_remove` writes its records before its tombstones, the next pass reads them, and a
+pass that finds the entry's receipt filed already files no second one.
+
+The leg marks the pass behind, so the next one runs
+`knowledge_source_governance_behind_interval_seconds` later, only for work it can go on
+with at once: its share spent, records a purge left `removed`, or a home added after a walk
+ended. An entry whose mode or legal holds cannot be read, one that failed, one an
+unfinished mutation stopped and one whose org's records the pass failed to write do not: a
+stuck entry would otherwise run every leg of the worker at the shorter interval for as long
+as it stays stuck. The pass outcome counts the first three (`mode_unread`, `holds_unread`,
+`failed`), and an entry left past its `due_by` shows on the overdue gauge.
+
+`knowledge.source.list` and `knowledge.source.inspect` answer the entry of a listed source
+as `sync.revocation`: its state, times and, once done, counts. It is shown to whom the rest
+of the sync block is (an assigned source's to every reader of the namespace, any other's to
+a caller shown the source's details) and to a namespace admin, whose audit log holds the
+receipt. The counts and the deferring holds go to the admin, and the counts to anyone else
+only for a source whose copies are not in a mirror. A source the list no longer shows, such
+as a connected source whose account was disconnected, has its pending entry in the list's
+`revoked_sources` (its name and `revocation`, the first 100 by name): an assigned source's
+to every reader of the namespace, any other's to a namespace admin alone, as a stopped
+source's details are shown to no one. Once that purge is done it leaves the list, and its
+receipt is in the audit log. The gauge `loom.knowledge.revocation_purge_overdue` counts the
+pending entries past their `due_by` once the leg has run
+([`LoomRevocationPurgeOverdue`](../operations/alerts.md#loomrevocationpurgeoverdue)), and
+the worker's `revocations_done` and `revocations_pending` count each pass. A legal hold
+placed on a rolling source answers a warning that its revocation purge waits for the
+release ([legal holds](legal-holds.md#revocation-purges)).
 
 ## Every action on every surface
 

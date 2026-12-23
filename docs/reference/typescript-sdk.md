@@ -150,8 +150,22 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `memory_key_versions`: a memory's version is above 2^53, so the numeric `version` of
   a hit is rounded once it is parsed
   ([the version a report names](../features/runs.md#the-version-a-report-names)).
-- **`Datapack(org, namespace, options | client).agent(name)`** spawns agents
-  that share one client.
+  A fifth argument, `{ membershipCacheS }`, is how long `agent.audience.checkMembers`
+  keeps an answer (0 to 600 seconds, default 600).
+- **Answering for an audience**
+  ([choosing an audience](../guides/audience-scoped-retrieval.md#choosing-an-audience)):
+  `agent.withAudience(audience, (scoped) => ...)` runs the callback with an Agent whose
+  calls (its verbs, `call`, and the sessions, tools and publications it makes) send
+  `X-Loom-Audience` over the client's `audience` and require its echo; calls through
+  `client` directly are not scoped, and a call's own `audience` option wins.
+  `agent.audience.checkMembers(group, persons)` calls `identity.members_in` with the bot's
+  own token for 1 to 1,000 persons, kept `membershipCacheS` for the exact set of persons; a
+  refusal rejects and is never kept. `chooseAudience({ group, membersOk, openPrincipal, conversationPublic })`
+  picks the audience, null to answer the asker alone, and `agent.coverage.askerNote(reply)`
+  returns `WITHHELD_FOR_AUDIENCE` when the reply left out something the asker can read
+  because of its audience, else null.
+- **`Datapack(org, namespace, options | client, agentOptions?).agent(name)`** spawns
+  agents that share one client and the Agent options.
 
 ### Options
 
@@ -159,10 +173,17 @@ server; on the stock stack's fake providers it abstains or returns a stub.
 60 s by default), `retry`,
 `ratelimitMaxWaitS` (15 s by default; 0 disables 429 waiting), `consumer`,
 `onBehalfOf` (sent as `X-Loom-On-Behalf-Of`; the server honours it only when
-the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `logLevel`, and injectable
+the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `audience` (who will read every
+answer, sent as `X-Loom-Audience` on every op call and the assistant's chat, `LOOM_AUDIENCE`
+when left out and none when blank; the account and upload routes, which answer no content and
+refuse it, are sent none; a content answer that does not echo it rejects with
+`NotAppliedError`, see
+[reading for an audience](../guides/audience-scoped-retrieval.md#clients-that-carry-the-audience)),
+`headers`, `logger`, `logLevel`, and injectable
 `fetch`, `sleep` and `now` for tests. A function given as `fetch` must honour the
 `redirect: "manual"` every request asks it for. Per call (`CallOptions`): `timeoutMs`,
-`idempotencyKey`, `requestId`, `signal`, `retry` and `runId`, which labels the
+`idempotencyKey`, `requestId`, `signal`, `retry`, `audience` (this call's
+`X-Loom-Audience`, over the client's) and `runId`, which labels the
 call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
 `run_id` on a read filters to the run's own rows). An id that is not a header
 value (a character outside printable ASCII) is not sent.
@@ -282,9 +303,10 @@ const status = await loom.knowledge.ingestFile({
 
 ### The assistant
 
-`loom.assistant.stream({ namespace, question, history, answerChars, turnKey, signal,
-readTimeoutMs })` asks the Loom assistant through `POST /v1/assistant/chat/completions` as
-the client's token and yields `{ type: "text", text }` for each piece of the answer, then
+`loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
+historyBudgetChars, effort, signal, readTimeoutMs })` asks the Loom assistant through
+`POST /v1/assistant/chat/completions` as the client's token and yields
+`{ type: "text", text }` for each piece of the answer, then
 one `{ type: "answer", answer }` with its `runId`, usage and the citations the server
 checked (`{ kind, text, verified, reason, ref, anchor }`, and for a verified one the
 display fields of the item it matched: `title`, `link`, `date`, `dateKind`,
@@ -306,19 +328,30 @@ reported one
 ([what an answer searched](../architecture/assistant.md#what-an-answer-searched); `[]` and
 `null` from an older server), and `completion`, how it ran (`AssistantCompletion`:
 `costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
-`queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome` and
-`turnKeyChecked`; [how an answer ran](../architecture/assistant.md#how-an-answer-ran);
-`null` from an older server). `answerChars` asks for about that many characters, a hint
-the model is told, sent in the body's `loom` object; `ignoredArgs` names the options the
-server did not read. `turnKey` names the question (1 to 128 letters, digits, `.`, `_`, `:`
-or `-`): a repeat with the same key while that answer runs, or after it completed, throws
+`queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome`,
+`effortApplied`, whether a model turn was sent with a reasoning effort and false from a
+server that does not send it, and `turnKeyChecked`;
+[how an answer ran](../architecture/assistant.md#how-an-answer-ran); `null` from an older
+server), and `historyUsed`, what the server did with `history` to fit its budget
+(`AssistantHistoryUsed`: `read`, `leftOut` and `cut`, counted over the turns that hold
+text; [caller history](../architecture/assistant.md#caller-history); `null` from an older
+server). Each `history` turn (`AssistantTurn`) may carry a display `name` (at most 64
+characters) and a `speaker` (`asker`, `person`, `bot` or `assistant`), labels the model
+reads as data, never identity. The server fits `history` into a budget counted in UTF-8
+bytes; `historyBudgetChars` lowers it, in bytes. `answerChars` asks for about that many
+characters, a hint the model is told, and `effort` for how hard the model reasons
+(`"low"`, `"medium"` or `"high"`, where the provider takes an effort; absent takes the
+deployment's [reasoning effort](../architecture/assistant.md#reasoning-effort)). All three
+are sent in the body's `loom` object, and `ignoredArgs` names the options the server did
+not read. `turnKey` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`):
+a repeat with the same key while that answer runs, or after it completed, throws
 `AnswerAlreadyStarted` with `reason` (`running` or `completed`) and the first answer's
 `runId` ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates
-options sends no completion, so with `completion` null they may not have been read. The
-live `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a
-newer server sends, are skipped, and `loom.done` is read into `completion`. A refusal
-throws its typed error before any text; an `error` event after the answer began throws the
-same way. An answer that began is never resent, nor one refused with a 429; a 401 with a
+options sends no completion, so with `completion` null they may not have been read. The live
+`loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
+server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
+its typed error before any text; an `error` event after the answer began throws the same
+way. An answer that began is never resent, nor one refused with a 429; a 401 with a
 token provider, which comes before the answer starts, is sent once more with a fresh
 token. `readTimeoutMs` (300,000) bounds the request and then each read, as an answer is
 silent while a tool call runs: past it the stream throws `TimeoutError`. An abort through
@@ -367,6 +400,44 @@ still uses the Agent's namespace. Code results remain valid JSON under `maxResul
 with explicit omissions. See [code tools](../guides/code-tools.md) for request bounds,
 model guidance and uncertainty.
 
+`bot.tools(scope, { toolset, raiseErrors, replyChars, client })` returns a
+`ToolsetTools`: the tools the server's MCP listing carries on `toolset` (`context`, or a
+`+` union such as `core+context`), each call run as an MCP `tools/call`. The session, run
+and audience rules are in
+[a server toolset as the model's tools](../features/integrations/frameworks.md#a-server-toolset-as-the-models-tools).
+
+- Options: `replyChars` (the connection's reply budget, 1 to 1,000,000), `raiseErrors`
+  and `client` (sent as `X-Loom-Client`, default `loom-sdk`). `only`, `codeNamespace`
+  and `maxResultChars` beside `toolset` throw, as do `raiseErrors`, `replyChars` and
+  `client` without it.
+- `await tools.load()` opens the session and reads the listing once, and throws
+  `NotAppliedError` on a server that does not name the toolset it serves. A `load()`
+  that fails ends the session it opened. `close()` ends the session, logging a failure
+  rather than throwing it.
+- `definitions(format)` gives the listed names, descriptions and input schemas as the
+  server sent them. `listingSha256()` resolves to the SHA-256 of `canonicalJson` over
+  each tool's name, description and input schema, which equals the server's hash of the
+  listing. `instructions` is the text `initialize` answered with, the tools' guide and
+  the caller's profile, for the model's system prompt.
+- `execute(name, args, { promptId, toolCallId })` returns the text an MCP client of the
+  same connection reads, waiting as long as an HTTP call of the tool's op does (130 s
+  for `loom_query` while `timeoutMs` is unset). A refusal returns its text, or with
+  `raiseErrors` throws its typed error, picked by the refusal's code when it names no
+  status. An answer without a field the call sent throws `NotAppliedError` in both
+  modes.
+- The Agent's name is the connection's MCP client name, which the server takes as its
+  agent; a name that is not lower-case letters, digits and hyphens, or that the server
+  aliases (`codex-mcp-client`), is logged as a warning. The Agent's namespace (on an op
+  the SDK knows, not a search, code or tracker op) and the scope's `userId` and
+  `sessionId` go into a call's arguments that leave them out; `agentId` is refused.
+- The scope's `runId` goes as `X-Loom-Run-Id`, and into a write that names no run, as
+  over HTTP.
+- The Agent's audience (`withAudience`), else the client's `audience`, goes into the
+  `audience` argument of each call of an op that answers content, since MCP refuses the
+  header. With an audience, a call that runs no op the SDK knows, such as
+  `loom_activate` or a newer op by its own tool or through `loom_op`, and `instructions`
+  throw `LoomError`.
+
 `bot.pointerBlock(prompt, { namespace: "code-repo" })` returns the code pointer block
 to put above a coding agent's task prompt, or `""`, built by the coding-agent plugins'
 rule: the same query, and the same gate and text for the same answer. `topK` (1 to 5,
@@ -392,16 +463,36 @@ A bot registered to read as people (`delegation` on, a key in `LOOM_CLIENT_KEY_*
 client sends a `MachineLogin`) gets a token that reads as one person from a `Delegation`:
 `agent.delegation`, or `new Delegation(agentOrClient, { store, returnUrl })`.
 
-- `tokenFor({ person, clientState, refused })` resolves a `DelegatedToken` (`accessToken`,
-  `expiresAt` in epoch milliseconds, `consentExpiresAt`, and `renewalLink` within the
-  renewal notice). It hands out the cached token while it has 30 s left, and exchanges the
-  person's refresh grant with a fresh proof of the bot's key (`MachineLogin.clientAssertion()`)
-  otherwise, or when `refused` is the token a call just answered 401 for. With no grant, or
-  one whose consent was revoked or ended, it rejects with `DelegationRequired` (an
-  `AuthError`) whose `consentLink` the bot shows that person alone. One call per person
-  runs at a time, so concurrent turns share one exchange.
-- `redeem({ code, person })` turns the `code` the approval sent the return URL into the
-  person's grant.
+- `tokenFor({ person, audience, clientState, refused })` resolves a `DelegatedToken`
+  (`accessToken`, `expiresAt` in epoch milliseconds, `consentExpiresAt`, `renewalLink`
+  within the renewal notice, and `audPrincipal`, the audience the token is bound to). It
+  hands out the cached token for the person and `audience` while it has 30 s left, and
+  exchanges the person's refresh grant with a fresh proof of the bot's key
+  (`MachineLogin.clientAssertion()`) otherwise, or when `refused` is the token a call just
+  answered 401 for. With no grant, or one whose consent was revoked or ended, and no
+  `audience` asked, it exchanges a person assertion (`MachineLogin.personAssertion()`) for
+  a `person` that is an address, which an org admin's group consent answers for a member of
+  the group. Otherwise, or when no group consent covers the person, it rejects with
+  `DelegationRequired` (an `AuthError`) whose `consentLink` the bot shows that person
+  alone. The link asks again for the audiences of the person's own consent: after a
+  refused grant, with `audience` asked or a `person` that is no address, those the lapsed
+  consent bound, if any; after a refused person assertion, those their live consent binds,
+  if any. Otherwise it asks for `audience`, if one was asked. When those audiences make the
+  link longer than a sign-in carries, the server sends none: after a refused grant the link
+  then asks for `audience` alone, or `consentLink` is empty when none was asked; after a
+  refused person assertion `consentLink` is empty. `audience` binds the token to one of the
+  audiences the consent names, needed when it names several; a group consent binds none.
+  One call per person runs at a time, so concurrent turns share one exchange.
+- `consentLink({ person, audiences, clientState })` resolves a consent link for `person`;
+  `audiences` (`group:<id>`, `everyone`, `public`) binds every token of the consent to one
+  of them
+  ([a consent bound to audiences](../guides/tokens-and-grants.md#a-consent-bound-to-audiences)).
+- `redeem({ code, person, audience })` turns the `code` the approval sent the return URL
+  into the person's grant.
+
+A server a release behind signs no audience and binds no token: `consentLink` with
+`audiences`, and `tokenFor` or `redeem` whose token is not bound to the `audience` asked,
+reject with `NotAppliedError` and cache no token.
 
 `returnUrl` defaults to `LOOM_DELEGATION_RETURN_URL`, one of the bot's registered redirect
 URIs. Grants and PKCE verifiers live in a `GrantStore` (`get`, `put` and `drop` by key, each
@@ -468,11 +559,24 @@ const recentAudit = await collect(
 );
 ```
 
+`auditReads(client, input)` walks `audit.reads` the same way, following each page's
+`next.arguments` until a page answers no `next`; `auditReadsPage` reads one page. It sends no
+namespace unless the input names one, so it reads every namespace the caller administers
+([read receipts](../features/observability/audit.md#read-receipts)):
+
+```ts
+import { auditReads, collect } from "@clickhouse/loom";
+
+const receipts = await collect(auditReads(loom, { org, person: "ana@example.com" }), 200);
+```
+
 ## AI SDK adapter
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/ai-sdk` returns `AgentTools`
 as an AI SDK `ToolSet`, built with `tool()` and `jsonSchema()` from `ai`, an optional peer
-dependency (`ai` 7.x). See
+dependency (`ai` 7.x). `loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools`
+in their place, and throws beside a scope, `only`, `maxResultChars` or `codeNamespace`.
+See
 [Frameworks](../features/integrations/frameworks.md#ai-sdk).
 
 ## LangChain.js adapter
@@ -501,6 +605,8 @@ Writes need a nonempty namespace, and a ranked search asks for at most `searchTo
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/mastra` returns `AgentTools`
 as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer
 dependency (`@mastra/core` 1.83.x, whose dependencies need Node 22.22 or later).
+`loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools` in their place, and
+throws beside a scope or the verbs' options.
 `LoomMemoryStorage(agent, { resourceId, storeId? })` from the same entry point implements
 the native `MemoryStorage` domain. Bind one canonical end-user resource to each instance;
 it becomes the actual Loom `user_id` for threads, messages and resource working memory.
@@ -518,7 +624,8 @@ cloning, run fencing or atomic working-memory merge. See
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/openai-agents` returns
 `AgentTools` as function tools built with `tool()` from `@openai/agents`, an optional peer
-dependency. See [Frameworks](../features/integrations/frameworks.md#openai-agents-sdk).
+dependency. `loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools` in their
+place, and throws beside a scope or the verbs' options. See [Frameworks](../features/integrations/frameworks.md#openai-agents-sdk).
 
 ## Strands adapter
 

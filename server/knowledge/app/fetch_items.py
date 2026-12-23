@@ -2,24 +2,25 @@
 is, in the order the call named them, and fitted together to the reply budget.
 
 Each item's namespace is authorized alone (`authorize_items`): the transport checked the
-call's `namespace` only. An item in a namespace the caller cannot read is answered as a
-missing document is, before any read of it, so neither its row nor the document that
-replaces it is looked up. Each other namespace the caller reads leaves what a call that
-names it leaves, before any item is read: the audit row of a restricted one, and the
-judgement of its history rules, whose denial refuses the call; so does an item that names
-a catalogue card the reader is shown beside a field a card refuses
-(`catalog_fetch.check_shown`). Under a reply budget the items are served in order while
-they fit beside what the rest take as deferred items; the first is served, a page of it
-when it is long (its own `cut.next` reads on), or the call is refused, and the rest
-answer `deferred: true`, read by the answer's `cut.next`. A deferred item read in a batch
-keeps nothing of its read: its publication proofs are dropped with it. With `fresh`
-(`fresh_reads`) and no budget, each item is read once with it. Under a budget the items
-are chosen by their reads without it, each holding the room its read with it takes, and
-only those served are read again with it, each under that room: an item the answer
-defers is not read from its source, and only a served read keeps its proofs. Every read
-with `fresh` of a call starts at once, so each source read has the whole of its time.
-The handler of one read is passed in (`read_one`), so this module imports nothing of
-it."""
+call's `namespace` only. An item in a namespace the caller cannot read, or the request's
+audience does not read (`server.auth.reach`), is answered as a missing document is, before
+any read of it, so neither its row nor the document that replaces it is looked up. Each
+other namespace the caller reads leaves what a call that names it leaves, before any item
+is read: the audit row of a restricted one, and the judgement of its history rules, whose
+denial refuses the call; so does an item that names a catalogue card the reader is shown
+beside a field a card refuses (`catalog_fetch.check_shown`). Under a reply budget the items
+are served in order while they fit beside what the rest take as deferred items; the first
+is served, a page of it when it is long (its own `cut.next` reads on), or the call is
+refused, and the rest answer `deferred: true`, read by the answer's `cut.next`. A deferred
+item read in a batch keeps nothing of its read: its publication proofs are dropped with it.
+A call that sends `links` reads its items without their links and names `links` in
+`ignored_args`. With `fresh` (`fresh_reads`) and no budget, each item is read once with
+it. Under a budget the items are chosen by their reads without it, each holding the room
+its read with it takes, and only those served are read again with it, each under that
+room: an item the answer defers is not read from its source, and only a served read keeps
+its proofs. Every read with `fresh` of a call starts at once, so each source read has the
+whole of its time. The handler of one read is passed in (`read_one`), so this module
+imports nothing of it."""
 
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from functools import partial
 from typing import Any, Final, NamedTuple
 
+from server.auth import reach
 from server.code.domain import units
 from server.core import request_tail
 from server.core.errors import ReplyBudgetTooSmallError
@@ -86,7 +88,8 @@ def item_input(
     input: KnowledgeGetInput, item: FetchItem, *, fresh: bool = False
 ) -> KnowledgeGetInput:
     """The read of one document `item` names: the call with the item's address, namespace
-    and range in place of its list, read from its source too with `fresh`."""
+    and range in place of its list, read from its source too with `fresh`, and without
+    `links`, which a read of several does not serve (`_answer`)."""
     return input.model_copy(
         update={
             "items": None,
@@ -95,6 +98,7 @@ def item_input(
             "lines": item.lines,
             "chars": item.chars,
             "fresh": fresh,
+            "links": None,
         }
     )
 
@@ -102,10 +106,11 @@ def item_input(
 async def authorize_items(org: str, namespaces: Iterable[str]) -> frozenset[str]:
     """The namespaces among `namespaces` the caller reads, each checked alone as a
     namespace a reference names is (`restricted_access.named_namespaces`): a mirror's
-    name, one past its bound and one whose check failed or could not be verified are left
-    out, the last two marking the request unverified, and a restricted one that passes
-    leaves its audit row. Then the history rules of each judge the call, one after the
-    other (`policy_gate.gate_namespace`): an enforcing denial raises
+    name, one past its bound and one the request's audience does not read (the gate's
+    audience step, which notes it withheld) are left out; so is one whose check failed
+    or could not be verified, which alone marks the request unverified; and a restricted
+    one that passes leaves its audit row. Then the history rules of each judge the call,
+    one after the other (`policy_gate.gate_namespace`): an enforcing denial raises
     `PolicyForbiddenError`, refusing the call as it refuses a call that names that
     namespace."""
     readable = await named_namespaces(org, namespaces, op=OP, transport="op")
@@ -305,7 +310,9 @@ def _answer(
     rest: Sequence[FetchItem],
     budget: ReplyBudget,
 ) -> KnowledgeGetOutput:
-    """The answer of `served` then `rest` deferred, with the cut whose `next` reads `rest`."""
+    """The answer of `served` then `rest` deferred, with the cut whose `next` reads `rest`.
+    A call that sent `links` names it in `ignored_args`: its items are read without their
+    links, and the call is told so rather than refused."""
     deferred = [
         FetchItemOut(source_uri=item.source_uri, namespace=_namespace(input, item), deferred=True)
         for item in rest
@@ -319,14 +326,16 @@ def _answer(
         items=[*served, *deferred],
         truncated=bool(rest),
         cut=cut,
+        ignored_args=["links"] if input.links is not None else None,
     )
 
 
 def carried_arguments(input: KnowledgeGetInput) -> dict[str, Any]:
     """The arguments every continuation of `input` sends again, each only when set: those
-    that select which text of a document is read, `fields` and the call's own
-    `reply_chars`."""
-    arguments: dict[str, Any] = {}
+    that select which text of a document is read, `fields`, the call's own `reply_chars`
+    and the `audience` the request reads for, named by its argument, header or token
+    (`reach.sent_argument`), so the next call is cut to the same audience."""
+    arguments: dict[str, Any] = reach.sent_argument()
     if input.include_superseded:
         arguments["include_superseded"] = True
     if input.include_hidden:

@@ -33,13 +33,13 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, get_args
 
 from server.auth.fanout import named_scope
-from server.code.app.repo_scope import repo_namespace_in_scope
+from server.code.app.repo_scope import repo_cut_in_scope, repo_namespace_in_scope
 from server.core.errors import ValidationError
 from server.core.evidence import is_card_ref, is_hit_ref
 from server.core.past_time import Instants
 from server.core.read_envelope import Applied
 from server.identity.app.request_scope import request_scope
-from server.knowledge.app import repo_docs
+from server.knowledge.app import permission_recheck, repo_docs
 from server.knowledge.app.readable import readable_named
 from server.knowledge.app.source_access import ReadPlan, prepare
 from server.knowledge.domain.catalog_card import CARD_URI_SCHEME
@@ -133,6 +133,8 @@ def instants_asked(input: SearchInput, order: Order) -> Instants | None:
             "kinds": bool(input.kinds),
             "date": input.date == "created",
             "order": order == "recent",
+            # A recheck asks the source whether the caller reads the item now.
+            "recheck_permissions": input.recheck_permissions > 0,
             # The document filters, which only the knowledge section honours.
             "session_ids": validity and bool(input.session_ids),
             "source_classes": validity and bool(input.source_classes),
@@ -277,9 +279,10 @@ async def build_plan(
     # Under a code scope the repository's documents and decisions are read too (on a later
     # page, its documents only); at another time no section reads them, and a named set
     # reads a listed repository as any other of its names.
-    repo_namespace = ""
+    repo_namespace, repo_cut = "", False
     if instants is None and names is None:
         repo_namespace = await repo_namespace_in_scope(input.org)
+        repo_cut = not repo_namespace and repo_cut_in_scope(input.org)
     narrowed = request_scope().narrowed
     if input.page.strip() or (
         input.sections is None and not settings.mcp_loom_search_catalog_enabled
@@ -289,10 +292,21 @@ async def build_plan(
         # and one that names them hears it (`CatalogSection.applies`).
         sections.discard("catalog")
     filters = plan_filters(input)
+    # The knowledge section's renderer reads the served value from its input. A search
+    # whose knowledge section does not render rechecks nothing, so it names no clamp.
+    renders = "knowledge" in sections and not input.reviewed_only
+    rechecks, recheck_applied = permission_recheck.clamp(
+        input.recheck_permissions if renders else 0
+    )
     # Refused here, before any section reads, alike for a name that does not exist and
     # one the caller cannot read; the knowledge section searches the scope resolved here.
     know_input = knowledge_input(
-        input, namespace_scope, order=order, cursor=cursor, exclude=seen.documents
+        input,
+        namespace_scope,
+        order=order,
+        cursor=cursor,
+        exclude=seen.documents,
+        recheck_permissions=rechecks,
     )
     with named_scope(input.org, names):
         scope = await resolve_scope(know_input, refuse=not continued) if sourced and reads else None
@@ -331,6 +345,7 @@ async def build_plan(
         namespaces=tuple(read),
         namespaces_skipped=tuple(skipped),
         repo_namespace=repo_namespace,
+        repo_cut=repo_cut,
         tracker=tracker,
         sections=frozenset(sections),
         narrowed=narrowed,
@@ -348,6 +363,7 @@ async def build_plan(
         order=order,
         listing=listing,
         order_applied=order_applied,
+        recheck_applied=recheck_applied,
         source_scope=scope,
         exclude=seen,
         named=names,
@@ -456,12 +472,14 @@ def knowledge_input(
     cursor: str | None = None,
     exclude: Sequence[str] = (),
     known_as_of: datetime | None = None,
+    recheck_permissions: int = 0,
 ) -> KnowledgeSearchInput:
     """The `knowledge.search` input the knowledge section of `input` searches with, over
     `namespace_scope`, in `order`, from `cursor` when given, leaving out the document hit
-    refs `exclude` (`seen_refs`), at the record time `known_as_of` when given, with the
+    refs `exclude` (`seen_refs`), at the record time `known_as_of` when given, rechecking
+    the access of `recheck_permissions` per-item hits (the served value), with the
     knowledge options `input` sends (`PASSTHROUGH`); a parked page reads its document refs
-    under the same filters."""
+    under the same filters and rechecks none."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 
     # A search by date runs no literal passes: pass on only a `literal` the request sent,
@@ -498,6 +516,7 @@ def knowledge_input(
         prefer=list(input.prefer),
         rewrite=input.rewrite,
         known_as_of=known_as_of,
+        recheck_permissions=recheck_permissions,
         **{name: getattr(input, name) for name in PASSTHROUGH},
     )
 

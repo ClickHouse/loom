@@ -12,6 +12,8 @@ import {
   burstMax,
   CAPABILITY_ROWS,
   capabilityWord,
+  CONTAINER_STATE_WORDS,
+  containerStateWords,
   copiesWords,
   copiesWithheld,
   outsideBound,
@@ -61,6 +63,8 @@ import {
   projectIds,
   removedForGoodMessage,
   retiredMessage,
+  revocationLine,
+  revokedSourceLines,
   rpsOf,
   rpsWords,
   sourceAddBody,
@@ -428,6 +432,42 @@ describe("syncBadge", () => {
     expect(refused(7)).toEqual([
       "7 documents not imported: the model gateway refused their embedding call for this namespace.",
     ]);
+  });
+
+  it("words a revocation purge while it runs, once it ended, and the holds that defer copies", () => {
+    const times = { learned_at: "2026-04-01T09:00:00+00:00", due_by: "2026-04-01T10:00:00+00:00" };
+    expect(revocationLine({ revocation: { ...times, state: "pending" } })).toBe(
+      "Purging after revocation, due Apr 1, 2026, 10:00 UTC",
+    );
+    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", purged: 12 };
+    expect(revocationLine({ revocation: done })).toBe("Purged Apr 1, 2026, 09:40 UTC");
+    expect(revocationLine({ revocation: { ...done, deferred: 1, hold_ids: ["H-3"] } })).toBe(
+      "Purged Apr 1, 2026, 09:40 UTC; 1 copy deferred by hold H-3",
+    );
+    // A caller who is not an admin is not told which holds.
+    expect(revocationLine({ revocation: { ...done, deferred: 2, hold_ids: null } })).toBe(
+      "Purged Apr 1, 2026, 09:40 UTC; 2 copies deferred by legal holds",
+    );
+    // A source that was not rolling, a cancelled purge, none started, an older server: nothing.
+    expect(revocationLine({ revocation: { ...times, state: "not_rolling" } })).toBe("");
+    expect(revocationLine({ revocation: { ...times, state: "cancelled" } })).toBe("");
+    expect(revocationLine({ revocation: null })).toBe("");
+    expect(revocationLine({})).toBe("");
+  });
+
+  it("names each source no longer listed whose copies a revocation purges", () => {
+    const revocation = {
+      state: "pending" as const,
+      learned_at: "2026-04-01T09:00:00+00:00",
+      due_by: "2026-04-01T10:00:00+00:00",
+    };
+    expect(revokedSourceLines([{ name: "drive-notes", revocation }])).toEqual([
+      "drive-notes: Purging after revocation, due Apr 1, 2026, 10:00 UTC",
+    ]);
+    // An entry with nothing to say, none, and an older server's answer: no line.
+    expect(revokedSourceLines([{ name: "old", revocation: { ...revocation, state: "not_rolling" } }])).toEqual([]);
+    expect(revokedSourceLines([])).toEqual([]);
+    expect(revokedSourceLines(undefined)).toEqual([]);
   });
 
   it("says an assigned source's copies were removed until a turn ends after it", () => {
@@ -1285,6 +1325,7 @@ describe("accessRuleWords", () => {
         limits: [],
         token: "",
         bound: "",
+        recheck: "",
         copy: "",
         later: "",
       });
@@ -1309,6 +1350,19 @@ describe("accessRuleWords", () => {
     // No bound: a source that is not a mirrored assignment, or a server that does not say.
     expect(words(null)).toBe("");
     expect(words(undefined, true)).toBe("");
+  });
+
+  it("words a source's recheck age in its largest whole unit, and nothing without one", () => {
+    const words = (recheck_after_s?: number) =>
+      accessRuleWords({ reader_policy: "source_permission_checked", recheck_after_s }, "namespace").recheck;
+    expect(words(900)).toBe(
+      "A copy whose access list is older than 15 minutes is checked with the source before it is shown, and held back when the source does not answer.",
+    );
+    expect(words(3600)).toContain("older than 1 hour is");
+    // Not rounded to a unit that would read as no age at all.
+    expect(words(90)).toContain("older than 90 seconds is");
+    expect(words(0)).toBe("");
+    expect(words(undefined)).toBe("");
   });
 
   it("says whether a copy is kept and whether later matches are imported only when the server answers", () => {
@@ -1341,6 +1395,7 @@ describe("accessRuleWords", () => {
         // A worker source has no permission listing for a token to read through.
         token: "",
         bound: "",
+        recheck: "",
         copy: "Read from the provider when asked; no copy is kept.",
         later: "Only the selected resources; nothing is added later.",
       });
@@ -2158,5 +2213,29 @@ describe("the largest burst a declared rate takes", () => {
     expect(burstMax([2, 0.5])).toBe(50);
     // 100 * 0.29 is 28.999999999999996 in floating point; the server reads 29 too.
     expect(burstMax([0.29])).toBe(29);
+  });
+});
+
+describe("a private channel's listing state and members read", () => {
+  it("has words for every code the server answers", () => {
+    for (const code of ["fresh", "stale", "unknown", "ok", "unread", "members_over_limit"]) {
+      expect(CONTAINER_STATE_WORDS[code]).toBeTruthy();
+      expect(containerStateWords(code)).toBe(CONTAINER_STATE_WORDS[code]);
+    }
+  });
+
+  it("words a state the server could not read, and a source not listed yet, as the source's evidence does", () => {
+    expect(containerStateWords("unknown")).toMatch(/could not be read/);
+    expect(containerStateWords("stale")).toMatch(/not listed yet/);
+  });
+
+  it("says when a channel's members read leaves its copies admitting nobody", () => {
+    expect(containerStateWords("ok")).toBe("Members read");
+    expect(containerStateWords("unread")).toMatch(/could not be read: nobody is admitted/);
+    expect(containerStateWords("members_over_limit")).toMatch(/limit: nobody is admitted/);
+  });
+
+  it("shows a code this build does not know as it is", () => {
+    expect(containerStateWords("withheld")).toBe("withheld");
   });
 });

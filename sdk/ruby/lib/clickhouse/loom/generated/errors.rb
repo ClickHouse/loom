@@ -375,7 +375,7 @@ module ClickHouse
       CODE = "CURSOR_FILTERS_CHANGED"
     end
 
-    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start again…
+    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read cannot be read as one this op issued, such as a `next_cursor` of another op: start again without a cursor.
     class CursorInvalid < Error
       CODE = "CURSOR_INVALID"
     end
@@ -683,6 +683,11 @@ module ClickHouse
     # `LIVE_CARD_LOCKED`: Server code
     class LiveCardLocked < Error
       CODE = "LIVE_CARD_LOCKED"
+    end
+
+    # `LLM_DISABLED`: HTTP 409. 409 — the op needs a server-side LLM, which `LOOM_LLM_PROVIDER=none` turns off.
+    class LlmDisabled < Error
+      CODE = "LLM_DISABLED"
     end
 
     # `LOCKED`: HTTP 423. 423 — nothing was stored because what the call changes is locked: a memory under a lock (only its user unlocks it), a document mirrored from a repository file (edit that file and commit), or a…
@@ -1080,7 +1085,7 @@ module ClickHouse
       CODE = "QUOTA_EXCEEDED"
     end
 
-    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the Postgres authority…
+    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans, knowledge.grep calls, one caller's identity.members_in checks or cost.summary reads by…
     class RateLimited < Error
       CODE = "RATE_LIMITED"
     end
@@ -1708,6 +1713,7 @@ module ClickHouse
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
       "LEGAL_HOLD" => LegalHold,
       "LIVE_CARD_LOCKED" => LiveCardLocked,
+      "LLM_DISABLED" => LlmDisabled,
       "LOCKED" => Locked,
       "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,

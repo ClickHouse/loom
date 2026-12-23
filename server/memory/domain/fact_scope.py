@@ -24,11 +24,12 @@ from __future__ import annotations
 
 import hashlib
 import re
-import string
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
+
+from server.core.ascii_case import ascii_lower
 
 FactScope = Literal["everywhere", "session", "branch", "person"]
 # The scope tags in precedence order.
@@ -61,7 +62,6 @@ SCOPE_MARK: Final[dict[str, str]] = {
 DROP_STAGE: Final = "fact_scope"
 
 _BRANCH: Final = re.compile(r"^[a-z0-9._/+-]{1,200}$")
-_ASCII_LOWER: Final = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,11 +117,6 @@ def normalize_branch(raw: object) -> str:
     `[a-z0-9._/+-]{1,200}`."""
     branch = str(raw or "").strip().lower()
     return branch if _BRANCH.match(branch) else ""
-
-
-def ascii_lower(s: str) -> str:
-    """`s` with ASCII letters lowercased, as ClickHouse `lower` does."""
-    return s.translate(_ASCII_LOWER)
 
 
 def in_line(

@@ -1,0 +1,161 @@
+"""Who read and for whom, on the stores a server uses, through the real routes in this
+process: ada reads a memory with her own session, a bot with its own token, the bot with
+ada's delegation for the audience `user:<her address>`, and a trusted caller acting for
+ada; ada and the delegated bot also read a source's mirrored copy. Each read's receipt
+names the bot behind it, the person it was made for and the audience its answer was
+addressed to, a mirrored copy's in the private store, and the request's ledger row names
+the same bot and audience. Ada's login handle is not her address: the delegated reads name
+her by the handle in `person` and the audience, and by the address in `actor`. Her user
+erasure by the handle then takes every receipt that names her, in both stores, and keeps
+the bot's own."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+
+from server.core.ch import set_query_tag
+from tests.integration._delegation import FRONT_DOOR, World, call_op, stored_now
+from tests.integration._delegation import world as world  # the fixture
+from tests.integration._eventually import eventually
+from tests.integration._resources import register_rows
+from tests.integration.test_delegation_tokens import _grant_ada, _keyed_bot, _tokens
+from tests.integration.test_delegation_tokens import served as served
+
+pytestmark = pytest.mark.asyncio
+
+KEY = "refund_window"
+COPY = "the refund desk closes at noon on Fridays"
+
+
+@pytest.fixture(autouse=True)
+def one_process_fleet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This process sends no heartbeat: every fleet gate reads the fleet as current, and
+    the receipt gate reads every replica at the receipt tables' migration."""
+    from server.auth import machines
+    from server.core import instances
+    from server.memory.store import read_receipts as store
+    from server.settings import settings
+
+    async def current(*_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(machines, "fleet_at", current)
+    monkeypatch.setattr(machines, "fleet_at_cached", current)
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+
+
+async def _handle(w: World) -> str:
+    """Ada's login handle, apart from her address: an account under the handle whose
+    address is hers and needs no sign-in link to count as hers, so the audience
+    `user:<her address>` names her by the handle. Her password account's address is hers
+    only once a single sign-on link verifies it."""
+    now = stored_now()
+    handle = f"ada-{uuid.uuid4().hex[:6]}"
+    row = {
+        "org": w.org,
+        "namespace": f"ada-notes-{uuid.uuid4().hex[:6]}",
+        "owner_email": handle,
+        "contact_email": w.ada,
+        "password_hash": "",
+        "active": True,
+        "created_at": now,
+        "updated_at": now,
+    }
+    await register_rows(w.ch, [row])
+    return handle
+
+
+async def _read(
+    w: World, token: str, rid: str, item: dict[str, str], audience: str = "", **headers: str
+) -> None:
+    """A read of `item` under the request id `rid`, for `audience` when given: the memory
+    by `memory.get`, the mirrored copy by `knowledge.get`."""
+    op = "knowledge.get" if "source_uri" in item else "memory.get"
+    body: dict[str, Any] = {"org": w.org, "namespace": w.ordinary, **item}
+    if audience:
+        body["audience"] = audience
+    r = await call_op(w, token, op, body, **{"X-Request-Id": rid, **headers})
+    assert r.status_code == 200 and r.json()["found"], r.text[:400]
+
+
+async def _rows(
+    w: World, table: str, columns: list[str], rids: list[str], where: str = ""
+) -> dict[str, tuple[Any, ...]]:
+    """`columns` of each row of `table` under one of `rids`, by request id."""
+    rows = await w.ch.query_all(
+        f"SELECT request_id, {', '.join(columns)} FROM {table}"
+        f" WHERE org = {{org:String}} AND request_id IN {{rids:Array(String)}}{where}",
+        params={"org": w.org, "rids": rids},
+    )
+    return {str(row["request_id"]): tuple(row[c] for c in columns) for row in rows}
+
+
+async def test_each_receipt_names_the_bot_the_person_and_the_audience(world: World) -> None:
+    from server.erasure.app import saga_steps
+    from server.knowledge.domain.access_list import AccessList
+    from server.observability.events import get_emitter
+    from tests.integration import _mirrored_copy
+
+    set_query_tag("test.receipt_identity")
+    w = world
+    bot = f"desk{uuid.uuid4().hex[:6]}x"
+    key = await _keyed_bot(w, bot)
+    await _grant_ada(w, w.ordinary)
+    delegated, _ = await _tokens(w, bot, key)
+    handle = await _handle(w)
+    ada = w.session(w.ada)
+    memory = {"agent": "w", "memory_key": KEY}
+    stored = {"org": w.org, "namespace": w.ordinary, **memory}
+    r = await call_op(w, ada, "memory.set", {**stored, "value": "refunds close after 30 days"})
+    assert r.status_code == 200, r.text[:400]
+    copy = await _mirrored_copy.install(w.org, w.ordinary, COPY, AccessList(emails=(w.ada,)))
+    mirrored = {"source_uri": copy.public_uri}
+    trusted = w.mint(org=w.org, namespaces=[w.ordinary], roles=["viewer"], subject=FRONT_DOOR)
+
+    tag = uuid.uuid4().hex[:8]
+    kinds = ("person", "bot", "delegated", "acting_for", "copy_person", "copy_delegated")
+    rid = {kind: f"ri-{kind}-{tag}" for kind in kinds}
+    for item, prefix in ((memory, ""), (mirrored, "copy_")):
+        await _read(w, ada, rid[f"{prefix}person"], item)
+        await _read(w, delegated, rid[f"{prefix}delegated"], item, f"user:{w.ada}")
+    await _read(w, await w.bot_token(bot), rid["bot"], memory)
+    await _read(w, trusted, rid["acting_for"], memory, **{"X-Loom-On-Behalf-Of": w.ada})
+
+    # (actor, bot, person, audience) of each read: a delegated read for a person audience
+    # names the person by login handle, and its token's subject keeps her address
+    own = (w.ada, "", w.ada, "")
+    for_her = (w.ada, bot, handle, f"user:{handle}")
+    shared = {
+        rid["person"]: own,
+        rid["bot"]: (f"sa:{bot}", bot, "", ""),
+        rid["delegated"]: for_her,
+        rid["acting_for"]: own,
+    }
+    private = {rid["copy_person"]: own, rid["copy_delegated"]: for_her}
+    ids = list(rid.values())
+    columns = ["actor", "bot", "person", "audience"]
+
+    async def receipts() -> dict[str, tuple[Any, ...]]:
+        found = await _rows(w, "loom.read_receipts", columns, ids)
+        found |= await _rows(w, "loom.read_receipts_private", columns, ids)
+        return found if len(found) == len(ids) else {}
+
+    landed = await eventually(receipts, max_wait=30, description="each read's receipt")
+    assert {k: (*v[:3], list(v[3])) for k, v in landed.items()} == {
+        k: (*v[:3], [v[3]] if v[3] else []) for k, v in (shared | private).items()
+    }
+    assert set(await _rows(w, "loom.read_receipts_private", columns, ids)) == set(private)
+
+    # a request that read a mirror files its ledger row in the private stream too
+    await get_emitter().flush_now()
+    for table, reads in (("loom.agent_events", shared), ("loom.agent_events_private", private)):
+        ledger = await _rows(w, table, ["bot", "audience"], ids, " AND kind = 'request'")
+        assert ledger == {k: (v[1], v[3]) for k, v in reads.items()}, table
+
+    await saga_steps._step_delete_read_receipts_by_user(w.org, handle)
+    assert set(await _rows(w, "loom.read_receipts", ["actor"], ids)) == {rid["bot"]}
+    assert await _rows(w, "loom.read_receipts_private", ["actor"], ids) == {}

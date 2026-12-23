@@ -608,7 +608,12 @@ async def _redeem(
 async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: str) -> Response:
     """Spend the claim and make `subject`, the SSO account the IdP-vouched email signs in
     to, an org admin. The account exists and is the person's, so nothing else is written,
-    and nothing is revoked when the grant fails: a reissued claim binds it again."""
+    and nothing is revoked when the grant fails: a reissued claim binds it again. A grant
+    that may be in force says so on the page (`_may_be_in_force`), and
+    `auth.org_owner_grant_unconfirmed` names the org and the account, so a row that
+    landed has an audit event."""
+    from server.observability import audit
+
     org = found.org
     refused = await _spend(found, claim, email)
     if refused is not None:
@@ -616,6 +621,23 @@ async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: st
     try:
         await org_admins.grant(org, subject)
     except Exception as e:  # noqa: BLE001 — the claim is spent: say so, whatever failed
+        if _may_be_in_force(e):
+            log.error("org claim of %r: spent, and %r may be an org admin: %s", org, subject, e)
+            # Names alone, never the error's text. `emit` logs a write that fails and
+            # answers, so the page below is served either way.
+            await audit.emit(
+                "auth.org_owner_grant_unconfirmed",
+                org=org,
+                namespace=subject,
+                actor=subject,
+                subject={"org": org, "namespace": subject},
+            )
+            return _page(
+                "<h2>The claim is spent, and you may be the org's admin</h2>"
+                '<p><a href="/me?sign_in=sso">Sign in</a> with your identity provider to see. '
+                "If you are not its admin, ask a platform admin to reissue the org's claim.</p>",
+                503,
+            )
         log.error("org claim of %r: spent, but %r was not made an org admin: %s", org, subject, e)
         return _page(
             "<h2>The claim is spent, but you were not made the org's admin</h2>"
@@ -623,6 +645,18 @@ async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: st
             503,
         )
     return await _claimed_by(org, subject, password=False)
+
+
+def _may_be_in_force(e: Exception) -> bool:
+    """Whether a grant that raised `e` may be a live org admin row. A refused lease wrote
+    nothing. With no router under the ClickHouse authority any other failure may follow an
+    insert that landed, as in `_redeem`; in Postgres only a commit whose answer was lost
+    (`outcome_unknown`) may."""
+    if isinstance(e, org_admins.LeaseRefused):
+        return False
+    return org_admins.local() or (
+        isinstance(e, LoomServerError) and bool(e.extra.get("outcome_unknown"))
+    )
 
 
 async def _spend(found: org_admins.Claimable, claim: str, email: str) -> Response | None:

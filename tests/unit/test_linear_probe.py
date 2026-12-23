@@ -133,6 +133,48 @@ def test_a_key_that_cannot_be_a_header_is_refused_without_a_call(
     assert seen == []
 
 
+APP = '{"client_id": "app-client-id", "client_secret": "app-client-secret"}'
+
+
+def _app(scope: str) -> Any:
+    """The tracker, behind a token endpoint that grants `scope`."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            token = {"access_token": "app-token", "expires_in": 2_591_999, "scope": scope}
+            return httpx.Response(200, json=token)
+        return _tracker(request)
+
+    return handler
+
+
+def _probe_app() -> source_probes.Probe:
+    items = items_from_config("linear", CONFIG)
+    return asyncio.run(source_probes.probe("linear", CONFIG, APP, items=items))
+
+
+def test_the_probe_mints_an_app_s_token_once_for_every_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _install(monkeypatch, _app("read"))
+    assert _probe_app().documents == 3
+    minted = [r for r in seen if r.url.path == "/oauth/token"]
+    read = [r for r in seen if r.url.path == "/graphql"]
+    # The projects' pages are read at once, and join one mint.
+    assert len(minted) == 1 and len(read) == 2
+    assert {r.headers["authorization"] for r in read} == {"Bearer app-token"}
+
+
+def test_the_probe_refuses_an_app_s_token_that_grants_more_than_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _install(monkeypatch, _app("read write"))
+    with pytest.raises(source_probes.CredentialRefused) as e:
+        _probe_app()
+    assert "not_read_only" in str(e.value) and "app-client-secret" not in str(e.value)
+    assert [r.url.path for r in seen] == ["/oauth/token"]
+
+
 def test_a_document_id_that_is_not_the_tracker_s_is_never_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -19,6 +19,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, NamedTuple
 
+from server.core import label_scope
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
@@ -29,7 +30,7 @@ from server.memory.domain.capture_review import (
 )
 
 
-def _pending(
+async def _pending(
     org: str,
     namespace: str,
     *,
@@ -40,18 +41,19 @@ def _pending(
     captures_of: str | None = None,
     visible_to: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """The WHERE of the pending proposals inside `scope`, narrowed by prefix, tags and
-    keys, with its parameters. `captures_of` keeps only captures (session memories
-    waiting for review): '' every capture, an actor the captures that actor wrote; None
-    (the default) every proposal. `visible_to` hides the captures another actor wrote,
-    which wait for their own writer's review: None (the default) hides none."""
+    """The WHERE of the pending proposals the request may read (`label_scope`) inside
+    `scope`, narrowed by prefix, tags and keys, with its parameters. `captures_of` keeps
+    only captures (session memories waiting for review): '' every capture, an actor the
+    captures that actor wrote; None (the default) every proposal. `visible_to` hides the
+    captures another actor wrote, which wait for their own writer's review: None (the
+    default) hides none."""
+    params: dict[str, Any] = {"org": org}
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "tombstoned_at IS NULL",
         "status = 'proposed'",
     ]
-    params: dict[str, Any] = {"org": org, "ns": namespace}
     if prefix:
         where.append("startsWith(memory_key, {p:String})")
         params["p"] = prefix
@@ -87,7 +89,7 @@ async def count_pending(
 ) -> int:
     """Every pending proposal that matches, past any cap, with no column read beyond the
     filter's. `captures_of` and `visible_to` as `_pending`."""
-    where, params = _pending(
+    where, params = await _pending(
         org,
         namespace,
         prefix=prefix,
@@ -124,7 +126,7 @@ async def count_captures(
     `_pending`): every one that matches, and those last written before the epoch second
     `expiring_before` (`capture_review.expiring_before`), which the expiry rule drops
     within 3 days. One statement; `status = 'proposed'` lets the status index prune."""
-    where, params = _pending(
+    where, params = await _pending(
         org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope, captures_of=captures_of
     )
     params["expiring_before"] = int(expiring_before)
@@ -153,10 +155,10 @@ async def count_deleted_captures(
     """The captures a `mine` listing covers (`captures_of` as `_pending`, any status)
     that were deleted at or after the epoch second `since`. A tombstone keeps any status,
     so no status index prunes: it reads the namespace's rows, or one actor's."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "since": int(since)}
+    params: dict[str, Any] = {"org": org, "since": int(since)}
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "tombstoned_at >= toDateTime({since:UInt32})",
         CAPTURE_SQL,
     ]
@@ -223,7 +225,7 @@ async def locate_pending(
     `updated` (`updated_at` in epoch seconds, a capture's expiry clock), and the pin and
     attestation columns its stage reads (`memory_stage.row_stage`). `captures_of` and
     `visible_to` as `_pending`."""
-    where, params = _pending(
+    where, params = await _pending(
         org,
         namespace,
         prefix=prefix,
@@ -325,17 +327,19 @@ async def fetch_previews(
     FINAL. No pair, no statement. A `high` row answers nothing even when it is named:
     its value is readable by key only, so the caller leaves it out. Neither does a pair
     whose row was written again and merged since the locate, which keeps the newer
-    version alone: the caller serves that row as not read."""
+    version alone: the caller serves that row as not read. The located versions passed
+    the whole label condition; their previews need the namespace names alone."""
     if not pairs:
         return {}
-    params: dict[str, Any] = {"org": org, "ns": namespace, "pairs": pairs}
+    params: dict[str, Any] = {"org": org, "pairs": pairs}
+    names = label_scope.key_sql(await label_scope.scope(org, [namespace]), params)
     rows = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS mid, version, substring(value_preview, 1, 400) AS preview,
                grounding, evidence
         FROM loom.memory
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {names}
           AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
           AND sensitivity != 'high'{scope_and(scope, params)}
         LIMIT 1 BY memory_id, version
@@ -365,7 +369,7 @@ async def same_text(
     (`_pending`) do. A `high` row is neither counted nor named, and two pending rows of
     one key are one key. The hashes are bound a slice at a time, each hash in one slice,
     which answers its whole group; none, no statement."""
-    where, params = _pending(
+    where, params = await _pending(
         org, namespace, prefix="", tags=[], keys=[], scope=scope, visible_to=visible_to
     )
     params["hashes"] = list(hashes)

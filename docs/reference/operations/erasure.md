@@ -16,9 +16,10 @@ Export the rows about a user, a namespace or a list of namespaces, each section 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | required | `user_id` exports one user's rows across the org (org admin only); `namespace` exports one namespace (admin on it); `namespace_list` exports several (org admin only). |
-| `scope_value` | `str` | required | The user id, the namespace, or (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...]}; never a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits). |
+| `scope_value` | `str` | required | The user id, the namespace, or (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...]}; never a mirror's, code store's or derived shadow's name (`acl-` or `crs-` and 24 hex digits, or a name ending in `~derived`). |
 | `requester` | `str` | required | email or service account requesting the export |
 | `include_tombstoned` | `bool` | `True` | Include tombstoned memory and conversation rows. |
 | `section_limit` | `int` | `10000` | Per-section caps. |
@@ -26,6 +27,7 @@ Export the rows about a user, a namespace or a list of namespaces, each section 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `exported_at` | `datetime` | When the export was read (UTC). |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | Echo of the requested scope kind. |
@@ -65,7 +67,7 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 
 ## `erasure.request`
 
-Erase the rows about a user or namespace (the audit trail is kept).
+Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
 
 `POST /v1/erasure.request` · MCP `loom_erasure_request` · role `writer` · idempotent · audited · stable
 
@@ -112,6 +114,7 @@ Preview one person's words and items across the sources of one or more namespace
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespaces` | `list[str]` | required | Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings, chats or the person's change history (org admin) and lists the rest in unchecked_namespaces. |
@@ -123,6 +126,7 @@ Preview one person's words and items across the sources of one or more namespace
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `namespaces` | `list[SpeakerPreviewNamespace]` |  |
 | `preview_id` | `str` | The preview record's id: the erasure request names it, with only the edits of the selection; a request for a record more than 89 days old answers preview_stale. |
 | `preview_sha256` | `str` |  |
@@ -152,7 +156,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `erasure_id` | `str` | The saga id asked about. |
 | `org` | `str \| None` | The tenant (first element of the identity tuple). |
 | `scope_type` | `str \| None` | The saga's scope kind (`user_id`, `namespace`, `namespace_list`, `session` or `speaker`); `None` when not found. |
-| `scope_value` | `str \| None` | The saga's scope (user id, namespace, the JSON list, the session's JSON object, or a speaker scope's namespaces and identifier counts, never its hashes); a list leaves out any mirror's or code store's name but for a platform admin. |
+| `scope_value` | `str \| None` | The saga's scope (user id, namespace, the JSON list, the session's JSON object, or a speaker scope's namespaces and identifier counts, never its hashes); a list shows a reserved name (`acl-`, `crs-`, `~derived`) only to a platform admin. |
 | `requester` | `str \| None` | Who asked for the erasure, as given in the request. |
 | `status` | `Literal['in_progress', 'completed', 'failed'] \| None` | `in_progress`, `completed` or `failed`; `None` when not found. |
 | `current_step` | `int \| None` | How many steps have finished; 99 once completed, zero for a withheld mirror receipt. |

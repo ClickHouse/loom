@@ -1,11 +1,14 @@
 """The one path of every live leg: reach, cache, in-flight shares, breaker, deadline, upstream
 budget, span and one audit row each.
 
-`run(legs, deadline, reach)` classifies every leg first (the caller's reach on the leg's
-namespace and the operation's audience, the caller's identity, whether the registration
-serves: `registrations.serving_state`, which refuses a registered upstream whose last
-passing check is past its maximum age), all reads at once, then starts every admitted leg
-in the same loop turn. Each leg then:
+`run(legs, deadline, reach)` classifies every leg first, all reads at once:
+
+- the caller's reach on the leg's namespace and the operation's audience;
+- whom a `connected` or `obo` leg may run as (`leg_identity.identity_for`);
+- whether the registration serves (`registrations.serving_state`), which refuses a
+  registered upstream whose last passing check is past its maximum age.
+
+It then starts every admitted leg in the same loop turn, and each leg:
 
 - answers from this process's cache when its operation has a cache time and an entry of
   the same call, by the same principal set, is younger than the leg's serve bound (the
@@ -29,6 +32,10 @@ in the same loop turn. Each leg then:
   answer reads `unavailable`, and neither sends anything;
 - runs once more after a transient failure, a runner's or a dropped connection under
   whatever error its client raised, while `live_leg_min_ms` is left;
+- hands its runner whom it runs as (`LegContext.identity`) and never the caller's token;
+  an `obo` leg's runner sends a grant signed with its registration's key for each request
+  (`LegContext.hop_grant`), and a key that cannot be read reads `unavailable:
+  credential` and sends nothing;
 - counts the items its runner placed outside the registration's scope in
   `withheld.unplaceable`.
 
@@ -64,8 +71,9 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 import httpx
 
+from server.auth import reach as auth_reach
 from server.auth.context import principal_of
-from server.auth.reader_identity import bot_name, reader_subject
+from server.auth.reader_identity import bot_name, reader_subject, signed_in_subject
 from server.clients import _vendor, github, linear, upstream_draw
 from server.core import (
     admission,
@@ -81,13 +89,21 @@ from server.core.datetimes import utc_now
 from server.core.diagnostics import codes_only
 from server.core.logging_config import request_id_var
 from server.core.read_envelope import LegState
+from server.core.secrets_at_rest import SealingUnavailable
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.core.upstream_budget import Declared
 from server.live.app import registrations
 from server.live.app.reach import LiveReach
-from server.live.domain import digests, outcomes
+from server.live.domain import digests, hop_grant, outcomes
 from server.live.domain import spec as spec_domain
+from server.live.domain.leg_identity import (
+    PERSON_MODES,
+    SERVICE,
+    LegIdentity,
+    ReachView,
+    identity_for,
+)
 from server.live.domain.model import (
     ADHOC_OPERATION,
     CANCEL_WAIT_S,
@@ -110,6 +126,8 @@ from server.settings import settings
 from server.tracker.domain.source_circuit import SourceCircuit
 
 if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
     from server.auth.jwt import AuthInfo
 
 log = logging.getLogger(__name__)
@@ -434,7 +452,8 @@ def budget_scope(
 
 
 class _ServiceReach(LiveReach):
-    """The reach of Loom's own legs: no caller, every namespace."""
+    """The reach of Loom's own legs: no caller, every namespace, and no person, so no
+    `connected` or `obo` leg runs under it."""
 
     async def admits(self, namespace: str, role: Role = Role.VIEWER) -> bool | None:
         return True
@@ -442,29 +461,52 @@ class _ServiceReach(LiveReach):
     async def audience_admits(self, namespace: str, audience: Sequence[str]) -> bool | None:
         return True
 
+    async def view(self) -> ReachView | None:
+        return ReachView()
 
-_SERVICE_REACH: Final = _ServiceReach(org="", subject="", principal="service", headless=True)
+
+_SERVICE_REACH: Final = _ServiceReach(org="", subject="", principal="service")
 
 
 def request_reach(auth: AuthInfo | None) -> LiveReach:
-    """The reach of the request's caller. A request with no caller, or whose token cannot
-    be read, has a reach every leg reads `unavailable: reach_unverified` under. Never
-    raises."""
+    """The reach of the request's caller, cut to the bound request's audience, with whom
+    it reads as. A request with no caller, or whose token cannot be read, has a reach
+    every leg reads `unavailable: reach_unverified` under; with no reach bound, every
+    `connected` and `obo` leg is skipped with `identity`. Never raises."""
     if auth is None:
-        return LiveReach(org="", subject="", principal="", headless=True, unreadable=True)
+        return LiveReach(org="", subject="", principal="", unreadable=True)
     try:
         principal = principal_of(auth)
     except Exception as e:  # noqa: BLE001 — a token that cannot be read refuses every leg
         log.warning("live reach: the token could not be read: %s", type(e).__name__)
-        return LiveReach(org=auth.org, subject="", principal="", headless=True, unreadable=True)
+        return LiveReach(org=auth.org, subject="", principal="", unreadable=True)
+    reader, bot = reader_subject(auth), bot_name(auth)
+    bound = auth_reach.current()
+    if bound is None:
+        return LiveReach(
+            org=auth.org, subject=auth.subject, principal=principal, reader=reader, bot=bot
+        )
     return LiveReach(
         org=auth.org,
         subject=auth.subject,
         principal=principal,
-        headless=bool(auth.is_service_account and not auth.reads_as_creator),
-        reader=reader_subject(auth),
-        bot=bot_name(auth),
+        reader=reader,
+        bot=bot,
+        signed_in_subject=signed_in_subject(auth),
+        audience=bound.audience.wire(),
+        narrowed=bound.narrowed,
+        mode=bound.mode,
+        person=bound.person,
+        acting_bot=bound.bot,
+        delegation_id=bound.delegation_id,
     )
+
+
+def reaches_upstream(deadline: float) -> bool:
+    """Whether a leg run now until the monotonic `deadline` has the time to call its
+    upstream: the run's reserve and `live_leg_min_ms`. A leg with less ends `skipped:
+    budget` or `cut_off: deadline` and asks nothing."""
+    return deadline - time.monotonic() >= _RESERVE_S + settings.live_leg_min_ms / 1000
 
 
 async def run(legs: Sequence[Leg], deadline: float, reach: LiveReach) -> list[LegResult]:
@@ -567,12 +609,13 @@ async def _run(
         private=codes_only(),
     )
     # Every classification reads at once, and before any leg starts.
-    early = await asyncio.gather(*(_classify(leg, reach, started) for leg in legs))
+    classified = await asyncio.gather(*(_classify(leg, reach, started) for leg in legs))
+    early = [c if isinstance(c, LegResult) else None for c in classified]
     # No await between creations: every leg starts in this loop turn.
     tasks = {
-        i: asyncio.create_task(_one(i, leg, deadline, reach, started), name=f"live.leg.{i}")
-        for i, leg in enumerate(legs)
-        if early[i] is None
+        i: asyncio.create_task(_one(i, leg, ident, deadline, reach, started), name=f"live.leg.{i}")
+        for i, (leg, ident) in enumerate(zip(legs, classified, strict=True))
+        if isinstance(ident, LegIdentity)
     }
     done: set[asyncio.Task[LegResult]] = set()
     if tasks:
@@ -617,9 +660,9 @@ async def _run(
     return finished
 
 
-async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | None:
-    """The result of a leg that must not start, or None for one that may. Never raises:
-    a reach that could not be read refuses the leg."""
+async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | LegIdentity:
+    """The result of a leg that must not start, or whom one that may runs as. Never
+    raises: a reach that could not be read refuses the leg."""
     reg = leg.registration
     if reach is not _SERVICE_REACH and reg.org != reach.org and not reach.unreadable:
         return _ended(leg, started, "not_found", None)
@@ -630,8 +673,18 @@ async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | N
         return _ended(leg, started, "unavailable", "reach_unverified")
     if not admitted:
         return _ended(leg, started, "not_found", None)
-    if reach.headless and reg.credential_mode in ("connected", "obo"):
-        return _ended(leg, started, "skipped", "identity")
+    ident = SERVICE
+    if reg.credential_mode in PERSON_MODES:
+        if reach.narrowed:
+            # A person's account reads as one person, never for an audience.
+            return _ended(leg, started, "skipped", "audience")
+        view = await reach.view()
+        if view is None:
+            return _ended(leg, started, "unavailable", "reach_unverified")
+        ident = identity_for(reg.credential_mode, view, owner=reg.owner)
+        if not ident.run:
+            log.debug("live leg %s skipped: %s", reg.source_id, ident.reason)
+            return _ended(leg, started, "skipped", ident.reason)
     # A registered upstream serves only while its last passing check is within its age; a
     # connected source has no checklist.
     serving = (
@@ -639,17 +692,17 @@ async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | N
     )
     if serving != "ready":
         return _ended(leg, started, "unavailable", "registration_refused")
-    return None
+    return ident
 
 
 async def _one(
-    index: int, leg: Leg, deadline: float, reach: LiveReach, started: float
+    index: int, leg: Leg, ident: LegIdentity, deadline: float, reach: LiveReach, started: float
 ) -> LegResult:
-    """One admitted leg: from this process's cache, from the call an identical leg has in
-    flight, or from its upstream."""
+    """One admitted leg, run as `ident`: from this process's cache, from the call an
+    identical leg has in flight, or from its upstream."""
     op = leg.operation
     if op is None or (key := _cache_key(leg, op, reach)) is None:
-        return (await _upstream(index, leg, deadline, reach, started)).result
+        return (await _upstream(index, leg, ident, deadline, reach, started)).result
     fresh = _fresh_bound(op, leg.registration)
     # The request's `max_age_s` only lowers the bound, and its 0 always reads the upstream.
     bound = fresh if leg.max_age_s is None else min(fresh, leg.max_age_s)
@@ -657,7 +710,7 @@ async def _one(
     if hit is not None and _cache_clock() - hit.stored_at < bound:
         metrics.record_live_cache(outcome="hit")
         return _reused(hit.result, leg, started, from_cache=True)
-    flight = functools.partial(_flight, index, leg, deadline, reach, started, key, fresh)
+    flight = functools.partial(_flight, index, leg, ident, deadline, reach, started, key, fresh)
     return await _shared(leg, deadline, started, key, bound, flight)
 
 
@@ -748,6 +801,7 @@ def _runs_on(call: _Call, cut: float) -> bool:
 async def _flight(
     index: int,
     leg: Leg,
+    ident: LegIdentity,
     deadline: float,
     reach: LiveReach,
     started: float,
@@ -762,7 +816,7 @@ async def _flight(
     # Its rows are its own while it runs: each leg that takes its result holds them
     # after it (`hold_result_bytes`).
     with result_lease(own=True):
-        call = await _upstream(index, leg, deadline, reach, started)
+        call = await _upstream(index, leg, ident, deadline, reach, started)
     left = fresh - (_cache_clock() - asked_at)
     if (
         call.result.state == "searched"
@@ -787,11 +841,16 @@ def _reused(result: LegResult, leg: Leg, started: float, *, from_cache: bool) ->
 
 
 async def _upstream(
-    index: int, leg: Leg, deadline: float, reach: LiveReach, started: float
+    index: int, leg: Leg, ident: LegIdentity, deadline: float, reach: LiveReach, started: float
 ) -> _Call:
-    """The leg's call to its upstream: its slots, breaker, deadline, span and runner, and
-    the cut that bounded it (`_Call`)."""
+    """The leg's call to its upstream, run as `ident`: its slots, breaker, deadline, span
+    and runner, and the cut that bounded it (`_Call`). An `obo` leg whose signing key
+    cannot be read sends nothing."""
     reg = leg.registration
+    try:
+        key = await _signing_key(reg) if reg.credential_mode == "obo" else None
+    except LegFailure as e:
+        return _Call(_ended(leg, started, e.state, e.reason))
     min_s = settings.live_leg_min_ms / 1000
     cut = deadline - _RESERVE_S
     until = cut - min_s
@@ -811,10 +870,10 @@ async def _upstream(
             return _Call(
                 _ended(leg, started, "unavailable", "breaker_open", retry_after_s=cooldown)
             )
-        now = time.monotonic()
-        if cut - now < min_s:
+        if not reaches_upstream(deadline):
             breaker.release()
             return _Call(_ended(leg, started, "cut_off", "deadline"), cut)
+        now = time.monotonic()
         # A ClickHouse runner stops its statement this long before the cut, to cancel it.
         window = min(CANCEL_WAIT_S, (cut - now) / 2) if reg.engine == "clickhouse" else 0.0
         limit = now + reg.limits.max_execution_s
@@ -823,19 +882,27 @@ async def _upstream(
         name = (
             f"live {leg.operation.id}"
             if leg.operation
-            else f"live {ADHOC_OPERATION if leg.kind == 'sql' else 'search'} {reg.source_name}"
+            else f"live {ADHOC_OPERATION if leg.kind in ('sql', 'promql') else 'search'} "
+            f"{reg.source_name}"
         )
         attrs = {"loom.live.engine": reg.engine, "loom.live.registration": reg.source_id}
         with otel.traced(name, **attrs) as span:
+            request_id = request_id_var.get() or "svc"
             ctx = LegContext(
                 org=reg.org,
-                request_id=request_id_var.get() or "svc",
+                request_id=request_id,
                 index=index,
                 deadline=leg_deadline,
                 request_deadline=request_deadline,
                 principal=reach.principal,
                 traceparent=_traceparent() if span is not None and span.is_recording() else "",
                 nonce=secrets.token_hex(4),
+                identity=ident,
+                hop_grant=(
+                    None
+                    if key is None
+                    else _signer(leg, ident, key, request_id=request_id, deadline=leg_deadline)
+                ),
             )
             outcome = await _attempt(leg, ctx, breaker)
             if span is not None:
@@ -853,6 +920,51 @@ async def _upstream(
         return _Call(result, cut if leg_deadline < limit else None)
     finally:
         _CAPS.give(reg)
+
+
+async def _signing_key(reg: Registration) -> Ed25519PrivateKey:
+    """The key an `obo` registration's grants are signed with, sealed in its row. Raises
+    LegFailure: `registration_refused` for a row replaced since the leg was resolved,
+    `unavailable` with no reason for a row the store did not answer for or a sealing root
+    the key manager has not unwrapped yet, and `credential` for a key that cannot be
+    read."""
+    try:
+        sealed = await registrations.sealed_key(reg)
+    except LegFailure:
+        raise
+    except Exception as e:  # noqa: BLE001 — a row that cannot be read refuses the leg, never runs it ungranted
+        log.warning("live leg %s: its row could not be read: %s", reg.source_id, type(e).__name__)
+        raise LegFailure("unavailable", None) from None
+    try:
+        return registrations.signing_key(sealed)
+    except ValueError:
+        log.warning("live leg %s: its key could not be read", reg.source_id)
+        raise LegFailure("unavailable", "credential") from None
+    except SealingUnavailable:
+        # The key is intact and opens once the root is unwrapped: no `credential` reason
+        # sends an admin to replace it.
+        log.debug("live leg %s: its key waits for the sealing root", reg.source_id)
+        raise LegFailure("unavailable", None) from None
+
+
+def _signer(
+    leg: Leg, ident: LegIdentity, key: Ed25519PrivateKey, *, request_id: str, deadline: float
+) -> Callable[[], str]:
+    """What signs the grants `leg` sends as `ident`, one per request, none past
+    `deadline`: they name the registration's source, approved spec and operation."""
+    reg = leg.registration
+    op = leg.operation.id if leg.operation is not None else leg.kind
+    return hop_grant.signer(
+        key,
+        aud=hop_grant.audience_of(reg.source_id),
+        org=reg.org,
+        person=ident.person,
+        bot=ident.bot,
+        audience=ident.audience,
+        operation=f"{reg.source_name}@{reg.active_spec}/{op}",
+        request_id=request_id,
+        deadline=deadline,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1138,8 +1250,11 @@ async def _audit(
     row of a leg on another org's registration goes to `caller_org` under no namespace and
     names none of the registration, so that org never learns of the call and the caller's
     log never holds its names. The rows of a `private` run hold no outcome or work
-    figure (`_subject`). A re-read leg's row names the item it read (`locators`), whether
-    or not its upstream answered."""
+    figure (`_subject`). A leg with an `audit_namespace` files its row there, naming no
+    item: a permission recheck's goes under the copy's mirror, which no token reads, and
+    keeps its outcome codes (`state`, `reason`) even in a `private` run, since only an
+    operator's own query reads it. A re-read leg's row names the item it read
+    (`locators`), whether or not its upstream answered."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for leg, r in zip(legs, results, strict=True):
         subject = _subject(r, private=private)
@@ -1147,6 +1262,9 @@ async def _audit(
         if caller_org and caller_org != scope[0]:
             scope = (caller_org, "")
             subject.update(dict.fromkeys(_REGISTRATION_FIELDS, ""))
+        elif leg.audit_namespace:
+            scope = (scope[0], leg.audit_namespace)
+            subject.update(state=r.state, reason=r.reason or "")
         elif leg.kind == "verify" and not private:
             # A re-read names the one item it read; a search's hits are named by receipts.
             subject["locators"] = [leg.locator] if leg.locator else []

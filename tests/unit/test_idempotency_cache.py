@@ -368,12 +368,23 @@ def test_a_body_with_a_credential_is_hashed_under_the_deployments_key(
     assert idem.request_hash(body) != keyed
 
 
+class _HoldsCredential(BaseModel):
+    org: str
+    logins: list[_WithCredential]
+
+
+def test_a_body_whose_nested_model_holds_a_credential_is_hashed_under_the_key() -> None:
+    body = _HoldsCredential(org="o", logins=[_WithCredential(org="o", password="hunter2")])
+    assert idem.request_hash(body) != idem.hash_body(body.model_dump(mode="json"))
+
+
 def test_every_input_that_carries_a_credential_is_hashed_under_the_key() -> None:
-    """A credential the op's input holds at any depth: a nested one would need the
-    check to walk the model."""
+    """Fails when the walk that decides the key and the tests' own walk disagree on
+    whether an op's input holds a credential, at any depth."""
+    from server.core.credential_fields import carries_credential
     from server.operations.registry import ALL_OPERATIONS
     from tests.unit._credential_fields import input_fields, marked
 
     for op in ALL_OPERATIONS:
         held = [path for path, info in input_fields(op.input_model) if marked(info)]
-        assert idem._carries_credential(op.input_model) == bool(held), (op.name, held)
+        assert carries_credential(op.input_model) == bool(held), (op.name, held)

@@ -267,7 +267,9 @@ def listing_hash(descriptors: list[dict[str, Any]]) -> str:
 # session_id/consumer are trace attribution with server defaults. Repeating
 # them as properties on every listed tool cost thousands of listing tokens
 # per turn for fields an agent should never set. The wire keeps accepting them.
-_HIDDEN_IDENTITY_PROPS = ("org", "agent", "user_id", "session_id", "consumer")
+# `audience` is the caller's choice of who reads the answer, which the integration
+# sets, never the model; listed on every content tool it would cost the same.
+_HIDDEN_IDENTITY_PROPS = ("org", "agent", "user_id", "session_id", "consumer", "audience")
 
 
 def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
@@ -278,7 +280,9 @@ def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
        the token, the caller's defaults or the op's plane,
        `mcp_identity.acting_org`; the rest from the clientInfo slug and the
        defaults), so listing them only feeds the LLM's guessing loop — and
-       costs listing tokens on every turn of every session.
+       costs listing tokens on every turn of every session. ``audience`` is
+       removed too: the integration sets it, never the model, and a call
+       without one reads for the caller alone.
     2. ``namespace`` removed from ``required`` (kept in ``properties`` for
        power-user override) on every op MCP does not ask for it
        (`arg_check.asks_namespace`: a tracker op's names a tracker index):
@@ -339,6 +343,34 @@ def _marked_hidden(schema: dict[str, Any]) -> frozenset[str]:
     return frozenset(k for k, v in props.items() if isinstance(v, dict) and v.get("x-mcp-hidden"))
 
 
+def _without(schema: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any]:
+    """`schema` without the properties `hidden` names."""
+    out = dict(schema)
+    props = out.get("properties")
+    if isinstance(props, dict):
+        out["properties"] = {k: v for k, v in props.items() if k not in hidden}
+    req = out.get("required")
+    if isinstance(req, list):
+        out["required"] = [r for r in req if r not in hidden]
+    return out
+
+
+def _nested_unmarked(schema: dict[str, Any]) -> dict[str, Any]:
+    """`schema` with each nested model in `$defs` stripped of its fields marked
+    `MCP_HIDDEN`, as the top level is."""
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict):
+        return schema
+    marked = {name: _marked_hidden(body) for name, body in defs.items() if isinstance(body, dict)}
+    if not any(marked.values()):
+        return schema
+    stripped = {
+        name: _without(body, marked[name]) if marked.get(name) else body
+        for name, body in defs.items()
+    }
+    return {**schema, "$defs": stripped}
+
+
 def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     """Hide the op's dashboard-only input fields (`_HIDDEN_OP_PROPS`) from
     its MCP schema.
@@ -348,22 +380,16 @@ def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     in its context window first); memory.list's `known_version` is the
     Memories view's change watermark. The wire-level fields stay alive for
     the UI's HTTP path; hiding them from MCP stops the footgun and the
-    listing tax.
+    listing tax. Every field marked `MCP_HIDDEN` goes too, a nested model's as well.
     """
     if not isinstance(schema, dict):
         return schema
+    schema = _nested_unmarked(schema)
     marked = _marked_hidden(schema)
     hidden = (_HIDDEN_OP_PROPS.get(op_name) or frozenset()) | marked
     if not hidden:
         return schema
-    out = dict(schema)
-    props = out.get("properties")
-    if isinstance(props, dict):
-        out["properties"] = {k: v for k, v in props.items() if k not in hidden}
-    req = out.get("required")
-    if isinstance(req, list):
-        out["required"] = [r for r in req if r not in hidden]
-    return _without_unused_defs(out)
+    return _without_unused_defs(_without(schema, hidden))
 
 
 def _refs(node: Any) -> set[str]:

@@ -81,7 +81,9 @@ _NOT_ON_A_PLAIN_READ = {
     "use_guidance",
     "kind_state",
     "shared",  # only on a read with include_shared
+    "embedding_models",  # only on a read with include_embedding_models
     "evidence_class",  # only when the writer declared one
+    "audience",  # only on an answer to a request that named an audience
 }
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves; `instruction_refs` while the
@@ -143,6 +145,24 @@ def test_get_projection_keeps_found_and_requested_only() -> None:
     }
     # json.dumps parity: the projection survives the transport's mode="json" dump
     assert json.loads(json.dumps(dumped)) == dumped
+
+
+@pytest.mark.parametrize("always", [read_projection.GET_ALWAYS, read_projection.GET_AT_ALWAYS])
+def test_a_projected_get_echoes_the_audience_it_was_served_for(always: frozenset[str]) -> None:
+    """Fails when `fields` drops the audience echo the transport sets on a memory.get
+    answer: a client that named an audience reads an answer without it as one kept to no
+    audience."""
+    from server.auth import reach
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    out = _get_out()
+    out._projection = read_projection.resolve(MemoryGetOutput, ["value"], always=always)
+    with reach.bound(reach.Reach(org="o", audience=reach.parse_audience("group:g"))):
+        echoed = gates._echoed(OPERATIONS_BY_NAME["memory.get"], out)
+    dumped = echoed.model_dump(mode="json")
+    assert dumped["audience"] == "group:g" and dumped["value"] == {"a": 1}
+    assert "tags" not in dumped and "audience" not in out.model_dump(mode="json")
 
 
 def test_a_projection_of_an_answer_for_another_time_keeps_what_says_how_to_read_it() -> None:

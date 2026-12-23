@@ -55,6 +55,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.worklist import (
+    channels_proposed,
     channels_waiting,
     corrections_waiting,
     document_drafts_waiting,
@@ -80,6 +81,7 @@ from server.memory.domain.review_state import DISCUSSION_ORIGINS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
     CHANNEL_PENDING_NOTICE,
+    CHANNEL_PROPOSED,
     DISCUSSION_DECISION,
     DOCUMENT_DRAFT,
     EVIDENCE_CHANGED,
@@ -353,6 +355,7 @@ async def _discussion_decisions(
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
     CHANNEL_PENDING_NOTICE: channels_waiting,
+    CHANNEL_PROPOSED: channels_proposed,
     "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
     "definition_dispute": _definition_disputes,
@@ -380,6 +383,7 @@ LISTERS: dict[str, Lister] = {
 ANY_CALLER: frozenset[str] = frozenset(
     {
         CHANNEL_PENDING_NOTICE,
+        CHANNEL_PROPOSED,
         CURATOR_DRAFT_KIND,
         "definition_dispute",
         DISCUSSION_DECISION,

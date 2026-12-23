@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from server.auth import org_host, sharing
+from server.auth import namespace_labels, org_host, reach, sharing
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import (
     marks_unverified,
@@ -173,13 +173,13 @@ def wielding_admits(
     check platform_admin passes anywhere. `covered`: the refusing check found the same on
     its namespace (the token's claim covers it, so only the role is short, or the
     restricted gate's own factors pass). Otherwise a tenant org's namespace (not blank,
-    `-` or `*`, and no mirror's or code store's name), where what kind it is decides only
-    where it is `known`: by the gate, whose refusal tells the kind itself, or by a caller
-    that reads the namespace (`wielding_admits_read`). Not known, only a read's refusal
-    has the note, from the token and the name alone, so no refusal tells a restricted
-    namespace from a missing one. Known: a repository's read, or platform reach
-    (`_reach_covers`) on the in-memory kind (`_is_code_namespace`); never on a
-    `restricted` namespace, whose gate decides its own (None reads the cached
+    `-` or `*`, and no mirror's, code store's or derived shadow's name), where what kind
+    it is decides only where it is `known`: by the gate, whose refusal tells the kind
+    itself, or by a caller that reads the namespace (`wielding_admits_read`). Not known,
+    only a read's refusal has the note, from the token and the name alone, so no refusal
+    tells a restricted namespace from a missing one. Known: a repository's read, or
+    platform reach (`_reach_covers`) on the in-memory kind (`_is_code_namespace`); never
+    on a `restricted` namespace, whose gate decides its own (None reads the cached
     classification)."""
     if auth is None or not _holds_unwielded(auth):
         return False
@@ -568,9 +568,46 @@ async def _check_authorized_claims(
     namespace: str | None = None,
     **kw: Any,
 ) -> None:
-    """The one decision on `auth`'s access to (org, namespace) at `required_role`
-    (`_check_caller`); every request form reaches it."""
+    """The one decision on `auth`'s access to (org, namespace) at `required_role`: the
+    caller's own (`_check_caller`), then the request's audience (`_audience_step`), then
+    the namespace's label settings (`namespace_labels.filter_reach`), always last. Every
+    request form reaches it, auth off too; an authority Loom keeps (`claims_reach`) takes
+    the caller's alone."""
     await _check_caller(auth, required_role, org, namespace, **kw)
+    await _audience_step(auth, required_role, org, namespace)
+    await namespace_labels.filter_reach(auth, org, namespace, required_role)
+
+
+async def _audience_step(
+    auth: AuthorizationClaims | None, required_role: Role, org: str | None, namespace: str | None
+) -> None:
+    """Under the request's narrowed audience (`reach`), refuse a namespace the audience
+    does not read, and a personal collection, in the words of a namespace the caller
+    cannot read (`AudienceWithheld`), noting it as withheld. Runs after the caller's own
+    check, so what it withholds is always something the caller reads."""
+    bound = reach.current()
+    if bound is None or not bound.narrowed or not org or not namespace:
+        return
+    if (
+        sharing.is_personal(namespace)
+        or await reach.audience_role(org, namespace, bound.audience) is None
+    ):
+        reach.note_withheld(namespace)
+        raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+
+
+def _missing_words(
+    auth: AuthorizationClaims | None, required_role: Role, org: str, namespace: str
+) -> str:
+    """The words the gate refuses `auth` a namespace in that does not exist: a
+    collection's (`sharing.missing`), else `missing_namespace_message`'s, with the note
+    where wielding the role would pass."""
+    if auth is None:
+        return f"cannot access {quoted_scope(org, namespace)}"
+    if sharing.is_collection(namespace):
+        return str(sharing.missing(auth, required_role, org, namespace))
+    message = missing_namespace_message(auth, required_role, org, namespace)
+    return unwielded_note(message, wielding_admits(auth, required_role, org, namespace), auth)
 
 
 async def _check_caller(
@@ -632,7 +669,8 @@ async def _check_branch_claims(
     """Raise PermissionError if `auth` lacks `required_role` or access to `(org,
     namespace)` itself. Consults `loom.namespace_grants` as a fallback when the JWT role alone
     is insufficient. With `auth is None` (LOOM_AUTH_REQUIRED=false) it refuses only a
-    mirror's or a code store's name and a name past the bound a call may send.
+    mirror's, a code store's or a derived shadow's name and a name past the bound a call
+    may send.
     `deployment_scoped`: the op reads the deployment's own facts and no namespace, so a
     scoped token is gated on its best per-namespace role instead of being refused as
     IDENTITY_INCOMPLETE. `row_scoped`: the op is addressed by an id and its handler
@@ -643,8 +681,8 @@ async def _check_branch_claims(
     the restricted check): what a caller that already read them hands in."""
     from server.auth.jwt import AuthorizationClaims  # circular import sidestep
 
-    # A mirror or a code store opens to no token, with auth off too: only the stores' own
-    # workers reach one.
+    # A mirror, a code store or a derived shadow opens to no token, with auth off too: only
+    # Loom's own workers and writers reach one.
     if namespace is not None and is_reserved_name(namespace):
         raise PermissionError(RESERVED_REFUSED)
     # Nor does a name past its bound (`sent_name_refusal`), for any caller: this is the one
@@ -1390,8 +1428,8 @@ async def _platform_covers(
     """Whether own platform authority covers (org, namespace), as a `*` claim covers its
     own org's: any namespace of a tenant org but a repository, which keeps the read-only
     authority of `_platform_repository_read`. An org admin's own authority covers its own
-    org the same way (`org_reach`). The gate asks it after mirrors, code stores,
-    collections, delegated tokens and restricted namespaces have gone to their own checks.
+    org the same way (`org_reach`). The gate asks it after reserved names, collections,
+    delegated tokens and restricted namespaces have gone to their own checks.
 
     For a platform admin's viewer check, a repository is a configured or snapshot entry
     (`code_entry`): it reads every repository anyway, and the read check of a member write
@@ -2075,7 +2113,9 @@ async def readable_among(org: str, namespaces: Iterable[str], *, unverified: str
     return [ns for ns, ok in zip(names, allowed, strict=True) if ok]
 
 
-_check_claims = marks_unverified(_check_authorized_claims)
+# An authority Loom keeps for an owner takes branch inheritance, never the request's
+# audience.
+_check_claims = marks_unverified(_check_caller)
 
 
 async def claims_reach(

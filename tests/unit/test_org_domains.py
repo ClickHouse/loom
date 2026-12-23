@@ -31,6 +31,7 @@ from server.identity.api.models_org_domains import (
     OrgDomainVerifyInput,
 )
 from server.identity.app import org_domains
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.router import identity_routes
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
@@ -262,10 +263,21 @@ async def test_list_answers_only_the_orgs_own_domains(cell: dict[str, Any]) -> N
 
 async def test_remove_releases_the_orgs_claim_and_nothing_else(cell: dict[str, Any]) -> None:
     cell["claimed_by"]["acme.com"] = "acme"
-    out = await org_domains.handle_remove(OrgDomainRemoveInput(org="beta", domain="acme.com"))
+    subject = OPERATIONS_BY_NAME["org.domain.remove"].audit_subject
+    assert subject is org_domains.remove_audit_subject
+    asked = OrgDomainRemoveInput(org="beta", domain="acme.com")
+    out = await org_domains.handle_remove(asked)
     assert out.removed is False and cell["claimed_by"] == {"acme.com": "acme"}
-    out = await org_domains.handle_remove(OrgDomainRemoveInput(org="acme", domain="Acme.com"))
+    # The audit row of a remove that released nothing holds null for the domain it named.
+    assert subject(asked, out.model_dump()) == {"org": "beta", "domain": None, "removed": False}
+    asked = OrgDomainRemoveInput(org="acme", domain="Acme.com")
+    out = await org_domains.handle_remove(asked)
     assert out.removed is True and cell["claimed_by"] == {}
+    assert subject(asked, out.model_dump()) == {
+        "org": "acme",
+        "domain": "acme.com",
+        "removed": True,
+    }
 
 
 async def test_without_a_router_the_ops_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:

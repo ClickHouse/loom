@@ -28,6 +28,7 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain import record_kinds
@@ -168,7 +169,7 @@ class KindRecordInput(BaseModel):
     sensitivity: Sensitivity | None = None
 
 
-class HypothesisRecordInput(KindRecordInput, PerItemInput):
+class HypothesisRecordInput(KindRecordInput, PerItemInput, AudienceInput):
     # The claim, as one or two sentences.
     claim: _Sentences
     # What result would show the claim wrong.
@@ -181,7 +182,7 @@ class HypothesisRecordInput(KindRecordInput, PerItemInput):
     status: Literal["open", "supported", "refuted"] | None = None
 
 
-class RequirementRecordInput(KindRecordInput, PerItemInput):
+class RequirementRecordInput(KindRecordInput, PerItemInput, AudienceInput):
     # What is required, as one or two sentences.
     statement: _Sentences
     # Why it is required.
@@ -201,7 +202,7 @@ class TestedHypothesis(BaseModel):
     outcome: Outcome
 
 
-class ExperimentRecordInput(KindRecordInput, PerItemInput):
+class ExperimentRecordInput(KindRecordInput, PerItemInput, AudienceInput):
     # What was tried.
     tried: _Sentences
     # The conditions it ran under: data, load, versions.
@@ -258,20 +259,20 @@ class KindRecordOutput(BaseModel):
     next: str = ""
 
 
-class HypothesisRecordOutput(KindRecordOutput):
+class HypothesisRecordOutput(KindRecordOutput, AudienceEcho):
     pass
 
 
-class RequirementRecordOutput(KindRecordOutput):
+class RequirementRecordOutput(KindRecordOutput, AudienceEcho):
     pass
 
 
-class ExperimentRecordOutput(KindRecordOutput):
+class ExperimentRecordOutput(KindRecordOutput, AudienceEcho):
     # Tested keys with no live row you can read; no edge was written for them.
     tests_missing: list[str] = Field(default_factory=list)
 
 
-class MemorySetAsideInput(PerItemInput):
+class MemorySetAsideInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The caller's identity, for which rows it may change: team rows and its own.
@@ -300,7 +301,7 @@ class SetAsideRow(BaseModel):
     changed: bool
 
 
-class MemorySetAsideOutput(BaseModel):
+class MemorySetAsideOutput(AudienceEcho):
     # The key sent.
     memory_key: str
     # Every row at the key this call wrote or found already as asked: the team's rows and

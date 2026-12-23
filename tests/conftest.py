@@ -266,6 +266,7 @@ def mint_test_token():
         is_service_account: bool = True,
         session_id: str | None = None,
         first_party: bool = False,
+        aud_principal: str = "",
     ) -> str:
         return mint_token(
             subject=subject,
@@ -278,6 +279,7 @@ def mint_test_token():
             read_scope=read_scope,
             session_id=session_id,
             first_party=first_party,
+            aud_principal=aud_principal,
         )
 
     return _mint

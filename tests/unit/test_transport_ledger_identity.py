@@ -94,7 +94,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str, **token: Any) -> _Served:
                 ledger_identity(served.op.name, served.sent)["user_id"],
             )
         )
-        reader = read_receipts._request_reader(input)
+        reader = read_receipts.receipt_reader(input)
         served.receipt_agents.append(reader.agent)
         served.receipt_users.append((reader.user_id, reader.person))
         return base.output_model.model_construct()

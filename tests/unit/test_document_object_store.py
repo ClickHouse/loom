@@ -22,7 +22,7 @@ import pytest
 
 from server.core import ch_params, object_store, pg
 from server.erasure.store import census as erasure_census
-from server.erasure.store import steps_memory
+from server.erasure.store import memory_names, steps_memory
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.knowledge.store import blobs, pg_documents
 from server.knowledge.workers import blob_gc
@@ -1899,7 +1899,11 @@ def test_an_evidence_census_keeps_the_table_counts_when_postgres_or_the_bucket_i
     async def pg_down(*args: Any, **kw: Any) -> dict[str, int]:
         raise pg_error
 
+    async def none_named(*args: Any, **kw: Any) -> memory_names.Named:
+        return memory_names.Named()
+
     pg_error = ConnectionError("the authority is unreachable")
+    monkeypatch.setattr(memory_names, "named_memories", none_named)
     monkeypatch.setattr(erasure_census, "table_residue", tables)
     monkeypatch.setattr(erasure_census, "pg_residue", pg_down)
     monkeypatch.setattr(erasure_census, "object_residue", bucket_down)

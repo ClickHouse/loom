@@ -19,6 +19,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from server.code.domain.index.repo_documents import KIND_TAG
+from server.core import label_scope
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
 from server.core.read_envelope import CoverageNotes
@@ -468,7 +469,8 @@ class RepoDoc(TypedDict):
 
 DOCS_SECTION_MAX_TOKENS = 300
 DOCS_SECTION_MAX_DOCS = 12
-# (org, code namespace, limit) -> the unmarked listing's documents.
+# (org, code namespace, limit) -> the documents of an unmarked listing read under the plain
+# namespace filter, the same for every reader of the namespace.
 _LIST_CACHE: TtlCache[tuple[str, str, int], list[RepoDoc]] = TtlCache(
     lambda: settings.knowledge_repo_docs_list_ttl_s, name="knowledge.repo_docs", maxsize=10_000
 )
@@ -516,7 +518,10 @@ async def list_repo_docs(
             )
             plan = await prepare(org, list(request.namespaces))
             marked = plan.marked
-            if not plan.marked:
+            # A reader whose label scope narrows the listing neither reads nor fills the
+            # cache, so no reader is served another's rows.
+            shared = not marked and (await label_scope.scope(org, request.namespaces)).plain
+            if shared:
                 hit = _LIST_CACHE.get((org, ns, limit))
                 if hit is not None:
                     return RepoListing(ns, list(hit))
@@ -533,7 +538,7 @@ async def list_repo_docs(
         RepoDoc(source_uri=r.source_uri, title=r.title, description=r.description)
         for r in checked.output.rows
     ]
-    if not plan.marked:
+    if shared:
         _LIST_CACHE.put((org, ns, limit), docs)
     proof = checked.proofs
     if proof is not None:

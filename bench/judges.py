@@ -4,20 +4,24 @@ The request is shaped the way Loom's own clients shape it: `server/llm/chat_comp
 and `server/llm/anthropic.py` build the payload, and `server/llm/traits.py` learns
 each model's refused fields, lowest reasoning effort, output limit and the room
 its hidden reasoning needs from the provider's answers; there is no model list here.
-The HTTP call itself is the harness's: its client (so tests can inject a
-transport) and its retry policy (this sends one request per learned shape and
-raises on an HTTP error).
+A chat-completions reply is read the way `LocalLLMClient` reads it, so a leading
+`<think>` block is not the text. The HTTP call itself is the harness's: its
+client (so tests can inject a transport) and its retry policy (this sends one
+request per learned shape and raises on an HTTP error). Each billed reply is counted
+into the harness's usage counter as it is read (`count_usage`), so a call that raises
+after one, and a harness that retries it or gives up on it, still counts it.
 
 A model named `claude*` goes to the Anthropic Messages API (ANTHROPIC_API_KEY);
 every other name to an OpenAI-compatible endpoint (OPENAI_API_KEY,
-`OPENAI_BASE_URL`). The reply comes back with an OpenAI-shaped usage block
+`OPENAI_BASE_URL`). Each reply's usage is read into the OpenAI shape
 (`prompt_tokens`, `completion_tokens`) for both providers.
 """
 
 from __future__ import annotations
 
 import os
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, NamedTuple
 
 import httpx
 
@@ -38,6 +42,39 @@ def openai_chat_url() -> str:
     return base.rstrip("/") + "/chat/completions"
 
 
+# The most replies one `achat` call is billed for, each sent with at most the caller's cap
+# plus `llm_hidden_reasoning_reserve_max`. A 400 bills nothing, and a 200 to a cut reply's
+# re-send ends the call. So after the first billed reply (at least one send), each but
+# the last takes at least two sends, a 400 that rebuilt the re-send and the reply to it,
+# and the last at least one: n >= 2 replies take at least 2n - 2 of the
+# `traits.MAX_RESENDS` + 1.
+MAX_BILLED_REPLIES = (traits.MAX_RESENDS + 3) // 2  # not a setting: the send loop's bound
+
+
+class _Reply(NamedTuple):
+    """One reply as `achat` reads it, on either wire."""
+
+    text: str
+    usage: dict[str, int]  # OpenAI-shaped: prompt_tokens, completion_tokens
+    hidden: int  # the reasoning tokens it reports
+    starved: bool  # it hit its cap with no visible text
+    reasoned: bool  # it showed reasoning, whatever its count
+
+
+def count_usage(
+    sink: dict[str, Any] | None, usage: Mapping[str, Any] | None, *, calls: int = 1
+) -> None:
+    """One billed reply's OpenAI-shaped usage block into a harness's `sink` (tin/tout/calls);
+    a reply without a block still counts its call. The re-send of a reply starved by
+    reasoning passes `calls=0`: its tokens belong to the call it re-sends."""
+    if sink is None:
+        return
+    usage = usage or {}
+    sink["tin"] = sink.get("tin", 0) + int(usage.get("prompt_tokens") or 0)
+    sink["tout"] = sink.get("tout", 0) + int(usage.get("completion_tokens") or 0)
+    sink["calls"] = sink.get("calls", 0) + calls
+
+
 async def achat(
     client: httpx.AsyncClient,
     model: str,
@@ -48,14 +85,19 @@ async def achat(
     timeout_s: float = 120.0,
     api_key: str = "",
     json_object: bool = False,
-) -> tuple[str, dict[str, int]]:
-    """One completion: (reply text, {"prompt_tokens", "completion_tokens"}), the usage
-    of every reply it was billed for, a reply its reasoning starved and the one sent again.
+    usage: dict[str, Any] | None = None,
+) -> str:
+    """One completion's text. `usage` is the harness's counter (tin/tout/calls, through
+    `count_usage`): each billed reply is counted as it is read, before a re-send or a
+    later error, and the call counts once, with the tokens of every billed reply when a
+    reply starved by reasoning is re-sent with room.
+    The re-sends follow `server.llm.traits` as the OpenAI client's do: a starved 400 and a
+    cut reply are re-sent within the negotiation, so a 400 to either re-send that teaches
+    a trait rebuilds the request at a first send's cap.
     `json_object` asks an OpenAI-compatible model for a JSON object; the Messages API
     has no such switch, so a Claude model is asked by the prompt alone.
     An HTTP error the model's traits do not explain raises `httpx.HTTPStatusError`."""
-    claude = is_claude(model)
-    if claude:
+    if is_claude(model):
         key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
         url = ANTHROPIC_URL
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
@@ -63,11 +105,28 @@ async def achat(
         def build() -> dict[str, Any]:
             return _anthropic._payload(model, system, prompt, max_tokens, 0.0)
 
-        def learn(model_name: str, resp: httpx.Response, sent: dict[str, Any]) -> bool:
-            return _anthropic._refusal(model_name, resp, sent) is not None
+        def learn(resp: httpx.Response, sent: dict[str, Any]) -> bool:
+            return _anthropic._refusal(model, resp, sent) is not None
 
-        starved = _anthropic._thinking_starved
-        hidden, cap_field = _anthropic._thinking_tokens, "max_tokens"
+        def resend(resp: httpx.Response, sent: dict[str, Any]) -> dict[str, Any] | None:
+            return None  # the Messages API stops at the cap; it sends no starved 400
+
+        def read(data: dict[str, Any]) -> _Reply:
+            blocks = data.get("content") or []
+            u = data.get("usage") or {}
+            return _Reply(
+                text="".join(b.get("text", "") for b in blocks if b.get("type") == "text"),
+                usage={
+                    "prompt_tokens": int(u.get("input_tokens") or 0),
+                    "completion_tokens": int(u.get("output_tokens") or 0),
+                },
+                hidden=_anthropic._thinking_tokens(data),
+                starved=_anthropic._thinking_starved(data),
+                reasoned=_anthropic._thought(data),
+            )
+
+        def cap_field(sent: dict[str, Any]) -> str | None:
+            return "max_tokens"
     else:
         key = api_key or os.environ.get("OPENAI_API_KEY", "")
         url = openai_chat_url()
@@ -86,52 +145,55 @@ async def achat(
         def build() -> dict[str, Any]:
             return wire.payload(model, call)
 
-        def learn(model_name: str, resp: httpx.Response, sent: dict[str, Any]) -> bool:
-            return _openai.learn_from_refusal(wire, model_name, resp, sent)
+        def learn(resp: httpx.Response, sent: dict[str, Any]) -> bool:
+            return _openai.learn_from_refusal(wire, model, resp, sent)
 
-        def starved(data: dict[str, Any]) -> bool:
-            return wire.reply(data).starved
+        def resend(resp: httpx.Response, sent: dict[str, Any]) -> dict[str, Any] | None:
+            return _openai.resend_starved(wire, model, max_tokens, resp, sent)
 
-        def hidden(data: dict[str, Any]) -> int:
-            return wire.reply(data).hidden
+        def read(data: dict[str, Any]) -> _Reply:
+            reply = wire.reply(data)
+            return _Reply(
+                text=reply.text,
+                usage={"prompt_tokens": reply.tokens_in, "completion_tokens": reply.tokens_out},
+                hidden=reply.hidden,
+                # The pinned function, not Reply.starved: a property cannot be pinned.
+                starved=_openai.is_starved(reply.stop_reason, reply.text),
+                reasoned=reply.reasoned,
+            )
 
-        cap_field = ""
+        def cap_field(sent: dict[str, Any]) -> str | None:
+            return wire.cap_field(sent)
 
-    def usage_of(data: dict[str, Any]) -> dict[str, int]:
-        u = data.get("usage") or {}
-        if claude:
-            u = {
-                "prompt_tokens": u.get("input_tokens"),
-                "completion_tokens": u.get("output_tokens"),
-            }
-        return {k: int(u.get(k) or 0) for k in ("prompt_tokens", "completion_tokens")}
+    calls = 1  # the call counts once, with its first billed reply
+
+    def take(resp: httpx.Response) -> _Reply:
+        """The reply of an answer that is no HTTP error, counted and noted as it is read."""
+        nonlocal calls
+        resp.raise_for_status()
+        reply = read(resp.json())
+        count_usage(usage, reply.usage, calls=calls)
+        calls = 0
+        traits.note_reply(model, reply.hidden, starved=reply.starved, reasoned=reply.reasoned)
+        return reply
 
     payload = build()
     r = await client.post(url, headers=headers, json=payload, timeout=timeout_s)
-    for _ in range(traits.MAX_NEGOTIATION):
-        if not learn(model, r, payload):
-            break
-        payload = build()
+    for _ in range(traits.MAX_RESENDS):
+        if (again := resend(r, payload)) is not None:
+            payload = again
+        elif learn(r, payload):
+            payload = build()
+        else:
+            reply = take(r)
+            field = cap_field(payload)
+            again = (
+                traits.resend_payload(model, max_tokens, payload, field)
+                if reply.starved and field
+                else None
+            )
+            if again is None:
+                return reply.text.strip()
+            payload = again
         r = await client.post(url, headers=headers, json=payload, timeout=timeout_s)
-    r.raise_for_status()
-    data = r.json()
-    usage = usage_of(data)
-    spent = hidden(data)
-    traits.note_hidden(model, spent)
-    if starved(data):
-        field = cap_field or next(
-            k for k in ("max_completion_tokens", "max_tokens") if k in payload
-        )
-        payload[field] = traits.starved_cap(model, int(payload[field]), spent)
-        r = await client.post(url, headers=headers, json=payload, timeout=timeout_s)
-        r.raise_for_status()
-        data = r.json()
-        again = usage_of(data)
-        usage = {k: n + again[k] for k, n in usage.items()}
-    if claude:
-        text = "".join(
-            b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text"
-        )
-    else:
-        text = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
-    return text.strip(), usage
+    return take(r).text.strip()

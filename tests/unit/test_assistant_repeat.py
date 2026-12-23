@@ -11,7 +11,7 @@ import pydantic
 import pytest
 from starlette.responses import Response
 
-from server.assistant.app import ledger_facts, tools
+from server.assistant.app import agent, ledger_facts, runtime, tools
 from server.assistant.domain.repeat import hit_ids, repeat_key, sent_key, unseen, widen_key
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit._assistant_script import Turn, run_answer, tool_call
@@ -143,6 +143,43 @@ def test_a_search_at_its_default_width_repeats_one_naming_none(
 
     asyncio.run(scenario())
     assert (len(sent), native.calls_used) == (1, 1)
+
+
+def test_a_wider_search_sent_with_a_narrower_one_returns_only_the_hits_not_returned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Calls sent together are kept in call order, so the wider search of a turn leaves
+    out the hits of the narrower one before it, though it ends first."""
+    ended: list[int] = []
+
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(0.01 if args["top_k"] == 5 else 0)
+        ended.append(args["top_k"])
+        return {"results": _hits(args["top_k"])}
+
+    async def affordable(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(runtime, "_afford", affordable)
+    native = tools.Tools("acme", "acme-handbook", "t", "r")
+
+    async def scenario() -> list[tools.CallRecord]:
+        checked = [
+            native.prepare(
+                f"c{k}", SEARCH, {"query": "q", "top_k": k}, origin="model_tool", wrapped=False
+            )
+            for k in (5, 10)
+        ]
+        return await agent._send_checked(native, agent.State(), checked)
+
+    narrow, wide = asyncio.run(scenario())
+    assert ended == [10, 5]
+    assert narrow.result == {"results": _hits(5)}
+    assert wide.result["results"] == _hits(10)[5:]
+    assert (wide.result["widens"], wide.result["already_returned"]) == ("c5", 5)
+    # The receipts hold what the model is shown.
+    assert [r.result for r in native.receipts] == [narrow.result, wide.result]
 
 
 def test_a_repeat_is_neither_sent_nor_counted(monkeypatch: pytest.MonkeyPatch) -> None:

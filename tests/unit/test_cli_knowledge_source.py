@@ -50,6 +50,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"item": [], "remove_item": [], "kind_option": [], "rolling_days": None}
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
+    base |= {"recheck_after_s": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -350,6 +351,37 @@ def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
         _run([*update, "--mining", "--no-mining"])
     assert refused.value.code == 2 and len(calls) == sent
     assert "not allowed with" in capsys.readouterr().err
+
+
+def test_turning_mining_on_prints_the_notice_and_the_command_for_the_waiting_channels(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an update that turned mining on, with read channels waiting for the
+    notice that names it, does not print the hint, the channels, the notice and the
+    command that confirms them pinned to that notice; or prints any of it otherwise."""
+    import shlex
+
+    from server.core.hashing import sha256_text
+
+    notice = "Loom now reads the public messages of this channel, and a model reads them."
+    channels = [
+        {"id": "C0000MIN1", "name": "eng-1", "status": "mining_pending_notice"},
+        {"id": "C0000READ", "name": "eng-api", "status": "ok"},
+    ]
+    hint = "Post this notice in each listed channel, then confirm them."
+    answer = {"name": "notes", "notice": notice, "channels": channels, "hint": hint}
+    _answers(monkeypatch, 200, answer)
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "notes", "--mining"]
+    assert _run(update) == 0
+    err = capsys.readouterr().err.strip().split("\n")
+    assert err[:2] == [hint, "#eng-1 (C0000MIN1)"]
+    assert notice in err
+    again = _command(shlex.split(err[-1])[1:])
+    assert again.confirm_channel == ["C0000MIN1"] and again.members_notified
+    assert again.notice_sha256 == sha256_text(notice)
+    _answers(monkeypatch, 200, answer | {"hint": ""})
+    assert _run(update) == 0
+    assert capsys.readouterr().err == ""
 
 
 def test_remove_without_confirm_sends_nothing(
@@ -1587,6 +1619,44 @@ def test_list_says_how_many_followed_channels_wait_for_their_notice(
     for follow in ({"pending": 0}, None):
         source["follow"] = follow
         assert _list_lines(monkeypatch, capsys, source) == [""]
+
+
+def test_list_says_how_many_channels_the_propose_item_offered_and_awaits_the_app_for(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _slack_source({}, [])
+    source["propose"] = {"include": ["eng-*"], "proposed": 2, "awaiting": 1}
+    [line] = _list_lines(monkeypatch, capsys, source)
+    said, _, command = line.partition("; see: ")
+    assert said == "eng: 2 channels proposed, 1 awaiting the app"
+    assert shlex.split(command)[:4] == ["loom", "knowledge", "source", "inspect"]
+    source["propose"] = {"proposed": 1, "awaiting": 0}
+    [line] = _list_lines(monkeypatch, capsys, source)
+    assert line.startswith("eng: 1 channel proposed, 0 awaiting the app; see: ")
+    # A confirmed offer the app is in waits for a place, which the line counts apart.
+    source["propose"] = {"proposed": 0, "awaiting": 0, "awaiting_place": 2}
+    [line] = _list_lines(monkeypatch, capsys, source)
+    assert line.startswith(
+        "eng: 0 channels proposed, 0 awaiting the app, 2 awaiting a place under the follow "
+        "limit; see: "
+    )
+    # Nothing offered, a caller shown no count, or an older server's answer: no line.
+    for propose in ({"proposed": 0, "awaiting": 0}, None):
+        source["propose"] = propose
+        assert _list_lines(monkeypatch, capsys, source) == [""]
+
+
+def test_a_slack_add_of_a_propose_item_alone_asks_no_attestation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "eng", "backfill_days": 30})
+    offer = '{"type": "propose", "include": ["eng-*"]}'
+    args = _follow_args(tmp_path, "--members-notified")
+    args.item_json = [offer]
+    assert cli._cmd_add(args) == 0
+    [body] = sent
+    assert "members_notified" not in body
+    assert body["items"] == [{"type": "propose", "include": ["eng-*"]}]
 
 
 def test_list_prints_the_reader_options_an_assigned_sources_worker_reported(

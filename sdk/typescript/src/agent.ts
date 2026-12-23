@@ -23,14 +23,17 @@
 
 import type { AccountClient } from "./account.js";
 import { checkOpName } from "./address.js";
+import { coverage, DEFAULT_MEMBERSHIP_CACHE_S, MembershipCheck } from "./audience.js";
 import { LoomClient, type LoomClientOptions, type OpInput, type OpOutput } from "./client.js";
 import { Delegation } from "./delegation.js";
+import { LoomError } from "./errors.js";
 import { OP_BY_NAME, type OpName } from "./generated/ops.js";
 import { blockFor, searchRequest } from "./pointers.js";
 import { Publication, type PublicationOptions, publishedOnly } from "./publication.js";
-import { envVar, scriptName } from "./runtime.js";
+import { envVar, HEADER_TEXT, scriptName } from "./runtime.js";
 import { Session, type SessionOptions } from "./session.js";
 import { AgentTools, type AgentToolsOptions } from "./tools.js";
+import { ToolsetTools, type ToolsetToolsOptions } from "./toolset-tools.js";
 import type { CallOptions } from "./transport.js";
 
 export const SENTINEL = "-";
@@ -56,17 +59,24 @@ type IdentityFields = {
 export type Body<K extends OpName> = Omit<OpInput<K>, keyof IdentityFields> &
   Partial<Pick<OpInput<K>, Extract<keyof OpInput<K>, "agent">>>;
 
+/** The options of an `Agent` beside its client's. */
+export interface AgentOptions {
+  /** How long `agent.audience.checkMembers` keeps an answer, 0 to 600 seconds (default 600). */
+  membershipCacheS?: number;
+}
+
 export class Datapack {
   readonly client: LoomClient;
   constructor(
     readonly org: string,
     readonly namespace: string,
     opts: LoomClientOptions | LoomClient,
+    private readonly agentOptions: AgentOptions = {},
   ) {
     this.client = opts instanceof LoomClient ? opts : new LoomClient(opts);
   }
   agent(name: string): Agent {
-    return new Agent(this.org, this.namespace, name, this.client);
+    return new Agent(this.org, this.namespace, name, this.client, this.agentOptions);
   }
 }
 
@@ -88,13 +98,21 @@ function splitScope<T extends Scope>(scope: T): [Scope, Omit<T, keyof Scope>] {
 export class Agent {
   readonly client: LoomClient;
   readonly agent: string;
+  /** What a reply's coverage tells the person who asked (`coverage.askerNote`). */
+  readonly coverage = coverage;
   private mentorBriefStarted = false;
   #delegation: Delegation | undefined;
+  // The Agent `withAudience` scoped this one from, whose delegation both use.
+  #scopedFrom: Agent | undefined;
+  #membership: MembershipCheck;
+  // The audience every call of this Agent names (`withAudience`); undefined for none.
+  #audience: string | undefined;
   constructor(
     readonly org: string,
     readonly namespace: string,
     agent: string,
     opts: LoomClientOptions | LoomClient,
+    options: AgentOptions = {},
   ) {
     this.client = opts instanceof LoomClient ? opts : new LoomClient(opts);
     this.agent = defaultAgentName(agent);
@@ -103,14 +121,61 @@ export class Agent {
         `loom: agent name "${agent}" is anonymous; using "${this.agent}" — pass a real agent name so the mentor, cost and provenance can tell this bot apart`,
       );
     }
+    this.#membership = new MembershipCheck(this, {
+      membershipCacheS: options.membershipCacheS ?? DEFAULT_MEMBERSHIP_CACHE_S,
+    });
+  }
+
+  /**
+   * A bot's membership check: `await agent.audience.checkMembers(group, persons)` says
+   * whether everyone in a conversation is a member of `group`, one of the bot's registered
+   * audience groups, kept `membershipCacheS`. Not the audience the Agent's calls name:
+   * that is the client's `audience`, or `withAudience`.
+   */
+  get audience(): MembershipCheck {
+    return this.#membership;
+  }
+
+  /**
+   * Run `fn` with an Agent whose calls name who will read every answer: each call through
+   * the Agent `fn` is given (its verbs, `call`, and the sessions, tools and publications it
+   * makes) sends `X-Loom-Audience`, over the client's `audience`, and a content read's
+   * answer must echo it (`NotAppliedError` otherwise). A call's own `opts.audience` wins;
+   * nested, the innermost wins. Calls through `client` directly are not scoped. The scoped
+   * Agent shares this one's client, membership check, mentor brief and delegation.
+   */
+  async withAudience<T>(audience: string, fn: (scoped: Agent) => T | Promise<T>): Promise<T> {
+    const named = typeof audience === "string" ? audience.trim() : "";
+    if (!named || !HEADER_TEXT.test(named))
+      throw new TypeError(
+        "withAudience: the audience is group:<id>, everyone, public or user:<person>, in printable ASCII",
+      );
+    // One brief for this Agent and every scoped one: started here, never by the copy.
+    this.startMentorBrief();
+    const scoped = new Agent(this.org, this.namespace, this.agent, this.client);
+    scoped.#scopedFrom = this;
+    scoped.#membership = this.#membership;
+    scoped.#audience = named;
+    scoped.mentorBriefStarted = true;
+    return await fn(scoped);
+  }
+
+  /**
+   * `opts` with this Agent's audience (`withAudience`) when the call names none: what each
+   * call of this Agent, and of the sessions, tools and publications it makes, sends.
+   */
+  callOptions(opts?: CallOptions): CallOptions | undefined {
+    return this.#audience === undefined || opts?.audience !== undefined ? opts : { ...opts, audience: this.#audience };
   }
 
   /**
    * Tokens that read as a person who approved this bot, with grants kept in this process's
    * memory: `agent.delegation.tokenFor({ person })`. A bot on several replicas builds its own
-   * `new Delegation(agent, { store, returnUrl })` with a shared `GrantStore`.
+   * `new Delegation(agent, { store, returnUrl })` with a shared `GrantStore`. An Agent from
+   * `withAudience` uses the delegation of the Agent it came from.
    */
   get delegation(): Delegation {
+    if (this.#scopedFrom) return this.#scopedFrom.delegation;
     this.#delegation ??= new Delegation(this);
     return this.#delegation;
   }
@@ -199,7 +264,7 @@ export class Agent {
     const ids = OP_BY_NAME[name]?.everyAgent && !scope.agentId ? { ...scope, agentId: "*" } : scope;
     const input = { ...this.identity(ids), ...(body as object) } as OpInput<K>;
     const runId = opts?.runId ?? scope.runId;
-    return this.client.call(name, input, runId === undefined ? opts : { ...opts, runId });
+    return this.client.call(name, input, this.callOptions(runId === undefined ? opts : { ...opts, runId }));
   }
 
   // ---- the memory verbs an agent loop uses -----------------------------------
@@ -287,8 +352,24 @@ export class Agent {
   }
 
   /** Loom's verbs as the model's tools, bound to a scope: see `AgentTools`. */
-  tools(scope: Scope = {}, opts: AgentToolsOptions = {}): AgentTools {
-    return new AgentTools(this, scope, opts);
+  tools(scope?: Scope, opts?: AgentToolsOptions): AgentTools;
+  /**
+   * The tools the server's MCP listing carries on `opts.toolset`, bound to a scope and run
+   * over MCP: see `ToolsetTools`, whose `load()` reads the listing.
+   */
+  tools(scope: Scope, opts: ToolsetToolsOptions): ToolsetTools;
+  tools(scope: Scope = {}, opts: AgentToolsOptions | ToolsetToolsOptions = {}): AgentTools | ToolsetTools {
+    const given = opts as Partial<AgentToolsOptions & ToolsetToolsOptions>;
+    if (given.toolset === undefined) {
+      if (given.raiseErrors || given.replyChars !== undefined || given.client !== undefined)
+        throw new LoomError("raiseErrors, replyChars and client apply to a toolset's tools");
+      return new AgentTools(this, scope, opts as AgentToolsOptions);
+    }
+    if (given.only !== undefined || given.codeNamespace !== undefined || given.maxResultChars !== undefined)
+      throw new LoomError(
+        "only, maxResultChars and codeNamespace apply to Loom's verbs; a toolset lists the server's tools whole",
+      );
+    return new ToolsetTools(this, scope, opts as ToolsetToolsOptions);
   }
 
   /**

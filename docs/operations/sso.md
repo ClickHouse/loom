@@ -557,12 +557,16 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
 - **Flags.** `--read-only` holds every role of the bot at viewer;
   `--grants-only [viewer|writer]` lets it give and take persons' grants up to that
   role and do nothing else; `--acting-for strict` bounds what it reads for a person
-  by that person's grants (`read_only`, `grants_only`, `grants_only_max_role` and
-  `acting_for` on `/v1/admin/bots.create`). Each is set only once every replica
-  enforces it (`bot_flags: enforced` in `ops.capabilities`); before, the
-  registration is refused. A replace that would drop a flag the bot carries is
-  refused unless it names the flag again or passes `--clear-flags`. What each flag
-  allows is in [bot flags](../guides/tokens-and-grants.md#bot-flags). `--reads-as LABEL`
+  by that person's grants; `--require-audience` refuses its every call that answers
+  content and names no audience (`read_only`, `grants_only`, `grants_only_max_role`,
+  `acting_for` and `require_audience` on `/v1/admin/bots.create`). Each is set only
+  once every replica enforces it (`bot_flags: enforced` in `ops.capabilities`);
+  before, the registration is refused. `--require-audience` also waits for a later
+  migration of its own, which the 422 names: until every replica runs it, the
+  registration is refused even after `bot_flags` reads `enforced`. A replace that
+  would drop a flag the bot carries is refused unless it names the flag again or
+  passes `--clear-flags`. What each flag allows is in
+  [bot flags](../guides/tokens-and-grants.md#bot-flags). `--reads-as LABEL`
   (repeatable; `reads_as`) declares an identity label a namespace admin may map, on a
   mirrored source, to principals its lists name; the label alone grants nothing.
 
@@ -625,9 +629,10 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   from anywhere with `loom call /v1/admin/bots.create --data '{…}'` (with
   `"generate_key": true` the answer carries the private key, once, and a
   `warning` to send the request again if saving it may not have finished),
-  `/v1/admin/bots.list`, which lists the bots of the orgs that admit the caller,
-  and `/v1/admin/bots.disable`; `/v1/admin/sso.adopt`,
-  `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. A route that
+  `/v1/admin/bots.list`, which lists the bots of the orgs that admit the caller
+  (an org admin reads it too, below), and `/v1/admin/bots.disable`;
+  `/v1/admin/sso.adopt`, `sso.link`, `sso.unlink` and `sso.password_link` mirror
+  `loom sso`. A route that
   finds its row by a name, and the org from the row, answers a row in an org that
   refuses the admin as it answers a name nobody holds: `bots.disable` answers
   `disabled: false`, `bots.provision_agent` the 422 of an unknown bot, and
@@ -669,6 +674,16 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   one it knows is placed in another cell, and every call answers 503 once the outage
   lasts longer than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; on the host,
   `loom bot disable` and `loom sso unlink` still revoke.
+- An org admin lists its own org's bots on the dashboard's Users → Bots, or with
+  `loom call /v1/admin/bots.list`, which names another org only to answer 403. Each
+  bot's roles, the sources that map its identity labels and its use over the last 24
+  hours keep to the org admin's view, as do the delegations the tab reads from
+  `delegation.list` (scope `org`): a restricted namespace it cannot read shows none
+  of them, and nothing marks what was left out. A platform admin's listing shows
+  every role a bot is registered with, and cuts the rest to its view as well. A
+  platform admin disables a bot there (**Disable**), with
+  `loom call /v1/admin/bots.disable --data '{"name": "…"}'`, or on the host with
+  `loom bot disable --name …`; an org admin disables none.
 - Replacing or disabling a bot revokes its tokens up to the next second plus
   5 s, and both wait until 5 s past that cutoff, for a replica whose clock runs
   behind (10 to 11 s in all), before they return. Replica clocks
@@ -898,7 +913,7 @@ revoking the consent ends its tokens on every replica within the revocation poll
   ended session writes an `auth.*` row to the audit log:
   `auth.sso_signin`, `auth.signin_denied`, `auth.device_approved`,
   `auth.device_denied`, `auth.connect_approved`, `auth.connect_denied`,
-  `auth.jit_provisioned`, `auth.org_owner_claimed`, `auth.org_owner_ungrant_failed`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
+  `auth.jit_provisioned`, `auth.org_owner_claimed`, `auth.org_owner_ungrant_failed`, `auth.org_owner_grant_unconfirmed`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
   `auth.session_revoked`, `auth.scim_deactivated`, `auth.scim_reactivated`,
   `auth.scim_deleted`, `auth.scim_collateral`, `auth.delegation_granted`,
   `auth.delegation_token`, `auth.delegation_revoked`.

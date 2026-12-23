@@ -182,7 +182,9 @@ class NamespaceClient:
         `cursor=rows.next_cursor`. Raises `LoomError` when the server names `cursor`
         in `ignored_args`: it answered the first page. A page whose `degraded` names
         `identity: restricted_unread` holds no row because the restricted set could
-        not be read: it is not an empty org and not the end of a walk."""
+        not be read: it is not an empty org and not the end of a walk. One whose
+        `degraded` names `identity: collections_unread` may leave out collections the
+        caller reads: the read that decides them failed."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "active_only": active_only,

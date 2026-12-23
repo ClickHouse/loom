@@ -55,6 +55,9 @@ _stt_queue_age: dict[str, tuple[float, bool, float, float]] = {}
 # `knowledge_source_governance` (`server/knowledge/app/catalog_leg.py`) and reported as
 # long as the purge lag.
 _tags_pending: list[tuple[int, float]] = []
+# The revocation purge entries past their due time, and when the revocation leg's pass
+# counted them (Unix seconds), set and reported as the pending tags.
+_revocation_overdue: list[tuple[int, float]] = []
 # The active sources whose newest card probe flags their card, and when the catalogue
 # leg's pass counted them (Unix seconds), set and reported as the pending tags.
 _cards_probe_failing: list[tuple[int, float]] = []
@@ -139,6 +142,15 @@ _compaction_due_until = 0.0
 # reported.
 _live_probe_failing = 0
 _live_probe_failing_until = 0.0
+
+# The security canary's newest round as each server process's Health snapshot last read it
+# (`server/insights/app/security_canary.py`): its checks that failed or did not run (None
+# with the canary off), when the newest round that passed started (Unix seconds, None
+# when none did), and the monotonic time the reading stops being reported, under their lock.
+_canary_lock = threading.Lock()
+_canary_failing: int | None = None
+_canary_last_pass: float | None = None
+_canary_until = 0.0
 
 # (table, rows queued, seconds the oldest queued row has waited or None) of each table a
 # process batches after a read's answer; `read_batch` registers its reader, which this
@@ -372,6 +384,22 @@ def _register_recording_stall_gauge(meter: Any, probe: Callable[[], CodeSeries] 
         "listed a window to its end (window_advanced_at), in "
         "knowledge_source_sync_full_interval_seconds; nothing while source sync is off, when "
         "no such source holds a time, or under the Postgres authority",
+        unit="1",
+    )
+
+
+def _register_permission_recheck_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The share of permission rechecks that could not be checked live, by source kind.
+    No probe, no gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.permission_recheck_unavailable_ratio",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "permission_recheck_unavailable")],
+        description="Share of the last 15 minutes' live permission rechecks "
+        "(recheck_permissions) that could not be checked, so their hits were served as last "
+        "synced, by source kind; no point for a kind with fewer than 20 rechecks, nor "
+        "outside the process that holds the supervisor lease",
         unit="1",
     )
 
@@ -1284,34 +1312,7 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="s",
     )
 
-    meter.create_observable_gauge(
-        name="loom.source.tags_pending",
-        callbacks=[_tags_pending_owners],
-        description="Sources and repository document sets whose copies do not all carry "
-        "their card's tags yet, as the knowledge_source_governance pass last left them; "
-        "mirrored sources are not counted. Reported for an hour after that pass, by its "
-        "process.",
-        unit="{owner}",
-    )
-
-    meter.create_observable_gauge(
-        name="loom.catalog.cards_probe_failing",
-        callbacks=[_cards_probe_failing_sources],
-        description="Active sources whose card's examples last failed or rely on a field "
-        "their last complete listing lacked, as the knowledge_source_governance pass "
-        "last counted them. Reported for an hour after that pass, by its process.",
-        unit="{source}",
-    )
-
-    meter.create_observable_gauge(
-        name="loom.knowledge.rolling_overdue_sources",
-        callbacks=[_rolling_overdue_sources],
-        description="Active rolling sources whose oldest copy waits past its re-derive age, "
-        "as the knowledge_source_governance pass last counted them; each such copy is "
-        "removed at its window less a day. Reported for an hour after that pass, by its "
-        "process.",
-        unit="{source}",
-    )
+    _register_governance_gauges(meter)
 
     meter.create_observable_gauge(
         name="loom.quota.orgs_near",
@@ -1425,6 +1426,50 @@ def _register_worker_gauges(meter: Any) -> None:
         callbacks=[_breaker],
         description="Langfuse score-POST breaker: 0=closed 1=half-open 2=open",
         unit="1",
+    )
+
+
+def _register_governance_gauges(meter: Any) -> None:
+    """What the `knowledge_source_governance` pass last counted, each reported for an hour
+    after that pass by its process."""
+
+    meter.create_observable_gauge(
+        name="loom.knowledge.revocation_purge_overdue",
+        callbacks=[_revocation_overdue_entries],
+        description="Rolling sources whose credential was revoked and whose copies are not "
+        "all purged by their rolling_revocation_purge_s bound, as the "
+        "knowledge_source_governance pass last counted them. Reported for an hour after "
+        "that pass, by its process.",
+        unit="{source}",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.source.tags_pending",
+        callbacks=[_tags_pending_owners],
+        description="Sources and repository document sets whose copies do not all carry "
+        "their card's tags yet, as the knowledge_source_governance pass last left them; "
+        "mirrored sources are not counted. Reported for an hour after that pass, by its "
+        "process.",
+        unit="{owner}",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.catalog.cards_probe_failing",
+        callbacks=[_cards_probe_failing_sources],
+        description="Active sources whose card's examples last failed or rely on a field "
+        "their last complete listing lacked, as the knowledge_source_governance pass "
+        "last counted them. Reported for an hour after that pass, by its process.",
+        unit="{source}",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.knowledge.rolling_overdue_sources",
+        callbacks=[_rolling_overdue_sources],
+        description="Active rolling sources whose oldest copy waits past its re-derive age, "
+        "as the knowledge_source_governance pass last counted them; each such copy is "
+        "removed at its window less a day. Reported for an hour after that pass, by its "
+        "process.",
+        unit="{source}",
     )
 
 
@@ -1909,6 +1954,7 @@ def register_state_gauges(
     slack_follow_probe: Callable[[], CodeSeries] | None = None,
     requalify_probe: Callable[[], CodeSeries] | None = None,
     recording_stall_probe: Callable[[], CodeSeries] | None = None,
+    permission_recheck_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1924,6 +1970,9 @@ def register_state_gauges(
 
     `index_cache_probe` feeds the document index reads and their cache misses, per
     ClickHouse replica, from one `system.query_log` read on the lease holder.
+
+    `permission_recheck_probe` feeds the share of permission rechecks that failed, by
+    source kind, from the rechecks' audit rows, on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -1937,6 +1986,7 @@ def register_state_gauges(
         _register_slack_follow_gauge(meter, slack_follow_probe)
         _register_requalify_gauge(meter, requalify_probe)
         _register_recording_stall_gauge(meter, recording_stall_probe)
+        _register_permission_recheck_gauge(meter, permission_recheck_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
@@ -1956,9 +2006,89 @@ def register_state_gauges(
         _register_success_gauges(meter)
         _register_health_gauges(meter)
         _register_code_tier_gauges(meter)
+        _register_security_canary_gauges(meter)
+        _register_governance_journal_gauges(meter)
         log.info("loom state gauges registered")
     except Exception as e:  # noqa: BLE001 — gauge wiring must not stop startup
         log.warning("state gauge registration failed: %s", e)
+
+
+def _register_governance_journal_gauges(meter: Any) -> None:
+    """The governance outbox's drain, as this process's drainer passes last left it: a
+    process that holds no journal lease, waits for the genesis, has no journal store or
+    may no longer run passes reports no reading, so `LoomGovernanceJournalFailing` has no
+    series without a store. The straggler and refused-write counts are this process's own
+    since it started."""
+    from opentelemetry.metrics import Observation
+
+    def _drained(name: str) -> Callable[[Any], Any]:
+        def cb(_options: Any) -> Any:
+            from server.workers import governance_journal_drainer as drainer
+            from server.workers import leader
+
+            # A process whose workers lease went stale runs no more passes: the holder's
+            # reading counts, until the supervisor's stop drops this one's. `fresh`, not
+            # `held`: a workers child, where the drainer runs by default, never holds it.
+            lease = leader.current()
+            if lease is not None and not lease.fresh():
+                return []
+            state = drainer.state()
+            return [Observation(int(getattr(state, name)))] if state.measured else []
+
+        return cb
+
+    def _stragglers_cb(_options: Any) -> Any:
+        from server.workers import governance_journal_drainer as drainer
+
+        state = drainer.state()
+        return [Observation(state.stragglers_total)] if state.configured else []
+
+    def _failed_cb(_options: Any) -> Any:
+        from server.core import governance_journal
+
+        if governance_journal.store() is None:
+            return []
+        return [
+            Observation(governance_journal.FAILED[effect], attributes={"effect": effect})
+            for effect in ("restrictive", "widening")
+        ]
+
+    meter.create_observable_gauge(
+        name="loom.governance.outbox_undrained",
+        callbacks=[_drained("undrained")],
+        description="Governance outbox rows committed after the journal's watermark, as "
+        "the drainer's last pass counted them",
+        unit="{row}",
+    )
+    meter.create_observable_gauge(
+        name="loom.governance.outbox_oldest_undrained_seconds",
+        callbacks=[_drained("oldest_undrained_seconds")],
+        description="Seconds the oldest governance outbox row has waited for the journal, "
+        "a straggler appended late included; above 60 the store is down or the drainer "
+        "does not run",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.governance.journal_lag_seconds",
+        callbacks=[_drained("lag_seconds")],
+        description="The longest a record of the drainer's last pass with appends waited "
+        "between its commit and its append",
+        unit="s",
+    )
+    meter.create_observable_counter(
+        name="loom.governance.outbox_stragglers",
+        callbacks=[_stragglers_cb],
+        description="Outbox rows this process's drainer found behind its hold-back and "
+        "appended late, since it started: a replica lagged past its measured delay",
+        unit="{row}",
+    )
+    meter.create_observable_counter(
+        name="loom.governance.outbox_failed",
+        callbacks=[_failed_cb],
+        description="Governance outbox writes this process saw refused since it started, by "
+        "effect; each refusal refused its change",
+        unit="{write}",
+    )
 
 
 def process_fd_reading() -> tuple[int, int]:
@@ -2021,9 +2151,20 @@ def set_worker_success(name: str, finished: float | None, objective_s: float) ->
 
 
 def clear_worker_success(name: str) -> None:
-    """Stop exporting a worker's success age: this process runs it no more."""
+    """Stop exporting a worker's success age: this process runs it no more, or not while
+    it is held for an LLM."""
     with _worker_failure_lock:
         _worker_success.pop(_short_label(name), None)
+
+
+def start_worker_success(name: str, at: float, objective_s: float) -> None:
+    """Publish a worker's success age from `at` (Unix seconds) unless one is exported: a
+    worker whose hold for an LLM ended starts a new age then. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _worker_success.setdefault(_short_label(name), (float(at), float(objective_s)))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
 
 
 def set_source_freshness(
@@ -2119,6 +2260,15 @@ def set_tags_pending(owners: int) -> None:
         pass
 
 
+def set_revocation_overdue(entries: int) -> None:
+    """Publish how many revocation purge entries are past their due time. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _revocation_overdue[:] = [(int(entries), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_cards_probe_failing(sources: int) -> None:
     """Publish how many active sources the catalogue leg counted with a failing card probe.
     Never raises."""
@@ -2174,6 +2324,53 @@ def set_live_probe_failing_operations(count: int, *, fresh_for: float) -> None:
         pass
 
 
+def set_security_canary(
+    failing: int | None, last_pass_at: float | None, *, fresh_for: float
+) -> None:
+    """Record the security canary's failing checks (None with the canary off) and when its
+    newest passing round started (Unix seconds, None when none did), reported for
+    `fresh_for` seconds. Never raises."""
+    global _canary_failing, _canary_last_pass, _canary_until
+    try:
+        with _canary_lock:
+            _canary_failing = None if failing is None else int(failing)
+            _canary_last_pass = None if last_pass_at is None else float(last_pass_at)
+            _canary_until = time.monotonic() + float(fresh_for)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _canary_reading(which: str) -> Callable[[Any], Any]:
+    def _cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        with _canary_lock:
+            if time.monotonic() >= _canary_until:
+                return []
+            value = _canary_failing if which == "failing" else _canary_last_pass
+        return [] if value is None else [Observation(value)]
+
+    return _cb
+
+
+def _register_security_canary_gauges(meter: Any) -> None:
+    meter.create_observable_gauge(
+        name="loom.security_canary.failing_checks",
+        callbacks=[_canary_reading("failing")],
+        description="Checks of the security canary's newest round that failed or did not "
+        "run; 0 while security_canary_org is empty, absent with the canary off",
+        unit="{check}",
+    )
+    meter.create_observable_gauge(
+        name="loom.security_canary.last_pass_timestamp",
+        callbacks=[_canary_reading("last_pass")],
+        description="Unix seconds at which the newest security canary round whose every "
+        "check passed started; absent when none did within the canary's read window (two "
+        "intervals, a round and an hour)",
+        unit="s",
+    )
+
+
 def _purge_lag_age(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
@@ -2208,6 +2405,15 @@ def _tags_pending_owners(_options: Any) -> Any:
 
     with _worker_failure_lock:
         items = list(_tags_pending)
+    now = time.time()
+    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+
+
+def _revocation_overdue_entries(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_revocation_overdue)
     now = time.time()
     return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
 

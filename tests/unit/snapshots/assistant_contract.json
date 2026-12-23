@@ -47,6 +47,7 @@
       "citations",
       "completion",
       "coverage",
+      "history_used",
       "id",
       "model",
       "not_checked",
@@ -70,6 +71,13 @@
               "title": "Content",
               "type": "string"
             },
+            "name": {
+              "default": "",
+              "description": "A display name for who said it, at most 64 characters: an untrusted label the model sees inside the history fence, never identity or authority; '' for none.",
+              "maxLength": 64,
+              "title": "Name",
+              "type": "string"
+            },
             "role": {
               "description": "Who said it: the caller (`user`) or the assistant.",
               "enum": [
@@ -78,6 +86,25 @@
               ],
               "title": "Role",
               "type": "string"
+            },
+            "speaker": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "asker",
+                    "person",
+                    "bot",
+                    "assistant"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Who said it, an untrusted label: asker (the default for user), person, bot, or assistant (the default and only value for assistant).",
+              "title": "Speaker"
             }
           },
           "required": [
@@ -103,14 +130,55 @@
           "description": "About how many characters (not bytes) the answer should be, a hint the model is told and never a cut; none by default.",
           "title": "Answer Chars"
         },
+        "audience": {
+          "anyOf": [
+            {
+              "maxLength": 320,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read",
+          "title": "Audience"
+        },
+        "effort": {
+          "default": "",
+          "description": "How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort.",
+          "enum": [
+            "",
+            "low",
+            "medium",
+            "high"
+          ],
+          "title": "Effort",
+          "type": "string"
+        },
         "history": {
-          "description": "Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom stores none.",
+          "description": "Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom fits them into a budget of UTF-8 bytes and stores none.",
           "items": {
             "$ref": "#/$defs/AssistantMessage"
           },
           "maxItems": 50,
           "title": "History",
           "type": "array"
+        },
+        "history_budget_chars": {
+          "anyOf": [
+            {
+              "maximum": 1000000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can only lower the deployment's history share; none by default.",
+          "title": "History Budget Chars"
         },
         "include_per_item": {
           "anyOf": [
@@ -378,6 +446,12 @@
               "title": "Duration Ms",
               "type": "integer"
             },
+            "effort_applied": {
+              "default": false,
+              "description": "Whether a model turn was sent with a reasoning effort; false where none was.",
+              "title": "Effort Applied",
+              "type": "boolean"
+            },
             "model": {
               "description": "The model that answered.",
               "title": "Model",
@@ -454,6 +528,34 @@
             "outcome"
           ],
           "title": "AssistantCompletion",
+          "type": "object"
+        },
+        "AssistantHistoryUsed": {
+          "description": "What the answer did with the caller's earlier messages to fit its history budget.\n\nThe counts cover the earlier user and assistant messages that hold text: a message\ndropped before fitting, one with no text or on the chat route a system or tool\nmessage, is in no count.",
+          "properties": {
+            "cut": {
+              "default": 0,
+              "description": "Messages read only up to a cut mark.",
+              "minimum": 0,
+              "title": "Cut",
+              "type": "integer"
+            },
+            "left_out": {
+              "default": 0,
+              "description": "Earlier messages with text left out to fit the budget.",
+              "minimum": 0,
+              "title": "Left Out",
+              "type": "integer"
+            },
+            "read": {
+              "default": 0,
+              "description": "Earlier messages with text the model read, whole or cut.",
+              "minimum": 0,
+              "title": "Read",
+              "type": "integer"
+            }
+          },
+          "title": "AssistantHistoryUsed",
           "type": "object"
         },
         "AssistantNotChecked": {
@@ -1539,6 +1641,18 @@
           "title": "Answer",
           "type": "string"
         },
+        "audience": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audience"
+        },
         "citations": {
           "items": {
             "$ref": "#/$defs/AssistantCitation"
@@ -1569,6 +1683,10 @@
           ],
           "default": null,
           "description": "The union of the coverage blocks of the answer's searches; null when it made no search that reports one."
+        },
+        "history_used": {
+          "$ref": "#/$defs/AssistantHistoryUsed",
+          "description": "How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut."
         },
         "mirrored": {
           "default": false,
@@ -1845,6 +1963,19 @@
     },
     {
       "category": "configuration",
+      "next_step": "This server does not answer under an audience yet; ask without one, or ask again once ops.capabilities reports assistant_audience as enforced.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "assistant_audience_unsupported",
+      "when": [
+        [
+          "AUTH_INSUFFICIENT",
+          "assistant_audience_unsupported"
+        ]
+      ]
+    },
+    {
+      "category": "configuration",
       "next_step": "Answers are switched off right now.",
       "outcome": "disabled",
       "retryable": false,
@@ -1966,6 +2097,19 @@
       ]
     },
     {
+      "category": "input",
+      "next_step": "The request's history is not valid. Fix what the error names and ask again.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "history",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "history_invalid"
+        ]
+      ]
+    },
+    {
       "category": null,
       "next_step": "The assistant is unavailable right now; try again in a minute.",
       "outcome": "error",
@@ -2034,6 +2178,14 @@
             "op": "memory.search",
             "origin": "host_context",
             "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -2045,29 +2197,6 @@
         "operation": "memory.search",
         "origin": "host_context",
         "outcome": "ok"
-      },
-      {
-        "choices": [],
-        "id": "<run_id>",
-        "object": "loom.step",
-        "steps": [
-          {
-            "duration_ms": 0,
-            "label": "Searching memories",
-            "ok": true,
-            "op": "memory.search",
-            "origin": "host_context",
-            "phase": "searching"
-          },
-          {
-            "duration_ms": 0,
-            "label": "Searching documents",
-            "ok": true,
-            "op": "knowledge.search",
-            "origin": "host_context",
-            "phase": "searching"
-          }
-        ]
       },
       {
         "choices": [],
@@ -2186,6 +2315,11 @@
           "trimmed": {},
           "withheld": {}
         },
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
+        },
         "id": "<run_id>",
         "not_checked": [],
         "object": "loom.citations",
@@ -2227,6 +2361,7 @@
           "cost_status": "reported",
           "cost_usd": 0.0,
           "duration_ms": 0,
+          "effort_applied": false,
           "model": "fake-echo-1",
           "outcome": "no_answer",
           "queue_ms": 0,
@@ -2261,6 +2396,14 @@
             "op": "memory.search",
             "origin": "host_context",
             "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -2272,29 +2415,6 @@
         "operation": "memory.search",
         "origin": "host_context",
         "outcome": "ok"
-      },
-      {
-        "choices": [],
-        "id": "<run_id>",
-        "object": "loom.step",
-        "steps": [
-          {
-            "duration_ms": 0,
-            "label": "Searching memories",
-            "ok": true,
-            "op": "memory.search",
-            "origin": "host_context",
-            "phase": "searching"
-          },
-          {
-            "duration_ms": 0,
-            "label": "Searching documents",
-            "ok": true,
-            "op": "knowledge.search",
-            "origin": "host_context",
-            "phase": "searching"
-          }
-        ]
       },
       {
         "choices": [],
@@ -2496,6 +2616,11 @@
           "trimmed": {},
           "withheld": {}
         },
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
+        },
         "id": "<run_id>",
         "not_checked": [],
         "object": "loom.citations",
@@ -2546,6 +2671,7 @@
           "cost_status": "reported",
           "cost_usd": 0.0,
           "duration_ms": 0,
+          "effort_applied": false,
           "model": "fake-echo-1",
           "outcome": "ok",
           "queue_ms": 0,
@@ -2580,6 +2706,14 @@
             "op": "memory.search",
             "origin": "host_context",
             "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -2591,29 +2725,6 @@
         "operation": "memory.search",
         "origin": "host_context",
         "outcome": "ok"
-      },
-      {
-        "choices": [],
-        "id": "<run_id>",
-        "object": "loom.step",
-        "steps": [
-          {
-            "duration_ms": 0,
-            "label": "Searching memories",
-            "ok": true,
-            "op": "memory.search",
-            "origin": "host_context",
-            "phase": "searching"
-          },
-          {
-            "duration_ms": 0,
-            "label": "Searching documents",
-            "ok": true,
-            "op": "knowledge.search",
-            "origin": "host_context",
-            "phase": "searching"
-          }
-        ]
       },
       {
         "choices": [],
@@ -2877,6 +2988,11 @@
           "trimmed": {},
           "withheld": {}
         },
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
+        },
         "id": "<run_id>",
         "not_checked": [
           {
@@ -2940,6 +3056,7 @@
           "cost_status": "reported",
           "cost_usd": 0.0,
           "duration_ms": 0,
+          "effort_applied": false,
           "model": "fake-echo-1",
           "outcome": "ok_partial",
           "queue_ms": 0,
@@ -2974,6 +3091,14 @@
             "op": "memory.search",
             "origin": "host_context",
             "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -2985,29 +3110,6 @@
         "operation": "memory.search",
         "origin": "host_context",
         "outcome": "ok"
-      },
-      {
-        "choices": [],
-        "id": "<run_id>",
-        "object": "loom.step",
-        "steps": [
-          {
-            "duration_ms": 0,
-            "label": "Searching memories",
-            "ok": true,
-            "op": "memory.search",
-            "origin": "host_context",
-            "phase": "searching"
-          },
-          {
-            "duration_ms": 0,
-            "label": "Searching documents",
-            "ok": true,
-            "op": "knowledge.search",
-            "origin": "host_context",
-            "phase": "searching"
-          }
-        ]
       },
       {
         "choices": [],
@@ -3045,6 +3147,14 @@
             "op": "memory.search",
             "origin": "host_context",
             "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -3056,29 +3166,6 @@
         "operation": "memory.search",
         "origin": "host_context",
         "outcome": "ok"
-      },
-      {
-        "choices": [],
-        "id": "<run_id>",
-        "object": "loom.step",
-        "steps": [
-          {
-            "duration_ms": 0,
-            "label": "Searching memories",
-            "ok": true,
-            "op": "memory.search",
-            "origin": "host_context",
-            "phase": "searching"
-          },
-          {
-            "duration_ms": 0,
-            "label": "Searching documents",
-            "ok": true,
-            "op": "knowledge.search",
-            "origin": "host_context",
-            "phase": "searching"
-          }
-        ]
       },
       {
         "choices": [],

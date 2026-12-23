@@ -76,8 +76,10 @@ MAX_COMBOS = 64
 _DEFECT_MESSAGE = re.compile(
     r"^module '[\w.]+' has no attribute"
     r"|unexpected keyword argument"
+    r"|got multiple values for argument"
     r"|missing \d+ required (?:positional|keyword-only) argument"
-    r"|takes \d+ positional arguments? but \d+ (?:was|were) given"
+    r"|takes (?:from \d+ to )?\d+ positional arguments? but \d+ "
+    r"(?:positional arguments? \(and \d+ keyword-only arguments?\) )?(?:was|were) given"
 )
 
 
@@ -189,8 +191,10 @@ class RecordingCH:
         *,
         settings: dict[str, Any] | None = None,
         external_data: Any = None,
+        dedup: bool = True,
     ) -> None:
-        # The real client's keywords: its settings and external data change no statement.
+        # The real client's keywords: its settings, external data and deduplication token
+        # change no statement.
         self.calls.append(("execute", sql, dict(params or {})))
 
     async def command(self, sql: str, params: dict[str, Any] | None = None) -> None:

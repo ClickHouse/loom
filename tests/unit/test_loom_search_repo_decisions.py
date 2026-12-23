@@ -1368,3 +1368,34 @@ async def test_a_fact_the_search_ranked_down_never_leads_from_the_top(
     out = MemorySearchOutput(results=[*rows, far], embedding_model="fake")
     payload = await _assemble(monkeypatch, out, namespace_scope="this")
     assert _lead(payload) == lead
+
+
+def test_the_reads_a_memory_section_names_carry_the_audience_the_search_named() -> None:
+    """Fails when the memory section's next page, or the read of the document a decision's
+    quote was said in, drops the audience the search was cut to: the reader's next call
+    would find the page expired or read for the caller alone."""
+    from datetime import UTC, datetime
+
+    from server.auth import reach
+    from server.memory.api.models_trust import QuoteOut
+    from server.memory.app.decision_trust import TrustFields
+
+    trust = TrustFields(
+        origin="meeting",
+        quote=QuoteOut(text="we ship on friday", said_at=datetime(2026, 1, 2, tzinfo=UTC)),
+        source_title="Planning",
+        quote_source=("team", "meetings/planning.md"),
+    )
+    dumped = {"results": [], "next_page": "page/abc@0"}
+    with reach.bound(reach.Reach(org="acme", audience=reach.parse_audience("group:g"))):
+        section = fanout.memory_section(dict(dumped), "launch", "team")
+        quote = fanout.decision_quote(trust)
+    assert section["cut"]["next"]["arguments"]["audience"] == "group:g"
+    assert quote is not None and quote.next is not None
+    assert quote.next.arguments == {
+        "source_uri": "meetings/planning.md",
+        "namespace": "team",
+        "audience": "group:g",
+    }
+    plain = fanout.memory_section(dict(dumped), "launch", "team")
+    assert "audience" not in plain["cut"]["next"]["arguments"]

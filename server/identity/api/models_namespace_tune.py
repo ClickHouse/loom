@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, model_validator
 from server.code.domain.index.remote import READ_REFERENCE
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_findings import FindingEvidence
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
@@ -42,7 +43,7 @@ def _memories() -> list[TuneSource]:
     return ["memories"]
 
 
-class NamespaceTuneInput(ReplyChars, PerItemInput):
+class NamespaceTuneInput(ReplyChars, PerItemInput, AudienceInput):
     """Draft changes to a namespace's rules, categories, guide, ontology and document
     settings. The rules, categories and guide come from what its rows and the audit show,
     the ontology from its entity graph, and the chunking and extractor settings from its
@@ -283,7 +284,7 @@ class TuneCodeSkip(BaseModel):
     repo: str = ""
 
 
-class NamespaceTuneOutput(BaseModel):
+class NamespaceTuneOutput(AudienceEcho):
     org: str
     namespace: str
     # When the drafts were read (UTC).

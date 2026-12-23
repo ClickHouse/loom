@@ -44,7 +44,7 @@ class AdminRoutes:
         )
 
     async def bots_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/bots.list` (platform_admin). The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), redirect URIs and identity labels (`reads_as`)."""
+        """`POST /v1/admin/bots.list` (org_admin). The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`)."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/bots.list", json=body or {}
         )
@@ -235,6 +235,24 @@ class AdminRoutes:
         """`GET /v1/admin/schema.status` (platform_admin). Report the gap between what migrations expect and what's in CH. `params` are its query parameters."""
         return await self._agent.transport.request_json(
             "GET", "/v1/admin/schema.status", params=params
+        )
+
+    async def security_canary_remove(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/security_canary.remove` (platform_admin). Disable the security canary's principal and erase and delete its namespaces."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/security_canary.remove", json=body or {}
+        )
+
+    async def security_canary_results(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/security_canary.results` (platform_admin). Read a security canary round: running, finished with each check, or unknown."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/security_canary.results", json=body or {}
+        )
+
+    async def security_canary_run(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/security_canary.run` (platform_admin). Start a security canary round, or attach to the one running in the deployment."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/security_canary.run", json=body or {}
         )
 
     async def settings_history(self, body: dict[str, Any] | None = None) -> Any:

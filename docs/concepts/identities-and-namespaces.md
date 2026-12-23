@@ -820,7 +820,8 @@ document source that follows its store's permissions, each shown only to a reade
 store admits ([document sources](../architecture/document-sources.md#the-mirror)). No
 token reaches one (only a platform admin's erasure names one), so `namespace.register`
 and `namespace.restore` refuse the form. A namespace named `crs-` and 24 hex digits is
-reserved the same way, for code stores.
+reserved the same way, for code stores, and so is any name that ends in `~derived`, for a
+namespace's derived rows ([labels](../architecture/labels.md)).
 
 On the op transports (`POST /v1/{op}` and MCP) and the routes the
 [security invariants](../architecture/security.md#invariants) list, a call names a

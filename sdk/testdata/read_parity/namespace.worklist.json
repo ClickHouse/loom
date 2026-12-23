@@ -216,6 +216,12 @@
         "code": ""
       },
       {
+        "kind": "channel_proposed",
+        "cause": "role",
+        "listing_role": "admin",
+        "code": ""
+      },
+      {
         "kind": "correction",
         "cause": "role",
         "listing_role": "writer",

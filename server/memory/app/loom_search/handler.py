@@ -3,10 +3,12 @@ server/memory/api/models_loom_search.py; the legs and assembly in memory/app/loo
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
 
+from server.auth import reach
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.past_time import merged_coverage
@@ -69,15 +71,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     (`BudgetDeadline`), with the coverage of every section's leg. At another time the
     sections that read then answer, and the coverage adds their merged past-time block
     (`_at_a_time`)."""
-    if input.reviewed_only and input.bodies == "unit":
-        # Refused before any read: a unit body is document text, which no review covers.
-        raise ValidationError("reviewed_only cannot be combined with bodies")
-    # The transport projects the hits once their receipts are committed.
-    read_projection.resolve_names(SEARCH_HIT_FIELDS, input.fields)
-    # Refused before any leg runs, so no section answers it as its own error.
-    date_window.window(input)  # refuses `until` earlier than `since`
-    if input.match == "all":
-        check_every_token(knowledge_bm25.tokenize(input.query))
+    _refuse_unsearchable(input)
     # A page continues the call that parked it in the order that call was served in, and
     # does not run the order rule: the build that served it may have taken a query with
     # no word and no filter, which any other call is refused for. A memory page continues
@@ -128,17 +122,13 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         memory_hits = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         pasts = payload.pop(SERVED_PAST, [])
-        empty = not any(leg.hits for leg in cov.legs)
-        if plan.instants is not None:
-            past = merged_coverage(plan.instants, pasts, namespace=plan.namespace)
-            coverage = _at_a_time(cov, past, empty=empty, view=plan.view)
-        else:
-            coverage = finish_coverage(cov, empty=empty, view=plan.view)
-        if plan.named == ():
-            # A named set the caller reads none of: nothing it asked for was searched.
-            coverage = coverage.model_copy(update={"complete": False})
+        coverage = _answer_coverage(plan, cov, pasts)
         metrics.record_coverage("search.query", coverage)
-        applied = [a for a in (plan.order_applied, plan.live_applied) if a is not None]
+        applied = [
+            a
+            for a in (plan.order_applied, plan.live_applied, plan.recheck_applied)
+            if a is not None
+        ]
         applied += payload.pop(SERVED_APPLIED, [])
         out = SearchOutput.model_validate(
             {
@@ -156,11 +146,47 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         return out
 
 
-def _at_a_time(cov: Coverage, past: Coverage, *, empty: bool, view: CoverageView) -> Coverage:
+def _refuse_unsearchable(input: SearchInput) -> None:
+    """Refuses, before any leg runs, a request no section may answer: a review filter
+    beside unit bodies, an unknown hit field, a date window that ends before it starts, or
+    a `match: "all"` query of more words than it takes."""
+    if input.reviewed_only and input.bodies == "unit":
+        # Refused before any read: a unit body is document text, which no review covers.
+        raise ValidationError("reviewed_only cannot be combined with bodies")
+    # The transport projects the hits once their receipts are committed.
+    read_projection.resolve_names(SEARCH_HIT_FIELDS, input.fields)
+    # Refused before any leg runs, so no section answers it as its own error.
+    date_window.window(input)  # refuses `until` earlier than `since`
+    if input.match == "all":
+        check_every_token(knowledge_bm25.tokenize(input.query))
+
+
+def _answer_coverage(plan: SearchPlan, cov: Coverage, pasts: Sequence[Coverage]) -> Coverage:
+    """The answer's coverage block: its legs' coverage, finished, merged with `pasts`, the
+    past-time blocks of the sections that read at another time when the plan asked for one
+    (`_at_a_time`), and incomplete for a named set the caller reads none of."""
+    empty = not any(leg.hits for leg in cov.legs)
+    narrowed = reach.narrowed()
+    if plan.instants is not None:
+        past = merged_coverage(plan.instants, pasts, namespace=plan.namespace)
+        coverage = _at_a_time(cov, past, empty=empty, view=plan.view, narrowed=narrowed)
+    else:
+        coverage = finish_coverage(cov, empty=empty, view=plan.view, narrowed=narrowed)
+    if plan.named == ():
+        # A named set the caller reads none of: nothing it asked for was searched.
+        coverage = coverage.model_copy(update={"complete": False})
+    return coverage
+
+
+def _at_a_time(
+    cov: Coverage, past: Coverage, *, empty: bool, view: CoverageView, narrowed: bool = False
+) -> Coverage:
     """The coverage of an answer at another time: its legs' block, finished as today's
     is, with the past-time fields of `past`, the merged block of its sections that read
     then; complete when both are, and `past`'s sentence first."""
-    legs = finish_coverage(cov, empty=empty, view=view, past_complete=past.complete)
+    legs = finish_coverage(
+        cov, empty=empty, view=view, past_complete=past.complete, narrowed=narrowed
+    )
     return legs.model_copy(
         update={
             "clock": past.clock,

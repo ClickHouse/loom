@@ -46,8 +46,7 @@ PROJECTION_ALWAYS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
         "conversations": frozenset({"ref", "namespace", "next", "source_class"}),
         # A tracker record: its kind and number in its tracker namespace, and its link.
         "tracker": frozenset({"namespace", "kind", "number", "url", "source_class"}),
-        # A connected source's result: its id and link there, and on knowledge.search
-        # the source the request named.
+        # A connected source's result: its id and link there, and the source it came from.
         "live": frozenset({"id", "url", "source", "source_class"}),
     }
 )

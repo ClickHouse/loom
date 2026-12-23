@@ -78,3 +78,16 @@ describe("teams on a tracker add", () => {
     expect(getNamespace).not.toHaveBeenCalled();
   });
 });
+
+describe("an app's client credentials on a tracker add", () => {
+  it("offers the app's client id and secret in place of the API key", async () => {
+    classified("standard");
+    const { container } = open();
+    expect(screen.getByLabelText(/^Read-only API key/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "App client credentials" }));
+    expect(screen.queryByLabelText(/^Read-only API key/)).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Client ID" })).toBeTruthy();
+    expect(screen.getByLabelText(/^Client secret/)).toBeTruthy();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+});

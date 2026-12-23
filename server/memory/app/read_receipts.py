@@ -23,9 +23,10 @@ declared:
   row, and a refused reply records nothing. So does a call that continues a cut answer
   (it names a position earlier pages served, `read_envelope.continues`), whose reply
   leaves out the items those pages served and recorded. The answer's items are read from
-  it with each list cut as the reply cut it (`_kept_view`), and an item only a dropped
-  entry names is left out too. A direct answer and a held one commit through the same
-  step (`_commit_answer`), a held one under the private work it was made in.
+  it with each list cut as the reply cut it, its live legs' hits cut with its live hits
+  (`_kept_view`); an item only a dropped entry names is left out too. A direct answer
+  and a held one commit through the same step (`_commit_answer`), a held one under the
+  private work it was made in.
 
 The write is gated: `read_receipts_enabled`, and every live replica on the migration that
 added the private table and the reader columns or later (an older one's erasure knows
@@ -49,7 +50,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
 from server.auth import context as auth_context
 from server.core import instances, request_work
@@ -58,7 +59,9 @@ from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import record_bound_ns
-from server.core.read_envelope import Coverage, continues, current_budget
+from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
+from server.insights.domain.audit_chain import MarkRemoved
+from server.knowledge.app import live_search
 from server.memory.app import read_batch, recall_credit, receipt_commit
 from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
@@ -85,6 +88,10 @@ from server.memory.domain.trust import row_content_sha256
 from server.memory.store import read_receipts as store
 from server.observability import degradations
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
+    from server.auth.reach import Reach
 
 log = logging.getLogger(__name__)
 
@@ -231,14 +238,46 @@ def held_commit_ms() -> int:
     return 0 if scope is None else scope.commit_ms
 
 
+# The list of an answer's live hits (`search.query`'s and `knowledge.search`'s): the hits
+# its served live legs (`_live_legs`) name, in their order.
+_LIVE_HITS: Final = "live.results"
+
+
 def _kept_view(out: Any, kept: Mapping[str, tuple[int, int, int]]) -> Any:
     """`out` with the list at each path of `kept` cut to the items the reply kept, where
     `out` holds a list there as long as the answer's was: HTTP's reply is `out`'s dump, and
     MCP's lean shape keeps a list's items one for one. A list of another length, one the
-    reply reshaped, is left whole. Copies are shallow, so private attributes stay."""
+    reply reshaped, is left whole. A cut of the live hits cuts the hits its live legs name
+    with them (`_cut_legs`). Copies are shallow, so private attributes stay."""
     for path, (first, end, held) in kept.items():
         out = _cut_at(out, path.split("."), slice(first, end), held)
+    if (live := kept.get(_LIVE_HITS)) is not None:
+        # A live list is cut to a prefix, never served from an offset (`live_paths`).
+        _, end, held = live
+        out = _cut_legs(out, end, held)
     return out
+
+
+def _cut_legs(out: Any, k: int, held: int) -> Any:
+    """`out` with its live legs (`_live_legs`) serving only the first `k` of the `held` live
+    hits, where its served legs name that many: the hits those legs name (`locators`), in
+    order, are the answer's live list (`live_search._fill`). A leg the cut reached serves
+    its first hits as a leg the hit budget displaced does (`live_search.served_prefix`),
+    and keeps its own row; a hit the reply left out has none."""
+    legs = getattr(out, "_live_legs", ())
+    if sum(len(leg.locators) for leg in legs if leg.state in SERVED_STATES) != held:
+        return out
+    cut = []
+    for leg in legs:
+        if leg.state in SERVED_STATES:
+            n = min(k, len(leg.locators))
+            if n < len(leg.locators):
+                leg = live_search.served_prefix(leg, n)
+            k -= n
+        cut.append(leg)
+    copied = copy.copy(out)
+    copied._live_legs = tuple(cut)
+    return copied
 
 
 def _cut_at(node: Any, keys: Sequence[str], kept: slice, held: int) -> Any:
@@ -410,11 +449,11 @@ def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None
 @_never_fails
 def note_card(namespace: str, card_type: str, name: str) -> None:
     """Note a catalogue card the running op reads from its start, at its `catalog://`
-    address, for a request that reads as its token's subject alone (`_as_subject_alone`):
-    the usage prior counts the receipt as that subject's own read, so a read another party
-    makes under the subject leaves none."""
+    address, for a request whose receipts tell it from another caller's
+    (`principal_recorded`): the usage prior counts the receipt as its principal set's own
+    read, so a read another party makes under the subject leaves none."""
     notes = _open_notes()
-    if notes is not None and namespace and name and _as_subject_alone():
+    if notes is not None and namespace and name and principal_recorded(auth_context.current_auth()):
         add_note(notes, CATALOG_CARD, namespace, card_receipt_key(card_type, name), Noted())
 
 
@@ -518,9 +557,9 @@ def _replicas_can_erase(*, refused: bool = False) -> bool:
 def is_private_answer(served: Sequence[tuple[Item, Noted]], *, noted_private: bool) -> bool:
     """Whether an answer's receipts go to the private store: its request read a mirror,
     it ran as private work or noted a revision under it (`noted_private`), or it carried
-    an item under a reserved name (a mirror's or a code store's), which the ordinary table
-    refuses with every row of its insert. Such an answer is routed whole, so one request's
-    rows are never split between the two."""
+    an item under a reserved name (a mirror's, a code store's or a derived shadow's), which
+    the ordinary table refuses with every row of its insert. Such an answer is routed
+    whole, so one request's rows are never split between the two."""
     return (
         noted_private
         or request_work.mirror_marked()
@@ -619,7 +658,7 @@ def _rows(
     input: Any, out: Any, served: list[tuple[Item, Noted]], private: bool
 ) -> list[dict[str, Any]]:
     """The rows of `served`, filed under the request's reader at the answer's time."""
-    reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
+    reader = dataclasses.replace(receipt_reader(input), as_of_ns=as_of_ns(out))
     return store.build_rows(reader, served, private=private)
 
 
@@ -656,12 +695,10 @@ def _reset_for_tests() -> None:
     _unrecorded, _raised = 0, 0
 
 
-def _caller_subject() -> str:
-    """The subject of the request's token, '' with authentication off: the `actor` a
-    receipt names, and the caller a request match (`recorded`) is made for."""
-    from server.auth.context import current_auth
-
-    return str(getattr(current_auth(), "subject", "") or "")
+def _caller_subject(auth: AuthInfo | None) -> str:
+    """The subject of the request's token `auth`, '' with authentication off: the `actor`
+    a receipt names, and the caller a request match (`recorded`) is made for."""
+    return str(getattr(auth, "subject", "") or "")
 
 
 async def recorded(
@@ -673,49 +710,82 @@ async def recorded(
     reads nothing and matches nothing. A failed read raises."""
     if not settings.read_receipts_enabled or not items:
         return set()
-    return await store.request_items(org, namespace, request_id, _caller_subject(), items)
+    caller = _caller_subject(auth_context.current_auth())
+    return await store.request_items(org, namespace, request_id, caller, items)
 
 
-def _as_subject_alone() -> bool:
-    """Whether the request reads as its token's subject alone: no party acts for another
-    (a delegated token's creator, a bearer acting on the subject's behalf, an end user's
-    agent), and it reads as no end user (none its token pins and none other than the
-    subject it names to the transport, which `_read_as` files a receipt under), under no
-    read scope and for no person a trusted caller named."""
-    from server.auth import unmapped_person
-    from server.auth.context import current_auth
+def principal_recorded(auth: AuthInfo | None) -> bool:
+    """Whether the receipts a request writes tell it from another caller's. They name its
+    subject, the bot behind it, the person it reads for and its audience (`_principal`),
+    and no other party, so they cannot for the assistant's per-answer token, whose reads
+    they would name as its caller's own (`answer_tokens.is_answer_token`), when its token
+    names a creator that is not the person a bot it names reads for, when a bearer acts
+    for another subject and is not the bot they name (`agents.bot_is_bearer`), or when it
+    reads for an end user (an end-user token's agent, `read_user_id`, `read_scope`, an
+    unmapped person a trusted caller names, or a user other than its subject it names to
+    the transport, which `_read_as` files a receipt under)."""
+    from server.auth import agents, answer_tokens, unmapped_person
     from server.observability.genai import admitted_identity
 
-    auth = current_auth()
-    acting = auth is not None and (
-        auth.creator
-        or auth.impersonated_by
+    # A trusted caller naming an unmapped person reads for them, whichever user it names:
+    # its receipts name that person (`_person`).
+    if unmapped_person.person():
+        return False
+    # The transports record a request that names no user as the token's subject.
+    named_user = named(admitted_identity().get("user_id"))
+    if auth is None:
+        return named_user is None
+    # A delegation token (`act`) and a strict acting-for call (the bot is the bearer)
+    # name the person as their creator and the bot that reads for them. Any other creator
+    # is a party the receipts do not name.
+    reads_for_creator = auth.creator == auth.subject and (auth.act or agents.bot_is_bearer(auth))
+    unnamed_creator = auth.creator and not reads_for_creator
+    unnamed_bearer = auth.impersonated_by and not agents.bot_is_bearer(auth)
+    # The assistant's per-answer token keeps its caller's subject, bot and person, even
+    # when minted from a delegation token: its receipts would file the assistant's reads
+    # as the caller's own.
+    return named_user in (None, auth.subject) and not (
+        answer_tokens.is_answer_token(auth)
+        or unnamed_creator
+        or unnamed_bearer
         or auth.agent_principal
         or auth.read_user_id
         or auth.read_scope
     )
-    # The transports record a request that names no user as the token's subject.
-    named_user = named(admitted_identity().get("user_id"))
-    return not acting and named_user in (None, _caller_subject()) and not unmapped_person.person()
 
 
 def card_reads_readable() -> bool:
-    """Whether this request may read the caller's card reads (`card_reads`): read receipts
-    are on and it reads as its token's subject alone, as each counted read was made."""
-    return settings.read_receipts_enabled and _as_subject_alone()
+    """Whether this request may read its principal set's card reads (`card_reads`): read
+    receipts are on and its receipts tell it from another caller's (`principal_recorded`),
+    as each counted read's do."""
+    return settings.read_receipts_enabled and principal_recorded(auth_context.current_auth())
 
 
 async def card_reads(
     org: str, cards: Sequence[tuple[str, str]], *, days: int
 ) -> dict[tuple[str, str], int]:
-    """How often the caller read each of `cards`, `(namespace, receipt key)`, from its
-    start in `org` in the last `days` days: its receipts of kind `catalog_card` under its
-    own token subject, filed for no end user, person, audience or bot. When
-    `card_reads_readable` is false nothing is read and every count is 0 ({}). A failed
-    read raises."""
+    """How often the caller's own principal set read each of `cards`, `(namespace,
+    receipt key)`, from its start in `org` in the last `days` days: its receipts of kind
+    `catalog_card`, filed for no end user, that name the subject, bot, person and
+    audience this request's own receipts name (`_principal`), so a bot's reads for one
+    person or audience never move the order it serves another, nor the person's own.
+    When `card_reads_readable` is false nothing is read and every count is 0 ({}). A
+    failed read raises."""
+    from server.auth import reach
+
     if not cards or not card_reads_readable():
         return {}
-    return await store.card_reads(org, cards, kind=CATALOG_CARD, actor=_caller_subject(), days=days)
+    principal = _principal(auth_context.current_auth(), reach.current())
+    return await store.card_reads(
+        org,
+        cards,
+        kind=CATALOG_CARD,
+        actor=principal.actor,
+        bot=principal.bot,
+        person=principal.person,
+        audience=principal.audience,
+        days=days,
+    )
 
 
 # ------------------------------------------------------------- catch-up positions
@@ -731,7 +801,7 @@ async def catch_up_watermark(org: str, namespace: str, item_key: str) -> int:
         return 0
     with own_write_reads():
         return await store.cursor_watermark(
-            org, namespace, CODE_CATCH_UP, item_key, _caller_subject()
+            org, namespace, CODE_CATCH_UP, item_key, _caller_subject(auth_context.current_auth())
         )
 
 
@@ -757,7 +827,7 @@ async def note_catch_up(
     try:
         if not past_kept and await catch_up_watermark(org, namespace, item_key) >= watermark:
             return False, "already_past"
-        reader = dataclasses.replace(_request_reader(input), org=org, run_id="", as_of_ns=0)
+        reader = dataclasses.replace(receipt_reader(input), org=org, run_id="", as_of_ns=0)
         item = Item(CODE_CATCH_UP, namespace, item_key)
         await store.insert_cursor(store.build_rows(reader, [(item, Noted(version=watermark))]))
     except Exception as e:  # noqa: BLE001 — the list was served; the position stays where it was
@@ -767,22 +837,24 @@ async def note_catch_up(
     return True, ""
 
 
-def _request_reader(input: Any) -> store.Reader:
-    """Who read, from the request: the token's subject and id, the agent the read counts
-    as, the user and session it read as (`_read_as`), the run, the op the caller invoked,
-    the consumer the request named and the unmapped person a trusted caller named."""
-    from server.auth import unmapped_person
+def receipt_reader(input: Any) -> store.Reader:
+    """Who read and for whom, from the request: its principal set (`_principal`: the
+    token's subject, the bot behind the call, the person it read for and the audience its
+    answer was served for), the token's id, the agent the read counts as, the user and
+    session it read as (`_read_as`), the run, the op the caller invoked and the consumer
+    the request named. Called on the request's own context, where its reach is bound."""
+    from server.auth import reach
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.observability.genai import admitted_identity, current_operation
     from server.observability.run_context import ledger_run_for
 
     auth = current_auth()
+    principal = _principal(auth, reach.current())
     # The request's own reader, under private work too: private work keeps a read out of
     # logs, spans and metrics, not out of its receipt, which goes to the private store.
     named_to_transport = admitted_identity()
-    subject = _caller_subject()
-    user_id, session_id = _read_as(input, subject, named_to_transport)
+    user_id, session_id = _read_as(input, principal.actor, named_to_transport)
     # A token's claim can hold a lone surrogate (a request that names its run, agent,
     # user or session with one is refused by the transports): an insert cannot encode
     # one, and fails with every row it carries.
@@ -793,7 +865,7 @@ def _request_reader(input: Any) -> store.Reader:
         # The run the op ledger and the exposure ledger file this request under, so
         # the three join on it: the request's own `run_id`, else the run bound to it.
         run_id=as_valid_unicode(ledger_run_for(getattr(input, "run_id", None))),
-        actor=subject,
+        actor=principal.actor,
         token_id=str(getattr(auth, "token_id", "") or ""),
         agent=as_valid_unicode(reader(input) or named(named_to_transport.get("agent")) or ""),
         user_id=as_valid_unicode(user_id),
@@ -801,8 +873,59 @@ def _request_reader(input: Any) -> store.Reader:
         # The client's name, never the subject-class fallback, so "named none" is one
         # value. A token's claim binds it; otherwise it is the request's own word.
         consumer=as_valid_unicode(recall_credit.current_named_consumer()),
-        person=unmapped_person.person(),
+        bot=principal.bot,
+        person=principal.person,
+        audience=principal.audience,
     )
+
+
+class _Principal(NamedTuple):
+    """The parties a receipt names (`receipt_reader`), which the usage prior matches
+    whole (`card_reads`): one value for both, so a query reads what a receipt of the same
+    call writes."""
+
+    actor: str
+    bot: str
+    person: str
+    audience: tuple[str, ...]
+
+
+def _principal(auth: AuthInfo | None, bound: Reach | None) -> _Principal:
+    """The principal set a request reads as: its token's subject ('' with authentication
+    off), the bot behind the call (`agents.bot_of`, the bot its ledger row and its quota
+    name), the person it reads for (`_person`) and the audience its answer is served for
+    (`_audience`)."""
+    from server.auth import agents
+
+    return _Principal(
+        actor=_caller_subject(auth),
+        bot=as_valid_unicode(agents.bot_of(auth)),
+        person=as_valid_unicode(_person(auth, bound)),
+        audience=_audience(bound),
+    )
+
+
+def _person(auth: AuthInfo | None, bound: Reach | None) -> str:
+    """The person a read was made for: the unmapped person a trusted caller named; else
+    the bound reach's, which is the token's own person, a delegation's or the one a
+    trusted caller acts for, and '' for a service account reading as itself; else, where
+    no reach is bound, the same person read from the token (`reach.person_of`); '' with
+    no token."""
+    from server.auth import reach, unmapped_person
+
+    if unmapped := unmapped_person.person():
+        return unmapped
+    if bound is not None:
+        return bound.person
+    return reach.person_of(auth) if auth is not None else ""
+
+
+def _audience(bound: Reach | None) -> tuple[str, ...]:
+    """The audience the answer was addressed to, as the one principal the ledger records
+    (`Audience.wire`): a group or `everyone` as named, never its members; none for the
+    caller alone or where no reach is bound."""
+    wire = bound.audience.wire() if bound is not None else ""
+    return (wire,) if wire else ()
 
 
 def _read_as(input: Any, subject: str, named_to_transport: Mapping[str, Any]) -> tuple[str, str]:
@@ -1046,3 +1169,25 @@ def stack_items(input: Any, out: Any) -> list[Item]:
     of each knowledge entry (`_document`)."""
     rows = [Item(MEMORY, namespace, key) for namespace, key in stack_keys(input, out)]
     return rows + [e._document for e in out.entries if e._document is not None]
+
+
+async def delete_for_source(org: str, namespace: str, source_id: str, *, mark: MarkRemoved) -> None:
+    """Delete the receipts of both stores that name one source's items in `namespace`,
+    inside the caller's delete path: the items are copies the source derived. `mark`
+    writes the audit chain's markers of each store's receipts before its delete."""
+    await store.delete_for_source(org, namespace, source_id, mark=mark)
+
+
+async def delete_for_addresses(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    mark: MarkRemoved,
+    recalled_only: bool = False,
+) -> None:
+    """Delete the receipts of both stores that name a document at one of `uris` in
+    `namespace`, inside the caller's delete path: a recalled document's receipt names its
+    address and no source (`store.delete_for_addresses`). `mark` writes the audit chain's
+    markers of each store's receipts before its delete."""
+    await store.delete_for_addresses(org, namespace, uris, mark=mark, recalled_only=recalled_only)

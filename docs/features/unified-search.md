@@ -148,8 +148,10 @@ configuration. Another person's registration or a shared ingestion credential is
 never used for this leg.
 
 The optional `live` section contains hits marked `live=true`, with their provider,
-identifier, title and URL, at most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS`. Results are
-returned to the caller and never ingested or stored. Every registration searched, at
+identifier, title and URL, and the connected source each came from (`source`: its
+namespace and name), at most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS`. Results are returned to
+the caller and never ingested; only a reply cut to its budget stores the live hits it left
+out, as a short-lived live handle ([paging](#paging)). Every registration searched, at
 most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES`, runs at once as its own leg under one
 deadline (`LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S`); `live_deadline_ms` asks for a
 different one, clamped to `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S` and reported in
@@ -300,14 +302,16 @@ those of the card read most. A card the query names exactly stays first at any w
 keeps its place. An item's hit counts its source's card's reads, and an operation's its live source's card's.
 
 - Only the caller's own reads count: the `catalog_card` [read receipts](../architecture/read-receipts.md#kinds) of
-  the org it searches that name its token's subject and no end user, person, audience or bot. Another caller's reads,
-  another org's and those a trusted caller made for a person it named never move its order.
+  the org it searches that name what a receipt of the call itself would name, its token's subject, the bot behind
+  it, the person it reads for and its audience, and no end user. Another caller's reads, a bot's reads for another
+  person and another org's never move its order.
 - Only the cards the section showed the caller are asked for, so a card it cannot read is neither counted nor
   served, and its key never reaches the statement.
-- Only a read the token's subject makes alone leaves a receipt, and only such a call reads the prior. A delegated
-  token, a bearer acting for another subject, an end user's agent, a token that reads as an end user or under a read
-  scope, and a request that names an end user or a person leave no `catalog_card` receipt and read no prior, so
-  another party's reads under the subject never lift the subject's cards.
+- A call whose receipts would not tell its reads from another caller's leaves no `catalog_card` receipt and reads no
+  prior: the assistant's per-answer token, whichever token it was minted from, any other delegated token but a
+  person's delegation to a bot, a bearer acting for another subject unless the bearer is a bot and the subject a
+  person, an end user's agent, a token that reads as an end user or under a read scope, and a request that names an
+  end user other than its subject or an unmapped person.
 - With read receipts off, the order is the one without the prior. A read of the receipts that fails serves that order
   too, named in `degraded` as `search.query: catalog_usage_unread`.
 - A card read while the request reads a mirror, as in a namespace with an active mirrored source, is filed in the
@@ -403,6 +407,14 @@ An answer names the call that reads more in a `next`, which a client makes as it
   again under the caller's access at that time, in the order of the first answer, without running a search. A hit that
   changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`
   ([parked continuation](../reference/read-envelope.md#parked-continuation)).
+- `cut.next_live`: the cut left out hits of the `live` section, which are served after every other section. They are
+  never parked: one live handle holds them, each under the namespace of its source, and `cut.next_live` is the
+  `live.query` call that pages it (`loom_query` on a `context` connection, through `loom_op` where that routes it). Live
+  hits continue through `cut.next_live` until the handle expires (`LOOM_LIVE_HANDLE_TTL_S`, 900 seconds by default), and
+  only the caller who made the cut reads it. A cut whose handle is not stored, past the org's handle bytes
+  (`LOOM_LIVE_HANDLE_MAX_BYTES_PER_ORG`), while the fleet is still upgrading, when the write fails, or when no hit's
+  source names a namespace the handle can file it under, keeps its counts with no `cut.next_live`, and its `degraded`
+  says so (`<op>: live_handle_unstored`) ([live queries](live-queries.md#handles-from-a-search)).
 - `memory.cut.next`: `memory.search` ranked more hits than the memory section served. Its page continues the home
   search alone (`sections: ["memory"]`) and counts its matches only.
 - `knowledge.cut.next`: a search [ordered by date](#an-empty-query-and-the-order-by-date) found more documents than
@@ -653,6 +665,71 @@ read differently, are listed with the reason on each op's reference
 [`knowledge.search`](../reference/operations/knowledge.md#knowledgesearch)). The MCP
 tool's schema names none of them.
 
+### Rechecking access
+
+A knowledge hit served from a copy whose access is checked per item (a mirrored source's
+copy, read through the caller's identity on its stored access list) is as current as the
+source's last sync. `recheck_permissions: n` asks the source, now, whether the caller may
+still read the item of each of the first `n` such hits of the knowledge section, all at
+once; namespace-wide copies are never rechecked.
+
+- A shared source's copy is checked against the item's current access list, read under
+  the source's credential; only the `gdrive` reader reads that list, so a shared
+  source's copy of any other kind is not asked about. A connected source's copy is
+  re-read through its owner's account: the owner may read it unless that account is
+  refused the item, and anyone else gets no answer.
+- A hit whose item's current access list leaves the caller out is left out of the
+  answer, with every other hit of its item and every copy of the item that `dedupe`
+  folded into a kept hit's `alternates`, and counted nowhere: not in `coverage`,
+  `applied`, `dedupe_collapsed`, the ledger or a receipt. The next such hit of the page
+  takes its place and is rechecked in a second round; a place that round frees again
+  goes to the next such hit unrechecked. The section is not refilled past its page, so a
+  `top_k: 3` search with one such hit answers two. A section that searched again past
+  rules promoted for another bot fills the freed place from that wider search. Under
+  `order: "recent"` the copies folded into the hit left out that belong to no revoked
+  item, rows of the page itself, are served in its stead, narrowed and dressed as the
+  page is and rechecked by none.
+- A recheck that gets no answer serves the hit as last synced, within its stored access
+  list, and names its `ref` in `coverage.recheck_unavailable`, which no coverage view
+  cuts: an upstream rate limit, a source credential the upstream refused (for every
+  item or for this one), the deadline, an item the source reports gone or moved, a list
+  the source withheld, access evidence that could not be read, a shared source's copy
+  of a kind other than `gdrive` and a connected source's copy for anyone but its owner.
+  So does any other hit that holds one of the first `n` places unless a recheck of the
+  request admitted its item: one that takes a place the second round freed, a copy
+  served in a left-out hit's stead, a passage the glossary pass adds, or one a later step
+  of the answer (the similarity floor, a leading home fact) moves up. A hit of an item
+  the request admitted live is never named. `coverage.complete` does not change. The
+  other copies in a hit's `alternates` are not rechecked and not named.
+- `coverage.rechecked` is the `n` served, whatever the rechecks found.
+- A later page of a listing ordered by date rechecks the top of the documents it lists
+  past the cursor with the first call's `recheck_permissions`, so a hit an earlier page
+  left out after its last served hit is rechecked again. The hits a reply-budget cut
+  parked (`cut.next`, `page`) are served as last synced, unrechecked and unnamed: they
+  ranked below the rechecked top or were rechecked before the cut; send
+  `recheck_permissions` on a new search to recheck them.
+- Under a bound audience every rechecked hit is served as last synced and named: the
+  audience's admission checked more readers than a live recheck of one caller can.
+- `n` is at most `knowledge_search_recheck_max_items` (10 by default, 0 to 50; 0 turns
+  rechecks off); a larger request is served at the setting and named in `applied`.
+  `recheck_permissions` above 0 beside `known_as_of` or `as_of` is refused with
+  `PAST_TIME_UNSUPPORTED`.
+- The rechecks run in at most two rounds, each in parallel, and a page asks its sources
+  about at most `2n` items in all, also when the section renders it again (a wider search
+  or a renewed render): a hit past them is served as last synced and named. They end by
+  the earlier of `knowledge_live_search_timeout_s` (5 s by default) from their start and
+  0.1 s before the section is cut, since the op's latency budget leaves the upstream wait
+  out: a recheck that has not answered by then ends as unavailable, so a slow source
+  costs the hit its recheck, never the section.
+  Each recheck is one upstream call on the budget the source's sync draws on; a widened
+  or later render of the same request asks the source once per item. The rechecks'
+  audit rows are filed under the copy's mirror, where no token reads them.
+
+`uri_prefix` keeps the hits of one part of a central source, such as one team's space:
+`uri_prefix: ["https://wiki.example.com/spaces/team-a/"]` serves only pages under it,
+from a mirrored copy as from a namespace-wide one, and `recheck_permissions` then
+rechecks the top of those.
+
 ### At another time
 
 `known_as_of` (a record time) and `as_of` (a date in the world) make `loom_search` and
@@ -667,8 +744,8 @@ sections that read then: per kind the level of the one that answered it, their g
 and what is today's (the ranking, the vectors and the access check). The text of the
 result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:
 "unit"`, `reviewed_only`, a date window, the literal filters (`contains`, `match:
-"all"`, `uri_prefix`), the source filters, an order by date, and a `sections` list that
-names no section answering then are refused beside a time field with
+"all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions` and
+a `sections` list that names no section answering then are refused beside a time field with
 `PAST_TIME_UNSUPPORTED` ([past-time reads](./memory/past-time-reads.md#search-and-ask)),
 and so are the document filters (`session_ids`, `source_classes`, `formats`,
 `block_types`) beside `as_of`, under which no section that answers reads documents.
@@ -1181,6 +1258,7 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 | `LOOM_SEARCH_PAGE_TTL_S`                                                     | Seconds a page stays readable ([MemorySearch](../reference/configuration.md#memorysearch)).                                                       |
 | `LOOM_SEARCH_TOP_K_MAX`, `LOOM_SEARCH_SOURCES_MAX`                           | The most hits a section returns, and the most `sources` or `kinds` one search names ([MemorySearch](../reference/configuration.md#memorysearch)). |
 | `LOOM_SEARCH_EXCLUDE_MAX`                                                    | The most refs one search names in `exclude` ([MemorySearch](../reference/configuration.md#memorysearch)).                                         |
+| `LOOM_KNOWLEDGE_SEARCH_RECHECK_MAX_ITEMS`                                    | The most `recheck_permissions` served ([rechecking access](#rechecking-access); [Knowledge → Search](../reference/configuration.md#search)).      |
 | `LOOM_SEARCH_CATALOG_USAGE_PRIOR_WEIGHT`                                     | How far a caller's own card reads lift its catalogue cards ([catalogue cards](#catalogue-cards); [Mcp](../reference/configuration.md#mcp)).       |
 
 ## Limits
