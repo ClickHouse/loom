@@ -10,8 +10,8 @@ intervals on, so every process reads it before any note carries it. A retired ke
 its private half for a day, so it can co-sign the note that records its rotation, and for
 as long after as the governance journal still signs under it (its rotation record not yet
 appended), then `ensure` blanks it; its public half stays, so every earlier note still
-verifies. Every
-process reads the table whole and keeps it for `jwt_keyring_refresh_seconds`.
+verifies. Every process reads the table whole and keeps it for
+`jwt_keyring_refresh_seconds`.
 
 Under the Postgres authority the table is Postgres's (`server.core.pg_audit_keys`), copied
 from ClickHouse at the upgrade's boot (`copy_step`), which then deletes the rows it copied

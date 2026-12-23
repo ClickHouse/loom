@@ -164,7 +164,7 @@ def test_an_undeclared_or_shared_failure_domain_warns_with_its_reason(
     reason: str,
 ) -> None:
     monkeypatch.setattr(settings, "governance_journal_failure_domain", domain)
-    status.add("deploy:workers", 3, {})
+    status.add("deploy:workers", 3, {"oldest_undrained_seconds": 0})
     h = _health()
     assert (h.ok, h.reason, h.recovery_target, h.status()) == (True, reason, "not_met", "warn")
     assert "governance_journal_failure_domain" in h.repair and ANCHOR.search(h.repair)
@@ -293,12 +293,42 @@ def test_a_row_waiting_past_a_minute_fails(store: MemoryJournalStore, status: St
     assert "object lock" in h.repair and ANCHOR.search(h.repair)
 
 
+def test_a_drainer_whose_passes_all_raise_is_named_by_the_wait(
+    store: MemoryJournalStore, status: StatusRows
+) -> None:
+    """Fails when a drainer that holds the lease and raises every pass (a malformed outbox
+    row) reads as one that does not run: its repair would send an operator to the workers
+    process and the lease, while the rows wait behind the failure."""
+    status.add("deploy:workers", 120, {"oldest_undrained_seconds": 0})
+    for age_s in (12, 7, 2):
+        status.add("deploy:workers", age_s, {"undrained": 1, "oldest_undrained_seconds": 95})
+    h = _health()
+    assert h.reason == "governance_journal_unavailable: an outbox row has waited 95 s"
+    assert h.repair == health_mod.REPAIRS["waiting"]
+
+
+def test_a_pass_that_did_not_read_the_outbox_never_meets_the_check(
+    store: MemoryJournalStore, status: StatusRows
+) -> None:
+    """Fails when a pass whose outbox read failed reads as no row waiting: with the outbox's
+    store down and the journal store up, the check would pass while nothing drains. A pass
+    waiting for the genesis reads no outbox and meets it."""
+    status.add("deploy:workers", 2, {})
+    h = _health()
+    assert (h.ok, h.reason, h.status()) == (False, health_mod.UNMEASURED, "fail")
+    assert "/v1/admin/workers.status" in h.repair and ANCHOR.search(h.repair)
+
+    status.add("deploy:workers", 1, {"genesis_waiting": 1})
+    assert _health().ok
+
+
 def test_every_repair_names_a_setting_or_step_and_an_anchor() -> None:
     for repair in health_mod.REPAIRS.values():
         assert ANCHOR.search(repair), repair
         assert re.search(
             r"governance_journal_\w+|document_object_store|LOOM_\w+|object lock|"
-            r"credentials|loom\.audit_keys|loom governance-journal export",
+            r"credentials|loom\.audit_keys|loom governance-journal export|"
+            r"/v1/admin/workers\.status",
             repair,
         ), repair
     pages = {

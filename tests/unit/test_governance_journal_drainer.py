@@ -446,7 +446,7 @@ def test_no_reading_while_the_genesis_waits_or_another_process_holds_the_lease(
     env.box.add(datetime.now(UTC) - timedelta(days=3))
     patched_fleet_at({OUTBOX_MIGRATION: False})
     counts = env.run()
-    assert counts["oldest_undrained_seconds"] == 0 and not drainer.state().measured
+    assert "oldest_undrained_seconds" not in counts and not drainer.state().measured
 
     patched_fleet_at({OUTBOX_MIGRATION: True})
     env.run()
@@ -646,6 +646,27 @@ def test_a_pass_that_fails_on_an_outbox_read_reports_no_stale_age(
     with pytest.raises(ConnectionError):
         env.run()
     assert not drainer.state().measured
+    assert env.counts == {"configured": 1}
+
+
+def test_a_store_outage_with_an_unread_outbox_reports_no_stale_age(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass the store failed keeps the last good pass's readings once its own
+    outbox read fails too: the gauges and the health check would read a frozen age, and
+    the age alert could not fire from it."""
+    env.box.add(datetime.now(UTC) - timedelta(seconds=1))
+    env.run()
+    assert drainer.state().measured
+
+    async def unreachable(*_: Any, **__: Any) -> Any:
+        raise ConnectionError("the outbox store is unreachable")
+
+    env.st.down = True
+    monkeypatch.setattr(outbox, "undrained", unreachable)
+    counts = env.run()
+    assert not drainer.state().measured
+    assert counts == {"configured": 1, "audit_key_gone": 0, "store_fault": 0}
 
 
 def test_a_failure_every_pass_repeats_still_measures_the_outbox(
@@ -666,6 +687,9 @@ def test_a_failure_every_pass_repeats_still_measures_the_outbox(
         state = drainer.state()
         assert state.measured and not state.held
         assert state.undrained == 1 and state.oldest_undrained_seconds >= 90
+        # Declared, so the health check reads the wait of a drainer that runs.
+        assert (env.counts["configured"], env.counts["undrained"]) == (1, 1)
+        assert env.counts["oldest_undrained_seconds"] >= 90
 
 
 @pytest.mark.parametrize(

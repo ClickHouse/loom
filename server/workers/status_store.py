@@ -634,10 +634,10 @@ async def newest_pass(
     params = {"worker": worker, "counted": counted, "within_s": int(within.total_seconds())}
     async with asyncio.timeout(timeout_s):
         row = await client.query_one(NEWEST_PASS_SQL, params)
-    value = (row or {}).get("finished")
-    if not isinstance(value, datetime) or value.year < 2000:
+    finished = _finished((row or {}).get("finished"))
+    if finished is None:
         return None, ""
-    return _utc(value), str(row.get("last_detail") or "")
+    return finished, str(row.get("last_detail") or "")
 
 
 async def read_resume_cursor(

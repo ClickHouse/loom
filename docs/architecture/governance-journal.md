@@ -577,13 +577,14 @@ notes and the audit keys for an offline check with a standard signed-note verifi
 Readiness lists `governance_journal` as not required: it fails when the store is
 unreachable, when the store shows a record written over, removed or out of its chain (its
 own read, or a drainer pass that reports `store_fault`), when no drainer pass finished in
-the last 60 seconds, when an outbox row has waited longer, and when the deployment has no
-journal store (Loom Lite, or ClickHouse alone with originals outside S3), which
-`ops.incidents` then shows as a standing `warn` incident. The store's failure domain
-undeclared or shared with ClickHouse passes readiness and warns. `ops.health` and
-`loom doctor` show the same, with the repair: `fail` for an unavailable journal, `warn` for
-a recovery target not met, no store included. A failed store read still shows the drainer's
-last counts, and the genesis when the store answered.
+the last 60 seconds, when an outbox row has waited longer, when the drainer's last pass
+failed without reading the outbox, and when the deployment has no journal store (Loom Lite,
+or ClickHouse alone with originals outside S3), which `ops.incidents` then shows as a
+standing `warn` incident. The store's failure domain undeclared or shared with ClickHouse
+passes readiness and warns. `ops.health` and `loom doctor` show the same, with the repair:
+`fail` for an unavailable journal, `warn` for a recovery target not met, no store included.
+A failed store read still shows the drainer's last counts, and the genesis when the store
+answered.
 
 ## Erasure
 

@@ -43,6 +43,7 @@ STORE_FAULT: Final = (
     f"{UNAVAILABLE}: the journal store shows a record written over, removed or out of its "
     "chain (the drainer's last error names it)"
 )
+UNMEASURED: Final = f"{UNAVAILABLE}: the drainer's last pass did not read the outbox"
 POSTGRES_LIMITATION: Final = (
     "covers restores of ClickHouse only; a restore of this Postgres to an earlier point "
     "replays no journal"
@@ -59,6 +60,9 @@ REPAIRS: Final = {
     "no_pass": "check that the workers process runs (LOOM_BACKGROUND_WORKERS) and holds the "
     f"journal lease; see {ALERT_DOCS}",
     "waiting": "the drainer cannot append: check the store's reachability and object lock; "
+    f"see {ALERT_DOCS}",
+    UNMEASURED: "check ClickHouse, or Postgres under the Postgres memory authority, from the "
+    "workers process; the drainer's last error is on its row in /v1/admin/workers.status; "
     f"see {ALERT_DOCS}",
     KEY_GONE: "restore the retired audit key's private part from a backup of loom.audit_keys "
     f"taken before it was blanked, so the drainer can append its rotation; see {ALERT_DOCS}",
@@ -242,8 +246,11 @@ async def health(*, ch: Any = None) -> JournalHealth:
         return answer(False, KEY_GONE, REPAIRS[KEY_GONE])
     if counts.get("store_fault"):
         return answer(False, STORE_FAULT, REPAIRS["fault"])
-    waited = counts.get("oldest_undrained_seconds") or 0
-    if waited > STALE_S:
+    waited = counts.get("oldest_undrained_seconds")
+    if waited is None and not counts.get("genesis_waiting"):
+        # A pass declares the wait only once it read the outbox: one that failed to has none.
+        return answer(False, UNMEASURED, REPAIRS[UNMEASURED])
+    if (waited or 0) > STALE_S:
         reason = f"{UNAVAILABLE}: an outbox row has waited {waited} s"
         return answer(False, reason, REPAIRS["waiting"])
     if domain_reason:
@@ -340,9 +347,7 @@ async def _bucket_setup() -> list[tuple[str, str]]:
         lines.append(_lock_line(await asyncio.to_thread(object_store.object_lock, bucket)))
     except Exception as e:  # noqa: BLE001 — an unread configuration is its own line
         lines.append(("FAIL", f"the bucket's object lock was not read ({type(e).__name__})"))
-    rules = await asyncio.to_thread(
-        object_store.bucket_rules, bucket, object_store.root_prefix(), replicas=False
-    )
+    rules = await object_store.bucket_rules_async(bucket, object_store.root_prefix())
     if rules.versioned:
         lines.append(("PASS", "versioning enabled"))
     elif rules.error:

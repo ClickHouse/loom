@@ -87,7 +87,7 @@ class _State:
     replicated: bool = True  # whether the outbox may have a replica behind
     drop_after: str = outbox.FIRST_ID  # the oldest droppable day's id cursor
     drop_day: date | None = None
-    # For the gauges, which report only once `measured`.
+    # For the gauges and the pass's counts, which hold a reading only once `measured`.
     configured: bool = False
     measured: bool = False
     store_error: str = ""
@@ -118,10 +118,9 @@ class _Out:
             "stragglers": self.stragglers,
             "dropped_days": self.dropped_days,
             "genesis_waiting": self.genesis_waiting,
-            "undrained": _STATE.undrained,
-            "oldest_undrained_seconds": _STATE.oldest_undrained_seconds,
             "lag_seconds": self.lag_seconds,
             "head_seq": head.seq if head else 0,
+            **_reading(),
         }
 
 
@@ -162,12 +161,13 @@ async def run_pass() -> None:
             return
         except Exception as e:
             # Neither the drain state nor the readings of a pass that failed stand. One that
-            # failed under the lease measures the outbox again, so a failure that repeats
-            # every pass still fires the age alert; without the lease, or with it lost,
-            # another process may have drained the rows it would count.
+            # failed under the lease measures the outbox again and declares its counts, so a
+            # failure that repeats every pass still fires the age alert and the health check
+            # reads the wait; without the lease, or with it lost, another process may have
+            # drained the rows it would count.
             _STATE.held = _STATE.measured = False
             if leased and not isinstance(e, leases.LeaseLost):
-                await _gauges_from_outbox(ch)
+                await _declare_failed(ch)
             raise
         except BaseException:
             _STATE.held = _STATE.measured = False
@@ -193,14 +193,29 @@ async def _failed(e: BaseException, ch: Any, why: str) -> None:
     _STATE.store_error = why
     log.warning("governance journal store failed: %s", why)
     pass_context.note_failure(e, "governance journal store")
-    await _gauges_from_outbox(ch)
-    pass_context.public_counts(
-        configured=1,
+    await _declare_failed(
+        ch,
         audit_key_gone=int(isinstance(e, audit_keys.AuditKeyGone)),
         store_fault=int(isinstance(e, JournalFault)),
-        undrained=_STATE.undrained,
-        oldest_undrained_seconds=_STATE.oldest_undrained_seconds,
     )
+
+
+async def _declare_failed(ch: Any, **flags: int) -> None:
+    """The counts of a pass that failed under the lease: `flags` and the outbox measured
+    again, so the health check reads the wait of a drainer that runs and cannot drain."""
+    await _gauges_from_outbox(ch)
+    pass_context.public_counts(configured=1, **flags, **_reading())
+
+
+def _reading() -> dict[str, int]:
+    """The undrained rows and the oldest one's age a pass declares: none when its outbox
+    read failed or the genesis waits, so an earlier pass's reading never stands for it."""
+    if not _STATE.measured:
+        return {}
+    return {
+        "undrained": _STATE.undrained,
+        "oldest_undrained_seconds": _STATE.oldest_undrained_seconds,
+    }
 
 
 def _in_pg() -> bool:
@@ -256,7 +271,6 @@ async def _drain(st: journal_store.JournalStore, ch: Any) -> _Out:
     if _STATE.head is None and not await _genesis(st, ch, out):
         # Nothing drains before the genesis, which waits for the fleet: no reading.
         _STATE.measured = False
-        _STATE.undrained = _STATE.oldest_undrained_seconds = 0
         return out
     await _rotation(st, out)
     await _coverage(st, ch, out)
@@ -546,6 +560,7 @@ async def _gauges_from_outbox(ch: Any, *, straggler_s: int = 0) -> None:
         n, oldest = await outbox.undrained(since, in_pg=_in_pg(), ch=ch)
     except Exception as e:  # noqa: BLE001 — a gauge read never fails the pass
         log.debug("governance outbox not read: %s", type(e).__name__)
+        _STATE.measured = False
         return
     age = int((datetime.now(UTC) - oldest).total_seconds()) if oldest else 0
     _STATE.undrained = n

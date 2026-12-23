@@ -1624,8 +1624,8 @@ replay it. The drainer reports `loom.governance.outbox_oldest_undrained_seconds`
 process that holds the journal lease: the age of the oldest row past the journal's
 watermark, or, while that process has not read the watermark yet, of the oldest row
 committed since it took the lease. With no journal store, while the genesis waits for every
-replica to run the outbox migration, and from every process that does not hold the lease, it
-reports nothing and the rule stays quiet.
+replica to run the outbox migration, from every process that does not hold the lease, and
+after a pass whose read of the outbox failed, it reports nothing and the rule stays quiet.
 
 First step: read the reason `/v1/health/ready` lists for the not-required check
 `governance_journal`, or run `loom doctor`, whose `governance_journal` line names the
@@ -1644,6 +1644,9 @@ store, the failure and its repair:
   give the document bucket object lock
   ([upgrade step](upgrades.md#the-governance-journal-on-the-document-bucket)); the alert
   keeps firing until it has;
+- `the drainer's last pass did not read the outbox`: the pass failed, and so did its read
+  of the outbox. Check ClickHouse, or Postgres under the Postgres memory authority, from a
+  workers pod; the drainer's last error is on its row in `/v1/admin/workers.status`;
 - `the audit key the journal signs under has no private part`: the key was blanked after
   its retirement before the journal appended the record of its rotation, which that key
   co-signs. Restore the key's private part from a backup of `loom.audit_keys` taken before
