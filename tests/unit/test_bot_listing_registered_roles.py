@@ -25,8 +25,9 @@ from server.auth.jwt import AuthInfo, mint_token, verify_token
 from server.cli import bots as bot_cli
 from server.core.errors import register_exception_handler
 from server.identity.app import admin_account_routes
-from server.identity.store import bot_use
+from server.identity.store import bot_activity, bot_use
 from server.operations.base import Role
+from tests.unit.ch_fake import RecordingCH
 
 RESTRICTED = {"acme": frozenset({"vault"}), "globex": frozenset({"crypt"})}
 # name -> (active, namespace_roles), as the listing answers the three bots of `registry`
@@ -60,6 +61,7 @@ LISTED = {
     "updated_by",
     "quota",
     "use",
+    "answers_unmapped",
 }
 
 
@@ -134,6 +136,8 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(machines, "listed", listed)
     monkeypatch.setattr(bot_use, "use_in_view", use_in_view)
+    # No `assistant.ask` row answered an unmapped person.
+    monkeypatch.setattr(bot_activity, "_default_client", lambda: RecordingCH(strict=False))
     monkeypatch.setattr(bot_flags, "state", flags_state)
     monkeypatch.setattr(nc, "restricted_set", restricted_set)
     # The snapshot the real `restricted_set` fills, so `is_restricted_cached` answers.

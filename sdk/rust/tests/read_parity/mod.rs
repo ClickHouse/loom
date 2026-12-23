@@ -47,6 +47,7 @@ parity! {
     "cost.budget_status" => cost_budget_status(BudgetStatusInput),
     "cost.summary" => cost_summary(CostSummaryInput),
     "credentials.list" => credentials_list(CredentialsListInput),
+    "delegation.admin_consent.list" => delegation_admin_consent_list(AdminConsentListInput),
     "delegation.list" => delegation_list(DelegationListInput),
     "erasure.list" => erasure_list(ErasureListInput),
     "erasure.status" => erasure_status(ErasureStatusInput),

@@ -1993,7 +1993,8 @@ async def end_session(grant: Grant | Device, reason: str) -> FamilyEnd | None:
 
     When the revocation cannot be written, a `revocation_owed` row stands in
     for it: the revocation snapshot every process loads counts the family as
-    revoked. Raises only when neither landed. Returns how the key ended: None
+    revoked. Raises only when neither is confirmed written: a write whose
+    commit answer was lost may be in force. Returns how the key ended: None
     when Keeper could not end it."""
     family = grant["family"]
     assert family, "a grant with no family (a pending device grant) names no session"
@@ -2106,7 +2107,7 @@ async def end_replayed_session(e: CodeReplayed, what: str) -> OAuthError:
         return _ended_session_error()
     try:
         end = await end_session(e.grant, f"{what} replayed")
-    except Exception:  # nothing durable landed: the presenter is told to retry
+    except Exception:  # neither row is confirmed written: the presenter is told to retry
         log.exception("oauth: ending a replayed %s's session failed", what)
         return _unavailable()
     # A logout or a replay ended it before: no new theft.
@@ -2127,13 +2128,13 @@ async def _refuse_ended_session(e: SessionEnded) -> OAuthError:
 async def _record_ended_session(e: SessionEnded, reason: str) -> bool:
     """While the ended session's tokens may verify, write its revocation row if it
     is missing and revoke the IdP token the credential holds; past that the key
-    answers alone. False when the row could not be written: the presenter retries."""
+    answers alone. False when the row is not confirmed written: the presenter retries."""
     if _outlived_its_tokens(e.ended_at):
         return True
     if not await _revocation_stored(e.grant["family"]):
         try:
             await end_session(e.grant, reason)
-        except Exception:  # nothing durable landed
+        except Exception:  # neither row is confirmed written
             log.exception("oauth: writing ended session %s's revocation failed", e.grant["family"])
             return False
     await _revoke_upstream(e.grant)
@@ -2597,25 +2598,36 @@ async def _delegation_code_grant(
 async def _delegation_exchange_grant(
     f: dict[str, str], audiences: list[str], *, jkt: str = ""
 ) -> dict[str, Any]:
-    """A consented bot exchanges its refresh grant (`subject_token`), with a proof of its
-    key as `actor_token`, for an access token that reads as the person, bound to `jkt`
-    when given (`consent.exchange`). The optional `consent_code_challenge`,
-    `consent_return_url` and `consent_client_state` let a `delegation_required` refusal
-    carry a consent link."""
+    """A consented bot exchanges, with a proof of its key as `actor_token`, its refresh
+    grant (`subject_token` a refresh_token, `consent.exchange`) or a person assertion
+    naming a member of a group an org admin consented for (`subject_token` a jwt,
+    `consent.exchange_for_member`) for an access token that reads as the person, bound to
+    `jkt` when given. The optional `consent_code_challenge`, `consent_return_url` and
+    `consent_client_state` let a `delegation_required` refusal carry a consent link."""
     from server.auth import consent
 
+    subject_type = f.get("subject_token_type")
     if (
         f.get("actor_token_type") != machines.JWT_TOKEN_TYPE
-        or f.get("subject_token_type") != machines.REFRESH_TOKEN_TYPE
+        or subject_type not in (machines.REFRESH_TOKEN_TYPE, machines.JWT_TOKEN_TYPE)
         or not f.get("subject_token")
     ):
         raise OAuthError(
             "invalid_request",
-            description="send the bot's client assertion as actor_token (a jwt) and its "
-            "refresh grant as subject_token (a refresh_token)",
+            description="send the bot's client assertion as actor_token (a jwt), and as "
+            "subject_token its refresh grant (a refresh_token) or a person assertion (a jwt)",
         )
+    member = subject_type == machines.JWT_TOKEN_TYPE
     since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
     await _delegation_admitted()
+    # Before either assertion is spent, so the bot resends both while they are fresh.
+    if member and not await machines.fleet_at_cached(consent.ADMIN_CONSENT_MIGRATION):
+        raise OAuthError(
+            "temporarily_unavailable",
+            503,
+            description="group-consent tokens wait until every replica can check them",
+            headers={"Retry-After": "30"},
+        )
     m = await _verified_assertion(f["actor_token"], f.get("client_id", ""), audiences)
     try:
         params = consent.link_params(f, m)
@@ -2624,6 +2636,10 @@ async def _delegation_exchange_grant(
     # Counted against the bot's exchange limit once its key is proved, as a workload's is.
     await _admit_exchange(m["name"], "")
     try:
+        if member:
+            return await consent.exchange_for_member(
+                m, f["subject_token"], audiences=audiences, since=since, params=params, jkt=jkt
+            )
         return await consent.exchange(m, f["subject_token"], since=since, params=params, jkt=jkt)
     except machines.Refused as e:
         raise _refused(e) from None
@@ -2912,7 +2928,7 @@ async def _log_out_spent(grant: Grant | Device, reason: str) -> None:
 async def _end_for_logout(grant: Grant | Device, reason: str) -> FamilyEnd | None:
     try:
         return await end_session(grant, reason)
-    except Exception as e:  # nothing durable landed: the client must not think it did
+    except Exception as e:  # neither row is confirmed written: the client is told to retry
         log.exception("oauth: logout could not end session %s", grant["family"])
         raise _unavailable() from e
 

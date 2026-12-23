@@ -13,7 +13,10 @@ exclusion list read. A follow item is resolved against the public channels the a
 until an admin confirms the notice was posted in it, then it is read from that
 confirmation like a channel item; one the app left, or that turned private or was
 deleted, stops after two turns without it, one a pattern no longer matches at once, its
-copies retired (restorable). Then each channel's status is checked: a stopped one
+copies retired (restorable). A propose item offers the workspace's public channels its
+patterns match, listed at most hourly: nothing joins or reads one until an admin confirms
+it and a person adds the app, after which it is read from the confirmation as a followed
+channel is. Then each channel's status is checked: a stopped one
 (private, shared with another organisation, deleted, or the app removed from it) is never
 looked up again until it is read again, and a private, shared or deleted one has its
 documents removed (`privacy_remove`, held ones deferred). Each readable channel then has
@@ -76,7 +79,8 @@ import json
 import logging
 import math
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, TypedDict
@@ -122,6 +126,7 @@ from server.knowledge.domain.sources import (
     json_object,
     mirror_uri_suffix,
     private_slack,
+    propose_item,
     slack_mirrored,
 )
 from server.knowledge.store import discussion_turns, document_purge, documents, slack_removals
@@ -345,6 +350,10 @@ class _Turn:
     confirmed: dict[str, slack_follow.Confirmation]
     # The followed channel the last turn's lookups ended at: this turn's start after it.
     lookup_cursor: str
+    # When the propose item last tried to list the workspace's public channels, and when
+    # a person last asked for a turn; None for neither.
+    propose_tried_at: datetime | None = None
+    asked_at: datetime | None = None
     items: dict[str, dict[str, Any]] = field(default_factory=dict)
     all: list[dict[str, str]] = field(default_factory=list)
     owed: dict[str, list[str] | None] = field(default_factory=dict)
@@ -545,6 +554,8 @@ async def _turn(
     config = {**config, "team_id": auth.team_id}
     result.kind_state["slack_config"] = slack_sources.config_copy(config)
     excluded = await _excluded_authors(gate)
+    # The handle a person invites the app by, which a confirmed offer's next step names.
+    result.kind_state["bot_name"] = auth.bot_name
     t = _turn_of(src, run, result, token, auth, detail, config, now, gate, excluded)
     await _legs(t)
     if t.archive_kept:
@@ -651,6 +662,8 @@ def _turn_of(
         users=_Users(auth.team_id, auth.scopes, token),
         confirmed=slack_follow.confirmations(detail.get("follow_confirmed")),
         lookup_cursor=str(detail.get("follow_lookup_cursor") or ""),
+        propose_tried_at=parse_iso_aware(detail.get("propose_tried_at")),
+        asked_at=parse_iso_aware(detail.get("requested_at")),
         items={i["id"]: i for i in channel_items(src.items)},
         cycle=source_sync_mirror.ListsCycle.of(detail),
     )
@@ -747,10 +760,11 @@ def _limited(result: sync.TurnResult) -> None:
 
 
 def _entries(detail: dict[str, Any], src: KnowledgeSource) -> dict[str, dict[str, Any]]:
-    """Each channel item's entry for this turn, in item order, then the follow item's. A
-    channel item's entry made for another `read_from` (the channel was read again), or
-    for the follow item, starts over, keeping its name and when it was last seen stopped.
-    The follow entries are kept while the source holds a follow item. Any other entry is
+    """Each channel item's entry for this turn, in item order, then the follow and propose
+    items'. A channel item's entry made for another `read_from` (the channel was read
+    again), or for the follow or propose item, starts over, keeping its name and when it
+    was last seen stopped. The follow entries are kept while the source holds a follow
+    item, and the entries a propose item offered while it holds one. Any other entry is
     dropped, unless it is stopped and its documents are not all handed to removal yet."""
     raw = detail.get("slack_channels")
     stored = raw if isinstance(raw, dict) else {}
@@ -764,14 +778,14 @@ def _entries(detail: dict[str, Any], src: KnowledgeSource) -> dict[str, dict[str
                 read_from=read_from, name=entry["name"], stopped_at=entry["stopped_at"]
             )
         entries[channel] = entry
-    following = follow_item(src.items) is not None
+    rules = slack_follow.rules_by_origin(src.items)
     for channel, prev in stored.items():
         if channel in entries or not isinstance(prev, dict):
             continue
-        if following and prev.get("follow") in slack_domain.FOLLOW_STATES:
+        if prev.get("follow") in slack_domain.FOLLOW_STATES and (prev.get("origin") or "") in rules:
             entries[channel] = slack_domain.channel_entry(prev)
         elif prev.get("status") in slack_domain.STOPPED and prev.get("removal") != "done":
-            entries[channel] = slack_domain.channel_entry(prev, follow="")
+            entries[channel] = slack_domain.channel_entry(prev, follow="", origin="")
     return entries
 
 
@@ -1252,18 +1266,21 @@ async def _read_directory(t: _Turn, phase: PassBudget) -> None:
 
 
 async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
-    """Resolve the source's follow item into the turn's entries, and its channels read
-    this turn into its items; the listing it read, complete or cut at FOLLOW_CHANNEL_PAGES,
-    which the channel check reuses, or None without a follow item or a listing. A rate
-    limit and a refused token end the turn as the check's would; any other Slack error, a
-    listing past FOLLOW_CHANNEL_PAGES, an unread list of the older sources or a notice that
-    could not be built is a failed read, which follows no new channel, retires nothing,
+    """Resolve the source's follow item into the turn's entries, then its propose item's
+    offers (`_propose`), and the channels either reads this turn into its items; the
+    listing they read, complete or cut at FOLLOW_CHANNEL_PAGES, which the channel check
+    reuses, or None without either item or a listing. A rate limit and a refused token end
+    the turn as the check's would; any other Slack error, a listing past
+    FOLLOW_CHANNEL_PAGES, an unread list of the older sources or a notice that could not
+    be built is a failed read, which follows or offers no new channel, retires nothing,
     and reads only the channels already read that the listing shows (`still_read`). The
     channels whose copies are kept that a listing read misses are looked up either way
     (`_look_up_missing`), so one gone private or deleted starts its privacy removal on a
-    turn whose resolution fails too."""
-    item = follow_item(t.src.items)
-    if item is None:
+    turn whose resolution fails too. One channel holds one entry: the follow item never
+    takes a channel an offer holds, and the propose item never offers one another
+    holder holds."""
+    item, offer = follow_item(t.src.items), propose_item(t.src.items)
+    if item is None and offer is None:
         return None
     where = (t.src.namespace, t.src.name)
     try:
@@ -1274,7 +1291,10 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         raise
     except slack.VendorError as e:
         log.warning("slack source %s/%s: follow listing failed: %s", *where, type(e).__name__)
-        t.result.kind_state["follow_read"] = "failed"
+        if item is not None:
+            t.result.kind_state["follow_read"] = "failed"
+        if offer is not None and _listing_due(t):
+            t.result.kind_state["propose_read"] = "failed"
         return None
     if not complete:
         log.warning(
@@ -1285,34 +1305,183 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
     digest = await _notice_sha256(t) if claimed is not None else ""
     if claimed is not None and not digest:
         log.warning("slack source %s/%s: follow notice not built", *where)
-    follow = slack_follow.FollowItem.of(item)
     listing = [
         slack_follow.Candidate(c.id, c.name, c.is_private, c.is_external, c.is_archived)
         for c in listed.values()
     ]
+    cap = settings.knowledge_source_follow_max_channels
     # Read after the lookups, so a failed resolution keeps the statuses they set.
-    held = {cid: e for cid, e in t.entries.items() if e["follow"] in slack_domain.FOLLOW_STATES}
-    res = slack_follow.resolve(
-        listing if digest else None,
-        held,
-        follow=follow,
-        explicit=frozenset(t.items),
-        claimed=claimed or frozenset(),
-        cap=settings.knowledge_source_follow_max_channels,
-        notice_sha256=digest,
-        private_allowed=t.private,
+    offered = {cid: e for cid, e in t.entries.items() if e["origin"] == slack_follow.PROPOSE}
+    if item is not None:
+        follow = slack_follow.FollowItem.of(item)
+        held = {
+            cid: e
+            for cid, e in t.entries.items()
+            if e["follow"] in slack_domain.FOLLOW_STATES and e["origin"] != slack_follow.PROPOSE
+        }
+        # The follow item's reads keep their places, a lower limit included; the reads of
+        # offers, those a lower limit left out included, take theirs from the rest before
+        # the follow item's waiting channels, and `propose` leaves out those it has none for.
+        reads = sum(e["follow"] == "reading" for e in held.values())
+        offer_reads = slack_follow.read_offer_places(offered, listing, t.confirmed, digest)
+        res = slack_follow.resolve(
+            listing if digest else None,
+            held,
+            follow=follow,
+            explicit=frozenset(t.items) | slack_follow.holding(offered),
+            claimed=claimed or frozenset(),
+            cap=max(cap - offer_reads, min(cap, reads)),
+            notice_sha256=digest,
+            private_allowed=t.private,
+            looked_up=looked_up,
+            confirmed=t.confirmed,
+            now=slack_domain.iso_second(t.now),
+        )
+        for cid in held.keys() - res.entries.keys():
+            del t.entries[cid]
+        t.entries.update((cid, dict(e)) for cid, e in res.entries.items())
+        reading = res.reading if res.read else slack_follow.still_read(held, listing, follow)
+        _read_from_entries(t, reading)
+        _record_resolution(t, res, follow, digest)
+    if offer is not None:
+        members = listing if digest else None
+        await _propose(t, offer, listing, members, claimed or frozenset(), looked_up, cap, digest)
+    return listed
+
+
+def _read_from_entries(t: _Turn, channels: Iterable[str]) -> None:
+    """Read `channels` this turn, each from its entry's `read_from`."""
+    for cid in channels:
+        t.items[cid] = {"type": "channel", "id": cid, "read_from": t.entries[cid]["read_from"]}
+
+
+async def _propose(
+    t: _Turn,
+    offer: dict[str, Any],
+    listing: Sequence[slack_follow.Candidate],
+    members: Sequence[slack_follow.Candidate] | None,
+    claimed: frozenset[str],
+    looked_up: Mapping[str, str],
+    cap: int,
+    notice_sha256: str,
+) -> None:
+    """Offer the public channels the propose item's patterns match (`slack_follow.propose`)
+    and move its offers, into the turn's entries; the offered channels read this turn into
+    its items. The workspace's public channels are listed only when the app's own listing
+    is complete (`members`), at most every PROPOSE_LIST_EVERY and on a turn a person asked
+    for since the last listing; a failed listing offers and drops nothing. How the last
+    try went (`propose_read`) is kept until the next try, a due listing that the app's own
+    listing kept from running counted as failed. An offer another holder takes (a channel
+    item, a followed channel, an older source's channel, offered there or not) is
+    dropped, and the copies of a channel read from an offer that an older source takes
+    are retired. The follow limit's places go to the follow item's read channels first,
+    then to the channels read from offers, those a lower limit left out included, then to
+    the follow item's waiting ones; offers and the reads their confirmations start take
+    what is left, and a lower limit leaves read offers out (`follow_capped`) before the
+    follow item's."""
+    state = t.result.kind_state
+    rules = slack_follow.FollowItem.of(offer)
+    public: list[slack_follow.Candidate] | None = None
+    due = _listing_due(t)
+    if due and members is None:
+        state["propose_read"] = "failed"  # left unstamped: the next turn tries again
+    elif due:
+        # Full precision, as a person's request is stamped: a request made within the
+        # same second as the turn began asks for no second listing.
+        state["propose_tried_at"] = t.now.isoformat(timespec="microseconds")
+        public = await _public_listing(t)
+        state["propose_read"] = "ok" if public is not None else "failed"
+    offered = {cid: e for cid, e in t.entries.items() if e["origin"] == slack_follow.PROPOSE}
+    others = {cid: e for cid, e in t.entries.items() if e["origin"] != slack_follow.PROPOSE}
+    held = claimed | frozenset(t.items) | slack_follow.holding(others)
+    places = sum(e["follow"] in ("reading", "pending_notice") for e in others.values())
+    prop = slack_follow.propose(
+        public,
+        members,
+        offered,
+        rules=rules,
+        held=held,
+        room=cap - places,
+        notice_sha256=notice_sha256,
         looked_up=looked_up,
         confirmed=t.confirmed,
         now=slack_domain.iso_second(t.now),
     )
-    for cid in held.keys() - res.entries.keys():
+    for cid in offered.keys() - prop.entries.keys():
         del t.entries[cid]
-    t.entries.update((cid, dict(e)) for cid, e in res.entries.items())
-    reading = res.reading if res.read else slack_follow.still_read(held, listing, follow)
-    for cid in reading:
-        t.items[cid] = {"type": "channel", "id": cid, "read_from": t.entries[cid]["read_from"]}
-    _record_resolution(t, res, follow, digest)
-    return listed
+    t.entries.update((cid, dict(e)) for cid, e in prop.entries.items())
+    _read_from_entries(
+        t, prop.reading if prop.read else slack_follow.still_read(offered, listing, rules)
+    )
+    if not prop.read:
+        return
+    if public is not None:
+        state["propose_listed_at"] = slack_domain.iso_second(t.now)
+        state["propose_skipped_count"] = prop.capped_count
+    counts = Counter(
+        "awaiting_place" if slack_follow.waits_for_a_place(e) else e["follow"]
+        for e in prop.entries.values()
+    )
+    state["propose_count"] = counts["proposed"]
+    log.info(
+        "slack source %s/%s: proposals: %d proposed (%d new), %d awaiting the app, "
+        "%d awaiting a place, %d reading, %d read and past the limit, %d capped, %d retired",
+        t.src.namespace,
+        t.src.name,
+        counts["proposed"],
+        len(prop.proposed),
+        counts["awaiting_member"],
+        counts["awaiting_place"],
+        counts["reading"],
+        counts["follow_capped"],
+        prop.capped_count,
+        len(prop.retire),
+    )
+
+
+def _listing_due(t: _Turn) -> bool:
+    """Whether the propose item lists the workspace's public channels this turn: none was
+    tried yet, the last try, complete or not, is PROPOSE_LIST_EVERY old, or a person asked
+    for a turn since it. A listing that failed or ran past its pages is not tried again
+    on every turn."""
+    last = t.propose_tried_at
+    if last is None or t.now - last >= slack_follow.PROPOSE_LIST_EVERY:
+        return True
+    return t.asked_at is not None and t.asked_at > last
+
+
+async def _public_listing(t: _Turn) -> list[slack_follow.Candidate] | None:
+    """The workspace's public channels, archived ones left out, from at most
+    PROPOSE_CHANNEL_PAGES pages; None when the listing failed or did not end there. A
+    rate limit and a refused token end the turn as the channel check's would."""
+    found: list[slack_follow.Candidate] = []
+    cursor = ""
+    try:
+        for _ in range(slack_follow.PROPOSE_CHANNEL_PAGES):
+            page, cursor = await slack.public_channels(t.token, cursor=cursor)
+            found += (
+                slack_follow.Candidate(c.id, c.name, c.is_private, c.is_external, c.is_archived)
+                for c in page
+            )
+            if not cursor:
+                return found
+    except (slack.Throttled, slack.CredentialRefused):
+        raise
+    except slack.VendorError as e:
+        log.warning(
+            "slack source %s/%s: public channel listing failed: %s",
+            t.src.namespace,
+            t.src.name,
+            type(e).__name__,
+        )
+        return None
+    log.warning(
+        "slack source %s/%s: public channel listing past %d pages",
+        t.src.namespace,
+        t.src.name,
+        slack_follow.PROPOSE_CHANNEL_PAGES,
+    )
+    return None
 
 
 def _record_resolution(
@@ -1398,8 +1567,9 @@ async def _look_up_missing(t: _Turn, listed: Mapping[str, slack.ChannelInfo]) ->
 
 async def _claimed_by_older(t: _Turn) -> frozenset[str] | None:
     """The channels the namespace's other active Slack sources of the workspace, added
-    before this one, hold: their channel items and the channels their follow items
-    follow. None when they could not be read, so no channel is followed on a guess."""
+    before this one, hold: their channel items, the channels their follow items follow and
+    the ones their propose items offer, read or not, so one channel is offered once. None
+    when they could not be read, so no channel is followed or offered on a guess."""
     try:
         with sequential_reads():
             older = [
@@ -1431,7 +1601,7 @@ async def _claimed_by_older(t: _Turn) -> frozenset[str] | None:
         held.update(
             cid
             for cid, e in entries.items()
-            if isinstance(e, dict) and e.get("follow") in slack_follow.FOLLOWED
+            if isinstance(e, dict) and e.get("follow") in slack_follow.CLAIMED_STATES
         )
     return frozenset(held)
 
@@ -1457,7 +1627,7 @@ async def _notice_sha256(t: _Turn) -> str:
 # ---- stopped and dropped channels -------------------------------------------------------
 
 
-def _pending_removal(entry: dict[str, Any]) -> str:
+def _pending_removal(entry: Mapping[str, Any]) -> str:
     """The cause a stopped channel's documents are removed for, '' when none is owed."""
     cause = slack_domain.REMOVAL_CAUSE.get(entry["status"], "")
     return cause if entry["removal"] != "done" else ""

@@ -714,12 +714,13 @@ async def is_admin(org: str, namespace: str) -> bool:
     return await authz.row_reach(org, namespace, Role.ADMIN) is True
 
 
-# How much of a source's private containers (channels, teams) a caller is shown.
+# How much of a tracker source's private teams a caller is shown; a chat source's
+# channels follow `source_items_view`.
 PrivateView = Literal["full", "names", "none"]
 
 
 async def private_view(src: KnowledgeSource) -> PrivateView:
-    """How much of `src`'s private containers the caller is shown: `full` for a platform
+    """How much of `src`'s private teams the caller is shown: `full` for a platform
     admin, `names` for an administrator of its namespace, `none` for anyone else."""
     if authz.is_platform_admin(current_auth()):
         return "full"

@@ -197,6 +197,51 @@ def test_a_bots_flags_are_registered_and_answered_as_the_listing_shows_them(
     assert len(saved) == 3
 
 
+def test_a_bot_dry_run_answers_what_its_labels_read_as_and_saves_nothing(
+    calls, monkeypatch
+) -> None:
+    """Fails when `bots.create` with `dry_run` saves a bot, checks the fields a save
+    needs, or answers its labels other than as the dry run counts them in the caller's
+    view."""
+    from server.auth.org_view import OrgWideView
+    from server.knowledge.app import source_reads_as
+
+    asked: list[tuple[str, list[str], dict[str, Any]]] = []
+    rows = [{"label": "support-desk", "sources": []}]
+
+    async def view_for(info: Any, org: str) -> OrgWideView:
+        return OrgWideView(hidden=frozenset({"vault"}), readable=None)
+
+    async def preview(org: str, labels: list[str], **cut: Any) -> tuple[list[Any], bool]:
+        asked.append((org, list(labels), cut))
+        return rows, False
+
+    monkeypatch.setattr(bot_view, "view_for", view_for)
+    monkeypatch.setattr(source_reads_as, "preview", preview)
+    c = _client()
+    # No key, trust or role: a dry run saves nothing, so needs none of them.
+    body = {
+        "name": "desk",
+        "org": "acme",
+        "namespace_roles": [],
+        "reads_as": ["support-desk"],
+        "dry_run": True,
+    }
+    out = c.post("/v1/admin/bots.create", json=body).json()
+    assert out == {
+        "client_id": "desk",
+        "dry_run": True,
+        "reads_as": rows,
+        "reads_as_complete": False,
+    }
+    assert asked == [
+        ("acme", ["support-desk"], {"hidden": ["vault"], "scope": "", "scope_params": {}})
+    ]
+    r = c.post("/v1/admin/bots.create", json={**body, "reads_as": ["Support"]})
+    assert r.status_code == 422 and len(asked) == 1
+    assert not calls
+
+
 def test_a_dry_run_adopt_writes_nothing(calls) -> None:
     body = {"domain": "acme.io", "skip": ["ci-bot@acme.io"]}
     out = _client().post("/v1/admin/sso.adopt", json=body).json()
@@ -691,7 +736,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["asked"].append(org)
         return org in state["refused"]
 
-    async def org_wide_view(auth: Any, org: str) -> OrgWideView:
+    async def org_wide_view(auth: Any, org: str, **_: Any) -> OrgWideView:
         return OrgWideView(hidden=frozenset({"r"}), readable=None)
 
     async def use_in_view(org: str, bots: Any, **cut: Any) -> dict[str, Any]:
@@ -795,18 +840,20 @@ def test_the_use_is_counted_in_the_view_of_every_reader(listing) -> None:
 def test_a_view_a_failed_read_cut_answers_503_never_a_partial_list(
     listing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a view a failed read cut (`sharing.readable` keeps only the reader's own
-    collection) is listed as whole: a bot's roles, mappings and use on a collection the
-    reader reads would be left out with no mark. As for a view that cannot be told, the
-    listing answers 503, a platform admin's of every org too when one org's view is cut."""
+    """Fails when a view a failed read cut is listed as whole: a bot's roles, mappings and
+    use on a namespace the reader reads would be left out with no mark. As for a view that
+    cannot be told, the listing answers 503, a platform admin's of every org too when one
+    org's view is cut. An org admin's view is cut by a failed sharing read
+    (`sharing.readable` keeps only its own collection); a platform admin's reads no share
+    and no repository gate, so only a restricted namespace's grant read cuts it."""
     from contextvars import ContextVar
 
     from server.auth import fail_closed
     from server.auth.org_view import OrgWideView
 
-    async def cut_in_o2(auth: Any, org: str) -> OrgWideView:
+    async def cut_in_o2(auth: Any, org: str, **_: Any) -> OrgWideView:
         if org == "o2":
-            fail_closed.note_unreadable()  # the sharing read failed
+            fail_closed.note_unreadable()  # a read the view needs failed
         return OrgWideView(hidden=frozenset({"r"}), readable=None)
 
     monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))

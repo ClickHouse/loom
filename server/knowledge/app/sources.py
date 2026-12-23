@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import hmac
 import json
 import logging
 import time
@@ -52,6 +53,7 @@ from server.auth import authz, machines
 from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
+from server.auth.reader_identity import check_persons, refused_persons
 from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients import _vendor
@@ -81,6 +83,7 @@ from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal, unseal
 from server.identity.app import namespace_classification
 from server.identity.app.request_scope import request_narrowed
+from server.identity.domain import widening
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.knowledge.api.models_held import HELD_LIST_MAX
@@ -121,6 +124,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
     ListingDecision,
+    ReadsAsLabel,
     RetirementCount,
     SourceDecisions,
     SourceRetirements,
@@ -141,6 +145,7 @@ from server.knowledge.app import (
     source_access,
     source_draw,
     source_gates,
+    source_items_view,
     source_notices,
     source_probes,
     source_publication,
@@ -149,6 +154,12 @@ from server.knowledge.app import (
     sync_health,
 )
 from server.knowledge.app.code_readers import readable_repo
+from server.knowledge.app.source_reads_as import (
+    READS_AS_PERSON,
+    items_named,
+    refusal,
+    target_counts,
+)
 from server.knowledge.domain import failures, kinds, rate_budget, recording_scope, rolling
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
@@ -510,6 +521,7 @@ def _registration(
     )
     if not items:
         raise BadConfigError(f"{' and '.join(sent)}: {domain.item_bounds(kind)}")
+    domain.require_propose_patterns(items, "items")
     _require_count(kind, items, sent)
     domain.check_tracker_items(items, credential_mode=input.credential_mode)
     return _stored_options(kind, items, include or list(domain.GDRIVE_DEFAULT_INCLUDE)), items
@@ -1464,19 +1476,44 @@ async def _admin_reads(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
     return request_work.mark_mirrored() and await viewer.admin(src)
 
 
-async def _reads_as_shown(
-    src: KnowledgeSource, viewer: _WorkerViewer
-) -> dict[str, list[str]] | None:
-    """The source's `reads_as` mapping as inspect answers it: to an administrator of its
-    namespace, since its principals name people its lists name, on a deployment that
-    requires sign-in and a call that carries a principal (with sign-in off the grant check
-    passes any role). None for a source that maps no label, which reads no role, and for
-    anyone else."""
+class _ReadsAsShown(NamedTuple):
+    """A source's `reads_as` as inspect answers it: the mapping, and its `user:` targets
+    that admit nothing, those Loom now knows as a person and those whose lookup failed.
+    None each where the mapping is not shown."""
+
+    mapping: dict[str, list[str]] | None = None
+    persons: list[str] | None = None
+    unchecked: list[str] | None = None
+
+
+async def _reads_as_shown(src: KnowledgeSource, viewer: _WorkerViewer) -> _ReadsAsShown:
+    """The source's `reads_as` mapping as inspect answers it, with the `user:` targets
+    that admit nothing. To an administrator of its namespace, since its principals name
+    people its lists name, on a deployment that requires sign-in and a call that carries a
+    principal (with sign-in off the grant check passes any role). Nothing for a source
+    that maps no label, which reads no role, and for anyone else."""
     if not src.reads_as or not settings.auth_actually_required() or current_auth() is None:
-        return None
+        return _ReadsAsShown()
     if not await viewer.admin(src):
-        return None
-    return {label: list(named) for label, named in src.reads_as.items()}
+        return _ReadsAsShown()
+    checked = await check_persons(src.org, domain.mapped_users(src.reads_as))
+    return _ReadsAsShown(
+        mapping={label: list(named) for label, named in src.reads_as.items()},
+        persons=[f"user:{e}" for e in sorted(checked.persons)],
+        unchecked=[f"user:{e}" for e in sorted(checked.unread)],
+    )
+
+
+async def _channel_admin(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
+    """Whether the caller reads `src`'s channels as an administrator of its namespace, who
+    is shown a channel no copy admits it to by name and state (`source_items_view`): a
+    mirrored source's, whose state its mirror keeps, as the listing state is shown
+    (`_admin_reads`); one every reader of the namespace reads, whose state the namespace
+    keeps, on the admin grant alone, sign-in off included, as the update that confirms a
+    waiting channel and the work list that names it ask."""
+    if src.access == domain.NAMESPACE_ACCESS:
+        return await viewer.admin(src)
+    return await _admin_reads(src, viewer)
 
 
 async def _owner_shown(src: KnowledgeSource, details: bool, viewer: _WorkerViewer) -> str:
@@ -1527,16 +1564,6 @@ async def _require_rate_owner(src: KnowledgeSource) -> None:
         raise accounts.unavailable()
 
 
-def _permission_evidence(plan: source_access.ReadPlan, src: KnowledgeSource) -> str:
-    """A source's listing state, from the plan the request prepared: `unknown` when the
-    plan was not read, failed or bound no mirror; `fresh` when it holds a current listing
-    for the source; else `stale`, one code for any cause, since a plan that dropped the
-    source admits nobody to its copies."""
-    if not plan.marked or plan.unread or plan.failed:
-        return "unknown"
-    return "fresh" if plan.serves(src.namespace, src.source_id) else "stale"
-
-
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
@@ -1566,6 +1593,17 @@ async def handle_knowledge_source_list(
         admin=lambda: viewer.admin(found[0]),
         op="knowledge.source.list",
     )
+    # What the caller is shown of the chat sources' channels, read once for the page: the
+    # catalogue's count rows of the namespace and of its mirror (a clocks and a rows
+    # statement each), and for a mirrored source a mirror plan and its evidence read again.
+    seen = await source_items_view.read(
+        input.org,
+        input.namespace,
+        found,
+        admin=lambda s: _channel_admin(s, viewer),
+        admin_role=viewer.admin,
+        op="knowledge.source.list",
+    )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
     for s in found:
@@ -1579,7 +1617,7 @@ async def handle_knowledge_source_list(
         excluded = _exclusions(s, lists.get(s.name))
         # A slack or tracker source answers the items its viewer is shown.
         shown = (
-            await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name))
+            await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name), seen)
             | await tracker_sources.listed(s, states.get(s.name))
             if details
             else {}
@@ -1837,10 +1875,19 @@ async def handle_knowledge_source_inspect(
         excluded = _exclusions(src, lists.get(src.name))
         read = details or domain.is_worker_source(src)  # whether `states` was read above
         views = await _governance(src.org, src.namespace, [src], states if read else None)
+        seen = await source_items_view.read(
+            src.org,
+            src.namespace,
+            [src] if details else [],
+            admin=lambda s: _channel_admin(s, viewer),
+            admin_role=viewer.admin,
+            plan=plan,
+            op="knowledge.source.inspect",
+        )
         # A slack or tracker source answers the items its viewer is shown.
         shown = (
             await slack_sources.listed(
-                src, states.get(src.name), {}, views.get(src.name), whole=True
+                src, states.get(src.name), {}, views.get(src.name), seen, whole=True
             )
             | await tracker_sources.listed(src, states.get(src.name))
             if details
@@ -1857,6 +1904,7 @@ async def handle_knowledge_source_inspect(
             admin=lambda: viewer.admin(src),
             op="knowledge.source.inspect",
         )
+        mapped = await _reads_as_shown(src, viewer)
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=domain.wire_kind(src),
@@ -1881,7 +1929,9 @@ async def handle_knowledge_source_inspect(
             ),
             mine_decisions=domain.mines(src),
             discover_org_wide=src.discover_org_wide,
-            reads_as=await _reads_as_shown(src, viewer),
+            reads_as=mapped.mapping,
+            reads_as_person=mapped.persons,
+            reads_as_unchecked=mapped.unchecked,
             repo=src.repo,
             **options_shown(src, shown=details),
             worker=registration.worker,
@@ -1938,7 +1988,7 @@ async def handle_knowledge_source_inspect(
                 source_publication.retain(title.proof)
             if src.credential_mode == "connected" and owned:
                 # After the titles: a plan that failed while they were read is not `fresh`.
-                output.permission_evidence = _permission_evidence(plan, src)
+                output.permission_evidence = source_access.listing_state(plan, src)
         elif domain.served(src):
             docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
             held = await legal_holds.fill_sources(src.org, src.namespace, [output])
@@ -1969,7 +2019,7 @@ async def handle_knowledge_source_inspect(
         ):
             # A source no person owns: its state says whether the collection's copies are
             # current, which its administrators read. After the titles, as an owner's.
-            output.permission_evidence = _permission_evidence(plan, src)
+            output.permission_evidence = source_access.listing_state(plan, src)
         await _fill_decisions(src, output)
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)
@@ -3013,6 +3063,13 @@ async def handle_knowledge_source_update(
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
+    # A dry run previews a `reads_as` mapping alone: no other change runs as one.
+    if input.reads_as is None and (input.dry_run or input.preview_sha256):
+        raise BadConfigError(
+            "dry_run and preview_sha256 preview and confirm a reads_as mapping: send them "
+            "with reads_as",
+            reason="nothing_to_preview",
+        )
     # First: the secret policy, of a source of any kind, set in a call of its own.
     if catalog_admin.sent_fields(input) & _SCREENING_FIELDS:
         return await _set_screening(src, input)
@@ -3271,6 +3328,10 @@ async def _set_discovery(
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
+# What a `reads_as` change takes beside the mapping: its dry run and that dry run's hash.
+_READS_AS_FIELDS = frozenset({"reads_as", "dry_run", "preview_sha256"})
+
+
 async def _set_reads_as(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, sent: Mapping[str, Sequence[str]]
 ) -> KnowledgeSourceUpdateOutput:
@@ -3279,19 +3340,30 @@ async def _set_reads_as(
     subject, under the sources lease; a mapping the source holds writes nothing, but any
     mapping replaces a stored one that does not read, so `{}` clears it too. A source
     assigned to a worker keeps it in its stored options (`assigned_sources.set_reads_as`),
-    a native one in its row's. The answer names each label no active bot of the org
-    declares, so a typo is told at once; the mapping is stored either way, since a bot may
-    declare the label later."""
-    if other := sorted(catalog_admin.sent_fields(input) - {"reads_as"}):
+    a native one in its row's, journalled as a widening for each target added and as a
+    restriction for each removed. A target the mapping adds names no person
+    (`_refuse_persons`), and a mapping that adds one confirms its dry run
+    (`_require_reads_as_confirmed`), which takes no lease and writes nothing. The answer
+    names each label no active bot of the org declares, so a typo is told at once; the
+    mapping is stored either way, since a bot may declare the label later."""
+    if other := sorted(catalog_admin.sent_fields(input) - _READS_AS_FIELDS):
         raise BadConfigError(
             f"reads_as is changed on its own: send it without {', '.join(other)}",
             reason="reads_as_alone",
         )
     await _require_source_admin(input.org, input.namespace)
     mapping = domain.parse_reads_as(sent)
+    if input.dry_run:
+        _require_mappable(src)
+        added = domain.reads_as_added(mapping, src.reads_as)
+        await _refuse_persons(input.org, added)
+        return await _reads_as_preview(src, mapping, added)
     async with sources_lease(input.org, input.namespace):
         fresh = await _fresh_under_lease(src, "knowledge.source.update")
         _require_mappable(fresh)
+        added = domain.reads_as_added(mapping, fresh.reads_as)
+        await _refuse_persons(input.org, added)
+        _require_reads_as_confirmed(fresh, mapping, input.preview_sha256, widens=bool(added))
         if fresh.reads_as != mapping or fresh.reads_as_unread:
             if domain.is_assigned(fresh):
                 from server.knowledge.app.assigned_sources import set_reads_as
@@ -3305,6 +3377,97 @@ async def _set_reads_as(
         name=fresh.name,
         reads_as={label: list(named) for label, named in mapping.items()},
         labels_without_bot=await _labels_without_bot(input.org, mapping),
+    )
+
+
+async def _refuse_persons(org: str, added: Mapping[str, Sequence[str]]) -> None:
+    """Refuse a mapping whose `added` targets name a person: a `user:` target that is an
+    account's verified email or login handle, or a verified alias of one, read uncached;
+    a directory that cannot be read refuses the call. A target the source already maps is
+    not read again, so a change that only removes targets reads no directory. A bot reads
+    as a person only through that person's consented delegation, which is rechecked on
+    every request; a mapping is a standing grant nobody rechecks."""
+    if persons := await refused_persons(org, domain.mapped_users(added)):
+        targets = [f"user:{e}" for e in sorted(persons)]
+        raise ValidationError(
+            f"reads_as: {', '.join(targets)} names a person: use consented delegation for a "
+            "person; map a service identity, shared identity or group",
+            reason=READS_AS_PERSON,
+            targets=targets,
+        )
+
+
+def _reads_as_hash(src: KnowledgeSource, mapping: Mapping[str, Sequence[str]]) -> str:
+    """The `preview_sha256` of mapping `mapping` on `src`: the source, by its id, and the
+    mapping; never the counts, which ingestion moves between the dry run and the
+    confirm."""
+    return widening.decision_hash(
+        {
+            "op": "knowledge.source.update",
+            "org": src.org,
+            "namespace": src.namespace,
+            "name": src.name,
+            "source_id": src.source_id,
+            "reads_as": {label: list(named) for label, named in mapping.items()},
+        },
+        grants=(),
+    )
+
+
+def _require_reads_as_confirmed(
+    held: KnowledgeSource, mapping: Mapping[str, Sequence[str]], sent: str, *, widens: bool
+) -> None:
+    """Refuse a mapping that `widens` what `held` maps, adding a target, sent without the
+    `preview_sha256` of its dry run, and any mapping sent with a hash that is not this
+    mapping's on this source. A mapping that only removes targets restricts, and needs
+    none."""
+    if not sent:
+        if widens:
+            raise PreconditionFailedError(
+                "reads_as widens who reads the source's copies: send it with dry_run first "
+                "and confirm the preview_sha256 it answers",
+                reason="preview_required",
+            )
+        return
+    # The field's pattern holds `sent` to lower-case hex, as the hash is written.
+    if not hmac.compare_digest(sent, _reads_as_hash(held, mapping)):
+        raise PreconditionFailedError(
+            "the mapping or the source changed since its dry run; run it again and confirm "
+            "the new preview_sha256",
+            reason="preview_changed",
+        )
+
+
+async def _reads_as_preview(
+    src: KnowledgeSource, mapping: Mapping[str, Sequence[str]], added: Mapping[str, Sequence[str]]
+) -> KnowledgeSourceUpdateOutput:
+    """The dry run of `mapping` on `src`, which `added` widens: each label, each target with
+    the source's copies whose list names it, and the hash that confirms the mapping. A
+    user target the source already maps that Loom now knows as a person, or could not look
+    up (`check_persons`, cached, as a read checks it), admits nothing, so it is marked with
+    its `refusal` and not counted; one `added` names was just read as no person. The
+    copies are counted on a request marked as reading a mirror (503 otherwise, which no op
+    call meets); a mirror past what one count reads answers each count None, and the hash
+    confirms the mapping all the same."""
+    if not request_work.mark_mirrored():
+        raise BackendUnavailableError("the source's copies cannot be counted here")
+    kept = domain.mapped_users(mapping) - domain.mapped_users(added)
+    checked = await check_persons(src.org, kept)
+    targets = {t for named in mapping.values() for t in named if not refusal(t, checked)}
+    key = (src.namespace, src.source_id)
+    counts = (await items_named(src.org, {key: targets}))[key] if targets else {}
+    return KnowledgeSourceUpdateOutput(
+        name=src.name,
+        reads_as={label: list(named) for label, named in mapping.items()},
+        labels_without_bot=await _labels_without_bot(src.org, mapping),
+        reads_as_preview=[
+            ReadsAsLabel(
+                label=label,
+                targets=target_counts(named, checked, counts),
+            )
+            for label, named in mapping.items()
+        ],
+        preview_sha256=_reads_as_hash(src, mapping),
     )
 
 
@@ -3389,12 +3552,17 @@ def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[st
 
 async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
     """What a card update answers of the registration it leaves as it was: all of it for a
-    shared source, whose details are the namespace's (`_source_access`), and only the
-    repository of a connected, crawl or worker source, whose details are its owner's,
-    operator's or worker's."""
-    if src.credential_mode == "shared" and not domain.is_worker_source(src):
-        return _registration_answer(src, await recording_links_in_force(src))
-    return {"repo": src.repo}
+    shared source, whose details are the namespace's (`_source_access`), a chat source's
+    channel items as list and inspect show them to the admin who sent it
+    (`source_items_view.update_view`); and only the repository of a connected, crawl or
+    worker source, whose details are its owner's, operator's or worker's."""
+    if src.credential_mode != "shared" or domain.is_worker_source(src):
+        return {"repo": src.repo}
+    answer = _registration_answer(src, await recording_links_in_force(src))
+    if src.kind == domain.CHAT_KIND:
+        view = await source_items_view.update_view(src, source_items_view.item_channels(src.items))
+        answer["items"] = source_items_view.apply_items(src.items, view)
+    return answer
 
 
 async def recording_links_in_force(src: KnowledgeSource) -> bool:
@@ -5206,6 +5374,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
             "namespace": input.namespace,
             "name": response["name"],
             **_reads_as_audit(mapping),
+            "dry_run": input.dry_run,
         }
     # `paused` and `discover_org_wide` are flags and a declared rate a limit, not content:
     # a marked request's row names them too.
@@ -5228,6 +5397,9 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
     if confirmed := response.get("confirmed"):
         # The channels a person confirmed the notice of: ids only, never a name.
         attested["confirmed_channels"] = confirmed
+    if proposed := response.get("proposed_channels"):
+        # The ones of them a propose item offered, read once a person adds the app.
+        attested["proposed_channels"] = proposed
     if input.backfill_days is not None:
         attested["backfill_days"] = response.get("backfill_days")  # the window in force after it
     if (optout := response.get("optout_reaction")) is not None:

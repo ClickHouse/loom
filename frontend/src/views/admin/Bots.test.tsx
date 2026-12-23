@@ -1,20 +1,27 @@
-import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminBotRow, AdminBotsPage } from "../../api";
 import type { DelegationPage, DelegationRow } from "../../api/delegation";
+import { docsUrl } from "../../lib/docsLinks";
 import { ApiError } from "../../lib/errors";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 
 // Users → Bots lists each bot of the reader's view with its ceiling, the server's words for
 // its flags and its use, and opens a detail with what it acts as, its audience groups, key,
-// quota, mappings and delegations. Only a platform admin disables a bot, sets a quota or sees
-// the registration command.
+// quota, what it reads as and delegations. Only a platform admin disables a bot, sets a quota,
+// sees the registration command or counts the items of what a bot reads as.
 
-const api = vi.hoisted(() => ({ adminListBots: vi.fn(), adminDisableBot: vi.fn() }));
+const api = vi.hoisted(() => ({ adminListBots: vi.fn(), adminDisableBot: vi.fn(), previewBotReadsAs: vi.fn() }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
-const delegations = vi.hoisted(() => ({ listDelegations: vi.fn(), revokeDelegation: vi.fn() }));
+const delegations = vi.hoisted(() => ({
+  listDelegations: vi.fn(),
+  revokeDelegation: vi.fn(),
+  listGroupConsents: vi.fn(),
+  setGroupConsent: vi.fn(),
+  revokeGroupConsent: vi.fn(),
+}));
 vi.mock("../../api/delegation", () => delegations);
 const confirmAction = vi.hoisted(() => vi.fn());
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction }));
@@ -101,6 +108,7 @@ function field(region: HTMLElement, label: string): HTMLElement {
 beforeEach(() => {
   for (const f of [...Object.values(api), ...Object.values(delegations), confirmAction]) f.mockReset();
   delegations.listDelegations.mockResolvedValue(delegationPage([]));
+  delegations.listGroupConsents.mockResolvedValue({ org: "acme", consents: [], next_cursor: "", max_days: 90 });
   signIn("org_admin");
 });
 afterEach(() => {
@@ -131,7 +139,7 @@ describe("Bots rows", () => {
     await userEvent.keyboard("{Enter}");
     expect(details).toHaveAttribute("aria-expanded", "true");
     expect(region).not.toHaveAttribute("hidden");
-    for (const label of ["Acting for", "Audience groups", "Key", "Quota", "Mappings", "Delegations"]) {
+    for (const label of ["Acting for", "Audience groups", "Key", "Quota", "Reads as", "Delegations"]) {
       expect(within(region as HTMLElement).getByText(label, { selector: "dt" })).toBeInTheDocument();
     }
     await waitFor(() =>
@@ -173,9 +181,34 @@ describe("Bots rows", () => {
     expect(rowOf("b1").getAllByRole("cell")[3]).toHaveTextContent("–");
   });
 
+  it("labels a bot that answered unmapped people, with its tip and the docs section, and no other", async () => {
+    api.adminListBots.mockResolvedValue(
+      page([
+        bot({ answers_unmapped: true }),
+        bot({ name: "b2", answers_unmapped: false }),
+        bot({ name: "b3", answers_unmapped: null }),
+        bot({ name: "b4", answers_unmapped: undefined }),
+      ]),
+    );
+    render(<Bots />);
+    await screen.findByRole("table", { name: "Bots" });
+    expect(screen.getAllByText("Answers unmapped people")).toHaveLength(1);
+    const label = rowOf("b1").getByText("Answers unmapped people");
+    act(() => label.closest<HTMLElement>("[role='note']")?.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Answers people it could not match to a Loom account, under its own access.",
+    );
+    const link = rowOf("b1").getByRole("link", { name: /How the chat app answers unmapped people/ });
+    expect(link).toHaveAttribute("href", docsUrl("architecture/security.md", "chat-app-identity"));
+    expect(link.getAttribute("href")).toMatch(/\/architecture\/security#chat-app-identity$/);
+    for (const name of ["b2", "b3", "b4"]) {
+      expect(rowOf(name).queryByRole("link", { name: /unmapped/ })).toBeNull();
+    }
+  });
+
   it("has no accessibility violations with a detail open", async () => {
     signIn("platform_admin");
-    api.adminListBots.mockResolvedValue(page([bot(), bot({ name: "b2", active: false })]));
+    api.adminListBots.mockResolvedValue(page([bot({ answers_unmapped: true }), bot({ name: "b2", active: false })]));
     const { container } = render(<Bots />);
     const region = await openDetail();
     await within(region).findByText("No delegation of b1");
@@ -241,10 +274,90 @@ describe("Bots detail", () => {
       ]),
     );
     render(<Bots />);
-    const mappings = field(await openDetail(), "Mappings");
+    const mappings = field(await openDetail(), "Reads as");
     expect(mappings).toHaveTextContent("support: team/handbook");
     expect(mappings).toHaveTextContent("ops: mapped on no source");
     expect(within(mappings).getByText("more mappings than this page shows")).toBeInTheDocument();
+    expect(within(mappings).queryByRole("button", { name: "Count items" })).toBeNull();
+    expect(api.previewBotReadsAs).not.toHaveBeenCalled();
+  });
+
+  it("counts on a platform admin's request the items each principal of each mapping admits, as the dry run does", async () => {
+    signIn("platform_admin");
+    api.adminListBots.mockResolvedValue(
+      page([
+        bot({
+          reads_as: [
+            { label: "support", sources: [{ namespace: "team", name: "handbook" }] },
+            { label: "ops", sources: [] },
+          ],
+        }),
+      ]),
+    );
+    api.previewBotReadsAs.mockResolvedValue({
+      reads_as: [
+        {
+          label: "support",
+          sources: [
+            {
+              namespace: "team",
+              name: "handbook",
+              targets: [
+                { target: "group:support", items: 12 },
+                { target: "group:escalations", items: 1 },
+                { target: "user:ann@example.com", items: 0, refused: "reads_as_person" },
+                { target: "user:desk@example.com", items: 0, refused: "unchecked" },
+              ],
+            },
+            { namespace: "archive", name: "drive", targets: [{ target: "group:support", items: null }] },
+          ],
+        },
+        { label: "ops", sources: [] },
+      ],
+      reads_as_complete: true,
+    });
+    render(<Bots />);
+    const reads = field(await openDetail(), "Reads as");
+    // The list opens without a count: the counts read the mirrors, so they wait for a press.
+    expect(reads).toHaveTextContent("support: team/handbook");
+    expect(api.previewBotReadsAs).not.toHaveBeenCalled();
+    await userEvent.click(within(reads).getByRole("button", { name: "Count items" }));
+    expect(await within(reads).findByText(/group:support \(12 items\)/)).toBeInTheDocument();
+    expect(reads).toHaveTextContent("group:escalations (1 item),");
+    expect(reads).toHaveTextContent("user:ann@example.com (a person: admits nothing)");
+    // A lookup that failed admits nothing too, but is not called a person.
+    expect(reads).toHaveTextContent("user:desk@example.com (couldn't be checked: admits nothing for now)");
+    expect(reads).toHaveTextContent("archive/drive: group:support (not counted: past what one dry run reads)");
+    expect(reads).toHaveTextContent("ops: mapped on no source");
+    expect(api.previewBotReadsAs).toHaveBeenCalledWith({ org: "acme", name: "b1", labels: ["support", "ops"] });
+  });
+
+  it("keeps the list and offers the count again when the counts cannot be read", async () => {
+    signIn("platform_admin");
+    api.adminListBots.mockResolvedValue(
+      page([bot({ reads_as: [{ label: "support", sources: [{ namespace: "team", name: "handbook" }] }] })]),
+    );
+    api.previewBotReadsAs.mockRejectedValueOnce(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "down" }),
+    );
+    api.previewBotReadsAs.mockResolvedValue({
+      reads_as: [
+        {
+          label: "support",
+          sources: [{ namespace: "team", name: "handbook", targets: [{ target: "group:support", items: 3 }] }],
+        },
+      ],
+      reads_as_complete: false,
+    });
+    render(<Bots />);
+    const reads = field(await openDetail(), "Reads as");
+    await userEvent.click(within(reads).getByRole("button", { name: "Count items" }));
+    expect(await within(reads).findByRole("alert")).toHaveTextContent("Couldn't count what b1 reads as");
+    // A server a release behind, or one that cannot count, still shows what maps the labels.
+    expect(reads).toHaveTextContent("support: team/handbook");
+    await userEvent.click(within(reads).getByRole("button", { name: "Count items" }));
+    expect(await within(reads).findByText(/group:support \(3 items\)/)).toBeInTheDocument();
+    expect(within(reads).getByText("more mappings than this page shows")).toBeInTheDocument();
   });
 
   it("shows an org admin a read-only quota and no Disable", async () => {
@@ -336,6 +449,27 @@ describe("Bots delegations", () => {
       { org: "acme", scope: "org", bot: "b1", person: "cy@example.com" },
       expect.anything(),
     );
+  });
+
+  it("shows the group consents of a bot that reads as people, and of no other", async () => {
+    const flags = { ...bot().flags!, delegation: "consented" };
+    api.adminListBots.mockResolvedValue(page([bot({ flags })]));
+    render(<Bots />);
+    const region = await openDetail();
+    expect(within(region).getByText("Group consent", { selector: "dt" })).toBeInTheDocument();
+    expect(
+      await within(region).findByText(
+        "No group consent. Members of a group you add here are read for without approving.",
+      ),
+    ).toBeInTheDocument();
+    expect(delegations.listGroupConsents).toHaveBeenCalledWith({ org: "acme", bot: "b1" }, expect.anything());
+    cleanup();
+    delegations.listGroupConsents.mockClear();
+    api.adminListBots.mockResolvedValue(page([bot()]));
+    render(<Bots />);
+    const plain = await openDetail();
+    expect(within(plain).queryByText("Group consent", { selector: "dt" })).toBeNull();
+    expect(delegations.listGroupConsents).not.toHaveBeenCalled();
   });
 
   it("says when the bot holds no delegation", async () => {

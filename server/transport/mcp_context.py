@@ -109,6 +109,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "brute_force",
             "body_budget_tokens",
             "include_per_item",
+            "recheck_permissions",
             "audience",
         }
     ),

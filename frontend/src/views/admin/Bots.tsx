@@ -1,18 +1,30 @@
 /**
  * Users → Bots: each registered bot with its ceiling (the namespaces and roles it is
- * registered with), its flags as the server words them, its use, and in its detail what it
- * acts as, its audience groups, key, quota, identity mappings and delegations. An org admin
- * reads its own org's bots and a platform admin every org's. The server cuts the mappings,
- * use and delegations to every reader's view, and the roles to an org admin's (a platform
+ * registered with), its flags as the server words them, its use, whether it answered people
+ * it could not match to a Loom account, and in its detail what it acts as, its audience
+ * groups, key, quota, what it reads as and its delegations. An org admin reads its own org's
+ * bots and a platform admin every org's. The server cuts the mappings, use, unmapped answers
+ * and delegations to every reader's view, and the roles to an org admin's (a platform
  * admin's list every role the bot is registered with), with no mark of what it leaves out,
  * so the column of use reads "Use within your view" for every reader. Only a platform admin
- * sets a quota or disables a bot.
+ * sets a quota or disables a bot, and counts, for each source that maps one of its identity
+ * labels, the principals it maps to and how many of the source's copies each admits.
  */
 import { Fragment, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { adminDisableBot, adminListBots, type AdminBotRow, type AdminBotsPage, type WhoAmI } from "../../api";
+import {
+  adminDisableBot,
+  adminListBots,
+  previewBotReadsAs,
+  type AdminBotRow,
+  type AdminBotsPage,
+  type BotReadsAsPreview,
+  type BotReadsAsTarget,
+  type WhoAmI,
+} from "../../api";
 import { ApiError } from "../../lib/errors";
+import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import { useStore } from "../../lib/state";
@@ -21,12 +33,17 @@ import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { TableSkeleton } from "../../components/Skeleton";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { ExternalLink } from "../../components/ui/ExternalLink";
 import { ListState } from "../../components/ui/ListState";
+import { TipTarget } from "../../components/ui/TipTarget";
+import { docsUrl } from "../../lib/docsLinks";
 import { BotDelegations } from "./BotDelegations";
+import { BotGroupConsents } from "./BotGroupConsents";
 import { BotQuotaCell } from "./BotQuota";
 
 const DASH = "–";
 const HEADERS = ["Bot", "Ceiling", "Flags", "Use within your view", "Status"];
+const UNMAPPED_TIP = "Answers people it could not match to a Loom account, under its own access.";
 
 export function Bots() {
   const whoami = useStore((s) => s.whoami);
@@ -188,6 +205,7 @@ function BotRows({
         <td>
           <div className="font-mono text-sm">{bot.name}</div>
           {platform && <div className="text-xs text-text-muted">{bot.org}</div>}
+          {bot.answers_unmapped === true && <AnswersUnmapped />}
         </td>
         <td>
           {bot.namespace_roles.length ? (
@@ -254,6 +272,21 @@ function BotRows({
   );
 }
 
+/** The label of a bot that answered people it could not match to a Loom account, with
+ *  where the docs say how such an answer reads. */
+function AnswersUnmapped() {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+      <TipTarget tip={UNMAPPED_TIP}>
+        <Badge text="Answers unmapped people" state="neutral" size="sm" />
+      </TipTarget>
+      <ExternalLink href={docsUrl("architecture/security.md", "chat-app-identity")} size="sm">
+        How the chat app answers unmapped people
+      </ExternalLink>
+    </div>
+  );
+}
+
 function BotDetail({
   bot,
   page,
@@ -282,24 +315,45 @@ function BotDetail({
           DASH
         )}
       </dd>
-      <dt className="text-text-muted">Mappings</dt>
+      <dt className="text-text-muted">Reads as</dt>
       <dd>
-        <Mappings bot={bot} page={page} />
+        <ReadsAs bot={bot} page={page} platform={platform} />
       </dd>
       <dt className="text-text-muted">Delegations</dt>
       <dd>
         <BotDelegations org={bot.org} bot={bot.name} />
       </dd>
+      {bot.flags?.delegation === "consented" && (
+        <>
+          <dt className="text-text-muted">Group consent</dt>
+          <dd>
+            <BotGroupConsents org={bot.org} bot={bot.name} />
+          </dd>
+        </>
+      )}
     </dl>
   );
 }
 
 /** Each identity label the bot declares, with the sources within the reader's view that
- *  map it; a dash from a server a release behind, which lists the labels alone. */
-function Mappings({ bot, page }: { bot: AdminBotRow; page: AdminBotsPage }) {
+ *  map it; a dash from a server a release behind, which lists the labels alone. A platform
+ *  admin counts, on request, what each mapping admits (`ReadsAsCounts`); while the count
+ *  runs, and when it fails, the list stays. */
+function ReadsAs({ bot, page, platform }: { bot: AdminBotRow; page: AdminBotsPage; platform: boolean }) {
+  const [counts, setCounts] = useState<BotReadsAsPreview | null>(null);
+  const [counting, setCounting] = useState(false);
+  const [error, setError] = useState<unknown>(null);
   const mappings = bot.reads_as;
   if (page.use_window_s === undefined || mappings === undefined) return <>{DASH}</>;
   if (mappings.length === 0) return <>none</>;
+  if (counts) return <ReadsAsCounts preview={counts} />;
+  const count = () => {
+    setCounting(true);
+    setError(null);
+    previewBotReadsAs({ org: bot.org, name: bot.name, labels: mappings.map((m) => m.label) })
+      .then(setCounts, setError)
+      .finally(() => setCounting(false));
+  };
   return (
     <div className="space-y-1">
       <ul className="space-y-1">
@@ -311,6 +365,58 @@ function Mappings({ bot, page }: { bot: AdminBotRow; page: AdminBotsPage }) {
         ))}
       </ul>
       {bot.reads_as_complete === false && <p className="text-xs text-text-muted">more mappings than this page shows</p>}
+      {platform && (
+        <BusyButton type="secondary" htmlType="button" onClick={count} busy={counting}>
+          Count items
+        </BusyButton>
+      )}
+      {error !== null && (
+        <p role="alert" className="text-sm text-danger">
+          Couldn't count what {bot.name} reads as: {humanizeError(error, { read: true })}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Why the dry run counts no copy for a principal, by its `refused`: it admits nothing. */
+const REFUSED: Record<NonNullable<BotReadsAsTarget["refused"]>, string> = {
+  reads_as_person: "a person: admits nothing",
+  unchecked: "couldn't be checked: admits nothing for now",
+};
+
+/** A principal with its copies, or why it has none or was not counted. */
+function targetCount(t: BotReadsAsTarget): string {
+  if (t.refused) return `${t.target} (${REFUSED[t.refused]})`;
+  if (t.items === null) return `${t.target} (not counted: past what one dry run reads)`;
+  return `${t.target} (${plural(t.items, "item", "items")})`;
+}
+
+/** Each label with each source that maps it, and there each principal with how many of the
+ *  source's copies hold a list naming it: the dry run `loom bot create --reads-as … --dry-run`
+ *  prints. A principal Loom knows as a person, or could not check, admits nothing. */
+function ReadsAsCounts({ preview }: { preview: BotReadsAsPreview }) {
+  return (
+    <div className="space-y-1">
+      <ul className="space-y-1">
+        {preview.reads_as.map((m) => (
+          <li key={m.label}>
+            <span className="font-mono text-xs">{m.label}</span>
+            {m.sources.length ? (
+              <ul className="ml-4 space-y-1">
+                {m.sources.map((s) => (
+                  <li key={`${s.namespace}/${s.name}`}>
+                    {s.namespace}/{s.name}: {s.targets.map(targetCount).join(", ")}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              ": mapped on no source"
+            )}
+          </li>
+        ))}
+      </ul>
+      {!preview.reads_as_complete && <p className="text-xs text-text-muted">more mappings than this page shows</p>}
     </div>
   );
 }

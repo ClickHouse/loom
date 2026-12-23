@@ -104,6 +104,8 @@ class Plan:
     hold_out: float
     arms: tuple[str, ...]
     arm_tags: Mapping[str, tuple[str, ...]]
+    # The cohorts the report gives cost and time verdicts whatever their share of spend.
+    goal_cohorts: tuple[str, ...]
     cohorts: tuple[CohortPlan, ...]
     judge_model: str
     judge_fingerprint: str  # "" until the plan records one
@@ -142,6 +144,8 @@ class CallTrace:
     # body_total, pages} each.
     expanded: tuple[Mapping[str, Any], ...] = ()
     truncated: bool = False  # the loop cut the result the model read to its cap
+    # The decision people fields the runner removed from the reply's decision hits.
+    fields_removed: int = 0
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -399,6 +403,7 @@ def load_plan(path: Path) -> Plan:
         hold_out=at.get(raw, "hold_out_share"),
         arms=tuple(at.get(raw, "arms")),
         arm_tags={k: tuple(v) for k, v in at.get(raw, "arm_tags").items()},
+        goal_cohorts=tuple(at.get(raw, "goal_cohorts")),
         cohorts=tuple(
             _cohort_plan(name, entry, at) for name, entry in at.obj(raw, "cohorts").items()
         ),
