@@ -3,11 +3,12 @@
 //
 // One bounded context.pack(mode=task) restricted to the planes a prompt can
 // use mid-session — memories, decisions, procedures — with the prompt as the
-// query. Injects the records the session has not seen (each plane's under its
-// tag; memories that answer alone under none): the home namespace's only when
-// memory is not abstaining and its retrieval_confidence clears the bar, the
-// rows of the namespaces the user took up after them, on the server's own
-// verdict for each namespace (lib/prompt-recall.mjs). Whole
+// query. Injects the records the session was not shown since its last
+// compaction (lib/shown-records.mjs; each plane's under its tag, memories that
+// answer alone under none): the home namespace's only when memory is not
+// abstaining and its retrieval_confidence clears the bar, the rows of the
+// namespaces the user took up after them, on the server's own verdict for
+// each namespace (lib/prompt-recall.mjs). Whole
 // records (one is cut, at a sentence and with its key, only when it is the one
 // record there is to give), and none that states code as it was before a
 // change the checkout's HEAD already holds. A record linked to a file of the
@@ -63,7 +64,7 @@ import {
   scheduleExit,
   vocabularyMode,
 } from "../lib/loom-client.mjs";
-import { holdPromptRecords } from "../lib/file-context.mjs";
+import { holdPromptRecords, runLabelHeaders } from "../lib/file-context.mjs";
 import {
   codeLookup,
   historyCue,
@@ -88,7 +89,8 @@ import {
 } from "../lib/prompt-recall.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { noRecallNow, offView, stripSwitch } from "../lib/session-switches.mjs";
-import { readCursor, readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
+import { addShown, shown } from "../lib/shown-records.mjs";
+import { readCursor, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
 import {
   addHeld,
   addSeen,
@@ -206,8 +208,9 @@ function sectionsFor(historyPass, firstDone) {
  *  whole, text}: the pack's answer (null when none came), whether the server refused its
  *  token for good (refusedToken), the citations of the records it gives whole
  *  (renderRecall's), and the text to print. `vocabulary`: the session holds a match file,
- *  so the pack is asked for the server's vocabulary decision less `seen`. */
-async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen }) {
+ *  so the pack is asked for the server's vocabulary decision less `seen`. `wait`: the
+ *  launcher's signal (answer). */
+async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen, wait }) {
   // A prompt that names a definition is the code index's to answer, where the code
   // plane runs: by the pointers when they are on, else by the agent's own lookup.
   const lookup = MODE === "first" && planeEnabled("code") ? codeLookup(prompt, token) : null;
@@ -252,8 +255,14 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
       // The server matches the text the local match read, not the history search's.
       vocabularyQuery: query !== prompt ? prompt : undefined,
     }),
-    // The server leaves out what the checkout's instruction file already says.
-    { token, serverUrl: resolveServerUrl(), timeoutMs: bound, headers: repoHeader(scope) },
+    {
+      token,
+      serverUrl: resolveServerUrl(),
+      timeoutMs: bound,
+      // The server leaves out what the checkout's instruction file already says, and
+      // files what it shows under the session's run.
+      headers: { ...repoHeader(scope), ...runLabelHeaders(payload.session_id) },
+    },
   );
   const res = okBody(sent);
   const refused = refusedToken(sent);
@@ -263,20 +272,24 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
   // The commits the pack lists that HEAD has, asked of git together and beside
   // the event's other scripts: the prompt waits a second for them at most.
   const held = await heldCommits(res, cwd);
-  const holds = (commit) => held.has(commit);
-  const defer = fileHookDefers(res, prompt, cwd, scope, asksMemory);
-  const sp = sessionStatePath("prompt-recall", payload.session_id);
+  // The launcher stopped waiting: the answer is never printed, so nothing was shown.
+  if (wait?.aborted) return { res, refused, whole: [], text: "" };
+  const before = shown(payload.session_id, payload.agent_id);
   const {
     text,
-    seen: nextSeen,
+    seen: after,
     whole,
-  } = renderRecall(res, readJsonFile(sp, []), {
+  } = renderRecall(res, before, {
     maxChars: MAX_CHARS,
-    holds,
-    defer,
+    holds: (commit) => held.has(commit),
+    defer: fileHookDefers(res, prompt, cwd, scope, asksMemory),
     accepted,
   });
-  writeJsonFile(sp, nextSeen);
+  addShown(
+    payload.session_id,
+    payload.agent_id,
+    after.filter((cite) => !before.includes(cite)),
+  );
   // A record given whole here is not printed again at a read of its file.
   if (FILE_HOOK) holdPromptRecords(payload.session_id, whole);
   return { res, refused, whole, text };
@@ -306,7 +319,7 @@ async function answer(wait) {
   const scopeOf = () => (scope ??= resolveScope(cwd));
   const bound = recallBoundMs();
   const ran = ENABLED
-    ? await recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary: Boolean(match), seen })
+    ? await recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary: Boolean(match), seen, wait })
     : null;
   const recallText = ran?.text || "";
   if (!match) return recallText ? recallPayload(recallText) : undefined;
