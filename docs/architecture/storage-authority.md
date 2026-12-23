@@ -873,19 +873,21 @@ sequenceDiagram
    After a batch commits, its value-update linking (`value_updates`) reads its peers from
    the heads too, and retires only a row that still holds the value it judged and still
    applies everywhere.
-4. **Commit.** A commit by a writer who is not a person whose rows the whole namespace
-   would be served first takes the organisation's policy generations
-   (`pg_memory.policy_generations`, unless the write's admission already holds them),
-   then reads the namespace's review rule from ClickHouse
-   ([the review rule](security.md#the-review-rule)), before the transaction and with no
-   lock held. The transaction holds those generations (`check_policy`): a rule changed
+4. **Commit.** A commit that a rule of its namespace judges first takes the
+   organisation's policy generations (`pg_memory.policy_generations`, unless the write's
+   admission already holds them), then reads the namespace's rules from its registry
+   head in one statement, before the transaction and with no lock held. The
+   [review rule](security.md#the-review-rule) judges a writer who is not a person whose
+   rows the whole namespace would be served, and the
+   [memory protection](security.md#memory-protection) every call but a person's own. The
+   transaction holds those generations (`check_policy`): a rule changed
    after the read moves one. A write whose admission captured them (`memory.set`) starts
    over from its guards; a commit that took them itself answers 503
    `ADMISSION_CONTENDED` for its caller to send again. A commit whose rows would serve
    content then reads the namespace's required regression suites from Postgres, also
    before the transaction
    ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit of
-   tombstones, rejections or proposals reads neither. Then one transaction
+   tombstones, rejections or proposals reads no suite. Then one transaction
    (`pg_memory.commit_versions`), locks taken in one order (the namespaces' refusal
    locks and the users' `user_erasure` locks, tried together in one statement; then the
    users' refusal locks, sorted, shared except a forget's user scope, which it takes
@@ -965,11 +967,13 @@ sequenceDiagram
      and inserts no refusal row; the job's payload holds the choice
      ([lifecycle](memory-architecture.md#lifecycle));
    - before that recheck, the rows are admitted over the locked heads
-     (`admission.admit`): the pending-content permit, then the namespace's review rule
-     read before the transaction, which refuses new shared content from a writer who is
-     not a person with 403 `AUTH_INSUFFICIENT`, then the required suite's answer read
-     before the transaction, which refuses new served content under a covered key with
-     409 `CHECKS_REQUIRED` and nothing committed;
+     (`admission.admit`): the pending-content permit, then the namespace's memory
+     protection read before the transaction, which refuses an agent's change of a memory a
+     person pinned or verified with 423 `LOCKED`, then its review rule from the same
+     read, which refuses new shared content from a writer who is not a person with 403
+     `AUTH_INSUFFICIENT`, then the required suite's answer read before the transaction,
+     which refuses new served content under a covered key with 409 `CHECKS_REQUIRED` and
+     nothing committed;
    - one statement (`pg_memory._WRITE`) locks each namespace's generation row where it
      still holds the judged generation and, only when every one does, advances them by
      the number of rows, upserts the heads, inserts the revisions and their deliveries,

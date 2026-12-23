@@ -287,6 +287,19 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "s",
     ),
     (
+        "loom.sli.degraded_namespaces",
+        "sli_degraded_namespaces",
+        "Namespaces over 10% server faults or slow successes in 15 minutes, "
+        "by reason, with at least 20 requests or 20 successes respectively",
+        "{namespace}",
+    ),
+    (
+        "loom.sli.namespace_check_time",
+        "sli_namespace_check_time",
+        "Unix time of the last successful namespace health check",
+        "s",
+    ),
+    (
         "loom.sli.rollup_lag_s",
         "sli_rollup_lag_s",
         "Seconds loom_telemetry.sli_minute's mark trailed now at the last storage "

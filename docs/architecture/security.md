@@ -1744,6 +1744,74 @@ inserted with `wait_for_async_insert`, leaves an audit row `namespace.review_pol
 and moves the organisation's grant watermark and, under the Postgres memory authority,
 its policy generation.
 
+### Memory protection
+
+A namespace's `memory_protection` (`loom.namespaces.memory_protection`: `''` is off, and
+any other stored value, `people` among them, reads as on) keeps a memory a person stands
+behind from every caller but a person. No op sets it. The admission of a memory commit
+enforces it beside the review rule, under either authority, whoever the row belongs to
+and in every scope.
+
+- **What is protected** (`server/memory/domain/protection.py::held_by`): a row, neither
+  deleted nor expired, that a person pinned, or whose current text a person's attestation
+  binds. `pinned_by` and `verified_via` say `agent` for a pin and an attestation that an
+  agent made, with a service account's token or a person's (`provenance.hold_mark`), and
+  neither protects the row. Their `''` reads as a person's, a row older than the columns
+  included. A service account's check of a decision stores `''` in `verified_via` and is told
+  apart by its `process:` verifier.
+- **Who may change it.** Only a person's own call (`reviewers.own_call`): their own token
+  over the HTTP op transport. The same token over MCP, a service account, a worker and a
+  token made from another token are an agent's. A process that wires no such test refuses.
+- **What an agent may not do** (`protection.refused_change`): delete the row, retire or
+  reject it, change its text, unpin it, end its verification, lower its confidence, end it
+  sooner, or change its type, scope or repository, reopen it as undecided, set it aside or
+  label it `high`, which takes it out of search. A use, a conflict mark, a lock, a file, any
+  other tag, a higher confidence, a later end and a sensitivity below `high` pass. The
+  refusal is 423 `LOCKED`, `reason: "memory_protected"`, with `held_by`
+  (`pin` or `verification`) and `refused_action`, and nothing of the batch is stored.
+- **What stands beside it.** Reads would rank an agent's pin above the person's row, so
+  an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
+  while a pinned row a person stands behind holds the key and scope under another identity
+  (`pin_guard.pin_refusal`). A `memory.bulk_set` answers such an entry in `skipped_pinned`.
+- **An agent's word keeps the person's.** An agent's pin over a person's stays the person's.
+  An agent's `memory.verify` over a person's attestation of the same text moves
+  `confirmed_at` alone, and its `memory.set` of the same text over a protected row keeps the
+  row's type, scope and higher confidence and, where the write names neither, its end and
+  sensitivity, with the rule on or off: the sensitive retention window ends no such row
+  sooner. An end that has passed is not kept: the row is served again. A `memory.update`
+  that keeps the text keeps the stored sensitivity too; the sensitivity sweep labels a
+  secret in it. That `memory.set` and that `memory.update` retire no protected row as a
+  duplicate of a near one (`protection.undemoted`). A `memory.bulk_set` entry that repeats
+  the text and changes no pin, expiry, sensitivity, scope or stage writes no row. One that
+  changes any of them is stored as sent, and under the rule the commit refuses the batch
+  when that weakens the row.
+- **Who a pin belongs to.** A person's own call that asks for the pin makes an agent's pin
+  theirs. A pin a write only carries keeps its maker (`provenance.carried_pin`): a rename
+  that keeps the text (`memory.move`), `decision.outcome` and a correction in
+  `decision.review`. A person's pin ends when the row expires: a `memory.set`, a
+  `memory.bulk_set` entry or a new text in `memory.update` with `revive` over the expired
+  row pins for its writer.
+- **A person's edit vouches.** A person who changes a text a person verified, on their own
+  call, verifies the new text (`protection.vouched`). Text an extraction wrote on that call
+  (`memory.set_from_messages`) is not theirs: the attestation stays on the text it replaced.
+- **Before the first write.** The commit reads both rules in one statement an organisation
+  (`review_gate.rules_for`) with sequential consistency and no cache, and a read that
+  fails refuses with 503 `OVERLOADED`. `decision.review` and `memory.verify` of a decision
+  store a review record first, so they ask before it (`protection_gate.refuse_early`): a
+  stored record is judged, and the review worker writes what it says inside
+  `protection.exempt("review_record")`. The sensitivity sweep labels what its detector reads
+  as a secret inside `protection.exempt("sensitivity")`; nothing else is exempt.
+- **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
+  read before their commit to it (`review_policy.known`), so one answer judges the write.
+  Under Postgres they take the policy generations before that read, so a rule changed after
+  it stops the commit.
+- **Sign-in off.** No call can be told from a person's, so the rule judges none.
+- **The cost** is the review rule's read, also for the commits that rule does not cover: a
+  private write, a person's write through an agent, and an agent's or a worker's delete,
+  rejection or proposal. Under Postgres those commits hold the policy generation too, so a
+  register between their read and their commit answers 503 `ADMISSION_CONTENDED`. A person's
+  own call sends no statement for it.
+
 ### Who decides a proposal
 
 `memory.proposal_decide` takes a writer. `proposals.decider_for` reads the caller once per

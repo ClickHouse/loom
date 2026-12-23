@@ -654,8 +654,8 @@ def test_memory_set_hears_its_row_once_it_landed(
     async def expiry(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def review(w: Any, ch: Any) -> tuple[bool, dict[Any, Any]]:
-        return False, {}
+    async def review(w: Any, ch: Any) -> bool:
+        return False
 
     async def decided(w: Any, *_a: Any, **_k: Any) -> Any:
         # The row lands, then a follow-up fails; or the write fails before it.
