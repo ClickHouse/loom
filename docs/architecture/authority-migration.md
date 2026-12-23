@@ -488,7 +488,7 @@ when any chunk of its source has `doc_superseded_at` set, `blob_erased_at` is se
 `superseded_at` is later than the second of its version (a writer's tombstone takes its time
 before its version), or an erasure ClickHouse still lists covers it: one of its namespace or
 user, unfinished, or finished later than 60 seconds (the ledger's clock margin) before the
-document's last ingest (`ingested_at`). The pass reports the count. A head left out because
+time the document's text was written (`ingested_at`). The pass reports the count. A head left out because
 a ledger request may cover it is served as ClickHouse serves it, a source with no head, and
 its delete is not reasserted by `loom reconcile` after a restore of a ClickHouse backup
 older than the delete. A source tombstone `knowledge.move` wrote before this build took its

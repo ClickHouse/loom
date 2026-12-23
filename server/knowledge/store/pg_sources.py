@@ -633,7 +633,7 @@ async def reseal_crawl_approval(
 ) -> None:
     """The approval sealed again in place, only while the row still holds `before`."""
     if _held(org, namespace, source_id):
-        await pg.execute(
+        await pg.execute_in_transaction(
             f"UPDATE {TABLE} SET approval_enc = $5 WHERE org = $1 AND namespace = $2 "
             "AND source_id::text = $3 AND credential_mode = 'crawl' AND approval_enc = $4",
             org,
@@ -666,7 +666,7 @@ async def crawl_orgs(*, limit: int) -> list[str]:
 async def invalidate_crawl_approvals(org: str) -> None:
     """Every crawl row of the org inactive, with no approval and no generation."""
     if _held(org):
-        await pg.execute(
+        await pg.execute_in_transaction(
             f"UPDATE {TABLE} SET active = false, approval_enc = '', crawl_generation = '' "
             "WHERE org = $1 AND credential_mode = 'crawl' "
             "AND (active OR approval_enc <> '' OR crawl_generation <> '')",
@@ -1000,12 +1000,15 @@ def _values(row: Mapping[str, Any]) -> list[Any]:
 
 async def upsert(row: Mapping[str, Any], *, conn: Any = None) -> None:
     """Write `row` ({column: value}, `version` aside) over its name's row, on `conn`
-    inside its transaction when given. It never replaces an active source with another (a
-    new source id): that name is taken, and the write answers SOURCE_EXISTS, whatever the
-    caller's checks read."""
+    inside its transaction when given, else in a transaction of its own. It never replaces
+    an active source with another (a new source id): that name is taken, and the write
+    answers SOURCE_EXISTS, whatever the caller's checks read."""
     refuse(row)
     args = (*_values(row), org_cursor(str(row["org"])))
-    written = await (pg.fetchval(_UPSERT, *args) if conn is None else conn.fetchval(_UPSERT, *args))
+    if conn is None:
+        written = await pg.fetchval_in_transaction(_UPSERT, *args)
+    else:
+        written = await conn.fetchval(_UPSERT, *args)
     if written is None:
         raise ValidationError(
             f"a source named {row['name']!r} exists in {row['namespace']!r}",

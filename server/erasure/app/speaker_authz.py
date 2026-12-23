@@ -14,8 +14,9 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 
 from server.auth import authz
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
-from server.auth.org_view import admits_org_wide, org_wide_view
+from server.auth.org_view import admits_org_wide, org_wide_view_read
 from server.core.listed_names import quoted_name
 from server.operations.base import Role
 
@@ -47,7 +48,10 @@ async def visible_scopes(
     """The scopes of `scopes` whose sagas the caller may read by `saga_visible`'s rule,
     decided together for a page of sagas: at most one `row_in_scope` per namespace, each
     scope stopping at the first namespace it administers, and one view read, none when no
-    scope passed the admin test."""
+    scope passed the admin test. A view a failed read cut (`org_view.org_wide_view_read`)
+    shows no scope, as a view that cannot be told does, and marks the answer the server's:
+    what it leaves out may be a namespace the caller reads, and `erasure.list` lists a
+    speaker saga exactly where this serves it."""
     org_wide = authz.org_wide_admin(auth, org)
     admin_of: dict[str, bool] = {}
 
@@ -60,8 +64,12 @@ async def visible_scopes(
         return False
 
     admitted = [s for s in scopes if org_wide or await administers(s)]
-    view = await org_wide_view(auth, org) if admitted else None
-    if view is None:
+    if not admitted:
+        return set()
+    view, cut = await org_wide_view_read(auth, org)
+    if cut:
+        note_answered_unverified()
+    if view is None or cut:
         return set()
     return {s for s in admitted if all(admits_org_wide(ns, view) for ns in s)}
 

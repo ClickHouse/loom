@@ -182,7 +182,8 @@ every document of the namespace.
 - A changed document is written again through `knowledge.upsert` with its stored text,
   title, description, tags and metadata, under the review route `internal:rechunk`. It
   keeps its author, its `source_class`, its access list, its hidden passages and, for a
-  chat or a transcript, its turn map, and gets a new revision. A window whose input did
+  chat or a transcript, its turn map, and gets a new revision. It keeps its `ingested_at`
+  too, the time its text was written. A window whose input did
   not change keeps its stored vector; only the others are embedded.
 - A file `knowledge.ingest` stored from an upload is skipped and named under
   `to ingest again:`: its windows come from the file, and only a new `knowledge.ingest`
@@ -4582,7 +4583,7 @@ an exact-key leg, and fuses them by weighted reciprocal rank
 | `tags`               | `[]`        | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
 | `tags_every`         | `false`     | Require every one of `tags` on the chunk's document instead of any one.                                                                                                                                                                          |
 | `exclude_tags`       | `[]`        | Up to 64 tags: leave out the chunks of a document carrying any of them, exact case ([leaving tagged documents out](#leaving-tagged-documents-out-of-a-search)).                                                                                  |
-| `since_seconds`      | unset       | Only chunks Loom wrote in the window: the write time, whatever the source's date.                                                                                                                                                                |
+| `since_seconds`      | unset       | Only chunks whose text was written in the window, whatever the source's date.                                                                                                                                                                    |
 | `since`, `until`     | unset       | Only chunks of documents dated inside the range, both bounds inclusive ([filtering by date](#filtering-by-date)).                                                                                                                                |
 | `date`               | `modified`  | The date `since` and `until` compare: `created` reads when the item was created at its source ([filtering by date](#filtering-by-date)).                                                                                                         |
 | `sources`, `kinds`   | `[]`        | Only chunks of documents of these sources, by name, or of sources of these kinds ([filtering by source](#filtering-by-source)).                                                                                                                  |
@@ -4969,7 +4970,8 @@ page. `until` earlier than `since` is refused with 422 `DATE_RANGE_EMPTY`: swap 
 [`source_modified_at`](#source-link-and-source-date) when the writer gave one, else the
 time Loom wrote the document. A namespace that mixes dated and undated documents is
 therefore filtered whole: an undated document is inside the range when it was written
-inside it. `since_seconds` on `knowledge.search` reads only the write time, and a search
+inside it. `since_seconds` on `knowledge.search` reads only the time the chunk's text was
+written, and a search
 that sends it with `since` or `until` applies both.
 
 `date` on `knowledge.search` and `search.query` picks the date `since` and `until`
@@ -5190,10 +5192,13 @@ dashboard's Documents page offers it as the sort **Newest at the source**.
   namespaces. A cursor made under the other order is refused with 422
   `CURSOR_ORDER_CHANGED`: start again without a cursor to change the order. A cursor
   sent without `order` is read in the default order.
-- **Writes between pages.** Each page reads the list as it is then. A document written
-  again moves to the front of the `ingested` order, behind the pages already read. In the
+- **Writes between pages.** Each page reads the list as it is then. A document whose text
+  is written anew moves to the front of the `ingested` order, behind the pages already read. In the
   `recent` order it keeps its place while its source date is the same; a document with no
   source date is dated by its write time, so it moves to the front there too. A document
+  stored again with the text it holds and no new original keeps its place, in both
+  orders; one stored by a draft's publish moves as one whose text is written anew,
+  whatever its text. A document
   whose source date is moved earlier after a page served it is served again by a later
   page, and one moved later before its page is read is not served by that walk.
 - **Cost.** Both orders are one statement over the namespaces' range of the table's sort
@@ -5426,7 +5431,7 @@ host's id of the item it was read from.
 The copy is a snapshot: `synced_at` bounds how old its text is. For an assigned source it is
 the last time the source's connection was verified, so every copy of the source is at most
 that old; for an MCP worker copy it is that copy's own last read that matched its text.
-`ingested_at` is when this copy was written. To read the document as it is now, open the
+`ingested_at` is when this copy's text was written. To read the document as it is now, open the
 hit's `source_link` or pass `document_id` to the host's own read tool. A removed assigned
 source's copies keep the time of its last verified turn until they are retired. Only a
 document the sync or the code index wrote gets the object: a member's own document that
@@ -7158,9 +7163,10 @@ default 20) bounds the listed documents and every finding's samples.
   `knowledge.ingest_status` answers, though its row stays pending until a worker takes
   it; its other fields are the row's. `replaced` says no job is open and the source's
   document row was written or deleted after the newest ended: a text write and a delete
-  write no job row, so that job no longer says what search serves. A metadata edit
-  without `reindex` keeps the row's `ingested_at` and replaces nothing; a reindex
-  rewrites the document and counts as a write.
+  write no job row, so that job no longer says what search serves. A metadata edit,
+  with or without `reindex`, and a write of the text the document holds with no new
+  original keep the row's `ingested_at` and replace nothing. A draft's publish stores
+  the time of the publish, whatever its text, and counts as a text write.
 - **`ingest_findings`**: one per check, in the same shape, each sample a `source_uri`
   with its job's id in `ingestion_ids`, and `without_document` counting the sources with
   no live document. A source is judged by its current job, and a `replaced` one by none
@@ -7390,7 +7396,9 @@ and stores and embeds nothing, whatever revision it names: a client whose answer
 sends the write again and gets the revision it stored. An edit of whitespace alone is
 stored. A `knowledge.update_metadata` with nothing to change and no `reindex` answers
 `unchanged` too. Without `expected_revision`, a write that sends the text the document
-holds is stored again, so a reindex still runs. A window whose embedding input (its
+holds is stored again as a new revision, so a reindex still runs. It keeps the document's
+author and its `ingested_at`, the time its text was written; a write of new text or of a
+new original takes the writer and the time of the write. A window whose embedding input (its
 context and text) is unchanged keeps its stored vector under the same embedding model, so
 an unchanged re-send costs no embedding call. Copies of one unchanged file that several
 sources keep in a mirror reuse each other's stored vectors.
@@ -8043,14 +8051,18 @@ upload: nothing is uploaded again, the job keeps its id and its writer, and its 
 start over. A namespace administrator's call, audited. A job in any other state is
 answered as it stands (`retried: false`), so a second call queues nothing. It is refused
 with 409 `PRECONDITION_FAILED` and a `reason`: `cancel_requested` for a cancelled job,
-`original_gone` once the upload is no longer stored, and `superseded` when the document
-was written or deleted after the job was submitted, which the older file would overwrite
-or bring back; ingest the file again then. An id that names no job of the namespace
-answers `found: false`. The dashboard's failed upload, in Add document and in a batch
-upload's rows, shows the job's `ingestion_id` with **Copy**; for a namespace admin it adds
-the `loom call` line to retry it later, and Add document a **Retry** button, and for
-anyone else it says an admin of the namespace can retry it. A batch upload's
-**Retry failed** sends its failed files again.
+`original_gone` once the upload is no longer stored, and `superseded` when the document's
+text was written, or the document deleted, after the job was submitted, which the older
+file would overwrite or bring back; ingest the file again then. A write that keeps the
+document's text (a metadata edit, with or without `reindex`, `loom rechunk`, a save of
+the same text with no new original) keeps `ingested_at` and does not refuse the retry.
+A draft's publish stores the time of the publish, whatever its text, and refuses it. An
+id that names no
+job of the namespace answers `found: false`. The dashboard's failed upload, in Add
+document and in a batch upload's rows, shows the job's `ingestion_id` with **Copy**; for
+a namespace admin it adds the `loom call` line to retry it later, and Add document a
+**Retry** button, and for anyone else it says an admin of the namespace can retry it. A
+batch upload's **Retry failed** sends its failed files again.
 
 ### Transcript uploads
 

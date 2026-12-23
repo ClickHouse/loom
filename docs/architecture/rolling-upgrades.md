@@ -15353,7 +15353,27 @@ in ClickHouse as before.
      admin are within N's and that neither shows a viewer the channel
      (`private_channels_across`).
 
-673. **A recheck time on a memory** (migration `351_memory_recheck.sql`: `recheck_at` and
+673. **A write that keeps a document's text keeps the time of that text** (no migration,
+     no stored form, no wire field). N stores the document's own `ingested_at` on the
+     `loom.documents` row and on every `loom.chunks` row of a write that leaves a live
+     document's text and file as they are: a save of the same text,
+     `knowledge.update_metadata` with `reindex`, `loom rechunk`. A write of new text or
+     of a new original, a write over a deleted document or at a new address, and a
+     draft's publish store the time of the write, which N-1 stores for every write of
+     text. Each build reads a row of either kind as it reads the row of a metadata edit
+     or a move, whose `ingested_at` is older than its `version`. While a process of N-1
+     runs `knowledge_retired_purge`, and after a rollback, N-1's draft expiry dates a
+     revision that kept its text by that text's `ingested_at`, so a stored-open draft
+     that revision overtook, its outdating missed, can be deleted up to 30 days earlier;
+     a decided or outdated draft is not affected. A document N-1 stores
+     again unchanged reads as written at that write on both builds, and the replay after
+     a ClickHouse restore, which runs on one build with every server stopped, reads that
+     time as the time of its text
+     ([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)). There is no
+     operator step, and a rollback needs none.
+     `tests/unit/test_same_text_write_time.py` checks N's side.
+
+674. **A recheck time on a memory** (migration `351_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -15449,7 +15469,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 673);
+  recheck columns (rule 674);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);
