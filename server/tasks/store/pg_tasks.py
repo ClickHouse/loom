@@ -541,9 +541,7 @@ async def create(w: Write, row: Mapping[str, Any]) -> TaskRow | None:
     row = {**row, **question_columns(str(row.get("kind") or ""), str(row.get("brief") or "{}"))}
     pg.refuse_unstorable({c: row.get(c) for c in _INSERTED})
     # `tasks_key` indexes these together, and every other index on the poster a part of
-    # them: past the btree entry limit Postgres would refuse the insert. The refusal names
-    # the key when a shorter one fits, else the poster, which a keyless create, a reassign
-    # or a question cannot shorten.
+    # them: past the btree entry limit Postgres would refuse the insert.
     key = [str(row.get(c) or "") for c in KEY_COLUMNS]
     if pg.unstorable_key(key[:-1]):
         raise ValidationError(
