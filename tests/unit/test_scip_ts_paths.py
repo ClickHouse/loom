@@ -612,14 +612,14 @@ def test_a_pattern_target_with_a_leading_slash_reads_inside_its_package(
     tmp_path: Path, target: str
 ) -> None:
     """`./*` exports `/dist/*.js`, or `.//dist/*.js`, and `typesVersions` sends `*` to
-    `/types/*`: the rewrite and the move check read each inside the package, as the
-    compiler reads `.//dist/a.js` as `dist/a.js`, never the host's `/dist` or `/types`. An
-    entry named the prefix alone, `foo-` for `./foo-*`, gives the `*` nothing."""
+    `/types/*`: the rewrite reads the target inside the package, as the compiler reads
+    `.//dist/a.js` as `dist/a.js`, and the move check reads every file and directory
+    inside it too, the `typesVersions` path among them, which the compiler reads on the
+    host: it rebuilds more, never less."""
     rewrite = _load("scip_ts_paths")
     lib = tmp_path / "lib"
     (lib / "dist").mkdir(parents=True)
     (lib / "dist" / "a.js").write_text("export const a = 1;\n")
-    (lib / "dist" / "foo-").mkdir()
     data = {
         "name": "@x/lib",
         "exports": {"./*": target},
@@ -628,37 +628,24 @@ def test_a_pattern_target_with_a_leading_slash_reads_inside_its_package(
     read = _Recorded()
     assert rewrite.package_sources("@x/lib", lib, data, read) == {"@x/lib/a": lib / "dist" / "a.js"}
     assert [path for path in read.asked if lib not in (path, *path.parents)] == []
-    _, roots = rewrite.resolution_candidates(lib, data, rewrite._ON_DISK)
-    assert roots and all(lib in (root, *root.parents) for root in roots)
-    assert list(rewrite._stars(rewrite._ON_DISK, lib / "dist", "foo-")) == []
+    files, roots = rewrite.resolution_candidates(lib, data, rewrite._ON_DISK)
+    assert files and roots
+    assert all(lib in (path, *path.parents) for path in [*files, *roots])
 
 
-class _Unreadable(_Tree):
-    """`_Tree` whose directory `closed` cannot be listed, as one mode 000 leaves."""
-
-    def __init__(self, top: Path, paths: list[str], closed: Path) -> None:
-        super().__init__(top, paths)
-        self._closed = closed
-
-    def entries(self, directory: Path, keep: Callable[[str], bool]) -> Iterator[tuple[str, bool]]:
-        if directory == self._closed:
-            raise PermissionError(13, "Permission denied", str(directory))
-        return super().entries(directory, keep)
-
-
-def test_a_pattern_directory_that_cannot_be_listed_is_a_root_and_ends_the_read(
-    tmp_path: Path,
-) -> None:
-    """`./*` exports `./dist/*.js`, and the base's `dist/` cannot be listed: the move check
-    counts `dist/` whole and reads no later form of it there, and raises nothing."""
+def test_a_pattern_s_star_takes_no_entry_named_its_prefix_alone(tmp_path: Path) -> None:
+    """`./foo-*` exports `./dist/foo-*.js`, and `dist/` holds `foo-a.js` and a directory
+    `foo-` with an `index.js`: the `*` takes `a` and nothing for `foo-`, so the rewrite
+    maps `@x/lib/foo-a` alone."""
     rewrite = _load("scip_ts_paths")
     lib = tmp_path / "lib"
-    (lib / "dist").mkdir(parents=True)
-    (lib / "dist" / "a.js").write_text("export const a = 1;\n")
-    data = {"name": "@x/lib", "exports": {"./*": "./dist/*.js"}}
-    at_base = _Unreadable(lib, ["dist/a.js", "src/b.ts"], lib / "dist")
-    _, roots = rewrite.resolution_candidates(lib, data, at_base)
-    assert roots == [lib / "dist"]
+    (lib / "dist" / "foo-").mkdir(parents=True)
+    (lib / "dist" / "foo-" / "index.js").write_text("export const e = 1;\n")
+    (lib / "dist" / "foo-a.js").write_text("export const a = 1;\n")
+    data = {"name": "@x/lib", "exports": {"./foo-*": "./dist/foo-*.js"}}
+    assert rewrite.package_sources("@x/lib", lib, data) == {
+        "@x/lib/foo-a": lib / "dist" / "foo-a.js"
+    }
 
 
 def test_the_owner_of_a_config_is_the_innermost_package_pathlib_holds_it_in(

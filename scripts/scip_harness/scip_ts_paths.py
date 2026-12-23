@@ -73,7 +73,8 @@ class Files(Protocol):
     def entries(self, directory: Path, keep: Callable[[str], bool]) -> Iterable[tuple[str, bool]]:
         """(name, whether it is a file) of each entry of `directory` whose name `keep`
         takes, by name. The names are listed first, and each entry is then read as it is
-        asked for: a read that stops early reads no more entries."""
+        asked for: a read that stops early reads no more entries. `keep` spares the tree
+        the read of an entry; a reader still checks each name it gets (`_stars`)."""
         ...
 
 
@@ -97,7 +98,9 @@ _ON_DISK: Files = _Disk()
 
 def _in_package(target: str) -> str:
     """`target`, or the part of one before its `*`, relative to its package: without a
-    leading `./`, and without a leading `/` after it, as the rewrite reads both."""
+    leading `./`, and without a leading `/` after it. The compiler reads `.//dist/a.js` as
+    `dist/a.js`; a `typesVersions` path that starts with `/` it reads on the host, and this
+    reads inside the package, so a window rebuilds more, never less."""
     return target.removeprefix("./").lstrip("/")
 
 
@@ -271,16 +274,12 @@ def _stars(files: Files, directory: Path, prefix: str) -> Iterator[str]:
 def _pattern_roots(pkg_dir: Path, rel: str, files: Files) -> list[Path]:
     """The directories of a pattern target's forms (`_pattern_dirs`) up to the one the
     rewrite expands it in, that one included, each read up to its first entry the `*`
-    takes; every one where none lists one, and none past one that cannot be listed. An
-    earlier one the window changes, such as a link it retargets, moves the pattern as
-    much (`_reads_through`)."""
+    takes; every one where none lists one. An earlier one the window changes, such as a
+    link it retargets, moves the pattern as much (`_reads_through`)."""
     out = []
     for parent, stars in _pattern_dirs(pkg_dir, rel, files):
         out.append(parent)
-        try:
-            if next(stars, None) is not None:
-                break
-        except OSError:  # unreadable here: it counts whole, as no later form may
+        if next(stars, None) is not None:
             break
     return out
 
@@ -414,7 +413,7 @@ def resolution_candidates(
     JavaScript's, `.css` or `.json`, the declaration the compiler tries for it,
     `src/index.d.css.ts` for `src/index.css`, whether `allowArbitraryExtensions` is set or
     not, as without it the compiler resolves the import to that file all the same and
-    reports it. Also, unless not `roots`, the directories a pattern target's entries lie
+    reports it. Also, where `roots`, the directories a pattern target's entries lie
     in, in the checkout or another tree of it (`base`, such as a window's base): where
     `keys` is given, the target's own, below which the compiler can take any entry;
     without, in each tree, every directory of the target's forms up to the one the
