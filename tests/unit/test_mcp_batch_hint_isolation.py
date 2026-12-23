@@ -15,8 +15,10 @@ from typing import Any
 
 import pytest
 
+from server.auth.context import set_current_auth
 from server.observability import consumer, ledger, run_context, traffic_class
 from server.transport import mcp, mcp_call, mcp_outcome, mcp_primer
+from tests.unit.principals import principal
 
 
 def test_a_refused_entry_does_not_record_the_previous_entrys_hint_or_class(
@@ -52,49 +54,70 @@ def test_a_refused_entry_does_not_record_the_previous_entrys_hint_or_class(
     assert seen == [("VALIDATION_FAILED", "", "")]
 
 
-def test_an_initialize_after_a_served_call_records_none_of_its_state(
-    monkeypatch: pytest.MonkeyPatch,
+# The token of the connection that sends the handshake or the primer read, and the
+# principal an earlier entry's served call acted as.
+_CALLER = principal(subject="alice@example.com", org="o", namespaces=("ns",), service_account=False)
+_EARLIER = principal(subject="sa:earlier", org="o", namespaces=("ns",))
+_ENTRIES = {
+    "initialize": ({"method": "initialize", "params": {}}, "mcp.initialize"),
+    "loom_prompt": ({"method": "prompts/get", "params": {"name": "loom"}}, "prompts.loom"),
+}
+
+
+@pytest.mark.parametrize("sent", ["alone", "after_a_served_call"])
+@pytest.mark.parametrize("entry", sorted(_ENTRIES))
+def test_a_connection_row_names_its_own_token_and_no_earlier_entrys_state(
+    monkeypatch: pytest.MonkeyPatch, entry: str, sent: str
 ) -> None:
-    """MCP forbids `initialize` in a batch, but a client that sends one after a call
-    gets an `mcp.initialize` row of the handshake's own: not the call's hint, traffic
-    class, run or consumer."""
+    """An `initialize` and a primer read write a row of their own, sent alone or after a
+    served call in a batch (MCP forbids `initialize` in one, but a client may send it):
+    the connection's token names its subject and consumer, and it carries none of the
+    call's hint, traffic class or run."""
     rows: list[Any] = []
 
     class _Emitter:
         def emit(self, ev: Any) -> None:
             rows.append(ev)
 
-    async def _instructions(*_a: Any, **_k: Any) -> str:
+    async def _rendered(*_a: Any, **_k: Any) -> str:
         return "primer"
+
+    async def _no_repository(*_a: Any, **_k: Any) -> tuple[str, str]:
+        return "", ""
 
     async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return {"org": "o", "namespace": "ns", "agent": "a"}
 
     monkeypatch.setattr(ledger, "get_emitter", lambda: _Emitter())
-    monkeypatch.setattr(mcp, "_initialize_instructions", _instructions)
+    monkeypatch.setattr(mcp, "_initialize_instructions", _rendered)
+    monkeypatch.setattr(mcp, "_code_connection", _no_repository)
+    monkeypatch.setattr(mcp_primer, "_loom_primer_text", _rendered)
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
 
     async def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
         if req["method"] == "tools/call":
             # What a served `loom_memory_get` of a missing key leaves on the task.
+            set_current_auth(_EARLIER)
             ledger.set_hint_context("get_miss")
             traffic_class.set_current_traffic_class("bench", "claim")
             run_context.set_ledger_run("run-1")
             consumer.set_current_consumer("harness", "self-reported")
             return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
-        return await mcp._dispatch_request(req, auth=object(), client_name="client")
+        return await mcp._dispatch_request(req, auth=_CALLER, client_name="client")
 
+    message, operation = _ENTRIES[entry]
     get = {"name": "loom_memory_get", "arguments": {"memory_key": "missing"}}
-    batch = [
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": get},
-        {"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}},
-    ]
-    asyncio.run(mcp._dispatch_batch(batch, dispatch))
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": get}
+    if sent == "alone":
+        asyncio.run(dispatch({"jsonrpc": "2.0", "id": 2, **message}))
+    else:
+        asyncio.run(mcp._dispatch_batch([call, {"jsonrpc": "2.0", "id": 2, **message}], dispatch))
     (row,) = rows
     assert (
         row.operation,
+        row.subject,
+        row.consumer,
         row.args.get("out_hint_code"),
         row.traffic_class,
         row.run_id,
-        row.consumer,
-    ) == ("mcp.initialize", None, "", "", "anonymous")
+    ) == (operation, "alice@example.com", "user", None, "", "")
