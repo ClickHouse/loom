@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import contextvars
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Final, Literal
@@ -369,6 +369,28 @@ class ModelCost:
     unpriced: int
 
 
+def _shares(total: int, weights: Sequence[int]) -> list[int]:
+    """`total` in whole units in proportion to `weights` (evenly when all are 0), adding up
+    to it: each share rounded down, then one more unit for the largest remainders, the
+    first of equal ones."""
+    whole = sum(weights)
+    if not whole:
+        weights, whole = [1] * len(weights), len(weights)
+    shares = [total * w // whole for w in weights]
+    by_remainder = sorted(range(len(weights)), key=lambda i: -(total * weights[i] % whole))
+    for i in by_remainder[: total - sum(shares)]:
+        shares[i] += 1
+    return shares
+
+
+# The ledger's cost column is `Decimal(18, 6)`: dollars are shared out in whole millionths.
+_MICROS_PER_USD: Final = 1_000_000
+
+
+def _usd_shares(usd: float, weights: Sequence[int]) -> list[float]:
+    return [n / _MICROS_PER_USD for n in _shares(round(usd * _MICROS_PER_USD), weights)]
+
+
 @dataclass
 class _Accumulator:
     embed_tokens: int = 0
@@ -486,6 +508,37 @@ class _Accumulator:
         self.by_model = {}
         self.embed_by_model = {}
         return snap
+
+    def split(self, weights: Sequence[int]) -> list[_Accumulator]:
+        """This spend in proportion to `weights`, one accumulator each, whose numbers add up
+        to it, dollars to the millionth. A single call lands whole on one of them."""
+        out = [_Accumulator(cost_estimated=self.cost_estimated) for _ in weights]
+        for model, (calls, total_in, output, cost, read, write, unpriced) in self.by_model.items():
+            # The uncached prompt is shared, not the whole one: rounded apart from its
+            # cached tokens, a whole prompt could come out smaller than they are.
+            counts = (calls, total_in - read - write, read, write, output, unpriced)
+            columns = [_shares(int(n), weights) for n in counts]
+            usd_shares = _usd_shares(cost, weights)
+            for acc, usd, n, fresh, r, w, o, u in zip(out, usd_shares, *columns, strict=True):
+                acc.by_model[model] = [n, fresh + r + w, o, usd, r, w, u]
+                acc.llm_calls += n
+                acc.llm_input_tokens += fresh + r + w
+                acc.llm_cache_read_tokens += r
+                acc.llm_cache_write_tokens += w
+                acc.llm_output_tokens += o
+                acc._add_share(usd, u)
+        for model, (calls, tokens, cost, unpriced) in self.embed_by_model.items():
+            columns = [_shares(int(n), weights) for n in (calls, tokens, unpriced)]
+            for acc, usd, n, t, u in zip(out, _usd_shares(cost, weights), *columns, strict=True):
+                acc.embed_by_model[model] = [n, t, usd, u]
+                acc.embed_tokens += t
+                acc._add_share(usd, u)
+        return out
+
+    def _add_share(self, usd: float, unpriced: int) -> None:
+        # Rounded: the ledger truncates, and a float sum can fall just under its value.
+        self.cost_usd = round(self.cost_usd + usd, 6)
+        self.unpriced_calls += unpriced
 
     def add_embed(self, model: str, tokens: int) -> None:
         if tokens <= 0:

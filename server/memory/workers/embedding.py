@@ -31,6 +31,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -53,8 +55,15 @@ from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import refusals
 from server.memory.workers import repair_walk
+from server.observability import cost_accumulator
 from server.settings import settings
 from server.workers import pass_context
+from server.workers.cost_event import (
+    SpendPart,
+    emit_split_cost_events,
+    one_value,
+    parts_of_rows,
+)
 from server.workers.holds import UNREAD_HOLD_S, Held, hold_seconds
 from server.workers.status import record_pass
 
@@ -364,9 +373,11 @@ async def _embed_rows(
         for (who, positions), slots in untaken:
             if down or time.monotonic() >= stop_at:
                 return
-            if await _embed_part(
-                embedder, rows, positions, who, writers, fills, slots, outage, apart=apart
-            ):
+            with _billed_part(who, rows, positions, fills):
+                hit = await _embed_part(
+                    embedder, rows, positions, who, writers, fills, slots, outage, apart=apart
+                )
+            if hit:
                 down = True  # every other call would wait out the same retries
 
     try:
@@ -392,6 +403,37 @@ def _left_for_next_pass(row: dict[str, Any], error: str) -> bool:
     """A row the pass writes nothing for: HELD with no retry time, because the pass had no
     time left for it, or its org's model calls were switched off after the pass read it."""
     return error == HELD and row.get("embed_retry_at") is None
+
+
+@contextmanager
+def _billed_part(
+    who: customer.Attribution,
+    rows: list[dict[str, Any]],
+    positions: list[int],
+    fills: list[_Fill | None],
+) -> Iterator[None]:
+    """Write what one part's calls spent as ledger rows of the scopes and runs whose rows it
+    held. The accumulator is the part's own: parts run at once, and one they shared would
+    bill a tenant for another's calls."""
+    started = time.monotonic()
+    part = [rows[i] for i in positions]
+    whole = SpendPart(who.org, one_value(str(r.get("namespace") or "") for r in part) or "-")
+
+    def sent(j: int) -> tuple[str, ...]:
+        fill = fills[positions[j]]
+        return (fill.embed_text, fill.key_text) if fill else (part[j]["content_excerpt"],)
+
+    with cost_accumulator.isolated_op():
+        try:
+            yield
+        finally:
+            # Also when the pass is cut: the provider billed what was already sent.
+            emit_split_cost_events(
+                lambda: parts_of_rows(part, sent),
+                whole=whole,
+                operation="worker.embedding",
+                started=started,
+            )
 
 
 async def _embed_part(

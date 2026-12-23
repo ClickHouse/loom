@@ -38,7 +38,7 @@ from server.observability.genai import staged
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
 from server.workers import pass_context
-from server.workers.cost_event import emit_worker_cost_event_for
+from server.workers.cost_event import SpendPart, emit_split_cost_events, parts_of_rows
 from server.workers.status import record_pass
 
 _HEAL_LAST_RUN: dict[str, float] = {"at": 0.0}
@@ -545,7 +545,7 @@ async def _extract_billed_group(
     updates: list[dict[str, Any]],
 ) -> None:
     """The model calls for one group of `rows` (`_extract_group`), their spend on a cost
-    event of its own."""
+    event for each agent and run among them (`_call_key` keeps the rest of the scope one)."""
     from server.observability import cost_accumulator
 
     try:
@@ -563,9 +563,10 @@ async def _extract_billed_group(
         await _extract_group(who, rows, result, updates)
     finally:
         # Also when the pass is cancelled: the provider billed what was already sent.
-        emit_worker_cost_event_for(
-            org=rows[0]["org"],
-            namespace=rows[0]["namespace"],
+        org, namespace, user_id, session_id = _call_key(rows[0])
+        emit_split_cost_events(
+            lambda: parts_of_rows(rows, lambda i: [rows[i]["value"]]),
+            whole=SpendPart(org, namespace, user_id=user_id, session_id=session_id),
             operation="worker.entity_extractor",
             started=started,
         )

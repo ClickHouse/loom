@@ -46,10 +46,21 @@ flowchart LR
 3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`
    (`server/workers/cost_event.py`): an `agent_events` row with `kind='worker'` under the
    `(org, namespace)` the work was for, plus the `loom.cost.usd` and `loom.tokens`
-   counters. A deferred `memory.set_from_messages` gets one `worker.extraction_queue` row
-   for each replay that spent, with the request's agent, user and session as well.
-   `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row for each pass
-   that spent or failed, with what the pass itself drained on the same counters.
+   counters. Work done for saved memories also names the agent, user, session and run
+   that caused it, where the memory or the request names them: `worker.extraction_queue`
+   (one row for each replay of a deferred `memory.set_from_messages` that spent),
+   `worker.observe_extract` (one for each session distilled), `worker.link_suggestions`,
+   `worker.embedding` and `worker.entity_extractor`. One embedding or entity call can hold
+   the memories of several sessions or runs. Its bill is split by the input tokens of each,
+   into rows that add up to it, with `args['split']` set to `estimated`, or to
+   `estimated_unpriced` when the bill holds a call with no price: `unpriced_calls` counts
+   such a call on one of the rows alone. A row whose token count is Loom's, because the
+   provider reported no usage, has `args['out_cost_estimated'] = 'true'`. Work that belongs
+   to no session names none: consolidation, profiles, conflict checks, the retrieval judge,
+   code summaries, pull request decisions, the curators and repository indexing.
+   `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row, under org `-`,
+   for each pass that spent or failed, with what no other row of the pass took, on the
+   same counters.
 4. **Roll-up.** A refreshable materialized view appends to `loom.agent_cost_rollup_daily`
    (`AggregatingMergeTree` on `(org, namespace, agent, day, operation)`) every minute. It
    folds the current and the previous month (UTC) by when ClickHouse took each row
@@ -325,8 +336,9 @@ columns wrote during a rolling upgrade. It sums like any group and has no
 `first_evidence_ms`, since it is many turns. A worker pass a call started carries the
 call's prompt id, so a turn's `ops` and cost count it, but not its time: its row records no
 provider wait, and a pass the call ran inline is already in the call's latency. It carries
-the call's session only where the worker knows it, and no run: by run, and by session
-where the worker does not know it, the pass counts in `''`. A server that predates these
+a session and a run only where the worker knows whose work it did
+([worker spend](#where-the-numbers-come-from)); elsewhere it counts in `''`, by session
+and by run. A server that predates these
 groupings answers 422 to them and leaves `group_by_values` out of its answers.
 
 ```bash
@@ -352,8 +364,9 @@ Each namespace has a daily spend cap over the current hour and the 24 before it
 the expansion and pick calls of `code.search` check both ceilings; `memory.ask` uses their
 largest spend fraction for budget-pressure routing, including whole-document synthesis.
 Workers and operations that record cost without a named user remain namespace-only.
-Deferred extraction records each request's user, so its spend counts toward that user's
-allowance and the namespace's.
+Deferred extraction, observation distillation, link suggestions, the embedding worker and
+entity extraction record the user of the request or memory they worked for, so their
+spend counts toward that user's allowance and the namespace's.
 These are soft spend controls:
 concurrent calls can overshoot, and the logical user is the request's cost attribution,
 not the authenticated account or a billing identity.
@@ -375,7 +388,8 @@ callers skip their paid step, or refuse where noted:
 | request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg and pick call of `code.search`, `knowledge.gaps.draft` (refuses) |
 
 Callers not in the table do not check the cap, for example embeddings in direct
-`memory.set` and search requests, and deferred extraction. The guard defaults to
+`memory.set` and search requests, deferred extraction, the embedding worker and
+observation distillation. Their spend still counts toward it. The guard defaults to
 **fail-open**: a failed spend read counts as under the cap. The conflict resolver,
 knowledge gaps, query history, document source sync and the definition drafting step
 that query history and `knowledge.gaps.draft` share pass `fail_open=False` and instead

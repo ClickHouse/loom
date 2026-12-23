@@ -2191,7 +2191,8 @@ worker closes such a run once no request has named it for
   namespace: a `run_id` in the body, or the `X-Loom-Run-Id` header over HTTP. Over MCP
   a read is labelled with the session's run, so there only a call that passes the
   run's `run_id`, a `decision.record` that takes the run `X-Loom-Run-Id` claims, or a
-  call of an SDK's connection that takes it, names it.
+  call of an SDK's connection that takes it, names it. A worker's ledger row can carry
+  the run its spend was for, and does not count.
 - **What the close records.** `status` is `completed` and `metadata.closed_by` is
   `idle`. The close judges nothing: its outcome is `none`, so no memory is credited, and
   the run's memories are kept whatever `LOOM_MEMORY_RUN_COMPLETE_RETAIN` says.

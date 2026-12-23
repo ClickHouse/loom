@@ -1,0 +1,122 @@
+"""A provider call that worked for several sessions is one bill: it is shared out by input
+tokens so the shares add up to it, and each share is a worker row marked as an estimate."""
+
+from __future__ import annotations
+
+import random
+import time
+from collections import Counter
+from collections.abc import Callable, Sequence
+from typing import Any
+
+import pytest
+
+from server.observability import cost_accumulator, events
+from server.workers.cost_event import SpendPart, emit_split_cost_events
+from tests.unit.test_worker_ledger_rows import _Emitter
+from tests.unit.test_worker_ledger_rows import emitter as emitter
+
+WHOLE = SpendPart("acme", "ns")
+A = SpendPart("acme", "ns", agent="a", user_id="u", session_id="s1", run_id="r1", input_tokens=3)
+B = SpendPart("acme", "ns", agent="a", user_id="u", session_id="s2", run_id="r2", input_tokens=1)
+
+_COLUMNS = ("input_tokens", "output_tokens", "embedding_tokens", "llm_calls", "unpriced_calls")
+_MODEL_COUNTS = ("calls", "input", "cache_read", "cache_write", "output", "unpriced")
+
+
+def _book(
+    emitter: _Emitter, parts: Sequence[SpendPart], spend: Callable[[], object]
+) -> list[events.AgentEvent]:
+    """The rows written for what `spend` reports, shared among `parts`."""
+    with cost_accumulator.isolated_op() as acc:
+        spend()
+        emit_split_cost_events(
+            lambda: parts, whole=WHOLE, operation="worker.x", started=time.monotonic()
+        )
+        assert acc.cost_usd == 0 and not acc.by_model and not acc.embed_by_model  # drained
+    booked, emitter.events = emitter.events, []
+    return booked
+
+
+def _random_spend(rng: random.Random) -> None:
+    for _ in range(rng.randint(1, 8)):
+        cost_accumulator.report_llm(
+            rng.choice(("gpt-4.1-mini", "claude-sonnet-5", "unlisted-llm")),
+            rng.randint(1, 5_000),
+            rng.randint(0, 900),
+            cache_read=rng.choice((0, rng.randint(1, 9_000))),
+            cache_write_5m=rng.choice((0, rng.randint(1, 900))),
+        )
+        cost_accumulator.report_embed(
+            rng.choice(("text-embedding-3-large", "unlisted-embedder")), rng.randint(1, 9_000)
+        )
+    cost_accumulator.report_charge("gpt-4.1-mini", rng.random())
+
+
+def _counts(rows: Sequence[events.AgentEvent]) -> Counter[Any]:
+    """The rows' counts added up, each model's own among them."""
+    out: Counter[Any] = Counter()
+    for row in rows:
+        out.update({c: getattr(row, c) for c in _COLUMNS})
+        for m in row.cost_by_model:
+            out.update({(m.model, c): getattr(m, c) for c in _MODEL_COUNTS})
+    return out
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_parts_add_up_to_the_bill(emitter: _Emitter, seed: int) -> None:
+    rng = random.Random(seed)
+    parts = [
+        SpendPart("acme", "ns", session_id=f"s{i}", input_tokens=rng.choice((0, rng.randint(1, 9))))
+        for i in range(rng.randint(2, 7))
+    ]
+    (bill,) = _book(emitter, [WHOLE], lambda: _random_spend(random.Random(seed)))
+    shares = _book(emitter, parts, lambda: _random_spend(random.Random(seed)))
+    assert _counts(shares) == _counts([bill])
+    # In micro-dollars as the cost column stores them, which truncates.
+    assert sum(events._micros(row.upstream_cost_usd) for row in shares) == sum(
+        round(m.cost_usd * 1_000_000) for m in bill.cost_by_model
+    )
+
+
+def test_a_share_follows_the_parts_input_tokens(emitter: _Emitter) -> None:
+    rows = _book(
+        emitter, [A, B], lambda: cost_accumulator.report_embed("text-embedding-3-large", 8)
+    )
+    assert [(r.session_id, r.run_id, r.agent, r.user_id, r.embedding_tokens) for r in rows] == [
+        ("s1", "r1", "a", "u", 6),
+        ("s2", "r2", "a", "u", 2),
+    ]
+    assert [r.args for r in rows] == [{"split": "estimated"}] * 2
+
+
+def test_one_part_keeps_the_bill_and_no_mark(emitter: _Emitter) -> None:
+    (row,) = _book(emitter, [A], lambda: cost_accumulator.report_llm("gpt-4.1-mini", 1_001, 7))
+    assert (row.session_id, row.run_id, row.args) == ("s1", "r1", {})
+    assert (row.input_tokens, row.output_tokens, row.llm_calls) == (1_001, 7, 1)
+    assert row.upstream_cost_usd == cost_accumulator.llm_cost_usd("gpt-4.1-mini", 1_001, 7)
+
+
+def test_an_unpriced_call_marks_every_part(emitter: _Emitter) -> None:
+    """The call is counted on one part alone, so only the mark tells the other session that
+    its dollars leave a call out."""
+    rows = _book(emitter, [A, B], lambda: cost_accumulator.report_llm("unlisted-llm", 400, 40))
+    assert [(r.input_tokens, r.unpriced_calls) for r in rows] == [(300, 1), (100, 0)]
+    assert [r.args for r in rows] == [{"split": "estimated_unpriced"}] * 2
+
+
+def test_a_part_with_no_share_writes_no_row(emitter: _Emitter) -> None:
+    rows = _book(emitter, [A, B], lambda: cost_accumulator.report_embed("fake-ngram-1024", 1))
+    assert [(r.session_id, r.embedding_tokens) for r in rows] == [("s1", 1)]
+
+
+def test_a_failed_weighing_books_the_whole(emitter: _Emitter) -> None:
+    def parts() -> list[SpendPart]:
+        raise RuntimeError("a row without its text")
+
+    with cost_accumulator.isolated_op():
+        cost_accumulator.report_embed("text-embedding-3-large", 900)
+        emit_split_cost_events(parts, whole=WHOLE, operation="worker.x", started=0.0)
+    (row,) = emitter.events
+    assert (row.org, row.namespace, row.session_id, row.run_id) == ("acme", "ns", "-", "")
+    assert row.embedding_tokens == 900 and row.args == {"split": "estimated"}
