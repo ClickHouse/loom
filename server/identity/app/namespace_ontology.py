@@ -1388,6 +1388,28 @@ async def load_relations(org: str, namespace: str) -> RelationIndex:
     return (await load_snapshot(org, namespace)).relations
 
 
+async def load_relations_of(org: str, namespaces: Iterable[str]) -> dict[str, RelationIndex]:
+    """The relation registry of each of `namespaces`, as `load_relations` reads it, from
+    one statement that reads only their relation verbs: one that registers none holds the
+    seed alone. Not cached, for a check over the many namespaces of a fan-out, which the
+    per-namespace snapshots would read one statement each. A failed read raises."""
+    order = sorted(set(namespaces))
+    if not order:
+        return {}
+    # Sequential: the read after a registration may reach a replica its insert has not.
+    with sequential_reads():
+        rows = await store.read_relation_verbs(org, order)
+    held: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        held[str(r["namespace"])].append(r)
+    seed = relations.index(())
+    out = dict.fromkeys(order, seed)
+    for ns, verbs in held.items():
+        defs, unreadable = _relation_defs(verbs)
+        out[ns] = relations.index(defs, unreadable=unreadable)
+    return out
+
+
 async def load_entity_kinds(org: str, namespace: str) -> Mapping[str, EntitySpec]:
     """The namespace's entity kinds: its accepted entity types with a spec, by name,
     cached as the ontology is. A failed read raises."""

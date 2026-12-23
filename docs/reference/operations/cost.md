@@ -81,6 +81,9 @@ The coding agent's own spend for one session, a batch of turns per call.
 | `session_id` | `str` | required | The session or conversation the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | The calling integration's tag, recorded on the ledger row. |
 | `turns` | `list[TurnUsage]` | required | The turns to record, 1 to 200 per call; a turn re-sent with the same `message_id` replaces its earlier row. |
+| `plugin_version` | `str` | `''` | Version of the client's plugin, at most 32 letters, digits, `.`, `+` or `-`; a malformed one is stored as '', never refused. |
+| `recall_mode` | `str` | `''` | When the client recalled memory by itself: `first`, `topic`, `on` or `off`; any other word is stored as ''. |
+| `recall_arm` | `str` | `''` | Arm of the client's recall holdout: `on` or `holdout`; any other word is stored as ''. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

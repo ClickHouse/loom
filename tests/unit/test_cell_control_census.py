@@ -550,6 +550,11 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
     },
+    # An `ivf` build's deletes: the coded copy rows its rewrite moved (`COPY_TABLE`,
+    # loom.chunk_ivf), and the centroid generations below the serving one (`TABLE`,
+    # loom.vector_centroids).
+    "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 1},
+    "server/knowledge/store/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 1},
     # Account erasure deletes only the connected registry, not cell control rows.
     "server/knowledge/store/connected_accounts.py": {("erase", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/conversations.py": {

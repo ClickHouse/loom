@@ -8070,9 +8070,11 @@ async def test_a_covered_lost_link_keeps_the_time_it_was_lost_at(monkeypatch) ->
     monkeypatch.setattr(code_link_recheck, "naive_utc_now", lambda: now)
     await code_link_recheck._write_covered("o", links, "h1")  # type: ignore[arg-type]
     covered = {"covered": 1, "version": 6}
+    # a mark with no stored time keeps the check it reads as
+    marked = covered | {"changed_at": lost_at}
     assert written == [
-        missing | covered,
-        unresolved | covered,
+        missing | marked,
+        unresolved | marked,
         fresh | covered | {"checked_commit": "h1", "checked_at": now},
     ]
 

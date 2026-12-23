@@ -264,7 +264,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         "or revoke it, so readers stop seeing an attestation that is not live.",
         f"""
         SELECT count() OVER () AS total, memory_key,
-               toString(memory_id) AS memory_id, verified_by, verified_at,
+               toString(memory_id) AS memory_id, verified_by, verified_at, confirmed_at,
                dateDiff('day', verified_at, now()) AS attested_days_ago
         {_LIVE} AND {STALE_SQL}
         ORDER BY verified_at ASC

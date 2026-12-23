@@ -110,6 +110,8 @@ LEG_WORDS: Final = {
     "catalog": "the catalogue",
     "skills": "skills",
     "live": "live sources",
+    # The linked items a search's `expand` adds to its hits.
+    "links_expand": "linked items",
     # The sections of a context pack that no search names otherwise.
     "other_namespaces": "other namespaces",
     "working_memory": "working memory",
@@ -324,7 +326,8 @@ class HeldBack(BaseModel):
 class LegCoverage(_NullsLeftOut):
     """One corpus or source a read searched: its state and why."""
 
-    # memory, knowledge, profile, conversations, tracker, catalog, live, or live:<name>.
+    # memory, knowledge, profile, conversations, tracker, catalog, live, live:<name>, or
+    # links_expand (the linked items a search added to its hits).
     leg: str = Field(min_length=1, max_length=LEG_CHARS)
     state: LegState
     # A `LEG_REASONS` value, or the error code of a leg that failed.

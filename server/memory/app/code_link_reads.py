@@ -94,17 +94,13 @@ async def current_links(org: str, links: list[LinkRow]) -> list[LinkRow]:
         return [a for h in heads for a in current(org, h, by_mid.get(str(h["mid"]), []))]
 
 
-# the states of a link whose code is not what its memory was written against
-STALE = ("changed", "unresolved", "missing")
-
-
 async def stale_links(
     org: str,
     namespace: str,
     keys: Sequence[str] | None = None,
     *,
     limit: int,
-    states: Sequence[str] = STALE,
+    states: Sequence[str] = code_change.STALE,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's links in `states` (changed, unresolved and
     missing unless given) into repositories the caller may read, of its served memories
@@ -366,6 +362,7 @@ def head_of(row: Any) -> dict[str, Any]:
         "verified_by": get("verified_by"),
         "verified_sha256": get("verified_sha256"),
         "verified_at": get("verified_at", None),
+        "confirmed_at": get("confirmed_at", None),
     }
 
 
