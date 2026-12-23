@@ -119,7 +119,7 @@ _WRITER_TESTED = (
 )
 _SAMPLED = (
     "draws the addresses of a source's copies for a profile preview and serves no row: "
-    "`source_profile._readable` lists an item only where the visibility check of a links "
+    "`source_profile._readable` keeps an item only where the visibility check of a links "
     "read (`item_links_read.visible`) admits its head"
 )
 

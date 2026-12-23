@@ -1,8 +1,9 @@
 """One idempotency decision for both transports (`gates.idempotency_check`):
 the key is scoped to the verified caller, the end user its token is pinned to
 included, or for an anonymous call to the authorized org; the validated input is
-hashed; a read-only op, one that keeps no replay (`replays`) or a call without a
-key never reads the cache, and a keyed write of any other op does."""
+hashed; a read-only op, one that keeps no replay (`replays`), a dry run of one whose
+dry run keeps none (`dry_run_replays`) or a call without a key never reads the cache,
+and a keyed write of any other op does."""
 
 from __future__ import annotations
 
@@ -388,6 +389,40 @@ def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
     replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
     assert replay == gates.Replay()
     assert reads == []
+
+
+def test_a_dry_run_of_a_source_update_never_replays(reads: list[Any]) -> None:
+    """Fails when `knowledge.source.update` sent with `dry_run` and a key reads the stored
+    answer. A dry run writes nothing and answers what the caller may read now, so a stored
+    answer would outlive that access: the repeat runs. The same change sent without
+    `dry_run` is a write, checked like any other."""
+    from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["knowledge.source.update"]
+    assert op.replays and not op.dry_run_replays
+
+    def decide(**sent: Any) -> gates.Replay:
+        inp = KnowledgeSourceUpdateInput(org="acme", namespace="n", name="docs", **sent)
+        return asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+
+    profile = {"trust": [{"id": "own", "rule": "text"}]}
+    assert decide(profile=profile, dry_run=True) == gates.Replay()
+    assert decide(reads_as={"team": ["group:eng"]}, dry_run=True) == gates.Replay()
+    assert reads == []
+    applied = decide(profile=profile)
+    assert applied.scope is not None and reads == [(applied.scope.key, applied.body_hash)]
+
+
+class _Dry(_In):
+    dry_run: bool = False
+
+
+def test_a_dry_run_of_any_other_op_is_checked(reads: list[Any]) -> None:
+    """The switch is the op's: a dry run that stores what its apply names, or that costs a
+    model call, keeps its replay."""
+    kept = _decide(_op(idempotent=False), None, "k", _Dry(dry_run=True))
+    assert kept.scope is not None and reads == [(kept.scope.key, kept.body_hash)]
 
 
 def test_an_instructions_sync_never_replays(reads: list[Any]) -> None:

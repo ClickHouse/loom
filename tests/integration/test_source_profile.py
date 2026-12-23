@@ -11,7 +11,10 @@ written; a user's erasure leaves no link, end or alias row of the person; a spea
 erasure, run by the server under test, leaves no row of any version of a link only the
 removed speaker's turn stated, while the other speaker's link stays live; and a mirrored
 source's preview, run by the server under test for a namespace admin, previews the copy
-the admin's access list names and tells nothing of the one it does not, writing nothing.
+the admin's access list names and tells nothing of the one it does not, writing nothing;
+sent again with its idempotency key once the copy's access list names someone else, it
+runs again and lists nothing; and on a server that does not enforce auth it lists
+neither copy.
 
 A defect these fail on: a statement of `source_rules.profile_rows` that ClickHouse
 refuses or that misses a live row; an audit row that holds a template or a principal;
@@ -20,10 +23,12 @@ holds; a moved alias the read path does not resolve to the new address; a moved 
 without the item's user, or one no record names; a person end the
 user's erasure misses; a speaker rewrite that keeps a removed turn's link, or a purge
 that leaves its tombstone or an older version below the rewritten head; a preview that
-lists, counts or names a copy the caller may not read, or that writes a row. The ops'
-other wire cases are the unit tests' (`test_source_profile.py`), with the stores
-stubbed. Skips without LOOM_CH_HOST; the speaker erasure and the mirrored preview also
-without LOOM_BASE_URL."""
+lists, counts or names a copy the caller may not read, or that writes a row; a dry
+run's answer kept for its idempotency key. The ops' other wire cases are the unit tests'
+(`test_source_profile.py`), with the stores stubbed. Skips without LOOM_CH_HOST; the
+speaker erasure and the mirrored previews also without LOOM_BASE_URL; the two previews
+that list a copy on a server that does not enforce auth, and the one that lists none on
+a server that does."""
 
 from __future__ import annotations
 
@@ -483,19 +488,12 @@ def _org_rows(ch_client: Any, table: str, org: str) -> int:
     return int(n)
 
 
-async def test_preview_writes_nothing_and_hides_unreadable_mirrored_items(
-    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
-) -> None:
-    """A mirrored source holds two copies: the access list of one names the namespace
-    admin who previews, the other's names someone else. The server under test previews
-    the first; the second is neither listed nor counted, nothing of it is in the answer,
-    and no row is written. A mirrored copy is served only to a signed-in caller, so the
-    case needs a server that enforces auth."""
-    if not await auth_on(control_plane_url):
-        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
-    org = unique_org("profile-mirror")
+async def _two_copies(url: str, org: str) -> tuple[_mirrored_copy.MirroredCopy, str]:
+    """A mirrored source of `org` with two copies: the access list of the first names
+    `ada`, the second's names `bo` and its address, title and text hold the secret word
+    returned."""
     secret = f"minutes-{uuid4().hex[:8]}"
-    async with process_stores(control_plane_url):
+    async with process_stores(url):
         copy = await _mirrored_copy.install(
             org, NS, f"The plan is at {PLAN}.", AccessList(owner="ada"), actor=SYNC_WORKER_ACTOR
         )
@@ -509,6 +507,14 @@ async def test_preview_writes_nothing_and_hides_unreadable_mirrored_items(
             tags=("source-id:" + copy.source,),
             actor=SYNC_WORKER_ACTOR,
         )
+    return copy, secret
+
+
+def _previewed(
+    url: str, mint_test_token: Callable[..., str], org: str, key: str = ""
+) -> httpx.Response:
+    """The answer of a profile dry run of the mirrored source, sent by `ada`, a namespace
+    admin, with `key` as its idempotency key."""
     admin = mint_test_token(
         org=org,
         namespaces=[NS],
@@ -524,7 +530,31 @@ async def test_preview_writes_nothing_and_hides_unreadable_mirrored_items(
         "profile": {"trust": [{"id": "own", "rule": "text"}]},
         "dry_run": True,
     }
-    answer = _post(control_plane_url, admin, "knowledge.source.update", body)
+    headers = {"Authorization": f"Bearer {admin}"} | ({"Idempotency-Key": key} if key else {})
+    r = httpx.post(f"{url}/v1/knowledge.source.update", json=body, headers=headers, timeout=90)
+    assert r.status_code == 200, f"{r.status_code} {r.text[:500]}"
+    return r
+
+
+def _nothing_written(ch_client: Any, org: str) -> None:
+    assert _rule_rows(ch_client, org, "mirrored") == [] and _audits(ch_client, org) == []
+    written = (*LINK_TABLES, "loom.item_derivations")
+    assert {t: _org_rows(ch_client, t, org) for t in written} == dict.fromkeys(written, 0)
+
+
+async def test_preview_writes_nothing_and_hides_unreadable_mirrored_items(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """A mirrored source holds two copies: the access list of one names the namespace
+    admin who previews, the other's names someone else. The server under test previews
+    the first; the second is neither listed nor counted, nothing of it is in the answer,
+    and no row is written. A mirrored copy is served only to a signed-in caller, so the
+    case needs a server that enforces auth."""
+    if not await auth_on(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    org = unique_org("profile-mirror")
+    copy, secret = await _two_copies(control_plane_url, org)
+    answer = _previewed(control_plane_url, mint_test_token, org).json()
     preview = answer["preview"]
     assert preview["sampled"] == 1, preview
     (item,) = preview["items"]
@@ -532,6 +562,44 @@ async def test_preview_writes_nothing_and_hides_unreadable_mirrored_items(
     assert [(a["relation"], a["to"]) for a in item["added"]] == [("references", canonical(PLAN))]
     assert preview["totals"]["added"] == 1 and preview["totals"]["items_changed"] == 1
     assert secret not in json.dumps(answer)
-    assert _rule_rows(ch_client, org, "mirrored") == [] and _audits(ch_client, org) == []
-    written = (*LINK_TABLES, "loom.item_derivations")
-    assert {t: _org_rows(ch_client, t, org) for t in written} == dict.fromkeys(written, 0)
+    _nothing_written(ch_client, org)
+
+
+async def test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """The preview is sent with an idempotency key and lists the copy the admin's access
+    list names. The copy's access list then names someone else, and the same call with the
+    same key runs again: it is not a replay, and it lists and tells nothing of the copy.
+    Fails when a dry run's answer is kept for its key."""
+    if not await auth_on(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    org = unique_org("profile-mirror-key")
+    copy, _ = await _two_copies(control_plane_url, org)
+    key = str(uuid4())
+    first = _previewed(control_plane_url, mint_test_token, org, key)
+    assert first.json()["preview"]["sampled"] == 1, first.text[:500]
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.set_access(copy, AccessList(owner="bo"))
+    again = _previewed(control_plane_url, mint_test_token, org, key)
+    assert "X-Idempotent-Replay" not in again.headers
+    preview = again.json()["preview"]
+    assert preview["sampled"] == 0 and preview["items"] == [], preview
+    assert copy.public_uri not in again.text
+
+
+async def test_a_mirrored_preview_lists_nothing_where_auth_is_not_enforced(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """A server that does not enforce auth serves a mirrored copy to nobody, so the
+    preview of the same two copies lists and counts neither, its answer holds neither
+    address nor the secret word, and no row is written."""
+    if await auth_on(control_plane_url):
+        pytest.skip("needs a server that does not enforce auth (LOOM_AUTH_REQUIRED=false)")
+    org = unique_org("profile-mirror-open")
+    copy, secret = await _two_copies(control_plane_url, org)
+    answer = _previewed(control_plane_url, mint_test_token, org)
+    preview = answer.json()["preview"]
+    assert preview["sampled"] == 0 and preview["items"] == [], preview
+    assert copy.public_uri not in answer.text and secret not in answer.text
+    _nothing_written(ch_client, org)

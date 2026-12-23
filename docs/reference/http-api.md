@@ -755,6 +755,9 @@ however often it is sent with its key:
   refuses it the same way. Send it again with the same key. A stored answer or a
   conflicting body needs no claim, so it is still answered while only the claim store is
   down.
+- A call of `knowledge.source.update` sent with `dry_run: true` stores no answer: it
+  writes nothing and answers what its caller may read then, so a retry with the same key
+  runs it again.
 - The answer is stored once the call has run. When that store fails, a retry runs the
   call again, except for the writes that record their key with what they write:
   `memory.update` and `memory.update_by_id` (on the revision they write, or in its

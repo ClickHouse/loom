@@ -1307,7 +1307,7 @@ def tenant_slot(auth: AuthInfo | None, target: Target | None) -> Iterator[None]:
 class Replay:
     """The idempotency decision for one admitted call. `scope` and `body_hash` ride to
     the row stored after the handler (None: no key, or the op is read-only or keeps no
-    replay, or its stored answer is not served to this caller);
+    replay of this call, or its stored answer is not served to this caller);
     `conflict` means the key was used with other arguments, and `hit` is the stored
     answer to replay."""
 
@@ -1330,13 +1330,14 @@ async def idempotency_check(
     unset: tuple[str, ...] = (),
 ) -> Replay:
     """For an op sent with a key, once the call is admitted: the replay cache holds
-    nothing for a read-only op (its retry just reads again) or one with `replays=False`
-    (its answer must not outlive what it names), so neither costs a lookup or an
-    in-progress claim. Otherwise the key scoped to the verified caller, the end user
-    its token is pinned to included (an anonymous call to the target's org), and the op, the
-    validated input's hash — `unset` names fields the transport filled for the caller, and
-    the audience the call reads for stands in its `audience` field — and what the replay
-    cache holds for them. The row is filed under the org the call acted in
+    nothing for a read-only op (its retry just reads again), one with `replays=False`
+    (its answer must not outlive what it names) or a dry run of one with
+    `dry_run_replays=False` (it answers a read under the caller's access now), so none
+    costs a lookup or an in-progress claim. Otherwise the key scoped to the verified caller,
+    the end user its token is pinned to included (an anonymous call to the target's org), and
+    the op, the validated input's hash — `unset` names fields the transport filled for the
+    caller, and the audience the call reads for stands in its `audience` field — and what
+    the replay cache holds for them. The row is filed under the org the call acted in
     (`target.org`), and under the caller's where the call has none.
     A store that cannot answer refuses the call under either authority (503
     BACKEND_UNAVAILABLE, `idempotency.unanswered()`), since running it could apply its
@@ -1355,7 +1356,8 @@ async def idempotency_check(
     from server.identity.domain.read_scope import pinned_user
 
     idempotency.unbind()
-    if op.read_only or not op.replays or not client_key:
+    dry_run = not op.dry_run_replays and getattr(input_obj, "dry_run", False) is True
+    if op.read_only or not op.replays or not client_key or dry_run:
         return Replay()
 
     keyed_org = auth.org if auth is not None else (target.org or "")

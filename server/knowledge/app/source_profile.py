@@ -814,8 +814,8 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
 async def _readable(src: KnowledgeSource, namespace: str) -> list[str]:
     """The sampled stored items of the source the caller may read, in the sample's
     order: those a read of the namespace serves (`copy_freshness.served`), by the one
-    visibility check of a links read (`item_links_read.visible`) over the heads that read
-    reads (`item_links_read.head_rows`), an ordinary item by the caller's reach and
+    visibility check of a links read (`item_links_read.visible`) over the heads it
+    selects (`item_links_read.head_rows`), an ordinary item by the caller's reach and
     labels, a mirrored copy by its access list. The answer rests on every item returned,
     listed or not (a range check reads them all), so it retains the proof of each
     mirrored copy among them: access that ends before the answer is sent refuses it."""

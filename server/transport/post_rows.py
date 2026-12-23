@@ -193,7 +193,7 @@ async def post_handler_rows(
     recorded = _recorded_namespace(op, org)
     checks = _recorded_checks(op, org, recorded) if recorded is not None else None
     # The gate gave no scope to a call with no key, a read-only op or one that keeps no
-    # replay. An answer rebuilt from what an earlier send committed is not stored: each
+    # replay of the call. An answer rebuilt from what an earlier send committed is not stored: each
     # resend rebuilds it, and so is answered and counted as a committed replay.
     if (
         idem_scope is not None

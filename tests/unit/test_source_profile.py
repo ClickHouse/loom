@@ -707,8 +707,8 @@ async def test_preview_retains_one_proof_of_every_mirrored_copy_it_may_read(
 ) -> None:
     """Copies in a mirror are checked by their access list: a copy the plan does not
     admit is not listed and its text is not read, and the answer retains one proof over
-    every copy the plan admits, those past the items it lists too."""
-    copies = [f"https://tracker.example.com/acme/{n}" for n in range(100, 152)]
+    every copy the plan admits, those past the items it lists and reads too."""
+    copies = [f"https://tracker.example.com/acme/{n}" for n in range(100, 302)]
     refused = "https://tracker.example.com/acme/secret"
     rows = [_ticket(u, "no URL", parent="40") for u in (copies[0], refused, *copies[1:])]
     _sampling(monkeypatch, rows, unread=frozenset({refused}))
@@ -717,7 +717,7 @@ async def test_preview_retains_one_proof_of_every_mirrored_copy_it_may_read(
     monkeypatch.setattr(source_corpus, "Proofs", lambda plan, items: (plan, items))
     monkeypatch.setattr(source_publication, "retain", retained.append)
     got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
-    assert got.sampled == len(copies)
+    assert got.sampled == source_profile.PREVIEW_ITEMS
     assert [i.source_uri for i in got.items] == copies[: source_profile.PREVIEW_LISTED]
     ((held, items),) = retained
     assert held is plan and [a.candidate["source_uri"] for a in items] == copies
