@@ -15524,7 +15524,7 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
-	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"term_kind", ""}, {"term_name", ""}, {"reply_offset", ""}},
+	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"mirror_purges", ""}, {"term_kind", ""}, {"term_name", ""}, {"reply_offset", ""}},
 	"code.bisect_candidates":                 {{"page", ""}, {"audience", "audience"}},
 	"code.context_pack":                      {{"page", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},

@@ -8449,6 +8449,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document": "",
         "document_day": "",
         "document_source": "",
+        "mirror_purges": "",
         "term_kind": "",
         "term_name": "",
         "reply_offset": "",
@@ -10052,6 +10053,7 @@ class AuditListInput(TypedDict, total=False):
     document_day: NotRequired[Optional[str]]
     term_kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     term_name: NotRequired[Optional[str]]
+    mirror_purges: NotRequired[bool]
 
 
 class AuditListBody(TypedDict, total=False):
@@ -10073,6 +10075,7 @@ class AuditListBody(TypedDict, total=False):
     document_day: NotRequired[Optional[str]]
     term_kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     term_name: NotRequired[Optional[str]]
+    mirror_purges: NotRequired[bool]
 
 
 class AuditListOutput(TypedDict, total=False):
@@ -10090,6 +10093,7 @@ class AuditListRow(TypedDict, total=False):
     subject: Required[str]
     request_id: Required[str]
     row_hash: Required[str]
+    mirror: NotRequired[bool]
 
 
 class AuditReadsInput(TypedDict, total=False):

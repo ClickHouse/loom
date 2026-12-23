@@ -16082,6 +16082,19 @@ in ClickHouse as before.
      `tests/unit/test_ledger_row_admitted_tenant.py` check N's side; the mixed-version
      gate does not check this rule.
 
+703. **`audit.list` answers a platform admin the purges in a namespace's mirrors** (no
+     migration, no stored form; wire change): with `mirror_purges`, N adds the
+     `knowledge.document.purged` rows of every mirror the named namespace has had, each
+     under the namespace with `mirror: true`, and every row N answers carries `mirror`.
+     N-1 does not know the field: it answers the namespace's rows alone, as though its
+     mirrors held no purge, and names `mirror_purges` in `ignored_args`. No client takes
+     that page as a complete record: `audit.list`'s `mirror_purges` is in
+     `APPLIED_FIELDS`, so the Python and TypeScript SDKs raise `NotAppliedError` on it,
+     and an HTTP caller reads `ignored_args`. Both builds write the same purge rows, so
+     N's read finds the rows N-1 wrote. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_audit_mirror_purges.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

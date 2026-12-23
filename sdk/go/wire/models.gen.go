@@ -657,6 +657,7 @@ type AuditListInput struct {
 	DocumentDay     Optional[string]   `json:"document_day,omitempty"`
 	TermKind        Optional[string]   `json:"term_kind,omitempty"`
 	TermName        Optional[string]   `json:"term_name,omitempty"`
+	MirrorPurges    *bool              `json:"mirror_purges,omitempty"`
 }
 
 // AuditListOutput is the response from audit.list.
@@ -680,6 +681,7 @@ type AuditListRow struct {
 	Subject   *string `json:"subject,omitempty"`
 	RequestID *string `json:"request_id,omitempty"`
 	RowHash   *string `json:"row_hash,omitempty"`
+	Mirror    *bool   `json:"mirror,omitempty"`
 }
 
 // AuditReadsInput is the request to audit.reads.
