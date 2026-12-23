@@ -244,6 +244,7 @@ OPERATIONS: list[Operation] = [
             narrow=("top_k", "token_budget", "bodies"),
             replaced_by_next=("next_cursor", "has_more"),
         ),
+        audience_split=CodeSearchInput.splits_audience,
     ),
     Operation(
         name="code.ask",
@@ -702,8 +703,11 @@ OPERATIONS: list[Operation] = [
         # trunk and each branch that takes its readers): a directory write and a registry
         # write, each branch's after a read of the trunk's row under its claims, and a
         # maintainer sync; a forced registry refresh after the writes, and on a trunk one
-        # listing read for the answer. An inheritance change: a registry write and a
-        # forced refresh, after two grant reads on a restricted repository
+        # listing read for the answer; a restriction then reads the stored audience grants
+        # and drops `public` from them. An inheritance change: a registry write and a
+        # forced refresh, after two grant reads on a restricted repository. An audience
+        # grants change: the directory row and the stored grants read, a dry run's counts
+        # (four per namespace it reaches) and grant read, and one governed write
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,

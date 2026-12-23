@@ -102,6 +102,15 @@ class ValidationError(LoomServerError):
     `reason` `consent_audience_kind` for a person audience, which a consent never binds, or
     `audience_unresolved` for an audience that is no group of the org, `everyone` or
     `public`, or for a group with no member.
+    `delegation.admin_consent.set` answers it with `field` `bot` and `reason`
+    `not_delegation_bot` for a bot not registered to read as people or `no_ceiling` for
+    one that reads no namespace, `field` `expires_at` and `reason` `expires_at` for an end
+    not after now or past `auth_delegation_max_days` ahead, `field` `group` and `reason`
+    `group_unknown` for an id no group with members holds, and `reason`
+    `too_many_group_consents` when the org holds 1000 live group consents; nothing was
+    written. `delegation.revoke` answers it with `reason` `use_admin_consent_revoke` to an
+    org admin who names a group consent that does not hold them:
+    `delegation.admin_consent.revoke` ends it.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description or a text of an example
     that instructs agents, names an operation or a `loom_` word, links to another origin
@@ -116,7 +125,13 @@ class ValidationError(LoomServerError):
     A source's declared rate sent beside another change answers `reason` `rate_alone`,
     and one the source does not take (a crawl source's, a method class its client never
     sends) `rate_budget`; `discover_org_wide` sent beside another change answers
-    `discovery_alone`.
+    `discovery_alone`; `reads_as` beside another change than its `dry_run` or
+    `preview_sha256` answers `reads_as_alone`, and `dry_run` or `preview_sha256` without
+    `reads_as` `nothing_to_preview`. `knowledge.source.update` answers it with `reason`
+    `reads_as_person` and `targets` for a `reads_as` mapping that adds a person, a
+    `user:` target the source did not map that is an account's verified email or login
+    handle or a verified alias of one: map a service identity, a shared identity or a
+    group, and read as a person through their consented delegation; nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -135,13 +150,20 @@ class ValidationError(LoomServerError):
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
     `code.repo.set_access` answers it with `reason` `nothing_to_change` for a call that
-    sets no classification, join policy or `inherits_trunk_access`, `inherit_alone` for
-    `inherits_trunk_access` sent beside an access change, `nothing_to_preview` for a
-    `dry_run` that does not turn a restricted branch's `inherits_trunk_access` on,
-    `inherit_not_allowed` with `why` `trunk` (the namespace is a trunk, or its repository
-    has none), `classification` (the branch is classified otherwise than its trunk) or
-    `join_policy` (its join policy is stricter than the trunk's), and `preview_too_large`
-    for a trunk or branch with more live grants than a preview counts; nothing was written.
+    sets no classification, join policy, `inherits_trunk_access` or `audience_grants`,
+    `inherit_alone` for `inherits_trunk_access` sent beside an access change or
+    `audience_grants`, `audience_alone` for `audience_grants` sent beside an access change,
+    `nothing_to_preview` for a `dry_run` that neither turns a restricted branch's
+    `inherits_trunk_access` on nor sets `audience_grants`, `inherit_not_allowed` with `why`
+    `trunk` (the namespace is a trunk, or its repository has none), `classification` (the
+    branch is classified otherwise than its trunk) or `join_policy` (its join policy is
+    stricter than the trunk's), `preview_too_large` for a trunk or branch with more live
+    grants than a preview counts, `audience_grants_spelling` for an entry that is not
+    `group:<id>` or `public`, `audience_grants_everyone` for `everyone`, which is no
+    audience grant, `audience_grants_inherited` for a branch that reads its trunk's
+    audience grants, and `public_grant_restricted` for `public` on a restricted
+    repository; nothing was written. A list of more than 16 audience grants, or an entry
+    empty or past 140 characters, fails the input model and carries no reason.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -498,9 +520,8 @@ class TooManyTokensError(ValidationError):
 
 
 class CursorInvalidError(ValidationError):
-    """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
-    `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one
-    this op issued: start again without a cursor."""
+    """422 — the `cursor` of a paged read cannot be read as one this op issued, such as a
+    `next_cursor` of another op: start again without a cursor."""
 
     code = "CURSOR_INVALID"
     status_code = 422
@@ -577,7 +598,11 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     and with `reason: delegation_not_registered` for a bot that is gone, disabled, not
     registered with `delegation: consented`, or that no longer registers the link's return
     URL. `delegation.grant` answers it with `reason: revoked` when the person is revoked
-    outright, or a cutoff of theirs is later than their sign-in. The connected-account ops,
+    outright, or a cutoff of theirs is later than their sign-in.
+    `delegation.admin_consent.set` answers it with `reason: delegation_disabled` too, and
+    the three `delegation.admin_consent.*` ops with `reason: person_required` for a token
+    the org admin does not use themselves (a bot reading as them, a token minted from
+    another, an impersonation or a service account). The connected-account ops,
     `knowledge.source_add` of a connected source and a non-admin owner's sync and retirement
     controls on a connected or worker source answer it with `reason:
     sign_in_session_required` to a caller with no sign-in session of its own (a password
@@ -902,12 +927,17 @@ class PreconditionFailedError(LoomServerError):
     10,000, `audit_reads_required` other than `off`): set or reset it once the rollout
     ends.
     A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
-    `namespace`) answers it with `reason: "preview_required"` when sent without the
-    `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
-    no longer matches what the change does now: show the new dry run and confirm its hash.
+    `namespace`, `knowledge.source.update` with a `reads_as` mapping that adds a target)
+    answers it with `reason: "preview_required"` when sent without the `preview_sha256` of
+    its dry run, and with `reason: "preview_changed"` when that hash no longer matches what
+    the change does now: show the new dry run and confirm its hash.
     `code.repo.set_access` turning a restricted branch's `inherits_trunk_access` on, sent
     without a `preview_sha256`, answers its dry run instead, and with one that no longer
-    matches the trunk's grants answers it with `reason: "preview_changed"`.
+    matches the trunk's grants answers it with `reason: "preview_changed"`; so does one
+    that adds `public` to a repository's `audience_grants`, whose hash also covers the
+    grants the repository held. It answers `reason: "audience_grants_entry_owned"`, with
+    `entry`, for a repository whose deployment configuration entry sets its audience
+    grants: change them there.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -1673,11 +1703,13 @@ class OverloadedError(LoomServerError):
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
-    links or aliases before every live replica runs the link writers, and a live source's
-    add, rotate or remove while a live replica lacks the live source tables; a live
-    source's add, rotate or remove while another change of the namespace's live sources
-    holds their claim (`retry_after_s` 1; nothing was written); an archive import while the
-    org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
+    links or aliases before every live replica runs the link writers, a live source's
+    add, rotate or remove while a live replica lacks the live source tables, and a group
+    consent (`delegation.admin_consent.set`) or a member's opt-out of one
+    (`delegation.revoke`); a live source's add, rotate or remove while another change of
+    the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
+    written); an archive import while the org already runs
+    `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
     such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
@@ -1945,9 +1977,9 @@ class BackendUnavailableError(LoomServerError):
     them yet): nothing was served, so resend the read.
 
     A content read under an audience that narrows it answers it with `reason:
-    "audience_directory_unread"` and `retryable: true` when the namespace directory, which
-    decides the repositories the audience reads, could not be read: nothing was served,
-    so resend the read.
+    "audience_directory_unread"` and `retryable: true` when the namespace directory or the
+    repositories' audience grants, which decide the repositories the audience reads, could
+    not be read: nothing was served, so resend the read.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
@@ -2229,10 +2261,12 @@ class AssistantUnavailableError(LoomServerError):
     """The native assistant cannot answer: it is disabled, lacks a provider, model, price or
     credentials, has a zero answer ceiling, or uses a route Loom refuses while the inference
     gateway is required. Those routes are Bedrock, Vertex, and a local model at a host
-    LOOM_INFERENCE_GATEWAY_HOSTS does not list. With auth off the assistant also refuses while
-    the revocation list or signing keyring its answer tokens are checked against is not fresh,
-    retryable since each clears once the process next reads its own table, loom.revoked_tokens
-    or loom.signing_keys, from ClickHouse or, under the Postgres authority, from Postgres.
+    LOOM_INFERENCE_GATEWAY_HOSTS does not list. It also refuses a default
+    `assistant_reasoning_effort` on a provider that takes none (`effort_unsupported`). With
+    auth off the assistant also refuses while the revocation list or signing keyring its
+    answer tokens are checked against is not fresh, retryable since each clears once the
+    process next reads its own table, loom.revoked_tokens or loom.signing_keys, from
+    ClickHouse or, under the Postgres authority, from Postgres.
     `detail.reason` names the refusal; `/v1/health` reports a configured assistant that
     cannot answer."""
 

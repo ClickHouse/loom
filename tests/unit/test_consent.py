@@ -820,6 +820,9 @@ async def test_every_read_is_a_tagged_decision_statement(
         assert "org = {org:String} AND bot_id = {bot:String}" in sql
     assert "person_id = {person:String}" in store.sent[1][0]
     assert "consent_id = {cid:String}" in store.sent[1][0]
+    # A person's consent by default; a group consent's id only when the caller asks for it.
+    assert "kind = 'person'" in store.sent[0][0]
+    assert "kind IN {kinds:Array(String)}" in store.sent[1][0]
 
 
 async def test_a_read_that_fails_is_unavailable(store: Store) -> None:

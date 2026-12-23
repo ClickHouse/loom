@@ -64,6 +64,9 @@ LINK_SUGGESTION = "link_suggestion"
 # The kind of the Slack channels a follow item matched that wait for their notice, listed
 # by the knowledge plane: one entry a channel.
 CHANNEL_PENDING_NOTICE = "channel_pending_notice"
+# The kind of the public Slack channels a propose item offered that wait for an admin's
+# confirmation, listed by the knowledge plane: one entry a channel.
+CHANNEL_PROPOSED = "channel_proposed"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -330,6 +333,20 @@ KINDS: tuple[Kind, ...] = (
             "confirms it with knowledge.source.update confirm_channels and members_notified. A "
             "channel not to be read leaves the list, with nothing read, after two syncs once the "
             "app is removed from it, or at once under an exclude pattern."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=CHANNEL_PROPOSED,
+        reason=(
+            "A public channel the source's propose item matches. Loom never joins a channel: "
+            "a namespace admin who wants it read posts the source's notice there, confirms "
+            "it with knowledge.source.update confirm_channels and members_notified, and adds "
+            "the app. A channel not to be read leaves the list at once under an exclude "
+            "pattern."
         ),
         settle_op="knowledge.source.update",
         settle_role="admin",

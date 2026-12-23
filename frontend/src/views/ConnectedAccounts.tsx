@@ -285,8 +285,21 @@ function readsFor(names: string[]): string {
   return `Reads for you only what ${who} may also read`;
 }
 
-/** The consents the person gave bots to read as them, and Revoke. A renewal starts from the
- *  bot's own link, so nothing here renews. */
+/** The rows a page lists, one per consent, with a person's opt-out shown once per bot: it
+ *  covers every group consent of the bot, so the first of them stands for the rest. */
+function oneOptOutPerBot(rows: DelegationRow[]): DelegationRow[] {
+  const opted = new Set<string>();
+  return rows.filter((row) => {
+    if (row.kind !== "admin_group" || !row.opted_out) return true;
+    if (opted.has(row.bot)) return false;
+    opted.add(row.bot);
+    return true;
+  });
+}
+
+/** The consents the person gave bots to read as them, and Revoke; and the org admin's group
+ *  consents that hold them, and Opt out, which stops the bot reading as them through any
+ *  group. A renewal starts from the bot's own link, so nothing here renews. */
 function BotsThatReadAsYou({ org, subject }: { org: string; subject: string }) {
   const mounted = useMounted();
   const actions = useRef<AbortController | null>(null);
@@ -302,7 +315,7 @@ function BotsThatReadAsYou({ org, subject }: { org: string; subject: string }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const shown = (page: { delegations: DelegationRow[]; last_use_unread: boolean }) =>
-    page.delegations.map((row) => ({ ...row, lastUseUnread: page.last_use_unread }));
+    oneOptOutPerBot(page.delegations).map((row) => ({ ...row, lastUseUnread: page.last_use_unread }));
 
   useAbortableEffect(
     async (signal, live) => {
@@ -337,20 +350,33 @@ function BotsThatReadAsYou({ org, subject }: { org: string; subject: string }) {
   const revoke = async (row: ShownDelegation) => {
     if (busy !== null) return;
     setBusy(row.consent_id);
+    const group = row.kind === "admin_group";
     try {
-      const confirmed = await confirmAction({
-        title: `Stop ${row.bot} reading as you?`,
-        message: "Its next request with this consent is refused.",
-        confirmLabel: "Revoke",
-        danger: true,
-      });
+      const confirmed = await confirmAction(
+        group
+          ? {
+              title: `Opt out of ${row.bot}?`,
+              message:
+                "It will stop reading as you through any group. To let it read as you again, approve it when it asks.",
+              confirmLabel: "Opt out",
+              danger: true,
+            }
+          : {
+              title: `Stop ${row.bot} reading as you?`,
+              message: "Its next request with this consent is refused.",
+              confirmLabel: "Revoke",
+              danger: true,
+            },
+      );
       if (!confirmed || !mounted.current) return;
       const result = await revokeDelegation({ org, consentId: row.consent_id }, { signal: actions.current?.signal });
       if (!mounted.current) return;
       toast(
-        result.revoked
-          ? `${row.bot} no longer reads as you; its next request is refused within ${result.effective_within_s} seconds`
-          : `${row.bot} was already stopped`,
+        result.opted_out
+          ? `${row.bot} no longer reads as you through a group; its next request is refused within ${result.effective_within_s} seconds`
+          : result.revoked
+            ? `${row.bot} no longer reads as you; its next request is refused within ${result.effective_within_s} seconds`
+            : `${row.bot} was already stopped`,
         "ok",
       );
       setReload((n) => n + 1);
@@ -377,35 +403,39 @@ function BotsThatReadAsYou({ org, subject }: { org: string; subject: string }) {
       {!error && !!rows?.length && (
         <>
           <ul className="divide-y divide-border">
-            {rows.map((row) => (
-              <li key={row.consent_id} className="flex flex-wrap items-center gap-3 py-3">
-                <div className="min-w-0 flex-1 basis-40">
-                  <p className="m-0 break-all text-sm font-semibold">{row.bot}</p>
-                  <p className="m-0 break-all text-sm text-text-muted">Reads {row.namespaces.join(", ")}</p>
-                  <p className="m-0 break-all text-sm text-text-muted">{readsFor(row.audience_names ?? [])}</p>
-                  <p className="m-0 text-sm text-text-muted">{lastUse(row)}</p>
-                  <Badge
-                    text={
-                      row.renewable
-                        ? `Expires ${utcDate(row.expires_at)}; the bot asks you again before then`
-                        : `Expires ${utcDate(row.expires_at)}`
-                    }
-                    state="neutral"
-                    size="sm"
-                  />
-                </div>
-                <BusyButton
-                  type="danger"
-                  htmlType="button"
-                  busy={busy === row.consent_id}
-                  disabled={busy !== null}
-                  aria-label={`Revoke ${row.bot}`}
-                  onClick={() => void revoke(row)}
-                >
-                  Revoke
-                </BusyButton>
-              </li>
-            ))}
+            {rows.map((row) =>
+              row.kind === "admin_group" ? (
+                <GroupConsentRow key={row.consent_id} row={row} busy={busy} onOptOut={() => void revoke(row)} />
+              ) : (
+                <li key={row.consent_id} className="flex flex-wrap items-center gap-3 py-3">
+                  <div className="min-w-0 flex-1 basis-40">
+                    <p className="m-0 break-all text-sm font-semibold">{row.bot}</p>
+                    <p className="m-0 break-all text-sm text-text-muted">Reads {row.namespaces.join(", ")}</p>
+                    <p className="m-0 break-all text-sm text-text-muted">{readsFor(row.audience_names ?? [])}</p>
+                    <p className="m-0 text-sm text-text-muted">{lastUse(row)}</p>
+                    <Badge
+                      text={
+                        row.renewable
+                          ? `Expires ${utcDate(row.expires_at)}; the bot asks you again before then`
+                          : `Expires ${utcDate(row.expires_at)}`
+                      }
+                      state="neutral"
+                      size="sm"
+                    />
+                  </div>
+                  <BusyButton
+                    type="danger"
+                    htmlType="button"
+                    busy={busy === row.consent_id}
+                    disabled={busy !== null}
+                    aria-label={`Revoke ${row.bot}`}
+                    onClick={() => void revoke(row)}
+                  >
+                    Revoke
+                  </BusyButton>
+                </li>
+              ),
+            )}
           </ul>
           {!!cursor && (
             <BusyButton type="secondary" htmlType="button" busy={loadingMore} onClick={() => void showMore()}>
@@ -415,6 +445,42 @@ function BotsThatReadAsYou({ org, subject }: { org: string; subject: string }) {
         </>
       )}
     </section>
+  );
+}
+
+/** An org admin's group consent that holds the person: what the bot reads as them through
+ *  the group, and Opt out; once they opted out, that alone. */
+function GroupConsentRow({ row, busy, onOptOut }: { row: ShownDelegation; busy: string | null; onOptOut: () => void }) {
+  return (
+    <li className="flex flex-wrap items-center gap-3 py-3">
+      <div className="min-w-0 flex-1 basis-40">
+        <p className="m-0 break-all text-sm font-semibold">{row.bot}</p>
+        {row.opted_out ? (
+          <p className="m-0 break-all text-sm text-text-muted">
+            You opted out of {row.bot} reading as you through a group
+          </p>
+        ) : (
+          <>
+            <p className="m-0 break-all text-sm text-text-muted">
+              {row.bot} reads as you through your group {row.group}, until {utcDate(row.expires_at)}
+            </p>
+            <p className="m-0 break-all text-sm text-text-muted">Reads {row.namespaces.join(", ")}</p>
+          </>
+        )}
+      </div>
+      {!row.opted_out && (
+        <BusyButton
+          type="danger"
+          htmlType="button"
+          busy={busy === row.consent_id}
+          disabled={busy !== null}
+          aria-label={`Opt out of ${row.bot}`}
+          onClick={onOptOut}
+        >
+          Opt out
+        </BusyButton>
+      )}
+    </li>
   );
 }
 

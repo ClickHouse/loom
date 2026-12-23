@@ -158,6 +158,9 @@ class HealthState:
     # here, or linking is off.
     memory_links_behind: int | None = None
     document_anchors_behind: int | None = None
+    # Repositories whose operator entry differs from their stored audience grants at the
+    # same configuration generation (`audience_config.drift`). None = not read here.
+    code_audience_drift: int | None = None
     # `<setting> (<formats>)` of each extractor route that takes a checked format and does
     # not detect hidden text (`extractors.hidden_text_missing`). None = not read here.
     extractor_hidden_text_missing: tuple[str, ...] | None = None
@@ -1171,7 +1174,9 @@ def _assistant_problems(settings: Any, state: HealthState) -> list[Problem]:
             "LOOM_ASSISTANT_PRICE_MODEL for a route alias (model_price_unknown); a "
             "LOOM_ASSISTANT_ANSWER_CEILING_USD above zero (budget_required); the provider's "
             "credentials, and for Bedrock LOOM_BEDROCK_REGION and botocore "
-            "(provider_key_missing, bedrock_configuration_missing). Bedrock and Vertex are "
+            "(provider_key_missing, bedrock_configuration_missing); "
+            "LOOM_ASSISTANT_REASONING_EFFORT, which only the anthropic and openai providers "
+            "take: unset it for any other (effort_unsupported). Bedrock and Vertex are "
             "refused while LOOM_INFERENCE_GATEWAY_REQUIRED, LOOM_INFERENCE_TOKEN_URL or "
             "LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer routes model calls through the gateway "
             "(bedrock_requires_direct_route, vertex_requires_direct_route): to use Bedrock or "
@@ -1420,6 +1425,27 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
             "not on the worker's host and why, and a pass cut at its deadline needs a "
             "longer LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS.",
             source="workers",
+        )
+    ]
+
+
+def _code_audience_problems(st: HealthState) -> list[Problem]:
+    """One `code_audience_config_unversioned` warning when an operator entry's audience
+    grants changed without a new configuration generation: only the narrowing applies.
+    A count, since `/v1/health` answers anyone."""
+    count = st.code_audience_drift
+    if not count:
+        return []
+    noun = "repository" if count == 1 else "repositories"
+    return [
+        Problem(
+            "code_audience_config_unversioned",
+            "warn",
+            f"configuration changed without a new generation: the audience grants of {count} "
+            f"{noun} differ from the stored ones at the same generation, and only what both "
+            "allow is served.",
+            "raise configGeneration (Helm) or LOOM_CONFIG_GENERATION, then roll out",
+            source="runtime",
         )
     ]
 
@@ -1778,6 +1804,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _participant_problems(st)
         + _code_tier_problems(st)
         + _memory_link_problems(st)
+        + _code_audience_problems(st)
         + _document_anchor_problems(st)
         + _hidden_text_problems(st)
         + _out_of_date_problems(st)

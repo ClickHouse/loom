@@ -4,7 +4,9 @@
  *
  * `tokenFor({ person })` answers a short-lived access token that reads as that person,
  * exchanged with the bot's key for the refresh grant the person's approval gave it. With
- * no grant, or one whose consent ended, it throws `DelegationRequired` with the consent
+ * no grant, or one whose consent ended, and `person` an address, it exchanges a person
+ * assertion instead, which an org admin's group consent answers for a member of the group
+ * with no approval. When neither holds it throws `DelegationRequired` with the consent
  * link to show that person alone. The approval sends the bot's return URL a `code`, which
  * `redeem({ code, person })` turns into the grant.
  *
@@ -173,9 +175,11 @@ export class Delegation {
   /**
    * A token that reads as `person`, bound to `audience` when given: the cached one for the
    * person and audience while it has 30 s left and is not `refused`, else one exchanged for the
-   * person's grant. Throws `DelegationRequired` with a consent link when the person must approve
-   * (again), one asking for `audience` when they have not approved yet, and `NotAppliedError`
-   * when the server answers a token not bound to `audience`, as one a release behind does.
+   * person's grant or, with none and no `audience` asked, under an org admin's group consent
+   * that holds them, which binds no audience. Throws `DelegationRequired` with a consent link
+   * when the person must approve (again), one asking for `audience` when they have not approved
+   * yet, and `NotAppliedError` when the server answers a token not bound to `audience`, as one a
+   * release behind does.
    */
   tokenFor(opts: TokenForOptions): Promise<DelegatedToken> {
     return this.#serial(opts.person, () => this.#tokenFor(opts));
@@ -214,35 +218,61 @@ export class Delegation {
         "tokenFor needs a return URL: pass new Delegation(agent, { returnUrl }) or set LOOM_DELEGATION_RETURN_URL",
       );
     const login = this.#login();
+    const consentFields = {
+      consent_code_challenge: await pkceChallenge(await this.#verifier(person)),
+      consent_return_url: this.#returnUrl,
+      consent_client_state: clientState,
+    };
+    const what = `token for ${person}`;
     const grant = await this.#store.get(`grant:${person}`);
-    if (!grant) {
-      const link = await this.#consentLink({ person, audiences: audience ? [audience] : [], clientState });
-      throw new DelegationRequired(`${person} has not approved this bot: show them consentLink`, link);
+    if (grant) {
+      const bind = audience ? { aud_principal: audience } : {};
+      const res = await this.#exchange(login, grant, REFRESH_TOKEN_TYPE, { ...consentFields, ...bind });
+      const body = await bodyObject(res);
+      if (!required(res, body)) return this.#issued(person, audience, res, body, what);
+      await this.#store.drop(`grant:${person}`);
+      this.#tokens.delete(person);
+      if (audience || !isAddress(person))
+        throw new DelegationRequired(
+          `${person}'s consent to this bot no longer holds: show them consentLink`,
+          linkOf(body),
+          { status: 400, code: "invalid_grant" },
+        );
     }
-    const challenge = await pkceChallenge(await this.#verifier(person));
-    const res = await this.#post(login, {
+    // A group consent binds no audience: it answers only a token asked for none.
+    if (!audience && isAddress(person)) {
+      const res = await this.#exchange(login, await login.personAssertion(person), JWT_TOKEN_TYPE, consentFields);
+      const body = await bodyObject(res);
+      if (required(res, body))
+        throw new DelegationRequired(
+          `${person} has not approved this bot and no group consent holds them: show them consentLink`,
+          linkOf(body),
+          { status: 400, code: "invalid_grant" },
+        );
+      // A server that takes only a refresh grant answers invalid_request.
+      if (!(res.status === 400 && body.error === "invalid_request"))
+        return this.#issued(person, audience, res, body, what);
+    }
+    const link = await this.#consentLink({ person, audiences: audience ? [audience] : [], clientState });
+    throw new DelegationRequired(`${person} has not approved this bot: show them consentLink`, link);
+  }
+
+  /** The token exchange of `subject` (a refresh grant or a person assertion) with a fresh proof of the bot's key. */
+  async #exchange(
+    login: MachineLogin,
+    subject: string,
+    subjectType: string,
+    fields: Record<string, string>,
+  ): Promise<Response> {
+    return this.#post(login, {
       grant_type: TOKEN_EXCHANGE,
       client_id: login.clientId,
       actor_token: await login.clientAssertion(),
       actor_token_type: JWT_TOKEN_TYPE,
-      subject_token: grant,
-      subject_token_type: REFRESH_TOKEN_TYPE,
-      consent_code_challenge: challenge,
-      consent_return_url: this.#returnUrl,
-      consent_client_state: clientState,
-      ...(audience ? { aud_principal: audience } : {}),
+      subject_token: subject,
+      subject_token_type: subjectType,
+      ...fields,
     });
-    const body = await bodyObject(res);
-    if (res.status === 400 && body.reason === "delegation_required") {
-      await this.#store.drop(`grant:${person}`);
-      this.#tokens.delete(person);
-      const link = typeof body.consent_link === "string" ? body.consent_link : "";
-      throw new DelegationRequired(`${person}'s consent to this bot no longer holds: show them consentLink`, link, {
-        status: 400,
-        code: "invalid_grant",
-      });
-    }
-    return this.#issued(person, audience, res, body, `token for ${person}`);
   }
 
   async #redeem(code: string, person: string, asked?: string): Promise<void> {
@@ -391,6 +421,21 @@ export class Delegation {
  */
 function normalAudience(audience: string | undefined): string {
   return (audience ?? "").trim().toLowerCase();
+}
+
+/** Whether `person` is an address a person assertion can name: one `@` between two non-empty parts, no space. */
+function isAddress(person: string): boolean {
+  const parts = person.split("@");
+  return parts.length === 2 && parts[0] !== "" && parts[1] !== "" && !/\s/.test(person);
+}
+
+/** Whether the exchange was refused because the person must approve (again). */
+function required(res: Response, body: Record<string, unknown>): boolean {
+  return res.status === 400 && body.reason === "delegation_required";
+}
+
+function linkOf(body: Record<string, unknown>): string {
+  return typeof body.consent_link === "string" ? body.consent_link : "";
 }
 
 async function pkceChallenge(verifier: string): Promise<string> {

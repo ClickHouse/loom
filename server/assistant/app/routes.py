@@ -5,10 +5,12 @@ question about the namespace `X-Loom-Namespace` names (the token's default names
 when absent), with the earlier turns in `messages`; Loom stores no conversation. The
 answer streams as chat-completion chunks (`stream: true`) or comes back whole, and
 leaves one ledger row (`operation = assistant.ask`) carrying its model spend and the
-answer's id as `run_id`, the id its tool calls are ledgered under. The route is admitted
-as an op is: `assistant.ask`'s org and credential buckets once the token is verified and
-the body parsed, its namespace bucket once the caller is authorized, then one of the
-org's held slots, held until the response ends.
+answer's id as `run_id`, the id its tool calls are ledgered under. A trusted caller
+acting as itself that names an upstream person in `X-Loom-Unmapped-Person` gets the row
+filed under `user_id` `unmapped:<id>`, as an op call naming no user is. The route is
+admitted as an op is: `assistant.ask`'s org and credential buckets once the token is
+verified and the body parsed, its namespace bucket once the caller is authorized, then
+one of the org's held slots, held until the response ends.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from starlette.requests import ClientDisconnect
 
 from server.assistant.api.models import AskOptions
 from server.assistant.app import outcomes, runtime
-from server.auth import agents, reach
+from server.auth import agents, reach, unmapped_person
 from server.auth.authz import ActedForRefused, check_acted_for
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
@@ -166,6 +168,7 @@ class _Row:
         self.sent = namespace
         self.namespace = "" if sent_name_refusal("namespace", namespace) else namespace
         self.request_id = request_id
+        self.user_id = "-"  # `unmapped:<id>` for the upstream person the caller answers
         self.started = request_work.request_began()
         self.written = False
         self.work = request_work.begin()
@@ -217,7 +220,7 @@ class _Row:
                     "org": self.org,
                     "namespace": self.namespace or "-",
                     "agent": "-",
-                    "user_id": "-",
+                    "user_id": self.user_id,
                     "session_id": "-",
                 },
                 request_id=self.request_id,
@@ -441,6 +444,11 @@ async def chat_completions(request: Request) -> Any:
         bind_claimed_class(auth)  # a refusal's row carries the token's class claim
         row.auth = auth
         runtime.refuse_org_wide(auth)  # before anything reads under the org
+        # The upstream person a trusted caller acting as itself answers, who has no Loom
+        # account, is the row's user on every later exit, so a user erasure of the id finds
+        # it. Not before: an org-wide token's row is under no org, which no erasure reaches.
+        if unmapped := unmapped_person.named(auth, request.headers.get(unmapped_person.HEADER)):
+            row.user_id = unmapped
         admission.identify(auth.org)  # the org holds the body's bytes as they arrive
         payload = await _body(request)
         # Refused before anything is spent on the answer.

@@ -2,7 +2,9 @@
 
 The bot asks once per person. `token_for(person)` answers a short-lived access token
 that reads as that person, exchanged with the bot's key for the refresh grant the
-person's approval gave it. With no grant, or one whose consent ended, it raises
+person's approval gave it. With no grant, or one whose consent ended, and `person` an
+address, it exchanges a person assertion instead, which an org admin's group consent
+answers for a member of the group with no approval. When neither holds it raises
 `DelegationRequired` with the consent link to show that person alone. The approval
 sends the bot's return URL a `code`, which `redeem(code, person=...)` turns into the
 grant.
@@ -132,12 +134,13 @@ class DelegationClient:
         `audience`: one of the audiences the person's consent names, which the token is
         bound to; needed when it names several, and refused for a consent that names
         none. Answers the cached token for the person and audience while it has 30 s
-        left, unless it is `refused`: the access token a call just answered 401 for.
-        Raises `DelegationRequired` with a consent link when the person must approve
-        (again), one asking for `audience` when they have not approved yet;
-        `client_state` rides through the approval to the return URL. Raises
-        `NotAppliedError` when the server answers a token not bound to `audience`, as one
-        a release behind does."""
+        left, unless it is `refused`: the access token a call just answered 401 for. The
+        person's own consent comes first; with none, and no `audience` asked, a group
+        consent of an org admin that holds them, which binds no audience. Raises
+        `DelegationRequired` with a consent link when the person must approve (again),
+        one asking for `audience` when they have not approved yet; `client_state` rides
+        through the approval to the return URL. Raises `NotAppliedError` when the server
+        answers a token not bound to `audience`, as one a release behind does."""
         audience = _normal_audience(audience)
         key = (person, audience)
         cached = self._tokens.get(key)
@@ -151,40 +154,47 @@ class DelegationClient:
                 "LOOM_DELEGATION_RETURN_URL"
             )
         login = self._login()
-        grant = self._store.get(f"grant:{person}")
-        if not grant:
-            asked = [audience] if audience else []
-            raise DelegationRequired(
-                f"{person} has not approved this bot: show them consent_link",
-                consent_link=await self.consent_link(
-                    person, audiences=asked, client_state=client_state
-                ),
-            )
-        challenge = _challenge(self._verifier(person))
-        form = {
-            "grant_type": TOKEN_EXCHANGE,
-            "client_id": login.profile,
-            "actor_token": await asyncio.to_thread(login.client_assertion),
-            "actor_token_type": JWT_TOKEN_TYPE,
-            "subject_token": grant,
-            "subject_token_type": REFRESH_TOKEN_TYPE,
-            "consent_code_challenge": challenge,
+        consent_fields = {
+            "consent_code_challenge": _challenge(self._verifier(person)),
             "consent_return_url": self._return_url,
             "consent_client_state": client_state,
-            **({"aud_principal": audience} if audience else {}),
         }
-        r = await self._post(login, form)
-        body = _json(r)
-        if r.status_code == 400 and body.get("reason") == DELEGATION_REQUIRED:
+        what = f"bot {login.profile!r}: token for {person}"
+        grant = self._store.get(f"grant:{person}")
+        if grant:
+            bind = {"aud_principal": audience} if audience else {}
+            r = await self._exchange(login, grant, REFRESH_TOKEN_TYPE, consent_fields | bind)
+            body = _json(r)
+            if not _required(r, body):
+                return self._issued(key, _body(r, what))
             self._store.drop(f"grant:{person}")
             for held in [k for k in self._tokens if k[0] == person]:
                 del self._tokens[held]
-            link = body.get("consent_link")
-            raise DelegationRequired(
-                f"{person}'s consent to this bot no longer holds: show them consent_link",
-                consent_link=link if isinstance(link, str) else "",
-            )
-        return self._issued(key, _body(r, f"bot {login.profile!r}: token for {person}"))
+            if audience or not _is_address(person):
+                raise DelegationRequired(
+                    f"{person}'s consent to this bot no longer holds: show them consent_link",
+                    consent_link=_link_of(body),
+                )
+        # A group consent binds no audience: it answers only a token asked for none.
+        if not audience and _is_address(person):
+            assertion = await asyncio.to_thread(login.person_assertion, person)
+            r = await self._exchange(login, assertion, JWT_TOKEN_TYPE, consent_fields)
+            body = _json(r)
+            if _required(r, body):
+                raise DelegationRequired(
+                    f"{person} has not approved this bot and no group consent holds them: "
+                    "show them consent_link",
+                    consent_link=_link_of(body),
+                )
+            # A server that takes only a refresh grant answers invalid_request.
+            if not (r.status_code == 400 and body.get("error") == "invalid_request"):
+                return self._issued(key, _body(r, what))
+        raise DelegationRequired(
+            f"{person} has not approved this bot: show them consent_link",
+            consent_link=await self.consent_link(
+                person, audiences=[audience] if audience else [], client_state=client_state
+            ),
+        )
 
     async def consent_link(
         self, person: str, *, audiences: Sequence[str] = (), client_state: str = ""
@@ -259,6 +269,22 @@ class DelegationClient:
             self._store.put(f"verifier:{person}", verifier)
         return verifier
 
+    async def _exchange(
+        self, login: MachineLogin, subject: str, subject_type: str, fields: dict[str, str]
+    ) -> httpx.Response:
+        """The token exchange of `subject` (a refresh grant or a person assertion) with a
+        fresh proof of the bot's key, and the fields a consent link is built from."""
+        form = {
+            "grant_type": TOKEN_EXCHANGE,
+            "client_id": login.profile,
+            "actor_token": await asyncio.to_thread(login.client_assertion),
+            "actor_token_type": JWT_TOKEN_TYPE,
+            "subject_token": subject,
+            "subject_token_type": subject_type,
+            **fields,
+        }
+        return await self._post(login, form)
+
     async def _post(self, login: MachineLogin, form: dict[str, str]) -> httpx.Response:
         url = f"{login.server}/oauth/token"
         what = f"bot {login.profile!r}: {url}"
@@ -308,6 +334,25 @@ def _normal_audience(audience: str | None) -> str:
 def _challenge(verifier: str) -> str:
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def _is_address(person: str) -> bool:
+    """Whether `person` is an address a person assertion can name: one `@` between two
+    non-empty parts, and no space."""
+    local, at, domain = person.partition("@")
+    return (
+        bool(at and local and domain) and "@" not in domain and not any(c.isspace() for c in person)
+    )
+
+
+def _required(r: httpx.Response, body: dict[str, Any]) -> bool:
+    """Whether the exchange was refused because the person must approve (again)."""
+    return r.status_code == 400 and body.get("reason") == DELEGATION_REQUIRED
+
+
+def _link_of(body: dict[str, Any]) -> str:
+    link = body.get("consent_link")
+    return link if isinstance(link, str) else ""
 
 
 def _json(r: httpx.Response) -> dict[str, Any]:

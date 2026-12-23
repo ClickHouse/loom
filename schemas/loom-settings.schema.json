@@ -195,6 +195,13 @@
           "type": "string",
           "description": "The assistant's model, required for real providers. The fake route defaults to fake-echo-1."
         },
+        "assistant_parallel_tool_calls": {
+          "default": 4,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Tool calls of one model turn sent at once; they share the answer's cost allowance and are kept in call order. 1 sends them one at a time."
+        },
         "assistant_price_model": {
           "default": "",
           "type": "string",
@@ -234,6 +241,22 @@
           ],
           "type": "string",
           "description": "Native streaming provider. Vertex uses Google Application Default Credentials. Empty disables native model admission."
+        },
+        "assistant_provider_compaction": {
+          "default": false,
+          "type": "boolean",
+          "description": "Let the anthropic provider clear old tool results once a request's input tokens pass an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts."
+        },
+        "assistant_reasoning_effort": {
+          "default": "",
+          "enum": [
+            "",
+            "low",
+            "medium",
+            "high"
+          ],
+          "type": "string",
+          "description": "Reasoning effort of an answer whose request names none (\"\" sends none), a default and not a limit; refused as effort_unsupported on any provider but anthropic or openai."
         },
         "assistant_turn_key_window_s": {
           "default": 3600,
@@ -3045,6 +3068,12 @@
           "type": "string",
           "description": "JSON {label: {\"table\": \"loom.x\", \"dim\": 256}}: where a label's chunk rows live (the coded vector column is fixed-width). Absent label = loom.code_chunks. Inserts and the vector leg route by it."
         },
+        "config_generation": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The generation of this deployment's configuration (Helm: configGeneration, or the release revision with configGenerationFromRevision), ordered across replicas: a replica applies an operator entry's audience_grants only when its generation is newer than the one stored, and an equal one only as a narrowing. 0 = unversioned."
+        },
         "conflict_resolver_model": {
           "default": "gpt-6.1-sol",
           "type": "string",
@@ -4607,6 +4636,13 @@
           "type": "integer",
           "description": "Namespaces a knowledge.search reads besides the addressed one, at most, under all_mine or for a collection under this (the collections inside it); the rest come back in `namespaces_skipped`. Each search leg is one statement over all of them (measured 110 ms at 10,000 collections). Every collection inside one searched is gated before the cut, one check each."
         },
+        "knowledge_search_recheck_max_items": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 0,
+          "type": "integer",
+          "description": "How many top per-item hits, 0 to 50, a search may ask to recheck live with `recheck_permissions`; a larger request is served at this many and `applied` names this setting. A hit that takes a revoked hit's place is rechecked in a second round, so a page asks its sources about at most twice this many items. 0 turns rechecks off."
+        },
         "knowledge_search_rerank_default": {
           "default": "",
           "type": "string",
@@ -4704,7 +4740,7 @@
           "maximum": 5000,
           "minimum": 1,
           "type": "integer",
-          "description": "The channels one Slack follow item reads or waits on; past it the rest are named (follow_capped) and not read, the copies of one read before kept."
+          "description": "The channels one Slack source's follow and propose items read, wait on or offer together. The follow item's read channels take their places first, then the ones read from offers, then the follow item's waiting ones: past it the rest are named (follow_capped) and not read, the copies of one read before kept. Offers take what is left: the rest are counted and not offered, and a confirmed one waits for a place."
         },
         "knowledge_source_governance_behind_interval_seconds": {
           "default": 30,
@@ -4779,6 +4815,12 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds allowed to stop one superseded or unpublished Drive channel."
+        },
+        "knowledge_source_reads_as_count_max_rows_to_read": {
+          "default": 5000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past it that mirror's counts answer null and the dry run's hash still confirms."
         },
         "knowledge_source_retire_documents_per_pass": {
           "default": 40,

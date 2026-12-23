@@ -312,12 +312,14 @@ Three kinds of answer write their rows to `loom.read_receipts_private`, never to
   source.
 - **An answer made under private work** (`public_diagnostics()` false), and one whose
   read noted a revision under private work.
-- **An answer that carries an item under a mirror's or a code store's name.** The
-  ordinary table refuses such a row (`ordinary_namespaces_only`), and with it every row
-  of the insert it arrived in; the private table has no such check.
+- **An answer that carries an item under a reserved name**: a mirror's, a code store's
+  or a derived shadow's (`<namespace>~derived`, [labels](labels.md)). The ordinary table
+  refuses such a row (`ordinary_namespaces_only`, the reserved forms of
+  `naming.not_reserved_sql`), and with it every row of the insert it arrived in; the
+  private table has no such check.
 
 An answer goes whole to one store, so one request's rows are never split between them.
-An answer that carries a mirror's or a code store's item beside ordinary items therefore
+An answer that carries an item under a reserved name beside ordinary items therefore
 files those ordinary items in the private store too, and every reader of the ordinary
 table ([reading the table](#reading-the-table): `run.reliance`, `run.revision_runs`,
 `run.compare_revisions`, a copy rule's `served_to`) misses those reads. A private row holds no content hash: `content_sha256` is empty, since a hash of a short
@@ -507,10 +509,11 @@ The header is honoured only from a caller in `trusted_callers` acting as itself,
 `X-Loom-On-Behalf-Of`. From any other caller it changes nothing, and the answer names it
 first in `ignored_args` and in `X-Loom-Ignored-Args`. A malformed value from a trusted
 caller is refused with 422 `VALIDATION_FAILED`, reason `unmapped_person_invalid`. The
-header grants nothing: the call keeps the caller's own reach. MCP does not read it. No
-token subject and no `X-Loom-On-Behalf-Of` may start with `unmapped:`, in any case
-(`subject_refusal` in `server/core/principals.py`), so such a value never names a Loom
-principal.
+header grants nothing: the call keeps the caller's own reach. MCP does not read it. The
+assistant's chat route files its answer's ledger row under `unmapped:<id>` too, and leaves
+a malformed value off rather than refuse the answer. No token subject and no
+`X-Loom-On-Behalf-Of` may start with `unmapped:`, in any case (`subject_refusal` in
+`server/core/principals.py`), so such a value never names a Loom principal.
 
 Over MCP, a read that names no session carries the id of its connection, which groups
 one client's reads; the exposure row of the same request has `-`.
@@ -2006,6 +2009,14 @@ that names the session of an `own_session` token begins a run, and the op ledger
 a request that names a `run_id` its op has no field for names that run while its
 receipts name the run bound to the request. No gate holds the rollout for this either,
 and the rows an older build wrote stay as they are.
+
+The ordinary table refuses a derived shadow's name as it refuses a mirror's and a code
+store's (rule 678). The build before this one already picks an answer's store by the
+namespaces of its items and sends one that carries such an item to the private store.
+Its catch-up position is filed under the code namespace the request reads, which the
+gate refuses when the name is reserved, and an erasure writes no receipt. So none of its
+inserts meets the check, and no gate holds the rollout. ClickHouse checks the constraint
+on an insert only, so the rows already stored stay, and a rollback keeps it.
 
 ## Invariants
 

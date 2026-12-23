@@ -94,6 +94,8 @@ SITES = {
     "server/auth/aliases.py::_account_held": "pg: the heads joined",
     "server/auth/aliases.py::_rows_in_clickhouse": "ch_only: _rows_in_postgres joins the heads under Postgres",
     "server/auth/aliases.py::_rows_in_postgres": "pg: the heads joined",
+    "server/auth/aliases.py::_ties_in_clickhouse": "ch_only: _ties_in_postgres joins the heads under Postgres",
+    "server/auth/aliases.py::_ties_in_postgres": "pg: the heads joined",
     "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held and _account_held read the heads under Postgres",
     "server/auth/default_namespace.py::_warn_on_stranded_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/default_namespace.py::ensure_default_namespace_cached": "ch_only: the head's writer or reader under Postgres",
@@ -314,6 +316,7 @@ GRANT_SITES = {
     "server/auth/agents.py::_granted": "ch_only: the head under Postgres",
     "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held reads the head under Postgres",
     "server/auth/authz.py::read_grant_role": "ch_only: the head under Postgres",
+    "server/auth/ceiling_access.py::namespaces_granted_to_people_or_groups": "ch_only: _PG_GRANTED reads the head under Postgres",
     "server/auth/context.py::_granted_namespaces": "ch_only: the head under Postgres",
     "server/auth/delegation.py::_clickhouse_account": "ch_only: _PG_ACCOUNT reads the heads under Postgres",
     "server/auth/delegation.py::_creator_account": "pg: the heads joined (_PG_ACCOUNT)",
@@ -418,7 +421,7 @@ GRANT_KINDS = ("pg", "copy", "ch_only", "builder", "mention")
 GROUPS = "loom.principal_groups"
 GROUP_SITES = {
     **GOVERNANCE_SITES,
-    "server/auth/sharing.py::_load_groups": "ch_only: _member_groups and _live_groups read the head under Postgres",
+    "server/auth/sharing.py::_load_groups": "ch_only: _member_groups, _live_groups and pg_groups.listed read the head under Postgres",
     "server/auth/sharing.py::group_names": "ch_only: the head under Postgres",
     "server/cli/cell_scan.py::pg_classified": "mention: the Postgres tables a cell scan classifies",
     "server/core/pg_groups.py::_copy_group": "copy: the boot copy",
@@ -428,6 +431,7 @@ GROUP_SITES = {
     "server/core/pg_groups.py::group_values": "mention: the table's name in a refusal",
     "server/core/pg_groups.py::groups_copy_step": "copy: the boot copy",
     "server/core/pg_groups.py::groups_with_members": "pg: the head's own statements",
+    "server/core/pg_groups.py::listed": "pg: the head's own statements",
     "server/core/pg_groups.py::member_groups": "pg: the head's own statements",
     "server/core/pg_groups.py::memberships": "pg: the head's own statements",
     "server/core/pg_groups.py::remove_member": "pg: the head's own statements",
@@ -458,6 +462,7 @@ MEMBER_SITES = {
     "server/core/pg_groups.py::group": "pg: the head's own statements",
     "server/core/pg_groups.py::group_page": "pg: the head's own statements",
     "server/core/pg_groups.py::groups_with_members": "pg: the head's own statements",
+    "server/core/pg_groups.py::listed": "pg: the head's own statements",
     "server/core/pg_groups.py::member_groups": "pg: the head's own statements",
     "server/core/pg_groups.py::memberships": "pg: the head's own statements",
     "server/core/pg_groups.py::remove_member": "pg: the head's own statements",
@@ -535,6 +540,7 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
         "server/auth/alias_rows.py::admitted",
     ),
     "server/auth/aliases.py::_rows_in_clickhouse": ("server/auth/aliases.py::_rows",),
+    "server/auth/aliases.py::_ties_in_clickhouse": ("server/auth/aliases.py::_tie_rows",),
     "server/auth/context.py::_granted_namespaces": (
         "server/auth/context.py::resolve_my_namespaces",
         "server/auth/context.py::_delegated_namespaces",
@@ -592,6 +598,7 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
     "server/auth/sharing.py::_load_groups": (
         "server/auth/sharing.py::groups_of",
         "server/auth/sharing.py::groups_with_members",
+        "server/auth/sharing.py::listed_in",
     ),
     "server/identity/app/scim_groups.py::_stored_version": (
         "server/identity/app/scim_groups.py::create_group",

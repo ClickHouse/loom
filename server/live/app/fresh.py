@@ -9,21 +9,27 @@ can re-read. `verify` reads it:
   may not read says nothing of its sources;
 - a shared source reads under its own credential, a connected one only for its owner,
   under the owner's own account; any other source, a kind with no reader, an address its
-  reader does not bind and a copy of an earlier source of the same name read
-  `no_binding`;
+  reader does not bind, a copy of an earlier source of the same name and a shared
+  source's mirrored copy of a kind whose reader reads no access list read `no_binding`;
 - a copy one of the source's active exclusion rules removes, judged on the copy as
   stored, reads `excluded`, and its upstream is not read: like the sync gate, a fresh
   read applies a rule from its save, a rule whose change is still pending included.
   Rules that cannot be read answer `unavailable`;
 - a copy in a mirror is shown only when the item's current access list, as read now,
-  admits the caller; else it reads `no_access` and nothing else;
+  admits the caller. A list that leaves the caller out reads `no_access` and nothing
+  else. A list the reader did not read, access evidence that cannot be read, and a
+  shared source's credential the upstream refused for the item read `unavailable`,
+  since none shows the caller lost access; the access step runs inside the leg, so its
+  audit row records why;
 - an item that is gone, moved or changed asks its source's sync to run, once a source
   within `FRESH_SYNC_SPACING_S`. The copy itself is never written: retiring it stays
   with the sync's own evidence.
 
 The leg's audit row and, for an item gone, moved or changed, its source's sync request
 are the only writes a fresh read makes. A mirrored or connected item is read as private
-work, so its row names neither the item nor its outcome.
+work, so its row names neither the item nor its outcome; a row filed under an
+`audit_namespace` (a permission recheck's, under the copy's mirror) names no item and
+keeps its outcome codes.
 """
 
 from __future__ import annotations
@@ -132,13 +138,18 @@ def item_of(org: str, namespace: str, document: Mapping[str, Any]) -> FreshItem 
 
 
 async def verify(
-    item: FreshItem, reach: LiveReach, *, deadline: float | None = None
+    item: FreshItem,
+    reach: LiveReach,
+    *,
+    deadline: float | None = None,
+    audit_namespace: str = "",
 ) -> Fresh | FreshUnavailable:
     """`item` as its upstream reads it now, for the caller `reach` names, read until the
     monotonic `deadline` (default `knowledge_live_search_timeout_s` from now). Under an
     audience that narrows the read (`LiveReach.narrowed`), a mirrored copy and a copy of a
-    connected source answer `not_permitted`, unread. Raises nothing but the caller's own
-    cancellation."""
+    connected source answer `not_permitted`, unread. The leg's `live.leg` audit row is
+    filed under `audit_namespace`, '' for the namespace of the source's registration.
+    Raises nothing but the caller's own cancellation."""
     from server.knowledge.app import read_item
 
     if deadline is None:
@@ -170,8 +181,12 @@ async def verify(
         return _done(item, FreshUnavailable(reason="no_binding"))
     if refusal is not None:
         return _done(item, refusal)
+    if item.mirrored and src.credential_mode == "shared" and not entry.reads_access:
+        # Only a list could admit the caller here, and the reader reads none: its
+        # upstream is not asked.
+        return _done(item, FreshUnavailable(reason="no_binding"))
     if not (item.mirrored or src.credential_mode == "connected"):
-        return await _reread(item, src, entry, reach, deadline)
+        return await _reread(item, src, entry, reach, deadline, audit_namespace)
     # A mirrored copy or a person's own account reads as that one person, never for an
     # audience that narrows the read, and before the request is marked as theirs.
     if reach.narrowed:
@@ -181,7 +196,7 @@ async def verify(
     with private_work():
         if not request_work.mark_mirrored():
             return _done(item, FreshUnavailable(reason="unavailable"))
-        return await _reread(item, src, entry, reach, deadline)
+        return await _reread(item, src, entry, reach, deadline, audit_namespace)
 
 
 async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | None:
@@ -212,7 +227,12 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
 
 
 async def _reread(
-    item: FreshItem, src: KnowledgeSource, entry: ReaderEntry, reach: LiveReach, deadline: float
+    item: FreshItem,
+    src: KnowledgeSource,
+    entry: ReaderEntry,
+    reach: LiveReach,
+    deadline: float,
+    audit_namespace: str,
 ) -> Fresh | FreshUnavailable:
     """`item` re-read upstream in one `verify` leg, on the budget `src`'s sync turns draw
     on; `excluded`, with nothing read, when one of `src`'s exclusion rules removes it."""
@@ -240,7 +260,9 @@ async def _reread(
         got = await read_item.read_once(src, entry, item.source_uri, opts)
         if isinstance(got, read_item.ReadUnavailable):
             raise _failure(got)
-        box[:] = [got]
+        # Inside the leg, so its row records why the access step gave no answer; the
+        # evidence reads hold the source's slot and count as provider wait.
+        box[:] = [await _admitted(item, src, got, reach) if item.mirrored else got]
         return EngineAnswer()
 
     credential_id, upstream = source_draw.key_parts(src)
@@ -271,11 +293,12 @@ async def _reread(
         upstream=upstream,
         declared=source_draw.declared_of(src),
         locator=item.source_uri,
+        audit_namespace=audit_namespace,
     )
     (res,) = await broker.run([leg], deadline, reach)
     if res.state != "searched" or not box:
         return _done(item, _unavailable(res))
-    return _done(item, await _fresh(item, src, box[0], reach), src=src)
+    return _done(item, _fresh(item, box[0]), src=src)
 
 
 def _failure(got: ReadUnavailable) -> LegFailure:
@@ -287,10 +310,48 @@ def _failure(got: ReadUnavailable) -> LegFailure:
     if got.reason == "deadline":
         return LegFailure("cut_off", "deadline")
     if got.reason == "credential":
-        return LegFailure(
-            "unavailable", "upstream_error", detail={"class": "access_denied", "identifier": ""}
-        )
+        return _refused()
     return LegFailure("unavailable", "upstream_error", transient=True)
+
+
+def _refused() -> LegFailure:
+    """The leg failure of an upstream that refused the source's credential: the source's
+    alone, which frees the breaker."""
+    return LegFailure(
+        "unavailable", "upstream_error", detail={"class": "access_denied", "identifier": ""}
+    )
+
+
+async def _admitted(
+    item: FreshItem, src: KnowledgeSource, read: ItemRead, reach: LiveReach
+) -> ItemRead:
+    """`read`, of a copy in a mirror, as the caller `reach` names may see it: `no_access`
+    when the item's current access list leaves the caller out. Raises the leg's failure
+    when the read shows neither way: a shared source's own credential refused the item,
+    which says the source lost it, not the caller; no list was read; or the access
+    evidence cannot be read."""
+    from server.knowledge.app import read_item, source_access
+
+    if read.state == "no_access" and src.credential_mode == "shared":
+        raise _refused()
+    if read.state != "present":
+        return read
+    access = read.access or UNREAD
+    if src.credential_mode == "connected":
+        # Read through the owner's own account, as the sync writes the list.
+        access = owned_by(access, src.owner_subject)
+    admits = await source_access.current_access_admits(
+        item.org,
+        item.copy_namespace,
+        src.source_id,
+        access,
+        reader=reach.reader,
+        bot=reach.bot,
+        reads_as=src.reads_as,
+    )
+    if admits is None:
+        raise LegFailure("unavailable", "reach_unverified", breaker=False)
+    return read if admits else read_item.ItemRead(state="no_access")
 
 
 def _unavailable(res: LegResult) -> FreshUnavailable:
@@ -303,32 +364,13 @@ def _unavailable(res: LegResult) -> FreshUnavailable:
     return FreshUnavailable(reason="unavailable")
 
 
-async def _fresh(
-    item: FreshItem, src: KnowledgeSource, read: ItemRead, reach: LiveReach
-) -> Fresh | FreshUnavailable:
-    """The answer of a reader that read `read`."""
-    from server.knowledge.app import source_access
-
+def _fresh(item: FreshItem, read: ItemRead) -> Fresh | FreshUnavailable:
+    """The answer of a reader that read `read`, a mirrored copy's as the caller may see
+    it (`_admitted`)."""
     if read.state == "unknown":
         return FreshUnavailable(reason="unavailable")
-    no_access = Fresh(read_at=utc_now(), changed=False, state="no_access")
     if read.state == "no_access":
-        return no_access
-    if item.mirrored and read.state == "present":
-        access = read.access or UNREAD
-        if src.credential_mode == "connected":
-            # Read through the owner's own account, as the sync writes the list.
-            access = owned_by(access, src.owner_subject)
-        if not await source_access.current_access_admits(
-            item.org,
-            item.copy_namespace,
-            src.source_id,
-            access,
-            reader=reach.reader,
-            bot=reach.bot,
-            reads_as=src.reads_as,
-        ):
-            return no_access
+        return Fresh(read_at=utc_now(), changed=False, state="no_access")
     if read.state != "present" or read.changed:
         changed = True
     elif read.revision and item.stored_revision:

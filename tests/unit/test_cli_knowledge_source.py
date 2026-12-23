@@ -1589,6 +1589,44 @@ def test_list_says_how_many_followed_channels_wait_for_their_notice(
         assert _list_lines(monkeypatch, capsys, source) == [""]
 
 
+def test_list_says_how_many_channels_the_propose_item_offered_and_awaits_the_app_for(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _slack_source({}, [])
+    source["propose"] = {"include": ["eng-*"], "proposed": 2, "awaiting": 1}
+    [line] = _list_lines(monkeypatch, capsys, source)
+    said, _, command = line.partition("; see: ")
+    assert said == "eng: 2 channels proposed, 1 awaiting the app"
+    assert shlex.split(command)[:4] == ["loom", "knowledge", "source", "inspect"]
+    source["propose"] = {"proposed": 1, "awaiting": 0}
+    [line] = _list_lines(monkeypatch, capsys, source)
+    assert line.startswith("eng: 1 channel proposed, 0 awaiting the app; see: ")
+    # A confirmed offer the app is in waits for a place, which the line counts apart.
+    source["propose"] = {"proposed": 0, "awaiting": 0, "awaiting_place": 2}
+    [line] = _list_lines(monkeypatch, capsys, source)
+    assert line.startswith(
+        "eng: 0 channels proposed, 0 awaiting the app, 2 awaiting a place under the follow "
+        "limit; see: "
+    )
+    # Nothing offered, a caller shown no count, or an older server's answer: no line.
+    for propose in ({"proposed": 0, "awaiting": 0}, None):
+        source["propose"] = propose
+        assert _list_lines(monkeypatch, capsys, source) == [""]
+
+
+def test_a_slack_add_of_a_propose_item_alone_asks_no_attestation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "eng", "backfill_days": 30})
+    offer = '{"type": "propose", "include": ["eng-*"]}'
+    args = _follow_args(tmp_path, "--members-notified")
+    args.item_json = [offer]
+    assert cli._cmd_add(args) == 0
+    [body] = sent
+    assert "members_notified" not in body
+    assert body["items"] == [{"type": "propose", "include": ["eng-*"]}]
+
+
 def test_list_prints_the_reader_options_an_assigned_sources_worker_reported(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

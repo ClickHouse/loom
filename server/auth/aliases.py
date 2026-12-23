@@ -35,8 +35,9 @@ person (`verified_tie`) still reaches it.
 Reads are cached per (org, subject) for `grant_cache_ttl_seconds` from the read's
 start, the bound other processes see a grant change within: the auth context, the
 login widening and the restricted gate each ask once per request. A change to a
-row's spellings calls `invalidate`, and a link or an unlink of an email
-`invalidate_org`; each clears this process's entries only.
+row's spellings calls `invalidate`, and a link or an unlink of an email or a
+change of an alias `invalidate_org`; each clears this process's entries only and
+bumps the org's `generation`, which other caches of the org's people key on.
 `canonical_subject`, which picks the subject a grant is written under, reads
 the directory itself, and `verified_ties` reads the spellings of a whole list of
 subjects, an alias's person's included, in at most three statements.
@@ -261,6 +262,13 @@ def invalidate_org(org: str) -> None:
     the spellings a cached read found."""
     _GENERATION[org] = _GENERATION.get(org, 0) + 1
     _CACHE.pop_where(lambda key, _: key[0] == org)
+
+
+def generation(org: str) -> int:
+    """How many times this process has dropped `org`'s cached reads (`invalidate`,
+    `invalidate_org`): a cache keyed by it misses once this process links, unlinks or
+    changes an alias of the org's accounts."""
+    return _GENERATION.get(org, 0)
 
 
 async def spellings(
@@ -658,6 +666,7 @@ __all__ = [
     "alias_holder",
     "aliases_of",
     "canonical_subject",
+    "generation",
     "held_by_loom_principal",
     "invalidate",
     "invalidate_org",

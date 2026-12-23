@@ -331,8 +331,7 @@ async def delete(org: str, connection_id: str) -> tuple[str, str, str] | None:
     if not _is_id(connection_id):
         return None
     try:
-        async with pg.transaction() as conn:
-            row = await conn.fetchrow(_DELETE, org, connection_id)
+        row = await pg.fetchrow_in_transaction(_DELETE, org, connection_id)
     finally:
         note_change(org)
     if row is None:
