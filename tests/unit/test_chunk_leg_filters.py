@@ -135,6 +135,20 @@ def test_a_packs_repositories_leave_out_the_chunks_of_the_others() -> None:
     assert "repo_tags" not in _chunk_parent_pred(_q(), {})
 
 
+def test_a_statement_that_names_its_chunks_tests_their_parents_alone() -> None:
+    """Fails when stage 2 or a neighbour window, which know their few parents, test the
+    tags of every key of the namespace again."""
+    from server.memory.app.retrieval.chunks import _CAND_CHUNKS, _chunk_parent_pred
+
+    q = _q(tags=["a"], exclude_tags=["wip"], repo_tags=("repo:0123456789",))
+    keyed = (
+        "memory_key IN (SELECT parent_memory_key FROM loom.memory_chunks WHERE "
+        "org = {org:String} AND namespace IN {lk_n:Array(String)} AND " + _CAND_CHUNKS + ")"
+    )
+    assert _chunk_parent_pred(q, {}, _CAND_CHUNKS).count(keyed) == 3
+    assert "loom.memory_chunks" not in _chunk_parent_pred(q, {})
+
+
 def test_excluded_tags_alone_keep_session_only_chunks() -> None:
     """A chunk with no memory parent carries no tag: an exclusion keeps it, where a
     required tag would drop it."""

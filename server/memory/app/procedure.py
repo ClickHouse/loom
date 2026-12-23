@@ -13,7 +13,7 @@ from typing import Any
 
 from server.core import label_scope
 from server.core.ch import own_write_reads
-from server.core.datetimes import naive_utc_now, parse_iso_dt
+from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError, ValidationError
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_crud import MemoryGetInput, MemoryListInput, MemorySetInput
@@ -35,6 +35,7 @@ from server.memory.api.models_procedure import (
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.stack import recall_guidance_for_rows
 from server.memory.domain import fact_scope
+from server.memory.domain.pack_rule import PackRule, rule_of
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.domain.procedure_evidence import two_axis_score
 from server.memory.domain.procedure_graph import utility_from_stats
@@ -237,18 +238,13 @@ async def _procedure_rows(
     return rows
 
 
-def _on_line(
-    rows: dict[tuple[str, str], Any], line: fact_scope.ServeLine | None
-) -> dict[tuple[str, str], Any]:
-    """`rows` less the ones kept for a session, branch or person off `line`, a branch's
-    written by the time it merged included; all of them with no line."""
-    if line is None:
+def _served(rows: dict[tuple[str, str], Any], rule: PackRule | None) -> dict[tuple[str, str], Any]:
+    """`rows` less the ones a pack or the stack would not serve; all of them with no
+    `rule`. The search left out another repository's rows, but under the wildcard agent
+    the row read for the body can be another writer's of the same key."""
+    if rule is None:
         return rows
-    kept = {
-        k: r
-        for k, r in rows.items()
-        if fact_scope.in_line(r.tags, r.session_id, line, created_at=parse_iso_dt(r.created_at))
-    }
+    kept = {k: r for k, r in rows.items() if rule.serves(r)}
     if dropped := len(rows) - len(kept):
         record_memory_drop(stage=fact_scope.DROP_STAGE, reason="procedures", n=dropped)
     return kept
@@ -257,9 +253,10 @@ def _on_line(
 async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOutput:
     """Top-K procedures by situation similarity (and goal similarity when a
     goal is given), each with its full body. Called for an automatic surface
-    (`_serve_line`), it leaves out a procedure its row keeps for another session, branch
-    or person, judged on the row read for its body. A `page` serves the procedures a
-    reply budget cut from an earlier answer, with no search (`_procedures_page`)."""
+    (`_serve_line`), it leaves out a procedure nobody decided and one its row keeps for
+    another session, branch, person or repository, judged on the row read for its body. A
+    `page` serves the procedures a reply budget cut from an earlier answer, with no search
+    (`_procedures_page`)."""
     from server.memory.app import search as _search
     from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
@@ -355,8 +352,8 @@ async def _matched(
     """The matches of the search `hits`, each built from its procedure's row read by key,
     by status tier and then fused score, with the hit each was read from (`_hits`)."""
     u_weight = float(input.utility_weight or 0.0)
-    rows_by_key = _on_line(
-        await _procedure_rows(input, _keys_by_namespace(input, hits)), input._serve_line
+    rows_by_key = _served(
+        await _procedure_rows(input, _keys_by_namespace(input, hits)), rule_of(input)
     )
 
     matches: list[_ProcedureMatch] = []

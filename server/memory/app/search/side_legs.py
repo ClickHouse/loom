@@ -17,6 +17,7 @@ from server.memory.app.search.ann_entity_boosts import _ann_entity_boosts
 from server.memory.app.search.context import SearchContext, entities_for, hidden_in, identity_of
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.app.search.vector_legs import _leg_or_empty
+from server.memory.domain.pack_rule import rule_of
 from server.memory.domain.search_sql import hard_tag_filter
 from server.memory.domain.search_types import SearchHit
 
@@ -143,6 +144,7 @@ def _launch_summary_leg(ctx: SearchContext) -> asyncio.Task[Any]:
                 run_id=input.run_id,
                 session_id=input.session_id,
                 session_ids=list(input.session_ids or []),
+                rule=rule_of(input),
             )
 
         with traced("ch.query.session_summaries", namespaces=len(ctx.namespaces)):
@@ -182,14 +184,14 @@ async def _launch_entity_summary_leg(ctx: SearchContext) -> asyncio.Task[Any] | 
     # (covers bare maintainer names named without an @). The vocabulary read is cached.
     _es_entities: list[str] = []
     # Entity summaries are namespace-wide aggregates no run wrote, so a run-scoped read does
-    # not open that leg at all; nor does `reviewed_only`, which serves memory rows alone, or
-    # a hard tag filter or a pack's repositories, which a summary of rows of any tags cannot
-    # keep.
+    # not open that leg at all; nor does `reviewed_only`, which serves memory rows alone, a
+    # hard tag filter, which a summary of rows of any tags cannot keep, or a pack
+    # (`_serve_line`), as a summary names none of the rows it restates.
     if (
         input.run_id is None
         and not input.reviewed_only
         and hard_tag_filter(input) is None
-        and not input._repo_tags
+        and input._serve_line is None
     ):
         from server.memory.app.retrieval import summary_entities_present
 

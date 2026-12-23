@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
 from server.core.ch import get_client
@@ -27,6 +26,7 @@ from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.knobs import _floor_mode, _noise_floor
 from server.memory.app.search.scope import _SearchRun
 from server.memory.domain.graph_quality import entity_spellings
+from server.memory.domain.pack_rule import rule_of
 from server.memory.domain.search_sql import hard_tag_filter
 from server.observability import degradations
 
@@ -47,13 +47,6 @@ def _read_identity(input: Any) -> dict[str, Any]:
         "session_id": input.session_id,
         "session_ids": list(input.session_ids or []),
     }
-
-
-def _settled_repos(input: Any) -> Collection[str] | None:
-    """The repositories of a pack, whose computed rows rest only on memories it would
-    serve: decided, and of those repositories. None for any other search."""
-    repos: tuple[str, ...] = input._repo_tags
-    return repos if input._serve_line is not None else None
 
 
 async def _canonical_terms(input: Any, terms: list[str | None]) -> list[list[str] | None]:
@@ -156,7 +149,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         category_canonical_expanded=cat_expanded,
                         object_canonical_expanded=obj_expanded,
                         verbs=verbs,
-                        settled_repos=_settled_repos(input),
+                        rule=rule_of(input),
                         **_read_identity(input),
                     )
                 )
@@ -177,7 +170,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         subject_canonical_expanded=subj_expanded,
                         object_canonical_expanded=obj_expanded,
                         verbs=verbs,
-                        settled_repos=_settled_repos(input),
+                        rule=rule_of(input),
                         **_read_identity(input),
                     )
                     broadened = agg is not None
@@ -231,7 +224,7 @@ async def _maybe_temporal_diff(ctx: SearchContext) -> dict[str, Any] | None:
                 to_observation=to_observation,
                 run_id=str(getattr(input, "run_id", "") or ""),
                 tag_filter=hard_tag_filter(input),
-                settled_repos=_settled_repos(input),
+                rule=rule_of(input),
             )
         except Exception as e:  # noqa: BLE001 — the hits answer without the date difference
             degradations.partial("memory.search", "temporal_diff_dropped", e)

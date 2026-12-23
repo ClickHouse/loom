@@ -285,26 +285,32 @@ def test_a_decision_whose_reasoning_is_its_outcome_gives_no_because(
     assert f"→ decided: {ban}" in dec and "because" not in dec
 
 
-def test_a_proposed_decision_renders_as_undecided(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("others", [0, 1])
+def test_a_decision_its_record_calls_proposed_is_left_out(
+    monkeypatch: pytest.MonkeyPatch, others: int
+) -> None:
+    """A hit that carries no stage takes its record's. What the section lists beside its
+    lines stays in step with them, and with no line left there is no section."""
     _dead_other_sections(monkeypatch)
-    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_stub([_DECISION]))
+    hits = [_DECISION, NS(**{**vars(_DECISION), "memory_key": "d2"})][: 1 + others]
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_stub(hits))
 
     async def _records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
-        # The record read says which decisions their writers recorded as proposed.
-        return {"d1": {"scenario": "pick a store", "outcome": "Postgres", "stage": "proposed"}}
+        record = {"scenario": "pick a store", "outcome": "Postgres"}
+        return {"d1": {**record, "stage": "proposed"}, "d2": {**record, "stage": "decided"}}
 
     monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
     out = asyncio.run(
         handle_context_pack(ContextPackInput(org="o", namespace="ns", agent="a", query="store"))
     )
-    dec = out.sections["decisions"]
-    # The hit's tags were not read, so the line takes its record's stage.
-    line = dec.splitlines()[-1]
-    assert line == "- [ns/d1 by=unknown] (undecided) pick a store → Postgres"
-    assert dec.splitlines()[0] == (
-        "undecided: put forward, never decided; "
-        "lines marked undecided are not rules: ask the user before acting on one."
-    )
+    assert "undecided" not in out.rendered
+    if not others:
+        assert "decisions" not in out.sections
+        return
+    line = "- [ns/d2 by=unknown] pick a store → decided: Postgres"
+    assert out.sections["decisions"] == line
+    assert out.section_meta["decisions"]["citations"] == ["decision:ns/d2"]
+    assert out._served_rows == [("ns", "d2")]
 
 
 def test_a_line_whose_code_changed_says_so_with_the_commit(

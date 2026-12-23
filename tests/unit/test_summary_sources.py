@@ -13,6 +13,8 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.memory import store
 from server.memory.app.retrieval.summaries import fetch_session_summaries
+from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.pack_rule import PackRule
 from server.memory.store.summary_sources import current_summary_sources
 from tests.unit.test_memory_verify import _row
 
@@ -90,6 +92,31 @@ async def test_a_touch_does_not_invalidate_verifiable_unchanged_text(sources: An
     row = digest(sources["source"])
     sources["source"] = sources["source"].model_copy(update={"version": 999, "pinned": True})
     assert await current_summary_sources(None, [row], org="o", namespace="ns") == [row]
+
+
+@pytest.mark.parametrize(
+    "tags", [["decision:proposed"], ["repo:fedcba3210"], ["scope:session"]], ids=str
+)
+async def test_a_pack_is_served_no_digest_of_a_memory_it_leaves_out(
+    sources: Any, tags: list[str]
+) -> None:
+    """Fails when a digest, which repeats its memories word for word, brings a pack one that
+    nobody decided, or that is kept for another repository or session. A search is served
+    the digest."""
+    rule = PackRule(ServeLine(lineage="s-abc"), ("repo:0123abcdef",))
+    source = sources["source"]
+    other = sources["other"] = _row(value="another fact", memory_key="other")
+    row = digest(
+        source,
+        derived_from=["source", "other"],
+        key_facts=[source.value, other.value],
+        summary_text=f"{source.value}\n{other.value}",
+    )
+    where = {"org": "o", "namespace": "ns"}
+    assert await current_summary_sources(None, [row], **where, rule=rule) == [row]
+    sources["other"] = other.model_copy(update={"tags": tags})
+    assert await current_summary_sources(None, [row], **where, rule=rule) == []
+    assert await current_summary_sources(None, [row], **where) == [row]
 
 
 async def test_a_missing_source_and_a_forged_sentence_do_not_hide_a_valid_neighbour(

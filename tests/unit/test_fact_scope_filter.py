@@ -16,6 +16,7 @@ from server.memory.app import serve_line
 from server.memory.app.search.guidance import attach_stage
 from server.memory.domain import fact_scope
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_lineage,
@@ -501,8 +502,9 @@ async def test_procedure_match_on_a_line_leaves_out_procedures_off_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """procedure.match called with a pack's or the stack's line leaves out a procedure kept
-    for another session, or for a branch that merged since it was written, judged on the
-    row read for its body; called alone it matches every one."""
+    for another session or for a branch that merged since it was written, one nobody
+    decided and one whose key's newest row is another repository's, judged on the row read
+    for its body; called alone it matches every one."""
     from dataclasses import replace
     from datetime import datetime
     from types import SimpleNamespace
@@ -515,6 +517,8 @@ async def test_procedure_match_on_a_line_leaves_out_procedures_off_it(
         "other": _procedure_row("other", "s-other", ["procedure", "scope:session"]),
         "plain": _procedure_row("plain", "-", ["procedure"]),
         "branch": _procedure_row("branch", "-", ["procedure", *BRANCH_TAGS]),
+        "idea": _procedure_row("idea", "-", ["procedure", "decision:proposed"]),
+        "elsewhere": _procedure_row("elsewhere", "-", ["procedure", "repo:ffffffffff"]),
     }
 
     searched: list[tuple[str, ...]] = []
@@ -529,9 +533,9 @@ async def test_procedure_match_on_a_line_leaves_out_procedures_off_it(
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", by_keys)
-    request = ProcedureMatchInput(org="o", namespace="ns", situation="release")
+    request = ProcedureMatchInput(org="o", namespace="ns", situation="release", top_k=len(rows))
     matched = await handle_procedure_match(request)
-    assert [m.memory_key for m in matched.matches] == ["own", "other", "plain", "branch"]
+    assert [m.memory_key for m in matched.matches] == list(rows)
     request._serve_line, request._repo_tags = LINE, HERE
     matched = await handle_procedure_match(request)
     assert searched == [(), HERE]  # another repository's leave in the search's statements
@@ -799,7 +803,7 @@ def test_a_memory_left_off_its_line_is_counted_at_the_fact_scope_stage(
     serve_line.drop_unsettled(unsettled, HERE, surface="for_file")
     assert unsettled == [{"tags": []}]
     other = _procedure_row("other", "s-other", ["procedure", "scope:session"])
-    assert procedure._on_line({("ns", "other"): other}, LINE) == {}
+    assert procedure._served({("ns", "other"): other}, PackRule(LINE)) == {}
     assert counted == [
         ("fact_scope", "for_file", 1),
         ("fact_scope", "for_file", 2),

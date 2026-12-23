@@ -5,6 +5,7 @@ same rows."""
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from server.core.errors import ScopeUnknownError, ValidationError
 from server.memory.domain import fact_scope
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.pack_rule import PackRule
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 REPO = "0123456789"
@@ -210,6 +212,34 @@ def test_same_repository_and_its_sql_twin(repo_tags: tuple[str, ...]) -> None:
         {"repo_tags": list(repo_tags)},
     )
     assert {r["memory_key"] for r in got} == want
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_packs_rule_and_its_sql_twin() -> None:
+    """A pack serves what is on its line, of its repositories and decided."""
+    rows = [
+        *ROWS,
+        ("learned_upstream", [UPSTREAM], "-"),
+        ("undecided", ["decision:proposed"], "-"),
+        ("undecided_here", ["decision:proposed", *BRANCH_TAGS], "-"),
+    ]
+    rule = PackRule(LINES["merged"], (f"repo:{REPO}",))
+    served = {
+        key
+        for key, tags, session in rows
+        if rule.serves(
+            SimpleNamespace(
+                memory_type="semantic",
+                tags=tags,
+                session_id=session,
+                created_at=WRITTEN.get(key, FIRST),
+            )
+        )
+    }
+    assert served == SERVED["merged"]
+    params: dict[str, Any] = {}
+    sql = f"SELECT memory_key FROM loom.memory WHERE {rule.sql(params)}"
+    assert {r["memory_key"] for r in run(_rows_sql(rows), sql, params)} == served
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

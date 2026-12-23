@@ -133,8 +133,9 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     `chunks` is a predicate over `loom.memory_chunks` for a statement that
     names the chunks it reads. Only their parents can match, so the read of
     `loom.memory` is keyed to those parents' identities, in both anonymous
-    spellings, instead of merging every row of the namespace. The chunk read
-    has no FINAL: a superset of identities excludes the same rows.
+    spellings, and the tag tests to their keys, instead of merging every row of
+    the namespace. The chunk read has no FINAL: a superset of identities excludes
+    the same rows.
 
     Under Postgres the statements read no `loom.memory`: the leg reads the parents'
     heads beside them (`_ParentHeads`), and the predicate holds the tag tests alone: the
@@ -148,8 +149,10 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
         return parent
     # A key's rows the read may reach, as the fact leg bounds them: a row outside the
     # read's user, session or run decides nothing about the chunks it serves.
-    bounds = read_bounds(q, params, alias="")
-    rows = " AND ".join([*terms.identity, *bounds, *terms.state])
+    where = [*terms.identity, *read_bounds(q, params, alias=""), *terms.state]
+    if chunks:
+        where.append(f"memory_key IN (SELECT parent_memory_key {_named_chunks(terms, chunks)})")
+    rows = " AND ".join(where)
 
     def parents(kept: str) -> str:
         return f"(SELECT memory_key FROM loom.memory_embeddings FINAL WHERE {rows} {kept})"
@@ -170,6 +173,11 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     return parent
 
 
+def _named_chunks(terms: _ParentTerms, chunks: str) -> str:
+    """The FROM and WHERE of a read of the chunks a statement names (`_chunk_parent_pred`)."""
+    return f"FROM loom.memory_chunks WHERE {' AND '.join(terms.names)} AND {chunks}"
+
+
 def _unserved_parent_pred(terms: _ParentTerms, chunks: str) -> str:
     """ClickHouse's exclusion of a chunk whose known parent in `loom.memory` the read
     would not serve (`_chunk_parent_pred`)."""
@@ -180,8 +188,7 @@ def _unserved_parent_pred(terms: _ParentTerms, chunks: str) -> str:
             "(agent, user_id, session_id, memory_key) IN (SELECT agent, "
             "arrayJoin(if(user_id IN ('', '-'), ['', '-'], [user_id])), "
             "arrayJoin(if(session_id IN ('', '-'), ['', '-'], [session_id])), "
-            "parent_memory_key FROM loom.memory_chunks WHERE "
-            f"{' AND '.join(terms.names)} AND {chunks})",
+            f"parent_memory_key {_named_chunks(terms, chunks)})",
         ]
     return (
         "AND (c.agent, if(c.user_id = '', '-', c.user_id), "

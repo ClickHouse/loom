@@ -192,8 +192,8 @@ async def test_a_pack_states_no_current_value_from_a_memory_it_leaves_out(
 
 
 async def test_a_packs_count_and_sum_rest_on_the_memories_it_serves(space: _Space) -> None:
-    """Fails when a pack counts what another repository or an undecided memory holds, and
-    lists it by name."""
+    """Fails when a pack counts what another repository, another session or an undecided
+    memory holds, and lists it by name."""
 
     def spent(key: str, amount: int, what: str, *tags: str) -> dict[str, Any]:
         operand = {"predicate": "spent", "object": what, "category": "gear"}
@@ -208,6 +208,7 @@ async def test_a_packs_count_and_sum_rest_on_the_memories_it_serves(space: _Spac
         spent("ours", 40, "helmet", HERE),
         spent("theirs", 700, "crane", ELSEWHERE),
         spent("idea", 9000, "satellite", "decision:proposed"),
+        spent("elsewhen", 80000, "submarine", "scope:session"),
     ]
     await space.call("memory.bulk_set", {"entries": entries})
     question = {"query": "How many gear did we spend on?", "top_k": 5}
@@ -216,10 +217,10 @@ async def test_a_packs_count_and_sum_rest_on_the_memories_it_serves(space: _Spac
         found = (await space.call("memory.search", question)).get("derived_aggregate")
         return bool(found) and found["count"] == len(entries)
 
-    await eventually(all_counted, description="the three operands counted by memory.search")
+    await eventually(all_counted, description="every operand counted by memory.search")
     rendered = await space.packed(HERE, query=question["query"])
     assert "helmet" in rendered and "count = 1" in rendered
-    assert "crane" not in rendered and "satellite" not in rendered
+    assert not any(what in rendered for what in ("crane", "satellite", "submarine"))
 
 
 async def test_a_pack_computes_no_time_between_another_repositorys_memories(
@@ -238,6 +239,42 @@ async def test_a_pack_computes_no_time_between_another_repositorys_memories(
     assert any("59" in h["content_excerpt"] for h in found["results"])
     rendered = await space.packed(HERE, query=question)
     assert "59" not in rendered and launched not in rendered and audited not in rendered
+
+
+async def test_a_pack_prints_no_digest_of_a_memory_it_leaves_out(
+    space: _Space, me: dict[str, str], ch_client: Any
+) -> None:
+    """Fails when an idea, or another repository's memory, reaches a prompt in the digest of
+    the session it was saved in: a digest repeats its memories word for word. The digest of
+    memories a pack serves is still printed."""
+    sessions = {
+        "idea": ("Move the billing release checklist to a wiki", ["decision:proposed"]),
+        "theirs": ("The mobile release checklist needs a store review", [ELSEWHERE]),
+        "ours": ("The billing release checklist has two approvers", [HERE]),
+    }
+    for session, (text, tags) in sessions.items():
+        await space.save(session, text, *tags, session_id=session)
+        # The digest the capture writes for a session with this one memory.
+        ch_client.command(
+            """
+            INSERT INTO loom.session_summaries
+                (org, namespace, agent, user_id, session_id, summary_text, key_facts,
+                 derived_from, summary_embedding, embedding_dim, embedding_model)
+            SELECT org, namespace, agent, user_id, session_id, {text:String}, [{text:String}],
+                   [memory_key], embedding, embedding_dim, embedding_model
+            FROM loom.memory_embeddings FINAL
+            WHERE org = {org:String} AND namespace = {namespace:String}
+              AND memory_key = {session:String}
+            """,
+            parameters={**me, "text": text, "session": session},
+        )
+    query = "billing release checklist"
+    digests = {key for key in await space.searched(query) if key.startswith("summary:")}
+    assert digests == {f"summary:{session}" for session in sessions}
+    # Without the memory itself, whose line would stand for the digest of the same text.
+    rendered = await space.packed(HERE, query=query, top_k=10, exclude_keys=["ours"])
+    assert "summary:ours" in rendered and sessions["ours"][0] in rendered
+    assert sessions["idea"][0] not in rendered and sessions["theirs"][0] not in rendered
 
 
 # Long enough that the memory is embedded in passages and the search finds it by one.

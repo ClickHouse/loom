@@ -77,8 +77,10 @@ rows with no `repo:` tag or with one of the request's repositories (`X-Loom-Repo
 the condition is in each leg's statement, beside the hard tag filter, so another
 repository's row, or a chunk of it, takes no candidate's place. An undecided row is dropped
 after the search, which is asked for a few hits more. A leg whose hits carry no tags or
-stage to judge reads only rows a pack would serve, or does not run. `memory.search` itself
-ranks both ([what the automatic surfaces leave out](../features/memory/search-and-ask.md)).
+stage to judge rests only on memories the pack would serve (a session digest that repeats
+any other is withheld), or does not run. A chunk that belongs to no memory stays.
+`memory.search` itself ranks both
+([what the automatic surfaces leave out](../features/memory/search-and-ask.md)).
 
 **Planning and budgets.** `retrieval_budget` (`fast`, `standard`, `deep`) decides which
 expensive legs run. Under `standard`, cheap recall runs first and the LLM legs

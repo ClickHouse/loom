@@ -11,6 +11,7 @@ from typing import Any
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.search_settings import vector_search_settings
+from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SearchHit
 from server.memory.domain.sensitivity import without_high
@@ -72,6 +73,7 @@ async def fetch_session_summaries(
     run_id: str | None = None,
     session_id: str | None = None,
     session_ids: list[str] | None = None,
+    rule: PackRule | None = None,
 ) -> list[SearchHit]:
     """Top-N session summaries by cosine.
 
@@ -80,7 +82,8 @@ async def fetch_session_summaries(
     run-scoped read does not fold other runs' digests into the pool.
     `session_id` / `session_ids` are the read's session bound (an own_session
     read scope, the caller's session pick), applied as the fact leg applies
-    them; None / empty = every session.
+    them; None / empty = every session. `rule` is a pack's: a digest of any memory the
+    pack would not serve is left out (`current_summary_sources`).
 
     Reads `loom.session_summaries` (one RMT(version) row per session, embedded
     with the same model/dim as facts so the cosine is comparable). Returns
@@ -154,7 +157,7 @@ async def fetch_session_summaries(
         rows = await ch.query_all(sql, params=params)
         from server.memory.store.summary_sources import current_summary_sources
 
-        rows = await current_summary_sources(ch, rows, org=org, namespace=namespace)
+        rows = await current_summary_sources(ch, rows, org=org, namespace=namespace, rule=rule)
     except Exception as e:  # noqa: BLE001 — the session-summary leg is additive; fail open
         degradations.partial("memory.search", "session_summary_leg_dropped", e)
         log.warning("fetch_session_summaries failed (fail-open): %s", e)

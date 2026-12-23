@@ -37,8 +37,8 @@ from server.memory.app.search.sql import (
 from server.memory.app.search.tiers import _prepend_anchor, _prepend_recent
 from server.memory.app.search.vector_legs import _stamp_row_fields
 from server.memory.app.search_tag_filter import stamp_row_tags, tagged_row_hit
-from server.memory.domain.fact_scope import SAME_REPOSITORY_SQL, ServeLine, same_repository_sql
-from server.memory.domain.memory_stage import UNDECIDED_SQL
+from server.memory.domain.fact_scope import ServeLine, same_repository_sql
+from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.search_sql import _build_where, hard_tag_filter, hard_tag_where
 from server.memory.domain.search_types import SearchHit, SearchQuery
 
@@ -833,7 +833,8 @@ async def test_entity_summaries_do_not_open_under_a_hard_tag_filter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an entity summary, written over rows of any tags, is served to a search
-    that keeps only some tags, leaves one out or names its repositories."""
+    that keeps only some tags or leaves one out, or to a pack, which could not tell whether
+    it restates a memory the pack leaves out."""
     import server.memory.app.retrieval as retrieval
     from server.memory.app.search import side_legs
 
@@ -852,7 +853,7 @@ async def test_entity_summaries_do_not_open_under_a_hard_tag_filter(
             input=inp, embedder=None, namespaces=["ns"], effective_entity_filter=[]
         )
 
-    for hard in ({"tags": ["retry"]}, {"exclude_tags": ["wip"]}, {"_repo_tags": REPOS}):
+    for hard in ({"tags": ["retry"]}, {"exclude_tags": ["wip"]}, {"_serve_line": ServeLine()}):
         assert await side_legs._launch_entity_summary_leg(_ctx(**hard)) is None
     assert asked == []
     await side_legs._launch_entity_summary_leg(_ctx(tags=["retry"], tags_soft=True))
@@ -954,8 +955,8 @@ async def test_a_packs_computed_rows_rest_on_the_memories_it_would_serve(
     monkeypatch: pytest.MonkeyPatch, line: ServeLine | None
 ) -> None:
     """Fails when a pack counts, or dates an event from, a memory nobody decided or one of
-    another repository: a computed row carries no tags or stage, so its statement is the
-    only place the rule holds. Any other search reads every memory."""
+    another repository or line of work: a computed row carries no tags or stage, so its
+    statement is the only place the rule holds. Any other search reads every memory."""
     from server.memory.app.search import computed
 
     async def _embed(*a: Any, **kw: Any) -> list[float]:
@@ -986,5 +987,5 @@ async def test_a_packs_computed_rows_rest_on_the_memories_it_would_serve(
         sent = [(sql, params) for sql, params in ch.calls if table in sql]
         assert len(sent) == n
         for sql, params in sent:
-            assert (SAME_REPOSITORY_SQL in sql, UNDECIDED_SQL in sql) == (bool(line),) * 2
+            assert (PackRule(ServeLine(), REPOS).sql({}) in sql) == bool(line)
             assert params.get("repo_tags") == (list(REPOS) if line else None)

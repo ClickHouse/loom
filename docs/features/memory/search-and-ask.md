@@ -172,11 +172,11 @@ A chunk of a row's value is tested by its key, among the rows the read reaches (
 session and run bounds): it is served when some live row of that key passes the required
 tags and none carries an excluded tag, so another writer's row under the same key decides
 for it too. Records, entity summaries and `derived_aggregate` carry no tags to check, so a
-search with a hard tag filter serves none of them. A session digest is written from a
-session's turns, not from memory rows, and is served as without the filter. A `page` call
-reads the rows the first page's filter kept: one whose hard tag filter (`tags` without
-`tags_soft`, with or without `tags_every`, and `exclude_tags`) keeps other rows than the
-first page's answers 422, and one that sends none reads the page as parked.
+search with a hard tag filter serves none of them. A session digest repeats the texts of
+its session's memories, is not checked for their tags, and is served as without the filter.
+A `page` call reads the rows the first page's filter kept: one whose hard tag filter
+(`tags` without `tags_soft`, with or without `tags_every`, and `exclude_tags`) keeps other
+rows than the first page's answers 422, and one that sends none reads the page as parked.
 
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
@@ -428,8 +428,9 @@ Of these surfaces, all but `loom_search` also leave out two kinds of memory, in 
 
 Such a memory leaves before the limit, so the next one takes its place; a pack with a
 query drops the undecided ones after its search, which asks for a few more hits. A count, a
-sum or a date difference a pack prints covers only the memories it would serve. A pack
-prints no current-state observation and, for a request that names its repositories, no
+sum or a date difference a pack prints rests only on memories it would serve, so on none
+kept for another session, branch or person either. A session digest that repeats a memory
+the pack leaves out is not printed. A pack prints no current-state observation and no
 entity summary. `memory.search`, `memory.list` and `loom_search` still serve both kinds,
 the undecided one labelled.
 
