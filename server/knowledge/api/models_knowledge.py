@@ -101,7 +101,13 @@ from server.knowledge.api.models_docset import (
     known_source_classes,
 )
 from server.knowledge.api.models_legal_holds import omit_none
-from server.knowledge.api.models_links import Graph, LinksRequest
+from server.knowledge.api.models_links import (
+    ExpandRequest,
+    Graph,
+    LinkedItem,
+    LinksRequest,
+    NodeCut,
+)
 from server.knowledge.api.models_live_search import (
     KnowledgeLiveHit,
     KnowledgeLiveResults,
@@ -443,6 +449,10 @@ class _SearchHit(Evidence):
             data.pop("alternates", None)  # only a hit copies folded into carries it
         if not self.snippet_truncated:
             data.pop("snippet_truncated", None)  # only a hit `snippet_chars` cut carries it
+        if self.linked is None:  # only a hit of a search that sent `expand` carries them
+            data.pop("linked", None)
+        if self.linked_cut is None:
+            data.pop("linked_cut", None)
         return data
 
     use_guidance: UseGuidance | None = None
@@ -550,9 +560,10 @@ class _SearchHit(Evidence):
     # its marks; '' when the section tracks no code. Same names and meaning as on memory
     # hits.
     code_state: SectionCodeState = ""
-    # The commit that put `code_state` at changed, unresolved or missing, and the commit
-    # its worst anchor was anchored at; '' otherwise and for a caller who cannot read the
-    # repository.
+    # The newest commit that changed or removed the code when `code_state` is changed,
+    # unresolved or missing (for code that changes again while marked, the newest that
+    # changed its file), and the commit its worst anchor was anchored at; '' otherwise and
+    # for a caller who cannot read the repository.
     code_changed_since: str = ""
     code_rev: str = ""
     # The section's anchors whose code is now at another path or name, as on memory hits.
@@ -590,6 +601,14 @@ class _SearchHit(Evidence):
     # Why the original hid this text: hidden_slide or hidden_sheet on any hit; a detected
     # reason only with include_hidden. '' for none.
     hidden: str = ""
+    # With `expand.links`: the links of the hit's document you may read and the item at
+    # each one's other end, as knowledge.get with `links` serves them; absent when it has
+    # none, and on every hit of a search without `expand`.
+    linked: list[LinkedItem] | None = None
+    # With `expand.links`: the links past `linked`, how many when counted, and the
+    # knowledge.get that reads them; absent when `linked` holds every link. A reply
+    # budget that leaves `linked` out counts its links here too, reason `reply_budget`.
+    linked_cut: NodeCut | None = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
@@ -872,6 +891,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
     # over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # What to add to each hit once the hits are ranked, which moves none: `links` adds the
+    # links of its document you may read under `linked`. Refused with `known_as_of`;
+    # unset adds nothing.
+    expand: ExpandRequest | None = None
 
     # The options `search.query` does not take, each with why; the op reference lists them
     # and `tests/unit/test_search_option_parity.py` keeps the list whole. Not a field.

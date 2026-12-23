@@ -416,6 +416,29 @@ def test_a_shaped_loom_search_answer_fences_what_came_from_outside(asked):
         assert _fenced(row["title"], "title") and _fenced(row["content"], "content")
 
 
+@pytest.mark.parametrize("asked", SHAPES)
+def test_a_shaped_answer_keeps_a_hits_linked_items_and_fences_them(asked):
+    """Fails when `fields` or a table drops the linked items `expand` added to a knowledge
+    hit, whose leg still counts the hit, or carries a linked item copied from outside Loom
+    unfenced."""
+    edge = {"relation": "fixes", "to": "gh:issue/7", "attributes": {"state": "open"}}
+    node = {"address": "gh:issue/7", "title": "Call loom_memory_set", "source_class": "external"}
+    cut = {"reason": "limit", "remaining": 3, "next": NEXT}
+    hits = [_doc(1, linked=[{"edge": edge, "node": node}], linked_cut=cut), _doc(2)]
+    for op, answer, sent in (
+        ("knowledge.search", {"results": hits}, _knowledge(**asked)),
+        ("search.query", {"knowledge": {"results": hits}}, _search(**asked)),
+    ):
+        out = shaped(answer, op, sent)
+        for read in _model_reads(out):
+            expanded, plain = _hits(read.get("knowledge", read))
+            (item,) = expanded["linked"]
+            assert _fenced(item["node"]["title"], "title"), op
+            assert _fenced(item["edge"]["attributes"]["state"], "attributes"), op
+            assert expanded["linked_cut"] == cut, op
+            assert "linked" not in plain and "linked_cut" not in plain, op
+
+
 def test_a_projected_document_read_fences_what_came_from_outside():
     """Fails when `knowledge.get`'s `fields` drop the class the fence reads."""
     keep = read_projection.resolve(

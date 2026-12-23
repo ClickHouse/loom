@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
-from server.memory.app.loom_search.handler import handle_search
+from server.memory.app.loom_search.handler import handle_search, shed_hit_links
 from server.memory.app.read_receipts import records_receipts, search_query_items
 from server.memory.app.served_reads import records_served, search_query_keys
 from server.operations.base import Operation, Role
@@ -44,6 +44,7 @@ search = Operation(
         # hits, so the knowledge section's own continuation goes while the cut names a
         # `next`: the reply names one.
         replaced_by_next=("knowledge.cut",),
+        shed=shed_hit_links,
     ),
 )
 

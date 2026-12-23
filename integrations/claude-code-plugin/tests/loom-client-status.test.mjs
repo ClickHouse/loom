@@ -943,6 +943,26 @@ test("pointers: a lookup or a search the server does not answer warns, and no to
   assert.deepEqual(none.ops(), []);
 });
 
+test("status names the memory-free subagents of the variable, else of the option a session saved, and prints no line without one", async () => {
+  const config = { url: "http://127.0.0.1:9", token: token(Math.floor(Date.now() / 1000) + 3600) };
+  const agents = async (env, hookEnv, plugin = "claude-code-plugin") =>
+    JSON.parse(await statusProcess(plugin, config, env, hookEnv)).checks.find(
+      (c) => c.name === "memory-free subagents",
+    );
+  const plugin = { CLAUDE_PLUGIN_ROOT: "/plugin" };
+  const saved = { ...plugin, CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS: "code-reviewer,Verifier" };
+  assert.deepEqual(await agents({}, saved), {
+    name: "memory-free subagents",
+    grade: "PASS",
+    detail: "code-reviewer, verifier",
+  });
+  assert.equal((await agents({ LOOM_NO_RECALL_AGENTS: "all" }, saved)).detail, "all");
+  assert.equal(await agents({}, plugin), undefined);
+  // Code mode still offers a pull request's decisions; Codex names no subagent in a tool event.
+  assert.equal((await agents({ LOOM_MODE: "code", LOOM_NO_RECALL_AGENTS: "all" }, {})).detail, "all");
+  assert.equal(await agents({ LOOM_NO_RECALL_AGENTS: "all" }, {}, "codex-plugin"), undefined);
+});
+
 test("the status result holds the pointers check after the instruction line, and its facts by name", async () => {
   const pointers = { setting: "off", contextOn: true, codePlane: true, root: "/r", serverUrl };
   const instructions = { file: "/r/CLAUDE.md", state: "current" };
@@ -956,10 +976,21 @@ test("the status result holds the pointers check after the instruction line, and
     instructions,
     pointers,
     unknownRecall: "always",
+    memoryFreeAgents: ["verifier"],
   });
   assert.deepEqual(
     result.checks.map((c) => c.name),
-    ["server", "token", "auth", "namespace", "flush", "instructions", "pointers", "prompt recall"],
+    [
+      "server",
+      "token",
+      "auth",
+      "namespace",
+      "flush",
+      "instructions",
+      "pointers",
+      "prompt recall",
+      "memory-free subagents",
+    ],
   );
   assert.deepEqual(result.checks[6], { name: "pointers", grade: "PASS", detail: "off: `prompt_pack` is off" });
   assert.deepEqual(result.pointers, { mode: "off", option: "off", prompt_context: true });

@@ -964,8 +964,8 @@ def _loaded(server: Any) -> tuple[str, str, str, bool]:
     """The provider, model and local base URL the server Lite started loads, and whether
     its model calls run on the fake client: its command and environment run in a process
     of their own, through the CLI's dotenv load, up to uvicorn."""
-    assert server.argv[1:3] == ["-m", "server.cli"]
-    command = [sys.executable, "-c", _SERVE_UNTIL_UVICORN, *server.argv[3:]]
+    assert server.argv[1:4] == ["-P", "-m", "server.cli"]
+    command = [sys.executable, "-c", _SERVE_UNTIL_UVICORN, *server.argv[4:]]
     pipe = subprocess.PIPE
     with _POPEN(command, env=server.env, cwd=REPO_ROOT, stdout=pipe, stderr=pipe) as child:
         try:

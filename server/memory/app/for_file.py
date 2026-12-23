@@ -151,7 +151,7 @@ SELECT
     created_at,
     memory_id, user_id, session_id, version, files, conflict_with,
     source_resource_id, source_trace, source_class, requires_review,
-    verified_by, verified_sha256, verified_at, content_sha256, redacted_at,
+    verified_by, verified_sha256, verified_at, confirmed_at, content_sha256, redacted_at,
     if({{include_source_links:UInt8}}, files, []) AS source_files,
     if({{include_source_links:UInt8}}, user_id, '') AS source_user_id,
     if({{include_source_links:UInt8}}, session_id, '') AS source_session_id,

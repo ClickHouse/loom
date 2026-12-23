@@ -7,6 +7,7 @@ clickhouse-local."""
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -112,6 +113,10 @@ def test_link_columns_are_unchanged() -> None:
         "carried": 0,
         "fingerprint_version": "",
         "checked_at": None,
+        "changed_at": datetime(1970, 1, 1),
+        "deps_changed": [],
+        "deps_more": 0,
+        "deps_checked_commit": "",
         "tombstoned_at": None,
         "version": 0,
         "covered": 0,
@@ -492,3 +497,52 @@ async def test_a_backfill_page_counts_memories_not_their_links_or_versions(tmp_p
     assert [i[-1] for i in links] == ["l1", "l2"]
     memories, _ = await store.backfill_page(links[-1], 2, [], ch=ch)
     assert [i[-1] for i in memories] == ["m1", "m2"]
+
+
+def _marked(state: str, since: str = "c2", **over: Any) -> store.LinkRow:
+    """A link row read back, checked on the 2nd; `over` its other columns."""
+    read = {"state": state, "changed_since": since, "checked_at": datetime(2026, 1, 2)}
+    return _row("m") | store.LINK_COLS | {"version": 4} | read | over  # type: ignore[return-value]
+
+
+FIRST, LATER = datetime(2026, 1, 1), datetime(2026, 2, 1)
+
+
+def test_the_time_of_a_mark_stays_while_its_state_and_commit_do(monkeypatch) -> None:
+    monkeypatch.setattr(store, "naive_utc_now", lambda: LATER)
+    held = _marked("changed", changed_at=FIRST)
+    # checked again, moved, found to be due: the mark is the one made on the 1st
+    for fields in ({"checked_at": LATER}, {"path": "b.py"}, {"policy_due": 1}):
+        assert store.link_row(held, follows=4, **fields)["changed_at"] == FIRST
+    for fields in ({"state": "missing"}, {"changed_since": "c3"}):  # another change
+        assert store.link_row(held, follows=4, **fields)["changed_at"] == LATER
+    fresh = store.link_row(held, follows=4, state="fresh", changed_since="")
+    assert fresh["changed_at"] == store.LINK_COLS["changed_at"]
+    assert store.link_row(fresh, follows=5, state="changed")["changed_at"] == LATER
+
+
+def test_a_link_first_written_stale_is_marked_then(monkeypatch) -> None:
+    monkeypatch.setattr(store, "naive_utc_now", lambda: LATER)
+    assert store.link_row(memory_id="m", state="changed")["changed_at"] == LATER
+    assert store.link_row(memory_id="m")["changed_at"] == store.LINK_COLS["changed_at"]
+    assert store.link_row(memory_id="m", state="changed", changed_at=FIRST)["changed_at"] == FIRST
+
+
+def test_every_writer_fixes_the_time_of_a_mark_an_older_build_made(monkeypatch) -> None:
+    """With no stored time a mark reads as made at the last check. A writer that moves
+    `checked_at` alone would carry it past the moment a person said the memory holds."""
+    monkeypatch.setattr(store, "naive_utc_now", lambda: LATER)
+    old = _marked("missing")
+    assert store.link_row(old, follows=4, checked_at=LATER)["changed_at"] == old["checked_at"]
+    (gone,) = store.tombstones([old])
+    assert (gone["changed_at"], gone["checked_at"]) == (old["checked_at"], LATER)
+
+
+def test_a_row_written_as_read_keeps_its_four_columns() -> None:
+    callee: store.ChangedCallee = {"path": "b.py", "name": "g", "commit": "c3", "at": FIRST}
+    held = {"changed_at": FIRST, "deps_more": 2, "deps_checked_commit": "c4"}
+    read = _marked("changed", **held, deps_changed=[callee])
+    written = store.link_row(read, follows=4)
+    assert (held | {"deps_changed": [callee]}).items() <= written.items()
+    (gone,) = store.tombstones([read])
+    assert (gone["deps_changed"], gone["deps_more"]) == ([], 0)

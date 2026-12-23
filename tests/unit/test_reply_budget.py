@@ -456,6 +456,40 @@ async def test_a_reply_within_its_budget_names_the_rest_its_parker_names():
     assert (await _fit(payload, 10_000, ITEMS, park=done)).payload is payload
 
 
+def _shed_extra(_args: Any, item: Any, _render: Any) -> Any | None:
+    """An item without its `extra`, which it carries beside its own fields."""
+    if "extra" not in item:
+        return None
+    return {k: v for k, v in item.items() if k != "extra"}
+
+
+async def test_a_reply_that_fits_once_shed_names_the_rest_its_parker_names() -> None:
+    """A reply that fits once its items shed what they carry is served uncut only as any
+    reply that fits is: when no parker names the rest of the answer. Else it is cut as
+    shed, every item kept, with the rest its parker names."""
+    shape = dataclasses.replace(ITEMS, shed=_shed_extra)
+    lean = {"results": _hits(3, 100)}
+    payload = {"results": [{**hit, "extra": "y" * 300} for hit in lean["results"]]}
+    chars = HTTP_MEASURE.whole(lean) + 200
+
+    async def park(dropped: list[Any], kept: int) -> NextCall | None:
+        return NextCall(op="knowledge.search", arguments={"page": "page/k@7"})
+
+    async def done(dropped: list[Any], kept: int) -> NextCall | None:
+        return None
+
+    cut = await _fit(payload, chars, shape, park=park, op="knowledge.search")
+    served = await _fit(payload, chars, shape, park=done, op="knowledge.search")
+
+    assert cut.payload["results"] == lean["results"] and cut.dropped == []
+    assert cut.payload["cut"] == {
+        "reason": "reply_budget",
+        "dropped": 0,
+        "next": {"op": "knowledge.search", "arguments": {"page": "page/k@7"}},
+    }
+    assert served.payload == lean
+
+
 async def _refused(dropped: list[Any], kept: int) -> NextCall | None:
     raise RuntimeError("insert refused")
 

@@ -212,8 +212,10 @@ class ValidationError(LoomServerError):
     `max_bytes` when the estimate passes `compliance_export_max_bytes`: narrow the window or
     drop sections. A pack that grows past it while it streams stops there instead.
     `audit.list` answers it with `reason` `term_kind_missing` and `field` `term_name` for a
-    `term_name` sent without `term_kind`, and with `term_beside_document` and `field`
-    `term_kind` for a term sent beside `document`, `document_source` or `document_day`.
+    `term_name` sent without `term_kind`, with `term_beside_document` and `field`
+    `term_kind` for a term sent beside `document`, `document_source` or `document_day`,
+    and with `mirror_purges_without_namespace` and `field` `mirror_purges` for
+    `mirror_purges` sent without `namespace`.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
@@ -1513,7 +1515,7 @@ class SourceRetiringError(LoomServerError):
 
 
 class SourcePausedError(LoomServerError):
-    """409 — the worker source is paused, so it takes no refresh request. Resume it with
+    """409 — the source is paused, so it takes no sync or refresh request. Resume it with
     `knowledge.source.update` (`paused: false`), then ask again."""
 
     code = "SOURCE_PAUSED"
