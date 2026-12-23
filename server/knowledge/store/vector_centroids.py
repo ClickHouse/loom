@@ -31,13 +31,11 @@ _SCOPE = (
     "AND scope = {scope:String}"
 )
 _GENERATION = f"{_SCOPE} AND embedding_model = {{model:String}} AND generation = {{g:UInt32}}"
-# A generation's size and width, then its rows, read as RowBinary (`_ROW`) in id order.
-GENERATION_SHAPE: Final = (
-    f"SELECT count() AS n, any(length(centroid)) AS dim FROM {TABLE} WHERE {_GENERATION}"
-)
+# A generation's width (0 for none), then its rows as RowBinary (`_ROW`) in id order.
+GENERATION_WIDTH: Final = f"SELECT any(length(centroid)) AS dim FROM {TABLE} WHERE {_GENERATION}"
 READ_GENERATION: Final = (
     f"SELECT cid, rows, centroid FROM {TABLE} WHERE {_GENERATION} "
-    "AND length(centroid) = {dim:UInt32} ORDER BY cid"
+    "AND length(centroid) = {dim:UInt32} ORDER BY cid FORMAT RowBinary"
 )
 _ROW: Final = (("cid", "<u4"), ("rows", "<u8"), ("centroid", ch_stream.VECTOR))
 # The newest generation the scope holds, of any model: a build numbers its own above it,
@@ -115,31 +113,27 @@ async def read_generation(
     generation: int,
     ch: CHClient | None = None,
 ) -> Generation | None:
-    """The generation of `model`; None when the table holds none of it. Its centroids
-    are read off the response straight into a float32 matrix."""
+    """The generation of `model`; None when the table holds none of it. Its rows are
+    read whole in one response, under a pool slot like any short read rather than one
+    of the stream slots a download holds for as long as its reader takes: a generation
+    is bounded (`ivf.clusters_for` caps its clusters times their dimensions, about
+    27 MiB), and a router load that waited behind downloads would read its namespace as
+    one cluster."""
     client = ch or get_client()
     params = {**_scope(org, namespace, cls, scope), "model": model, "g": generation}
-    shape = await client.query_one(GENERATION_SHAPE, params)
-    count, dim = int((shape or {}).get("n") or 0), int((shape or {}).get("dim") or 0)
-    if not count or not dim:
+    width = await client.query_one(GENERATION_WIDTH, params)
+    dim = int((width or {}).get("dim") or 0)
+    if not dim:
         return None
-    ids = np.empty(count, dtype=np.uint32)
-    matrix = np.empty((count, dim), dtype=np.float32)
-    rows = np.empty(count, dtype=np.uint64)
-    n = 0
-    layout = ch_stream.vector_layout(_ROW, dim)
-    async for got in ch_stream.fixed_rows(client, READ_GENERATION, {**params, "dim": dim}, layout):
-        take = min(len(got), count - n)
-        ids[n : n + take] = got["cid"][:take]
-        matrix[n : n + take] = got["centroid"][:take]
-        rows[n : n + take] = got["rows"][:take]
-        n += take
-    if not n:
+    body = await client.raw_bytes(READ_GENERATION, {**params, "dim": dim})
+    got = ch_stream.records(body, ch_stream.vector_layout(_ROW, dim))
+    if not len(got):
         return None
+    ids = got["cid"].astype(np.uint32)
     return Generation(
-        ids=ids[:n],
-        matrix=matrix[:n],
-        rows=dict(zip(ids[:n].tolist(), rows[:n].tolist(), strict=True)),
+        ids=ids,
+        matrix=got["centroid"].astype(np.float32, order="C"),
+        rows=dict(zip(ids.tolist(), got["rows"].tolist(), strict=True)),
     )
 
 

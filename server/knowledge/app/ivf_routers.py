@@ -9,7 +9,8 @@ long as the row names it; the row is read from the org's cached state
 again is another key than the one loaded before the erasure. A loaded one is kept
 ROUTER_CACHE_SECONDS, so a generation no read routes by any more leaves the process.
 The concurrent reads and writes of a namespace that miss share one load, which reads
-the centroids off the response straight into a matrix.
+the generation in one response under a pool slot, never behind the stream slots that
+downloads hold (`vector_centroids.read_generation`).
 
 With no serving generation, with a `method` row of another method, with every index
 turned off for the deployment (the memory budget at 0) or when the row or the centroids

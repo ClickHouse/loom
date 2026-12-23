@@ -79,7 +79,7 @@ class Centroids:
     band: int
     # The ids whose centroid is a zero row: a retrain found no row left in them. A
     # writer that assigned by the generation before may still put a row there, so every
-    # read probes them, as it does the fresh tier.
+    # read probes them, as it does the fresh tier, and no route spends a probe on one.
     empty: tuple[int, ...] = ()
     # The probes and the codes multiplier the build's recall check settled on for the
     # scope; 0 for the settings'. A read takes the larger of the two.
@@ -316,17 +316,26 @@ def assign_rows(vectors: Sequence[Sequence[float]], centroids: Centroids) -> lis
 
 
 def route(
-    query: np.ndarray, centroids: np.ndarray, probes: int, ids: np.ndarray | None = None
+    query: np.ndarray,
+    centroids: np.ndarray,
+    probes: int,
+    ids: np.ndarray | None = None,
+    *,
+    skip: Collection[int] = (),
 ) -> list[int]:
-    """The `probes` cluster ids nearest `query` by cosine, nearest first."""
+    """The `probes` cluster ids nearest `query` by cosine, nearest first, of those not
+    in `skip`."""
     dots = centroids @ np.asarray(query, dtype=np.float32)
+    named = np.arange(1, len(dots) + 1) if ids is None else np.asarray(ids)
+    if skip:
+        ranked = ~np.isin(named, list(skip))
+        dots, named = dots[ranked], named[ranked]
     take = min(probes, len(dots))
     if take <= 0:
         return []
     top = np.argpartition(-dots, take - 1)[:take]
     top = top[np.argsort(-dots[top], kind="stable")]
-    chosen = top + 1 if ids is None else np.asarray(ids)[top]
-    return [int(c) for c in chosen]
+    return [int(c) for c in named[top]]
 
 
 def clamp(
@@ -348,10 +357,16 @@ def probe_ids(
     query: Sequence[float], centroids: Centroids, probes: int, scan_threshold: int
 ) -> tuple[list[int], tuple[int, int] | None]:
     """The cluster ids a clustered read of `query` reads: the fresh tier, the emptied
-    ids and the `probes` clusters nearest it, cut to `scan_threshold` by their rows in
-    `centroids.sizes` (`clamp`); and, when the clamp cut them, the probes routed and
-    kept. The search read and the build's recall check both read through it, so the
+    ids and the `probes` other clusters nearest it, cut to `scan_threshold` by their
+    rows in `centroids.sizes` (`clamp`); and, when the clamp cut them, the probes routed
+    and kept. The search read and the build's recall check both read through it, so the
     check measures the read that serves."""
-    routed = route(np.asarray(query, dtype=np.float32), centroids.matrix, probes, centroids.ids)
+    routed = route(
+        np.asarray(query, dtype=np.float32),
+        centroids.matrix,
+        probes,
+        centroids.ids,
+        skip=centroids.empty,
+    )
     kept, cut = clamp(routed, centroids.sizes, scan_threshold)
     return [0, *centroids.empty, *kept], (len(routed), len(kept)) if cut else None

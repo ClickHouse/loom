@@ -3,13 +3,13 @@ assignment, routing, the probe clamp, the cluster count and the retrain's means;
 band allocation over a fake `system.parts` (`budget.allocate_band`).
 
 A defect these fail on: a training that differs between runs of one seed, ignores its
-deadline, runs its exact step past it, lets its seeds take the time of its steps,
-gives no centroids at all or goes on once its stop raises, a centroid that is not unit length, a row assigned to
-another blob's cluster, a route that is not nearest first, a clamp that drops the
-nearest probe or keeps one past the threshold, a read that leaves out the fresh tier or
-an emptied cluster, a cluster count past either cap, a retrain that moves a cluster's
-id or keeps a centroid of a cluster no row is left in, and a band taken from a partition
-that still holds parts or past the part budget.
+deadline, runs its exact step past it, lets its seeds take the time of its steps, gives
+no centroids at all or goes on once its stop raises, a centroid that is not unit length,
+a row assigned to another blob's cluster, a route that is not nearest first, a clamp
+that drops the nearest probe or keeps one past the threshold, a read that leaves out the
+fresh tier or an emptied cluster or spends a probe on one, a cluster count past either
+cap, a retrain that moves a cluster's id or keeps a centroid of a cluster no row is left
+in, and a band taken from a partition that still holds parts or past the part budget.
 """
 
 from __future__ import annotations
@@ -155,6 +155,8 @@ def test_a_route_is_nearest_first() -> None:
     assert ivf.route(query, centroids, 3) == [1, 4, 2]
     assert ivf.route(query, centroids, 9, np.array([7, 8, 9, 10])) == [7, 10, 8, 9]
     assert ivf.route(query, centroids, 0) == []
+    # an id left out takes no probe: the next nearest takes its place
+    assert ivf.route(query, centroids, 3, np.array([7, 8, 9, 10]), skip=(10,)) == [7, 8, 9]
 
 
 def test_the_clamp_keeps_the_nearest_counts_the_fresh_tier_and_cuts_the_tail() -> None:
@@ -178,6 +180,8 @@ def test_a_read_probes_the_fresh_tier_the_emptied_ids_and_its_kept_probes() -> N
     )
     query = [1.0, 0.2]
     assert ivf.probe_ids(query, cents, 2, 1_000) == ([0, 8, 5, 6], None)
+    # the emptied id, read anyway, takes no probe from a cluster that holds rows
+    assert ivf.probe_ids(query, cents, 3, 1_000) == ([0, 8, 5, 6, 7], None)
     # past the threshold the tail is cut, and the probes routed and kept are named
     assert ivf.probe_ids(query, cents, 3, 150) == ([0, 8, 5], (3, 1))
 

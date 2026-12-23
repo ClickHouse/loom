@@ -6,24 +6,31 @@ A defect these fail on: callers that miss together each reading the generation; 
 that fails failing the read or the write that asked; a newer serving generation, or the
 same number served again after an erasure, answered with the centroids loaded before;
 a generation loaded with the probes, multiplier and fresh tier its `generation` row
-records for another; and the writers of a namespace set to another method still
-assigning clusters no read routes by.
+records for another; the writers of a namespace set to another method still assigning
+clusters no read routes by; and a load that waits for a stream slot, which downloads
+hold for as long as their readers take, so a namespace is read as one cluster while
+they last.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from contextlib import AsyncExitStack
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 
+from server.core import ch as ch_mod
+from server.core import ch_stream
 from server.core.vectors.index import budget, ivf, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import ivf_routers
 from server.knowledge.store import vector_centroids
+from server.settings import settings
 
 ORG, NS, MODEL = "acme", "docs", "m1"
 
@@ -184,3 +191,60 @@ async def test_a_generation_takes_the_detail_its_row_records_for_it_alone(
         assert passed is not None and passed.generation == 2
         sizes = {1: 5, 2: 6, 0: 0}
         assert (passed.probes, passed.codes_multiplier, passed.sizes) == (0, 0, sizes)
+
+
+class _Driver:
+    """The driver under a real `CHClient`: it answers a generation's width and its
+    RowBinary rows, and opens streams that stay open until their reader closes them."""
+
+    def __init__(self, body: bytes) -> None:
+        self.body = body
+
+    async def query(self, sql: str, **_: Any) -> Any:
+        return SimpleNamespace(column_names=("dim",), result_rows=[(2,)], summary=None)
+
+    async def raw_query(self, sql: str, **_: Any) -> bytes:
+        return self.body
+
+    async def raw_stream(self, sql: str, **_: Any) -> Any:
+        return _Open()
+
+
+class _Open:
+    async def __aenter__(self) -> _Open:
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        return None
+
+
+async def test_a_load_reads_its_generation_while_downloads_hold_every_stream_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = np.zeros(2, dtype=ch_stream.vector_layout(vector_centroids._ROW, 2))
+    rows["cid"], rows["rows"], rows["centroid_len"], rows["centroid"] = [1, 2], [5, 6], 2, np.eye(2)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 50)
+    client = ch_mod.CHClient()
+    client._client = _Driver(rows.tobytes())
+
+    async def serving_value(org: str, namespace: str) -> str:
+        return "2:a1"
+
+    async def read_slots(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(budget, "switched_off", lambda: False)
+    monkeypatch.setattr(ivf_routers, "serving_value", serving_value)
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
+    monkeypatch.setattr(vector_centroids, "get_client", lambda: client)
+    ivf_routers.reset_cache()
+
+    async with AsyncExitStack() as downloads:
+        for _ in range(ch_mod.STREAM_SLOTS):
+            await downloads.enter_async_context(client.raw_stream("SELECT data FORMAT RawBLOB"))
+        cents = await ivf_routers.centroids(ORG, NS, MODEL)
+    ivf_routers.reset_cache()
+
+    assert cents is not None and cents.generation == 2
+    assert cents.ids.tolist() == [1, 2] and cents.sizes == {1: 5, 2: 6, 0: 0}
+    assert np.array_equal(cents.matrix, np.eye(2, dtype=np.float32))

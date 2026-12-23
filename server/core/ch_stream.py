@@ -1,6 +1,7 @@
 """A ClickHouse SELECT's rows read off one streamed response, for a table read whole: it is
 read once, never paged and never held. Rows that hold a vector are read as numpy records
-(`fixed_rows`), so no value of a vector becomes a Python float."""
+(`fixed_rows`, or `records` for a bounded response read whole), so no value of a vector
+becomes a Python float."""
 
 from __future__ import annotations
 
@@ -68,6 +69,18 @@ def vector_layout(columns: Sequence[tuple[str, str]], dim: int) -> np.dtype:
     return np.dtype(fields)
 
 
+def _checked(rows: np.ndarray) -> np.ndarray:
+    """`rows`, once each vector of them holds as many values as their layout's; raises
+    ValueError for one that does not, which leaves the rows after it unreadable."""
+    names = rows.dtype.names or ()
+    for name in names:
+        if f"{name}_len" in names:
+            dim = rows.dtype[name].shape[0]
+            if not (rows[f"{name}_len"] == np.frombuffer(_varint(dim), dtype=np.uint8)).all():
+                raise ValueError(f"a {name} of another length than {dim}")
+    return rows
+
+
 async def fixed_rows(
     ch: Any,
     sql: str,
@@ -79,14 +92,7 @@ async def fixed_rows(
     """A SELECT's rows off one streamed RowBinary response, as arrays of `layout`
     (`vector_layout`): each holds the rows one chunk of the response completed, so the
     process holds a chunk and the rows the caller keeps. Raises ValueError when a
-    vector's length is not the layout's, which leaves the rows after it unreadable, or
-    when the response ends inside a row."""
-    names = layout.names or ()
-    lengths = {
-        name: np.frombuffer(_varint(layout[name].shape[0]), dtype=np.uint8)
-        for name in names
-        if f"{name}_len" in names
-    }
+    vector's length is not the layout's or when the response ends inside a row."""
     width = layout.itemsize
     buf = bytearray()
     async with ch.raw_stream(f"{sql}\nFORMAT RowBinary", params, settings=settings) as stream:
@@ -97,9 +103,14 @@ async def fixed_rows(
                 continue
             rows = np.frombuffer(buf, dtype=layout, count=whole).copy()
             del buf[: whole * width]
-            for name, length in lengths.items():
-                if not (rows[f"{name}_len"] == length).all():
-                    raise ValueError(f"a {name} of another length than {layout[name].shape[0]}")
-            yield rows
+            yield _checked(rows)
     if buf:
         raise ValueError("the response ended inside a row")
+
+
+def records(body: bytes, layout: np.dtype) -> np.ndarray:
+    """A whole RowBinary response (`raw_bytes`) as an array of `layout`
+    (`vector_layout`) over `body`'s bytes. Raises ValueError as `fixed_rows` does."""
+    if len(body) % layout.itemsize:
+        raise ValueError("the response ended inside a row")
+    return _checked(np.frombuffer(body, dtype=layout))

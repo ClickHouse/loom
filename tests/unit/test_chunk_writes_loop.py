@@ -1,9 +1,9 @@
 """A clustered namespace's write assigns its rows' clusters without holding the event
 loop (`server/knowledge/app/chunk_writes.py`, `ivf.assign_rows`).
 
-A defect this fails on: the rows' conversion or the products run on the event loop, or
-the conversion done in one step that holds the GIL, so every other request of the
-process waits for a large batch's assignment.
+A defect this fails on: the assignment run on the event loop, or its conversion of the
+rows done in one step that holds the GIL, so every other request of the process waits
+for a large batch's conversion.
 """
 
 from __future__ import annotations
@@ -18,8 +18,17 @@ import pytest
 from server.core.vectors.index import ivf
 from server.knowledge.app import chunk_writes, ivf_routers
 
-CLUSTERS, DIM, ROWS = 2048, 1024, 2000
+# Few clusters: the products release the GIL, and a long product on a busy machine
+# keeps the loop's thread off a CPU whatever the code does.
+CLUSTERS, DIM, ROWS = 256, 1024, 2000
 TICK_S = 0.005
+
+
+def _one_step(vectors: list[list[float]]) -> float:
+    """Seconds to convert `vectors` to one array in a single step, which holds the GIL."""
+    started = time.perf_counter()
+    np.asarray(vectors, dtype=np.float32)
+    return time.perf_counter() - started
 
 
 async def test_assigning_a_large_batch_leaves_the_loop_free(
@@ -48,6 +57,9 @@ async def test_assigning_a_large_batch_leaves_the_loop_free(
         }
         for _ in range(ROWS)
     ]
+    # What a one-step conversion keeps the loop waiting: the least of three, which a
+    # busy machine does not raise.
+    stall = min(_one_step([r["embedding"] for r in rows]) for _ in range(3))
     gaps: list[float] = []
     done = asyncio.Event()
 
@@ -61,9 +73,7 @@ async def test_assigning_a_large_batch_leaves_the_loop_free(
 
     ticking = asyncio.create_task(ticker())
     await asyncio.sleep(TICK_S * 4)
-    started = time.perf_counter()
     assigned = await chunk_writes._assigned(rows)  # type: ignore[arg-type]
-    elapsed = time.perf_counter() - started
     done.set()
     await ticking
 
@@ -71,8 +81,9 @@ async def test_assigning_a_large_batch_leaves_the_loop_free(
     assert key == ("acme", "docs", "m1")
     assert len(placed.cids) == ROWS and placed.band == 64
     assert set(placed.cids) <= set(range(1, CLUSTERS + 1))
-    # The loop waits one conversion step at a time: an assignment on the loop, or one
-    # converted in a single step, keeps it waiting for most of the assignment. A busy
-    # machine slows both alike, so the bound grows with the assignment's own time.
-    bound = max(0.05, elapsed / 4)
-    assert max(gaps) < bound, f"the loop waited {max(gaps) * 1000:.0f} ms of {elapsed * 1000:.0f}"
+    # Converted CONVERT_ROWS rows at a time, a tick waits for about two handoffs of the
+    # GIL, each a switch interval (5 ms) and one step (about 2 ms); converted in one
+    # step, or on the loop, it waits for the whole conversion, some 30 steps.
+    assert max(gaps) < stall / 2, (
+        f"the loop waited {max(gaps) * 1000:.0f} ms; one step takes {stall * 1000:.0f}"
+    )

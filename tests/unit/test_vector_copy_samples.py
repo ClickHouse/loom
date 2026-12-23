@@ -133,6 +133,13 @@ async def test_a_vector_of_another_width_or_a_cut_row_is_refused() -> None:
     whole = _row_binary([(1, [1.0, 2.0, 3.0])], 3)
     with pytest.raises(ValueError, match="inside a row"):
         await _read(_Stream(whole + whole[:5], 4), 3)
+    # a response read whole is refused alike
+    layout = ch_stream.vector_layout(copy_repo._SAMPLE_ROW, 3)
+    assert ch_stream.records(whole, layout)["v"].tolist() == [[1.0, 2.0, 3.0]]
+    with pytest.raises(ValueError, match="another length"):
+        ch_stream.records(other + other[:4], layout)  # 17 bytes, one row of width 3
+    with pytest.raises(ValueError, match="inside a row"):
+        ch_stream.records(whole + whole[:5], layout)
 
 
 @local
