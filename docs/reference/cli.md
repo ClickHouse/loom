@@ -1013,7 +1013,7 @@ python scripts/codegen/docs_reference.py
 | `loom deployment` | The configuration every replica checks itself against, and moving the deployment onto other stores. |  |
 | `loom deployment publish` | Publish this env's configuration as the deployment's, replacing its root secret or LOOM_EMBEDDING_MODEL/DIM on purpose. | `--yes`, `--check` |
 | `loom deployment status` | The deployment's shape, stores, memory authority and moves, and the moves open to it with their commands. | `--json`, `--moves` |
-| `loom deployment move` | Move this deployment onto another ClickHouse, add Postgres, or both, every row with it: Loom Lite to a ClickHouse server, a server to ClickHouse Cloud, ClickHouse to ClickHouse and Postgres. | `--to-clickhouse`, `--to-postgres`, `--parallel`, `--verify`, `--allow-live`, `--release-source`, `--apply` |
+| `loom deployment move` | Move this deployment onto another ClickHouse, add Postgres, or both, every row with it: Loom Lite to a ClickHouse server, a server to ClickHouse Cloud, ClickHouse to ClickHouse and Postgres. | `--to-clickhouse`, `--to-postgres`, `--parallel`, `--verify`, `--allow-live`, `--release-source`, `--abandon`, `--apply` |
 | `loom settings` | Every setting's value in force, and overrides of the live ones. |  |
 | `loom settings list` | Each setting: value, where it came from, whether live. | `--prefix`, `--changed`, `--json` |
 | `loom settings set` | Override a live setting for the whole deployment; outlives a restart. | `<name>`, `<value>`, `--expect` |
@@ -1052,7 +1052,7 @@ python scripts/codegen/docs_reference.py
 | `loom audit-namespace` | How a namespace is being used (namespace.audit): exact-key reads vs searches, hash keys, double-encoded and oversized values, hand-rolled index rows, leases stored as memories, version churn. | `--org`, `--namespace`, `--window-days`, `--samples`, `--json` |
 | `loom mentor` | The store's advice to one agent (mentor.brief): what it called, the planes its namespace offers, the hints with their evidence, and how often past hints were followed. | `--org`, `--namespace`, `--agent`, `--window-days`, `--json` |
 | `loom serve` | Boot the control plane (uvicorn). | `--host`, `--port`, `--log-level`, `--reload` |
-| `loom lite` | Run Loom Lite: the server on embedded chDB, for one user on this machine. | `--port`, `--path`, `--open`, `--ephemeral`, `--ready-file`, `--stop-on-stdin-close`, `--restore-cleanup`, `--move`, `--to-clickhouse`, `--to-postgres`, `--release-source`, `--apply`, `--export`, `--out`, `--org`, `--namespace`, `--local-llm` |
+| `loom lite` | Run Loom Lite: the server on embedded chDB, for one user on this machine. | `--port`, `--path`, `--open`, `--ephemeral`, `--ready-file`, `--stop-on-stdin-close`, `--restore-cleanup`, `--move`, `--to-clickhouse`, `--to-postgres`, `--release-source`, `--abandon`, `--apply`, `--export`, `--out`, `--org`, `--namespace`, `--local-llm` |
 | `loom lite service` | Run Lite at login for this user on Windows, macOS or Linux. |  |
 | `loom lite service install` | Install and start the user service. | `--port`, `--path` |
 | `loom lite service status` | Show the service, its data directory and server health. |  |

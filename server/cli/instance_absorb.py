@@ -1029,14 +1029,16 @@ def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: _Taken) -> Abso
     here. Where this deployment serves any of those orgs from the source as well
     (`_served_from`), the deletion of each on one of the two deployments, in place of the
     refusal's own advice; a refusal of the whole source keeps that advice for the source's
-    other orgs, which no absorb brought here. Else the abandon of the absorb `absorb_id`
-    while one lets it go."""
+    other orgs, which no absorb of it that landed here brought (`_landed_orgs`). Else the
+    abandon of the absorb `absorb_id` while one lets it go."""
     taken = refused.orgs
     both = [o for o in _served_from(checked, absorb_id, refused) if taken is None or o in taken]
     if not both:
         return AbsorbRefused(f"{refused}{_abandon_hint(checked, absorb_id)}")
-    rest = [o for o in checked.held_there if o not in both] if taken is None else []
-    others = f". For {', '.join(rest)}: {refused.advice}" if rest else ""
+    served = {*both, *_landed_orgs(checked)} if taken is None else set(checked.held_there)
+    rest = [o for o in checked.held_there if o not in served]
+    listed = ", ".join(rest[:20]) + (" …" if len(rest) > 20 else "")
+    others = f". For {listed}: {refused.advice}" if rest else ""
     return AbsorbRefused(
         f"{refused.fact}. An absorb brought {', '.join(both)} here as well: keep each org on "
         f"one deployment, and delete it on the other with org.delete{others}"
@@ -1078,6 +1080,19 @@ def _served_from(checked: _Checked, absorb_id: str, refused: _Taken) -> list[str
     if side is not None and absorb_id not in {str(row["move_id"]) for row in landed}:
         served += side.copied_orgs(absorb_id) or []
     return list(dict.fromkeys(served))
+
+
+def _landed_orgs(checked: _Checked) -> set[str]:
+    """The orgs each absorb of the source that landed here recorded, whenever it landed:
+    this deployment serves them, and no absorb of them is advised."""
+    from server.cli import consolidate_ch as cc
+
+    dst, target = checked.here
+    return {
+        o
+        for row in _landed_rows(dst, target.database, _key_prefix(checked.deployment_id))
+        for o in cc.recorded_orgs(cc.recorded(dst, target.database, str(row["move_id"])))
+    }
 
 
 def _active_there(checked: _Checked) -> set[str]:
@@ -1414,15 +1429,18 @@ def _refuse_held_here(held: dict[str, int]) -> None:
 
 def _on_one(dsn: str, password: str | None, whose: str, work: Any) -> Any:
     """`work` run on one connection to the Postgres at `dsn`, closed after; refused, naming
-    `whose` Postgres it is, when that Postgres cannot be reached or refuses the connection:
-    its database was dropped, or its login refused (`_refused_connect`)."""
+    `whose` Postgres it is, when that Postgres cannot be reached or refuses the connection
+    (its database dropped, its login refused or withdrawn, the server full or starting):
+    no read of it follows."""
     from server.cli import move_pg
     from server.core.errors import caller_text
 
     async def go() -> Any:
+        import asyncpg
+
         try:
             conn = await move_pg.connect(dsn, password=password)
-        except _refused_connect() as e:
+        except asyncpg.PostgresError as e:
             raise AbsorbRefused(f"{whose} refused the connection: {caller_text(e)}") from None
         try:
             return await work(conn)
@@ -1433,14 +1451,6 @@ def _on_one(dsn: str, password: str | None, whose: str, work: Any) -> Any:
         return asyncio.run(go())
     except OSError as e:
         raise AbsorbRefused(f"{whose} could not be reached: {e}") from None
-
-
-def _refused_connect() -> tuple[type[BaseException], ...]:
-    """What a Postgres that answers raises at connect when its database is gone or the
-    login is refused: no read of it can follow, as when it cannot be reached."""
-    import asyncpg
-
-    return (asyncpg.InvalidCatalogNameError, asyncpg.InvalidAuthorizationSpecificationError)
 
 
 @dataclass(frozen=True)

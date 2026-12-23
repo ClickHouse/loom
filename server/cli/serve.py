@@ -114,11 +114,18 @@ def _lite_misplaced(args: argparse.Namespace) -> str:
         return "--ephemeral goes without --path, --restore-cleanup, --move and --export"
     if args.apply and not (args.restore_cleanup or args.move):
         return "--apply goes with --restore-cleanup or --move"
-    if (args.to_clickhouse or args.to_postgres or args.release_source) and not args.move:
-        return "--to-clickhouse, --to-postgres and --release-source go with --move"
-    if args.release_source and (args.to_clickhouse or args.to_postgres or args.apply):
+    if (
+        args.to_clickhouse or args.to_postgres or args.release_source or args.abandon
+    ) and not args.move:
+        return "--to-clickhouse, --to-postgres, --release-source and --abandon go with --move"
+    if args.release_source and (
+        args.to_clickhouse or args.to_postgres or args.apply or args.abandon
+    ):
         # A release writes one row in the directory: there is no target and no plan.
-        return "--release-source goes without --to-clickhouse, --to-postgres and --apply"
+        return "--release-source goes without --to-clickhouse, --to-postgres, --abandon and --apply"
+    if args.abandon and (args.to_clickhouse or args.to_postgres):
+        # It forgets the moves the directory records, whatever their target.
+        return "--abandon goes without --to-clickhouse and --to-postgres"
     if (args.out or args.orgs or args.namespaces) and not args.export:
         return "--out, --org and --namespace go with --export"
     if (args.open or args.ready_file or args.stop_on_stdin_close or args.local_llm) and (
@@ -303,9 +310,16 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         "serves nothing",
     )
     p_lite.add_argument(
+        "--abandon",
+        action="store_true",
+        help="With --move: forget a move of this data directory that stopped part way, "
+        "whose target is gone or wrong: `loom deployment move --abandon` under Lite's "
+        "settings. A dry run unless --apply; serves nothing",
+    )
+    p_lite.add_argument(
         "--apply",
         action="store_true",
-        help="With --restore-cleanup: apply the cleanup; with --move: move",
+        help="With --restore-cleanup: apply the cleanup; with --move: move, or abandon",
     )
     p_lite.add_argument(
         "--export",

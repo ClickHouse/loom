@@ -104,6 +104,10 @@ def test_no_move_goes_from_postgres_back_to_clickhouse_alone() -> None:
         ("postgres://loom:s@pg.example:5432/loom?sslmode=prefer", "pg.example:5432/loom", False),
         ("postgres://u:p@h/db?sslmode=disable&sslmode=verify-full", "h:5432/db", True),
         ("host=pg.example user=loom password=secret", "", False),
+        # The query names the host, port and database in place of the URL's own.
+        ("postgresql:///a?host=/run/postgresql", "/run/postgresql:5432/a", False),
+        ("postgresql://loom:secret@h/?dbname=b&port=6543", "h:6543/b", False),
+        ("postgresql:///loom?password=secret", "", False),
     ],
 )
 def test_a_postgres_address_names_no_user_or_password(dsn: str, address: str, tls: bool) -> None:
@@ -262,6 +266,9 @@ async def test_a_lite_status_shows_moves_that_run_on_the_directory_it_serves(
             ["lite", "--move", "--release-source", "--to-clickhouse", "https://h"],
             "--release-source goes without",
         ),
+        (["lite", "--abandon"], "go with --move"),
+        (["lite", "--move", "--abandon", "--release-source"], "--release-source goes without"),
+        (["lite", "--move", "--abandon", "--to-clickhouse", "https://h"], "--abandon goes without"),
         (["lite", "--apply"], "goes with --restore-cleanup or --move"),
         (["lite", "--export", "--apply"], "goes with --restore-cleanup or --move"),
         (["lite", "--export"], "needs --out DIR"),
@@ -295,3 +302,23 @@ def test_loom_lite_releases_a_moved_directory_under_lite(monkeypatch: pytest.Mon
     args = _parser().parse_args(["lite", "--move", "--release-source"])
     assert args.func(args) == 0
     assert ran == [[["deployment", "move", "--release-source"]]]
+
+
+@pytest.mark.parametrize(
+    ("flags", "step"),
+    [([], ["--abandon"]), (["--apply"], ["--abandon", "--apply"])],
+    ids=["dry-run", "apply"],
+)
+def test_loom_lite_abandons_a_move_under_lite(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str], step: list[str]
+) -> None:
+    """A Lite directory whose move stopped part way, its target gone, refuses a move to
+    another target: its abandon runs `loom deployment move --abandon` under Lite's
+    settings, a dry run unless --apply."""
+    from server.cli import lite
+
+    ran: list[list[list[str]]] = []
+    monkeypatch.setattr(lite, "_under_lite", lambda args, steps: ran.append(steps) or 0)
+    args = _parser().parse_args(["lite", "--move", "--abandon", *flags])
+    assert args.func(args) == 0
+    assert ran == [[["deployment", "move", *step]]]

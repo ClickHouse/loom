@@ -596,18 +596,24 @@ def move(args: argparse.Namespace) -> int:
     ClickHouse server, with Postgres beside it or not (docs/operations/deployment-moves.md).
     A dry run unless `--apply`. Nothing is served; in the directory only the record that it
     moved changes, and the roll-ups of the refreshes that come due when the engine opens.
-    With `--release-source`, that record is set released, so the directory serves again."""
+    With `--release-source`, that record is set released, so the directory serves again;
+    with `--abandon`, a move that stopped part way is forgotten (a dry run unless
+    `--apply`)."""
     if args.release_source:
         return _under_lite(args, [["deployment", "move", "--release-source"]])
+    if args.abandon:
+        return _under_lite(args, [["deployment", "move", "--abandon", *_applied(args)]])
     if not args.to_clickhouse:
         print("✗ loom lite --move needs --to-clickhouse URL", file=sys.stderr)
         return 2
     step = ["deployment", "move", "--to-clickhouse", args.to_clickhouse]
     if args.to_postgres:
         step += ["--to-postgres", args.to_postgres]
-    if args.apply:
-        step.append("--apply")
-    return _under_lite(args, [step])
+    return _under_lite(args, [step + _applied(args)])
+
+
+def _applied(args: argparse.Namespace) -> list[str]:
+    return ["--apply"] if args.apply else []
 
 
 def export(args: argparse.Namespace) -> int:

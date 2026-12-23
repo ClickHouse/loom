@@ -2174,9 +2174,10 @@ def test_a_refusal_says_both_serve_only_the_orgs_the_source_still_served(tmp_pat
     was never written): the move carried it, and both serve it. globex landed before the
     move with its `copied` fence on the source, which refused it until an admin
     reactivated it in the source's directory; initech landed after the move, from the
-    stores the source moved to. The source's other orgs keep the refusal's own advice.
-    Fails when `_served_from` counts every absorb that landed here, or skips an org
-    reactivated behind its fence, or when the both-serve advice drops the rest."""
+    stores the source moved to. The source's other orgs keep the refusal's own advice, the
+    first 20 named, and those served here are not among them. Fails when `_served_from`
+    counts every absorb that landed here, or skips an org reactivated behind its fence, or
+    when the both-serve advice drops the rest or advises an org served here."""
     source = _KeptClient(KeptCH(tmp_path / "source", ddl("deployment_moves"), ddl("org_directory")))
     here = _KeptClient(KeptCH(tmp_path / "here", ddl("deployment_moves"), ddl("move_partitions")))
     endpoint = argparse.Namespace(database="loom")
@@ -2200,20 +2201,31 @@ def test_a_refusal_says_both_serve_only_the_orgs_the_source_still_served(tmp_pat
         "stores hold its copy of that time. An absorb brought acme here as well: keep each "
         "org on one deployment, and delete it on the other with org.delete"
     )
+
     # The source's other orgs keep the refusal's own advice: no absorb brought hooli here.
-    holding = instance_absorb._Checked(
-        (source, endpoint),
-        (here, endpoint),
-        None,
-        "d",
-        ["acme", "hooli"],
-        instance_absorb._Telemetry(None, None),
-    )  # type: ignore[arg-type]
-    assert str(instance_absorb._taken_elsewhere(holding, "absorb:d:*", refused.value)) == (
+    # globex behind its fence and initech landed since are served here: not advised.
+    def holding(*orgs: str) -> Any:
+        return instance_absorb._Checked(
+            (source, endpoint),
+            (here, endpoint),
+            None,
+            "d",
+            ["acme", "globex", "initech", *orgs],
+            instance_absorb._Telemetry(None, None),
+        )  # type: ignore[arg-type]
+
+    assert str(instance_absorb._taken_elsewhere(holding("hooli"), "absorb:d:*", refused.value)) == (
         "the source moved to http://team-c:8123/loom at 2030-01-02T00:00:00.000Z: its "
         "stores hold its copy of that time. An absorb brought acme here as well: keep each "
         "org on one deployment, and delete it on the other with org.delete. For hooli: "
         "Absorb from the stores it moved to"
+    )
+    many = [f"org{n:02}" for n in range(21)]
+    assert str(instance_absorb._taken_elsewhere(holding(*many), "absorb:d:*", refused.value)) == (
+        "the source moved to http://team-c:8123/loom at 2030-01-02T00:00:00.000Z: its "
+        "stores hold its copy of that time. An absorb brought acme here as well: keep each "
+        "org on one deployment, and delete it on the other with org.delete. For "
+        f"{', '.join(many[:20])} …: Absorb from the stores it moved to"
     )
     # globex reactivated behind its fence: the move carried it active.
     source.command(_DIRECTORY_ROW.format(org="globex", state="active", version=2))

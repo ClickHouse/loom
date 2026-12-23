@@ -61256,6 +61256,7 @@
             "verify",
             "allow_live",
             "release_source",
+            "abandon",
             "apply"
            ]
           }
@@ -61369,6 +61370,21 @@
            "type": null,
            "required": false,
            "help": "let this deployment's stores serve again after they were moved away from",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--abandon"
+           ],
+           "dest": "abandon",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "forget a move of this deployment that stopped part way, whose target is gone or wrong, so that a run may name another target; refused once the move wrote the record it moves to here. What it copied stays on its target",
            "metavar": null
           },
           {
@@ -65360,6 +65376,7 @@
         "to_clickhouse",
         "to_postgres",
         "release_source",
+        "abandon",
         "apply",
         "export",
         "out",
@@ -65554,6 +65571,21 @@
       },
       {
        "option_strings": [
+        "--abandon"
+       ],
+       "dest": "abandon",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --move: forget a move of this data directory that stopped part way, whose target is gone or wrong: `loom deployment move --abandon` under Lite's settings. A dry run unless --apply; serves nothing",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--apply"
        ],
        "dest": "apply",
@@ -65564,7 +65596,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "With --restore-cleanup: apply the cleanup; with --move: move",
+       "help": "With --restore-cleanup: apply the cleanup; with --move: move, or abandon",
        "metavar": null
       },
       {

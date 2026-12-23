@@ -906,16 +906,22 @@ def test_the_check_of_this_deployment_s_version_reads_its_own_postgres_alone(
 
 @pytest.mark.parametrize(
     "error",
-    ["InvalidCatalogNameError", "InvalidPasswordError"],
-    ids=["database-dropped", "login-refused"],
+    [
+        "InvalidCatalogNameError",
+        "InvalidPasswordError",
+        "InsufficientPrivilegeError",
+        "TooManyConnectionsError",
+        "CannotConnectNowError",
+    ],
+    ids=["database-dropped", "login-refused", "connect-revoked", "server-full", "starting"],
 )
 def test_a_postgres_that_refuses_the_connection_is_refused_as_one_out_of_reach(
     monkeypatch: pytest.MonkeyPatch, error: str
 ) -> None:
-    """A source's Postgres that answers but whose database a move left behind was dropped,
-    or whose login was revoked, refuses as one that cannot be reached, so a moved-away
-    source keeps its own refusal (`_checked`). A failure after the connect is raised as
-    it is."""
+    """A source's Postgres that answers but refuses the connection (the database a move
+    left behind dropped, the login refused or its CONNECT revoked, the server full or
+    starting) refuses as one that cannot be reached, so a moved-away source keeps its own
+    refusal (`_checked`). A failure after the connect is raised as it is."""
     import asyncpg
 
     class Conn:

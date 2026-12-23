@@ -126,7 +126,7 @@ def test_a_dsn_is_printed_without_its_password(dsn: str, printed: str) -> None:
 def test_a_move_records_where_postgres_is_and_no_credential(dsn: str) -> None:
     described = _side(dm.POSTGRES, pg=dsn).describe()
     assert "hunter2" not in described and "loom@" not in described
-    assert described.endswith(("+ Postgres db:5432/loom", "+ Postgres (a DSN in key=value form)"))
+    assert described.endswith(("+ Postgres db:5432/loom", "+ Postgres (a DSN that names no host)"))
 
 
 # ---- direction and steps -----------------------------------------------------------------
@@ -1191,6 +1191,56 @@ def _stores(
     monkeypatch.setattr(dm, "_recorded_authority", lambda client, database: None)
 
 
+class _Reached(Exception):
+    """The run got past the source's checks to the target's."""
+
+
+def _reach(monkeypatch: pytest.MonkeyPatch, target: dm.Side) -> None:
+    """Name `target`, and stop the run where the checks of the target begin."""
+
+    def reached(source: Any, named: Any) -> None:
+        raise _Reached
+
+    monkeypatch.setattr(dm, "target_side", lambda args, src: target)
+    monkeypatch.setattr(dm, "check_direction", reached)
+
+
+class _Records(_MoveStore):
+    """A store whose move rows and authority record the move writes and reads back, one
+    row per (move, role) and the last authority record, as `FINAL` reads them."""
+
+    def __init__(self, *rows: dict[str, Any], authority: dict[str, Any] | None = None) -> None:
+        super().__init__(*rows)
+        self.authority = authority
+        self.commands: list[tuple[str, Any, Any]] = []
+
+    def insert(
+        self,
+        table: str,
+        rows: list[list[Any]],
+        *,
+        column_names: list[str],
+        settings: dict[str, Any] | None = None,
+    ) -> None:
+        super().insert(table, rows, column_names=column_names, settings=settings)
+        for r in rows:
+            row = dict(zip(column_names, r, strict=True))
+            if table.endswith("storage_authority"):
+                self.authority = row
+                continue
+            key = (row["move_id"], row["role"])
+            self.rows = [x for x in self.rows if (x["move_id"], x["role"]) != key] + [row]
+
+    def query(self, sql: str, parameters: Any = None) -> Any:
+        if "max(epoch)" in sql:
+            return SimpleNamespace(result_rows=[[(self.authority or {}).get("epoch")]])
+        return super().query(sql, parameters)
+
+    def command(self, sql: str, parameters: Any = None, settings: Any = None) -> None:
+        self.commands.append((sql, parameters, settings))
+        self.rows = [r for r in self.rows if r["move_id"] not in parameters["m"]]
+
+
 def test_a_move_refuses_a_source_whose_sli_roll_up_is_ambiguous_before_it_writes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1292,7 +1342,7 @@ def test_a_move_that_keeps_the_clickhouse_refuses_a_pre_copy_pass(
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
     monkeypatch.setattr(dm, "check_not_moved_away", lambda side: None)
-    monkeypatch.setattr(dm, "check_unfinished_target", lambda source, target: None)
+    monkeypatch.setattr(dm, "check_unfinished", lambda source, target: None)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
     monkeypatch.setattr(dm, "check_no_absorb", lambda side: None)
     args = type("Args", (), {"apply": False, "allow_live": True})()
@@ -1421,12 +1471,17 @@ def test_a_lite_directory_on_windows_is_named_in_double_quotes(
     assert lite_command.lite_flags(str(data)) == f' --path "{data}"'
 
 
+@pytest.mark.parametrize("fenced", [None, "copying"], ids=["missing", "still-copying"])
 def test_a_rerun_after_the_target_recorded_the_move_writes_the_source_s_record_alone(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fenced: str | None
 ) -> None:
+    """The target recorded the move and the source's fence did not follow: the source's
+    row is missing, or the `copying` row the move wrote first. Fails when a source row
+    that is no fence counts as one."""
     source, target = _side(dm.CLICKHOUSE, "a"), _side(dm.CLICKHOUSE, "b")
-    there = _MoveStore()
-    here = _MoveStore({"role": "target", "state": "moved", "source": source.describe()})
+    ours = {"source": source.describe(), "target": target.describe()}
+    there = _MoveStore(*([{"role": "source", "state": fenced, **ours}] if fenced else []))
+    here = _MoveStore({"role": "target", "state": "moved", **ours})
     _stores(monkeypatch, source, there, here)
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
@@ -1507,22 +1562,15 @@ def test_a_move_refuses_a_postgres_a_move_of_the_postgres_alone_left_behind(
 ) -> None:
     """A move of the Postgres alone records the next epoch in the ClickHouse both share
     and fences nothing in the Postgres it leaves. Stores named with that Postgres refuse a
-    move before the target is read, as a boot refuses the pair: the ClickHouse records
-    epoch 2, the Postgres epoch 1. So do a Postgres of another deployment, one that records
-    none, a ClickHouse that records no authority under Postgres, and a record of another
-    authority than the configured one. The Postgres the servers use now moves. Fails when
-    `check_not_moved_away` reads the moves table alone."""
-
-    class TargetRead(Exception):
-        pass
-
-    def target(args: Any, src: Any) -> Any:
-        raise TargetRead
-
+    move before anything of the target is read, as a boot refuses the pair: the ClickHouse
+    records epoch 2, the Postgres epoch 1. So do a Postgres of another deployment, one that
+    records none, a ClickHouse that records no authority under Postgres, and a record of
+    another authority than the configured one. The Postgres the servers use now moves.
+    Fails when `check_unfinished` reads the moves table alone."""
     source = _side(dm.POSTGRES, pg="postgresql://loom@old/loom")
     _stores(monkeypatch, source, _MoveStore(), _MoveStore())
     monkeypatch.setattr(dm, "source_side", lambda: source)
-    monkeypatch.setattr(dm, "target_side", target)
+    _reach(monkeypatch, _side(dm.POSTGRES, "b", pg="postgresql://loom@b/loom"))
     record: dict[str, Any] | None = {"authority": "postgres", "epoch": 2, "deployment_id": "d1"}
     held: dict[str, Any] | None = {"deployment_id": "d1", "epoch": 1}
     monkeypatch.setattr(dm, "_recorded_authority", lambda client, database: record)
@@ -1555,7 +1603,7 @@ def test_a_move_refuses_a_postgres_a_move_of_the_postgres_alone_left_behind(
     record = {"authority": "clickhouse", "epoch": 1, "deployment_id": "d1"}
     assert "this deployment's memory authority is clickhouse (epoch 1)" in refused()
     record = {"authority": "postgres", "epoch": 2, "deployment_id": "d1"}
-    with pytest.raises(TargetRead):
+    with pytest.raises(_Reached):
         dm._sides(argparse.Namespace(to_postgres=None))
 
     # A ClickHouse deployment whose record names Postgres: its memory is there.
@@ -1590,58 +1638,11 @@ def test_a_move_that_keeps_its_clickhouse_resumes_past_the_record_it_wrote(
     """A move that keeps the ClickHouse and stopped part way already wrote the record it
     moves to there, beside its target row of this source: a switch to Postgres frozen or
     done before its first boot steps, a move of the Postgres alone once the next epoch is
-    in ClickHouse. Its rerun reaches the target, which resumes the move; once the move
-    finished, the same record refuses. Fails when `check_not_moved_away` reads the record
-    while a move of this source is unfinished."""
-
-    class TargetRead(Exception):
-        pass
-
-    def target(args: Any, src: Any) -> Any:
-        raise TargetRead
-
-    source = _side(shape, pg=pg)
-    store = _MoveStore({"role": "target", "source": source.describe(), "state": "copying"})
-    _stores(monkeypatch, source, store, store)
-    monkeypatch.setattr(dm, "source_side", lambda: source)
-    monkeypatch.setattr(dm, "target_side", target)
-    monkeypatch.setattr(dm, "_recorded_authority", lambda client, database: record)
-
-    async def postgres(dsn: str) -> dict[str, Any] | None:
-        return held
-
-    monkeypatch.setattr(dm, "_postgres_deployment", postgres)
-    with pytest.raises(TargetRead):
-        dm._sides(argparse.Namespace(to_postgres=None))
-    store.rows[0]["state"] = "moved"
-    with pytest.raises(dm.MoveRefused):
-        dm._sides(argparse.Namespace(to_postgres=None))
-
-
-@pytest.mark.parametrize(
-    ("shape", "pg"),
-    [(dm.CLICKHOUSE, ""), (dm.POSTGRES, "postgresql://loom@old/loom")],
-    ids=["switch", "postgres-alone"],
-)
-def test_a_run_naming_another_target_than_the_unfinished_move_is_refused(
-    monkeypatch: pytest.MonkeyPatch, shape: str, pg: str
-) -> None:
-    """A move that keeps the ClickHouse and stopped part way keeps its target's record
-    there. A run naming another Postgres is refused before anything of it is read: as a
-    resume it would skip the check that the target holds no other deployment, and empty
-    it. The target the move began with goes on, and neither run takes the other's record
-    for its own (`_resumable`, `_move_id`). Fails when the unfinished move is matched by
-    its source alone."""
-
-    class Reached(Exception):
-        pass
-
-    def reached(source: Any, target: Any) -> None:
-        raise Reached
-
+    in ClickHouse. Its rerun naming its target reaches the target, which resumes the move;
+    once the move finished, the same record refuses. Fails when `check_unfinished` reads
+    the record while a move of this source to the named target is unfinished."""
     source = _side(shape, pg=pg)
     began = _side(dm.POSTGRES, pg="postgresql://loom@b/loom")
-    other = _side(dm.POSTGRES, pg="postgresql://loom@c/loom")
     store = _MoveStore(
         {
             "role": "target",
@@ -1651,23 +1652,138 @@ def test_a_run_naming_another_target_than_the_unfinished_move_is_refused(
         }
     )
     _stores(monkeypatch, source, store, store)
-    named = {"side": other}
     monkeypatch.setattr(dm, "source_side", lambda: source)
-    monkeypatch.setattr(dm, "target_side", lambda args, src: named["side"])
-    monkeypatch.setattr(dm, "check_direction", reached)
+    _reach(monkeypatch, began)
+    monkeypatch.setattr(dm, "_recorded_authority", lambda client, database: record)
+
+    async def postgres(dsn: str) -> dict[str, Any] | None:
+        return held
+
+    monkeypatch.setattr(dm, "_postgres_deployment", postgres)
+    with pytest.raises(_Reached):
+        dm._sides(argparse.Namespace(to_postgres=None))
+    store.rows[0]["state"] = "moved"
+    with pytest.raises(dm.MoveRefused):
+        dm._sides(argparse.Namespace(to_postgres=None))
+
+
+def test_a_move_to_another_clickhouse_compares_the_source_s_records_on_its_rerun(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A move to another ClickHouse writes on the source only its own row, which records
+    nothing of the authority: its rerun compares the source's records as a first run
+    does, and a Postgres a move of the Postgres alone left behind is refused. Fails when
+    any unfinished move of this source skips the comparison."""
+    source = _side(dm.POSTGRES, pg="postgresql://loom@old/loom")
+    began = _side(dm.POSTGRES, "y", pg="postgresql://loom@b/loom")
+    store = _MoveStore(
+        {
+            "role": "source",
+            "source": source.describe(),
+            "target": began.describe(),
+            "state": "copying",
+        }
+    )
+    _stores(monkeypatch, source, store, _MoveStore())
+    monkeypatch.setattr(dm, "source_side", lambda: source)
+    _reach(monkeypatch, began)
+    record = {"authority": "postgres", "epoch": 2, "deployment_id": "d1"}
+    monkeypatch.setattr(dm, "_recorded_authority", lambda client, database: record)
+
+    async def postgres(dsn: str) -> dict[str, Any] | None:
+        return {"deployment_id": "d1", "epoch": 1}
+
+    monkeypatch.setattr(dm, "_postgres_deployment", postgres)
+    with pytest.raises(MoveRefused, match="a move of the Postgres alone leaves the Postgres"):
+        dm._sides(argparse.Namespace(to_postgres=None))
+    record["epoch"] = 1
+    with pytest.raises(_Reached):
+        dm._sides(argparse.Namespace(to_postgres=None))
+
+
+_OLD = "postgresql://loom@old/loom"
+
+
+@pytest.mark.parametrize(
+    ("source", "began", "named", "role"),
+    [
+        (
+            _side(dm.CLICKHOUSE),
+            _side(dm.POSTGRES, pg="postgresql://loom@b/loom"),
+            _side(dm.POSTGRES, pg="postgresql://loom@c/loom"),
+            "target",
+        ),
+        (
+            _side(dm.POSTGRES, pg=_OLD),
+            _side(dm.POSTGRES, pg="postgresql://loom@b/loom"),
+            _side(dm.POSTGRES, pg="postgresql://loom@c/loom"),
+            "target",
+        ),
+        (
+            _side(dm.POSTGRES, pg=_OLD),
+            _side(dm.POSTGRES, pg="postgresql://loom@b/loom"),
+            _side(dm.POSTGRES, "y", pg="postgresql://loom@c/loom"),
+            "target",
+        ),
+        (_side(dm.CLICKHOUSE), _side(dm.CLICKHOUSE, "y"), _side(dm.CLICKHOUSE, "z"), "source"),
+        (_side(dm.LITE), _side(dm.CLICKHOUSE, "y"), _side(dm.CLICKHOUSE, "z"), "source"),
+    ],
+    ids=[
+        "switch-other-postgres",
+        "postgres-alone-other-postgres",
+        "postgres-alone-other-clickhouse",
+        "copy-other-clickhouse",
+        "lite-other-clickhouse",
+    ],
+)
+def test_a_run_naming_another_target_than_the_unfinished_move_is_refused(
+    monkeypatch: pytest.MonkeyPatch, source: dm.Side, began: dm.Side, named: dm.Side, role: str
+) -> None:
+    """A move that stopped part way is recorded on the source's ClickHouse: its target's
+    row when it keeps that ClickHouse, else the source's row, written before anything of
+    the target. A run naming another target is refused, from the source's records alone,
+    whatever ClickHouse it names: the move may have written the record it moves to, and
+    its target may serve. The refusal names the abandon. The target the move began with
+    goes on, and neither run takes the other's move for its own (`_resumable`,
+    `_move_id`); a run cut off between the source's row and the target's goes on under
+    the source's. Fails when the unfinished move is matched by its source alone, or read
+    on the named target's ClickHouse."""
+    store = _MoveStore(
+        {
+            "role": role,
+            "source": source.describe(),
+            "target": began.describe(),
+            "state": "copying",
+        }
+    )
+    elsewhere = _MoveStore()
+    _stores(monkeypatch, source, store, elsewhere)
+    monkeypatch.setattr(type(settings), "jwt_secret_is_dev_default", lambda self: False)
+    monkeypatch.setattr(dm, "source_side", lambda: source)
+    _reach(monkeypatch, named)
     with pytest.raises(MoveRefused) as refused:
         dm._sides(argparse.Namespace(to_postgres=None))
+    abandon = (
+        lite_command.named(
+            lite_command.lite_move(
+                lite_command.lite_flags(settings.chdb_path), " --abandon --apply"
+            )
+        )
+        if source.shape == dm.LITE
+        else "`loom deployment move --abandon --apply`"
+    )
     assert str(refused.value) == (
         f"a move of this deployment to {began.describe()} stopped part way: run it again "
-        "naming that target, which resumes it"
+        f"naming that target, which resumes it, or abandon it with {abandon}"
     )
-    assert not dm._resumable(store, other, source)
-    assert dm._move_id(store, other, source) != "m1"
-    named["side"] = began
-    with pytest.raises(Reached):
+    there = store if role == "target" else elsewhere
+    assert not dm._resumable(there, named, source)
+    assert dm._move_id(there, named, source) != "m1"
+    _reach(monkeypatch, began)
+    with pytest.raises(_Reached):
         dm._sides(argparse.Namespace(to_postgres=None))
-    assert dm._resumable(store, began, source)
-    assert dm._move_id(store, began, source) == "m1"
+    assert dm._resumable(there, began, source) is (role == "target")
+    assert dm._move_id(there, began, source) == "m1"
 
 
 @pytest.mark.parametrize(
@@ -1711,55 +1827,280 @@ def test_the_moves_epoch_is_taken_once_both_targets_hold_it_and_the_source_does_
     assert dm._epoch_taken(object(), source, target) is taken
 
 
-@pytest.mark.parametrize(
-    ("taken", "live", "copied"),
-    [(True, [], False), (False, [], True), (False, [("h1", "server", "abc")], None)],
-    ids=["epoch-taken", "before-the-epoch", "target-serves"],
-)
-def test_a_resumed_postgres_move_copies_nothing_into_a_target_that_took_its_epoch(
-    monkeypatch: pytest.MonkeyPatch,
-    taken: bool,
-    live: list[tuple[str, str, str]],
-    copied: bool | None,
-) -> None:
-    """Once the move's epoch is on both targets, the target Postgres is the deployment's:
-    servers named with it start, and beat only there. A resume runs the first boot steps
-    and the record, and copies nothing into it again, which would put the source's rows
-    back over what they wrote. Before the epoch, a resume copies again unless a process
-    beats on the target Postgres. Fails when a resume copies Postgres whatever the
-    target records."""
-    source = _side(dm.POSTGRES, pg="postgresql://loom@old/loom")
-    target = _side(dm.POSTGRES, pg="postgresql://loom@b/loom")
+def _resume_stores(
+    monkeypatch: pytest.MonkeyPatch, source: dm.Side, target: dm.Side
+) -> tuple[_Records, _Records, dict[str, Any], list[Any]]:
+    """The source's and target's stores of a move that copies both ClickHouse and Postgres,
+    with what each records: the copies bring the source's authority record, `_next_epoch`
+    gives the targets the next epoch, and every step run is listed. Each check of what
+    either store records runs on them."""
+    there = _Records(authority={"authority": "postgres", "epoch": 1, "deployment_id": "d1"})
+    here = _Records()
+    pg: dict[str, Any] = {
+        source.pg_dsn: {"deployment_id": "d1", "epoch": 1},
+        target.pg_dsn: None,
+        "stop": "",
+        "live": [],
+    }
     ran: list[Any] = []
+    stores = {source.clickhouse.describe: there, target.clickhouse.describe: here}
+    monkeypatch.setattr(dm.move_ch, "connect", lambda ep: stores[ep.describe])
+    monkeypatch.setattr(dm, "_moves", lambda client, database: [dict(r) for r in client.rows])
+    monkeypatch.setattr(dm, "_recorded_authority", lambda c, db: c.authority and dict(c.authority))
+
+    async def held(dsn: str) -> dict[str, Any] | None:
+        return pg[dsn] and dict(pg[dsn])
+
+    monkeypatch.setattr(dm, "_postgres_deployment", held)
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
-    for name in ("check_not_moved_away", "check_version", "check_no_absorb", "_check_stopped"):
-        monkeypatch.setattr(dm, name, lambda side: None)
-    monkeypatch.setattr(dm, "check_unfinished_target", lambda source, target: None)
-    monkeypatch.setattr(dm, "_print_next", lambda *a: None)
-    monkeypatch.setattr(dm.move_ch, "connect", lambda ep: _MoveStore())
-    monkeypatch.setattr(dm, "_resumable", lambda *a: True)
-    monkeypatch.setattr(dm, "_move_id", lambda *a: "m1")
+    for name in ("check_version", "check_no_absorb", "_check_stopped", "_check_targets"):
+        monkeypatch.setattr(dm, name, lambda *a: None)
     monkeypatch.setattr(dm, "_prepare_targets", lambda *a: None)
-    monkeypatch.setattr(dm, "_write_move", lambda *a, **k: ran.append(("record", k["state"])))
-    monkeypatch.setattr(dm, "_epoch_taken", lambda *a: taken)
+    monkeypatch.setattr(dm, "_print_next", lambda *a: None)
+    monkeypatch.setattr(dm.move_ch, "telemetry_database", lambda client, database: None)
 
-    def beats(side: dm.Side, work: Any) -> list[tuple[str, str, str]]:
-        assert side is target
-        return live
+    def step(name: str) -> None:
+        ran.append(name)
+        if pg["stop"] == name:
+            raise MoveRefused(f"stopped at {name}")
 
-    monkeypatch.setattr(dm, "_on_postgres", beats)
-    monkeypatch.setattr(dm, "_copy_postgres", lambda *a: ran.append("copy"))
-    monkeypatch.setattr(dm, "_run", lambda step, env, what: ran.append(step[0]))
-    args = SimpleNamespace(apply=True, allow_live=False, parallel=4, verify="hash")
-    if copied is None:
-        with pytest.raises(MoveRefused, match=r"^processes serve from the target Postgres"):
-            dm._move(args)  # type: ignore[arg-type]
-        assert "copy" not in ran
-        return
-    assert dm._move(args) == 0  # type: ignore[arg-type]
-    assert ("copy" in ran) is copied
-    assert ran[-2:] == ["migrate", ("record", "moved")]
+    def copy_clickhouse(*a: Any) -> None:
+        step("copy clickhouse")
+        here.authority = dict(there.authority or {})
+
+    def copy_postgres(src: str, dst: str, **kw: Any) -> Any:
+        step("copy postgres")
+        pg[dst] = dict(pg[src])
+        return SimpleNamespace(tables=[], rows=0, bytes=0, seconds=0.0, sequences=0)
+
+    async def next_epoch(dsn: str, ch_epoch: int) -> tuple[str, int]:
+        return pg[dsn]["deployment_id"], max(pg[dsn]["epoch"], ch_epoch) + 1
+
+    async def set_epoch(dsn: str, epoch: int) -> None:
+        pg[dsn]["epoch"] = epoch
+
+    monkeypatch.setattr(dm, "_copy_clickhouse", copy_clickhouse)
+    monkeypatch.setattr(dm.move_pg, "copy_all", copy_postgres)
+    monkeypatch.setattr(dm.move_pg, "next_epoch_async", next_epoch)
+    monkeypatch.setattr(dm.move_pg, "set_epoch_async", set_epoch)
+    monkeypatch.setattr(dm, "_run", lambda argv, env, what: step(argv[0]))
+    monkeypatch.setattr(dm.move_ch, "live_processes", lambda c, db, w: list(pg["live"]))
+    monkeypatch.setattr(dm, "_on_postgres", lambda side, work: list(pg["live"]))
+    return there, here, pg, ran
+
+
+def _states(store: _Records) -> dict[str, str]:
+    return {r["role"]: r["state"] for r in store.rows}
+
+
+_ARGS = SimpleNamespace(apply=True, allow_live=False, parallel=4, verify="hash")
+
+
+def test_a_move_stopped_after_its_epoch_resumes_copying_nothing_into_its_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A move of both stores that stopped after `_next_epoch` left both targets at the
+    next epoch, which the source's Postgres does not record: the targets are the
+    deployment's, servers named with them start and beat there, and may write. A rerun
+    naming them copies neither ClickHouse nor Postgres again, which would put the source's
+    rows and authority record back over theirs, whatever beats there: it runs the first
+    boot steps and the records. Fails when a resume copies whatever the targets record, or
+    when it copies the ClickHouse before it reads them."""
+    source = _side(dm.POSTGRES, pg="postgresql://loom@old/loom")
+    target = _side(dm.POSTGRES, "b", pg="postgresql://loom@b/loom")
+    there, here, pg, ran = _resume_stores(monkeypatch, source, target)
+    pg["stop"] = "migrate"
+    with pytest.raises(MoveRefused, match="stopped at migrate"):
+        dm._move(_ARGS)  # type: ignore[arg-type]
+    assert ran == ["copy clickhouse", "copy postgres", "migrate"]
+    assert (here.authority or {})["epoch"] == pg[target.pg_dsn]["epoch"] == 2
+    assert pg[source.pg_dsn]["epoch"] == 1
+    assert _states(there) == {"source": "copying"}
+    assert _states(here) == {"target": "copying"}
+    ran.clear()
+    pg["stop"], pg["live"] = "", [("h1", "server", "abc")]
+    assert dm._move(_ARGS) == 0  # type: ignore[arg-type]
+    assert ran == ["migrate"]
+    assert _states(there) == {"source": "moved"}
+    assert _states(here) == {"target": "moved"}
+
+
+def test_a_move_stopped_before_its_epoch_copies_again_once_nothing_serves_its_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before the epoch the copies brought the source's records, so servers named with the
+    targets could start: a rerun copies into them again only while no process beats on
+    either, and refuses before the first row otherwise. Fails when the stop check of the
+    targets follows the ClickHouse copy."""
+    source = _side(dm.POSTGRES, pg="postgresql://loom@old/loom")
+    target = _side(dm.POSTGRES, "b", pg="postgresql://loom@b/loom")
+    _, here, pg, ran = _resume_stores(monkeypatch, source, target)
+    pg["stop"] = "copy postgres"
+    with pytest.raises(MoveRefused, match="stopped at copy postgres"):
+        dm._move(_ARGS)  # type: ignore[arg-type]
+    ran.clear()
+    pg["stop"], pg["live"] = "", [("h1", "server", "abc")]
+    with pytest.raises(MoveRefused, match=r"^processes serve from the target.*h1 \(server"):
+        dm._move(_ARGS)  # type: ignore[arg-type]
+    assert ran == []
+    pg["live"] = []
+    assert dm._move(_ARGS) == 0  # type: ignore[arg-type]
+    assert ran == ["copy clickhouse", "copy postgres", "migrate"]
+    assert _states(here) == {"target": "moved"}
+
+
+@pytest.mark.parametrize(
+    ("held", "why"),
+    [
+        (
+            {"deployment_id": "d2", "epoch": 1},
+            "the target Postgres records deployment d2, and this deployment is d1: the move "
+            "copies over no other deployment's",
+        ),
+        (
+            ConnectionRefusedError(),
+            "the move's target Postgres cannot be read (ConnectionRefusedError): bring it "
+            "back, or abandon the move with `loom deployment move --abandon --apply`",
+        ),
+    ],
+    ids=["another-deployment", "unreadable"],
+)
+def test_a_resume_refuses_a_target_postgres_of_another_deployment_or_out_of_reach(
+    monkeypatch: pytest.MonkeyPatch, held: Any, why: str
+) -> None:
+    """A resume skips the check that the target holds no other deployment, and the record
+    names the target Postgres by its address alone: one that records another deployment is
+    refused before anything is copied into it, and one that cannot be read names the
+    abandon. Fails when a resume copies into a target Postgres it did not read."""
+    source = _side(dm.POSTGRES, pg="postgresql://loom@old/loom")
+    target = _side(dm.POSTGRES, "b", pg="postgresql://loom@b/loom")
+    _, _, pg, ran = _resume_stores(monkeypatch, source, target)
+    pg["stop"] = "copy postgres"
+    with pytest.raises(MoveRefused):
+        dm._move(_ARGS)  # type: ignore[arg-type]
+    ran.clear()
+    pg["stop"] = ""
+
+    async def other(dsn: str) -> dict[str, Any] | None:
+        if dsn == source.pg_dsn:
+            return {"deployment_id": "d1", "epoch": 1}
+        if isinstance(held, Exception):
+            raise held
+        return dict(held)
+
+    monkeypatch.setattr(dm, "_postgres_deployment", other)
+    with pytest.raises(MoveRefused) as refused:
+        dm._move(_ARGS)  # type: ignore[arg-type]
+    assert str(refused.value) == why
+    assert ran == []
+
+
+@pytest.mark.parametrize(
+    ("authority", "taken"),
+    [(None, False), ("clickhouse", False), ("migrating", True), ("postgres", True)],
+)
+def test_a_switch_begun_on_the_target_clickhouse_takes_the_move_over(
+    monkeypatch: pytest.MonkeyPatch, authority: str | None, taken: bool
+) -> None:
+    """A move to another ClickHouse and Postgres switches the target ClickHouse after its
+    copy: once it records `migrating` or `postgres`, a resume copies the ClickHouse no more,
+    which would bring the source's ClickHouse record back. A switch that keeps the
+    ClickHouse copies none, and the switch resumes itself."""
+    record = authority and {"authority": authority, "epoch": 2, "deployment_id": "d1"}
+    monkeypatch.setattr(dm, "_recorded_authority", lambda client, database: record)
+    source, target = _side(dm.CLICKHOUSE), _side(dm.POSTGRES, "b", pg="postgresql://b/loom")
+    copied = dm.Steps(copy_clickhouse=True, copy_postgres=False, switch_authority=True)
+    assert dm._taken_over(object(), source, target, copied) is taken
+    kept = dm.Steps(copy_clickhouse=False, copy_postgres=False, switch_authority=True)
+    assert dm._taken_over(object(), source, target, kept) is False
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    ["postgresql:///loom", "postgresql://?dbname=loom", "host=pg dbname=loom"],
+    ids=["no-host", "query-only", "key-value"],
+)
+def test_a_target_postgres_named_without_its_host_is_refused(dsn: str) -> None:
+    """The move's records name a target Postgres by `host:port/database`, which tells a
+    resume from a run into another database: a target DSN whose host cannot be read is
+    refused, and a local socket is named in the query."""
+    source = _side(dm.CLICKHOUSE)
+    named = argparse.Namespace(to_clickhouse=None, to_postgres=dsn)
+    with pytest.raises(MoveRefused, match="name the target Postgres by a URL with its host"):
+        dm.target_side(named, source)
+    sides = [
+        dm.target_side(
+            argparse.Namespace(to_clickhouse=None, to_postgres=f"postgresql:///{db}?host=/run/pg"),
+            source,
+        )
+        for db in ("loom_a", "loom_b")
+    ]
+    assert [s.describe().split(" + ")[1] for s in sides] == [
+        "Postgres /run/pg:5432/loom_a",
+        "Postgres /run/pg:5432/loom_b",
+    ]
+
+
+def test_an_abandon_forgets_the_unfinished_moves_until_one_wrote_its_record_here(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A move of the Postgres alone whose target is gone stopped before its epoch: the
+    abandon lists it, and with --apply deletes its row on the source's ClickHouse, after
+    which a run may name another target. Another source's move is left. Once a move wrote
+    its epoch there, the source's records disagree, and the abandon is refused: that move
+    finishes with a run naming its target. Fails when the abandon deletes without --apply,
+    deletes a move of another source, or abandons a move that took the records over."""
+    source = _side(dm.POSTGRES, pg="postgresql://loom@old/loom")
+    began = _side(dm.POSTGRES, pg="postgresql://loom@b/loom")
+    other = _side(dm.POSTGRES, pg="postgresql://loom@c/loom")
+    store = _Records(
+        {
+            "role": "target",
+            "source": source.describe(),
+            "target": began.describe(),
+            "state": "copying",
+        },
+        {"move_id": "m0", "role": "target", "source": "elsewhere", "state": "copying"},
+        authority={"authority": "postgres", "epoch": 1, "deployment_id": "d1"},
+    )
+    _stores(monkeypatch, source, store, store)
+    monkeypatch.setattr(dm, "source_side", lambda: source)
+    monkeypatch.setattr(dm, "_recorded_authority", lambda c, db: dict(c.authority))
+    held = {"deployment_id": "d1", "epoch": 1}
+
+    async def postgres(dsn: str) -> dict[str, Any] | None:
+        return held
+
+    monkeypatch.setattr(dm, "_postgres_deployment", postgres)
+    assert dm._abandon(False) == 0
+    out = capsys.readouterr()
+    assert f"the move m1 to {began.describe()}, last run 2000-01-01T00:00:00.000Z" in out.out
+    assert "run again with --apply to abandon" in out.err
+    assert store.commands == []
+    with pytest.raises(MoveRefused, match="stopped part way"):
+        dm.check_unfinished(source, other)
+
+    store.authority = {"authority": "postgres", "epoch": 2, "deployment_id": "d1"}
+    with pytest.raises(MoveRefused) as refused:
+        dm._abandon(True)
+    assert str(refused.value).startswith(
+        f"the move to {began.describe()} already wrote the record it moves to on these "
+        "stores (this deployment's Postgres records deployment d1 epoch 1"
+    )
+    assert str(refused.value).endswith("run it again naming that target, which finishes it")
+    assert store.commands == []
+
+    store.authority = {"authority": "postgres", "epoch": 1, "deployment_id": "d1"}
+    assert dm._abandon(True) == 0
+    ((sql, params, sent),) = store.commands
+    assert sql == "DELETE FROM `loom`.deployment_moves WHERE move_id IN {m:Array(String)}"
+    assert params == {"m": ["m1"]} and sent == {"lightweight_deletes_sync": 2}
+    assert [r["move_id"] for r in store.rows] == ["m0"]
+    assert "✓ abandoned" in capsys.readouterr().out
+    dm.check_unfinished(source, other)
+    assert dm._abandon(True) == 0
+    assert "nothing to abandon" in capsys.readouterr().out
 
 
 def test_the_recorded_authority_reads_the_record_or_none_where_the_table_is_missing() -> None:
@@ -2086,7 +2427,7 @@ def test_a_move_refuses_while_an_absorb_begun_here_has_not_landed(
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
     monkeypatch.setattr(dm, "check_not_moved_away", lambda side: None)
-    monkeypatch.setattr(dm, "check_unfinished_target", lambda source, target: None)
+    monkeypatch.setattr(dm, "check_unfinished", lambda source, target: None)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
     args = SimpleNamespace(apply=False, allow_live=False)
     with pytest.raises(MoveRefused) as refused:

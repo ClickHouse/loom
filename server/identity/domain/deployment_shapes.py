@@ -125,13 +125,19 @@ def bring_in(shape: str) -> list[BringIn]:
 
 
 def postgres_address(dsn: str) -> str:
-    """`host:port/database` of a Postgres URL, with no user or password; '' for a DSN
-    in another form, whose parts this does not read."""
+    """`host:port/database` of a Postgres URL, with no user or password, its query's `host`,
+    `port` and `dbname` in place of the URL's own as a driver reads them; '' for a DSN in
+    another form or one that names no host, whose address this does not read."""
     parsed = urllib.parse.urlsplit(dsn)
-    if parsed.scheme not in ("postgres", "postgresql") or not parsed.hostname:
+    if parsed.scheme not in ("postgres", "postgresql"):
         return ""
-    database = parsed.path.strip("/")
-    return f"{parsed.hostname}:{parsed.port or 5432}" + (f"/{database}" if database else "")
+    query = dict(urllib.parse.parse_qsl(parsed.query))
+    host = query.get("host") or parsed.hostname
+    if not host:
+        return ""
+    port = query.get("port") or parsed.port or 5432
+    database = query.get("dbname") or parsed.path.strip("/")
+    return f"{host}:{port}" + (f"/{database}" if database else "")
 
 
 def postgres_requires_tls(dsn: str) -> bool:
