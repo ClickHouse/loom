@@ -479,10 +479,11 @@ client sends a `MachineLogin`) gets a token that reads as one person from a `Del
   those make it too long for a sign-in. When a person assertion was refused, it asks for
   the audiences the person's own live consent binds, if any. Otherwise it asks for
   `audience` when it was asked. When those audiences make the link too long for a sign-in
-  and no `audience` was asked, `consentLink` is empty: ask `consentLink({ person })` for
-  one. `audience` binds the token to one of the audiences the consent names, needed when it
-  names several; a group consent binds none. One call per person runs at a time, so
-  concurrent turns share one exchange.
+  and no `audience` was asked, `consentLink` is empty: ask
+  `consentLink({ person, audiences })` for one, with the audiences the bot needs, since a
+  consent approved with none binds nothing. `audience` binds the token to one of the
+  audiences the consent names, needed when it names several; a group consent binds none.
+  One call per person runs at a time, so concurrent turns share one exchange.
 - `consentLink({ person, audiences, clientState })` resolves a consent link for `person`;
   `audiences` (`group:<id>`, `everyone`, `public`) binds every token of the consent to one
   of them

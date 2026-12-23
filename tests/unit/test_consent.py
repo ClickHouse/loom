@@ -972,8 +972,8 @@ async def test_an_approval_bound_to_audiences_ends_the_group_consent_tokens_befo
     unbound, until it expires, after they approve a consent that binds audiences: the
     approval revokes their opt-out id, a parent of every such token, under the canonical
     subject a member's token reads as, before it spends the link, past the end of every
-    token issued before it, counted from a time taken under the bot's claim, not from
-    before the page's reads and the claim's wait. A link that names no audience revokes
+    token issued before it, counted from a time taken after the page's reads, as the
+    bot's claim bounds when the consent lands. A link that names no audience revokes
     nothing."""
     from server.auth import oauth
 
