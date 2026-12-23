@@ -1,0 +1,612 @@
+"""`loom memory import` (the Python SDK's command) against a fake `memory.import` that
+stores each entry under its text key, answers a key it holds `skipped` (`unchanged`),
+replays the answer of an Idempotency-Key sent again with the same body and answers 409
+for another body, and proves the rows' labels with `labels_applied`.
+
+These tests fail when a batch holds more than 200 rows or shares a key, a dry run writes
+a row or a checkpoint, a resume sends a batch the checkpoint recorded or sends the batch
+in flight under another key, a row is stored twice or without its labels and valid_at, a
+row holding a credential or a row's text reaches a request, the checkpoint or the
+output, a refused file or checkpoint sends a request, a server that drops labels is
+written to, and a refusal, an ignored field or a held row exits 0.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import stat
+from collections import Counter
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from loom import cli, cli_memory_import
+from loom.cli_memory_import import (
+    BATCH_MAX,
+    CATEGORY_MAX,
+    LABEL_CHARS,
+    LABELS_MAX,
+    ROW_KEYS,
+    SENSITIVITIES,
+    TAG_CHARS,
+    TAGS_MAX,
+    TRACE_MAX,
+    VALUE_MAX,
+)
+from loom.pointers import redact_secrets
+
+from server.cli.login import SDK_COMMANDS
+from server.core.naming import NAMESPACE_MAX_LEN
+from server.memory.api import models_import, models_labels
+from server.memory.api.models_import import MemoryImportInput, MemoryImportOutput
+from server.memory.domain.import_keys import import_key
+from server.memory.domain.sensitivity import LEVELS
+from tests.unit.test_cli_curator import _wired
+
+ROOT = Path(__file__).resolve().parents[2]
+OUTCOMES = ("written", "held", "skipped", "refused")
+LABEL_SETS: tuple[list[str], list[str]] = ([], ["research"])
+# Credential-shaped values from the shared cases, each joined from its parts at run time so
+# no tracked file holds one whole.
+_VECTORS = json.loads((ROOT / "sdk/testdata/secret_vectors.json").read_text(encoding="utf-8"))
+SECRETS = [
+    text
+    for text in ("".join(case["parts"]) for case in _VECTORS["cases"])
+    if redact_secrets(text) != text
+][:5]
+# The 0-based rows of the export that hold them, and the rows the fake already holds.
+SECRET_ROWS = (3, 18, 211, 4002, 9001)
+HELD_ROWS = range(500, 512)
+KEY = re.compile(r"^import-batch:[0-9a-f]{64}$")
+
+
+class _Killed(BaseException):
+    """The process ends here, as a kill would end it."""
+
+
+class _Server:
+    """`memory.import` over rows kept by each entry's text key, with every request it was
+    sent (the body and its Idempotency-Key) and how many times each key was stored."""
+
+    def __init__(self, *, held: Iterable[str] = (), proves_labels: bool = True) -> None:
+        self.rows: dict[str, dict[str, Any]] = {import_key(v): {"value": v} for v in held}
+        self.stored: Counter[str] = Counter()
+        self.answers: dict[str, tuple[str, dict[str, Any]]] = {}
+        self.sent: list[tuple[dict[str, Any], str]] = []
+        self.proves_labels = proves_labels
+        self.refused_values: set[str] = set()
+        self.refusal: tuple[int, dict[str, Any]] | None = None
+        self.extra: dict[str, Any] = {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST" and request.url.path == "/v1/memory.import"
+        body = json.loads(request.content)
+        MemoryImportInput.model_validate(body)
+        key = request.headers.get("Idempotency-Key", "")
+        self.sent.append((body, key))
+        if self.refusal is not None:
+            return httpx.Response(self.refusal[0], json=self.refusal[1])
+        digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        if key in self.answers:
+            first, answer = self.answers[key]
+            if first != digest:
+                return httpx.Response(409, json={"detail": {"code": "IDEMPOTENT_CONFLICT"}})
+            return httpx.Response(200, json=answer)
+        answer = {**self._import(body), **self.extra}
+        MemoryImportOutput.model_validate(answer)
+        self.answers[key] = (digest, answer)
+        return httpx.Response(200, json=answer)
+
+    def _import(self, body: dict[str, Any]) -> dict[str, Any]:
+        dry_run = bool(body.get("dry_run"))
+        totals: Counter[str] = Counter()
+        results = []
+        for i, entry in enumerate(body["entries"]):
+            key = import_key(entry["value"])
+            outcome, reason = "written", ""
+            if key in self.rows:
+                outcome, reason = "skipped", "unchanged"
+            elif entry["value"] in self.refused_values:
+                outcome, reason = "refused", "blacklist"
+            elif not dry_run:
+                self.rows[key] = entry
+                self.stored[key] += 1
+            totals[outcome] += 1
+            results.append({"index": i, "key": key, "outcome": outcome, "reason": reason})
+        answer: dict[str, Any] = {
+            "totals": {o: totals[o] for o in OUTCOMES},
+            "results": results,
+            "dry_run": dry_run,
+        }
+        if self.proves_labels:
+            answer["labels_applied"] = sum(e.get("labels") is not None for e in body["entries"])
+        return answer
+
+    def writes(self) -> list[tuple[dict[str, Any], str]]:
+        return [(body, key) for body, key in self.sent if not body.get("dry_run")]
+
+
+def _export() -> list[dict[str, Any]]:
+    """A 10,000-row store: 9,963 distinct rows, five of them holding a credential, then 37
+    exact repeats of earlier rows. Label sets alternate row by row, and each row has its
+    own valid_at and source trace."""
+    rows: list[dict[str, Any]] = [
+        {
+            "value": f"The nightly export job {i} retries after {i % 60 + 1} minutes.",
+            "labels": LABEL_SETS[i % 2],
+            "valid_at": f"2025-{i % 12 + 1:02d}-{i % 28 + 1:02d}T08:00:00Z",
+            "source_trace": f"notes:{i}",
+        }
+        for i in range(9_963)
+    ]
+    for at, secret in zip(SECRET_ROWS, SECRETS, strict=True):
+        rows[at]["value"] = secret
+    return rows + [dict(rows[i]) for i in range(100, 137)]
+
+
+def _plain(n: int, start: int = 0) -> list[dict[str, Any]]:
+    """`n` unlabelled rows with tags."""
+    return [
+        {"value": f"Runbook step {i} is owned by the platform team.", "tags": ["ops"]}
+        for i in range(start, start + n)
+    ]
+
+
+def _write(path: Path, rows: Iterable[dict[str, Any]]) -> Path:
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return path
+
+
+def _import(
+    capsys: pytest.CaptureFixture[str], path: Path, *args: str, agent: str = "bot"
+) -> tuple[int, str, str]:
+    """`loom memory import` of `path` into acme/team for `agent`: the exit code and what it
+    printed."""
+    argv = ["memory", "import", "--namespace", "team", "--agent", agent, "--org", "acme"]
+    code = cli.main([*argv, "--file", str(path), *args])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def _checkpoint(path: Path) -> dict[str, Any]:
+    return dict(json.loads(Path(f"{path}.loom-import.json").read_text(encoding="utf-8")))
+
+
+def _kill_after(monkeypatch: pytest.MonkeyPatch, batch: int) -> None:
+    """End the process at the checkpoint write after `batch`, once the server stored it."""
+    real = cli_memory_import.write_atomic
+
+    def write(path: Path, data: bytes, mode: int | None = None) -> None:
+        if json.loads(data)["next_batch"] == batch + 1:
+            monkeypatch.setattr(cli_memory_import, "write_atomic", real)
+            raise _Killed
+        real(path, data, mode=mode)
+
+    monkeypatch.setattr(cli_memory_import, "write_atomic", write)
+
+
+def test_the_bounds_are_the_server_wire_bounds() -> None:
+    assert (BATCH_MAX, VALUE_MAX, TAGS_MAX, TAG_CHARS, TRACE_MAX, CATEGORY_MAX) == (
+        models_import.MAX_IMPORT_ENTRIES,
+        models_import.MAX_IMPORT_VALUE_CHARS,
+        models_import.MAX_IMPORT_TAGS,
+        models_import.MAX_IMPORT_TAG_CHARS,
+        models_import.MAX_IMPORT_TRACE_CHARS,
+        models_import.MAX_IMPORT_CATEGORY_CHARS,
+    )
+    assert (LABELS_MAX, LABEL_CHARS) == (models_labels.LABELS_MAX, NAMESPACE_MAX_LEN)
+    assert SENSITIVITIES == LEVELS
+    fields = {
+        **models_import._MemoryImportEntry.model_fields,
+        **models_labels.LabelFields.model_fields,
+    }
+    assert set(ROW_KEYS) <= set(fields)
+
+
+def test_the_command_is_named_in_the_server_cli_help() -> None:
+    assert "import a memory store" in SDK_COMMANDS["memory"]
+
+
+def test_a_dry_run_counts_rows_duplicates_and_secret_holds_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _export()
+    server = _wired(monkeypatch, tmp_path, _Server(held=[rows[i]["value"] for i in HELD_ROWS]))
+    path = _write(tmp_path / "store.jsonl", rows)
+    code, out, _ = _import(capsys, path, "--dry-run")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[:3] == [
+        "rows 10000",
+        "duplicates 49",
+        "secret holds 5 (lines 4, 19, 212, 4003, 9002; never sent)",
+    ]
+    assert lines[3:] == ["would write 9946", "would refuse 0"]
+    assert len(server.sent) == 50 and all(body["dry_run"] for body, _ in server.sent)
+    assert not server.stored
+    assert not Path(f"{path}.loom-import.json").exists()
+
+
+def test_batches_hold_at_most_200_and_each_has_its_own_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    code, _, err = _import(capsys, _write(tmp_path / "store.jsonl", _plain(450)))
+    assert code == 0
+    assert [len(body["entries"]) for body, _ in server.sent] == [200, 200, 50]
+    keys = [key for _, key in server.sent]
+    assert all(KEY.match(key) for key in keys) and len(set(keys)) == 3
+    assert [line for line in err.splitlines() if line.startswith("batch ")] == [
+        "batch 1/3: written 200, held 0, skipped 0, refused 0",
+        "batch 2/3: written 400, held 0, skipped 0, refused 0",
+        "batch 3/3: written 450, held 0, skipped 0, refused 0",
+    ]
+
+
+def _stored_once_with_their_fields(server: _Server, rows: list[dict[str, Any]]) -> None:
+    sendable = {r["value"]: r for i, r in enumerate(rows[:9_963]) if i not in SECRET_ROWS}
+    assert len(sendable) == 9_958
+    assert set(server.stored) == {import_key(v) for v in sendable}
+    assert set(server.stored.values()) == {1}
+    for value, row in sendable.items():
+        stored = server.rows[import_key(value)]
+        assert (stored["labels"], stored["valid_at"]) == (row["labels"], row["valid_at"])
+
+
+def test_a_kill_after_a_commit_resumes_with_no_row_stored_twice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _export()
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", rows)
+    _kill_after(monkeypatch, 17)
+    with pytest.raises(_Killed):
+        _import(capsys, path)
+    first = [key for _, key in server.writes()]
+    assert len(first) == 18 and _checkpoint(path)["next_batch"] == 17
+    del server.sent[:]
+    code, out, _ = _import(capsys, path, "--resume")
+    # The held rows exit 1; every other row is stored.
+    assert code == 1 and "secret holds 5" in out
+    again = [key for _, key in server.writes()]
+    assert again[0] == first[17] and not set(again) & set(first[:17]) and len(again) == 33
+    assert not any(body.get("dry_run") for body, _ in server.sent)
+    _stored_once_with_their_fields(server, rows)
+    assert _checkpoint(path)["complete"] is True
+
+
+def test_a_resume_after_the_key_window_stores_nothing_twice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _export()
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", rows)
+    _kill_after(monkeypatch, 17)
+    with pytest.raises(_Killed):
+        _import(capsys, path)
+    server.answers.clear()
+    code, _, _ = _import(capsys, path, "--resume", "--json")
+    assert code == 1
+    assert _checkpoint(path)["reasons"] == {"skipped:unchanged": 200}
+    _stored_once_with_their_fields(server, rows)
+
+
+def test_rows_with_different_labels_in_one_batch_keep_their_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    rows = [{**row, "labels": LABEL_SETS[i % 2]} for i, row in enumerate(_plain(4))]
+    rows.append(_plain(1, start=9)[0])
+    code, _, _ = _import(capsys, _write(tmp_path / "store.jsonl", rows))
+    assert code == 0
+    # The first labelled batch goes as a dry run before anything is written.
+    assert [bool(body.get("dry_run")) for body, _ in server.sent] == [True, False]
+    for row in rows:
+        assert server.rows[import_key(row["value"])].get("labels") == row.get("labels")
+
+
+def test_a_server_that_drops_labels_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(proves_labels=False))
+    rows = [{**row, "labels": ["research"]} for row in _plain(3)]
+    path = _write(tmp_path / "store.jsonl", rows)
+    code, out, err = _import(capsys, path)
+    assert (code, out) == (1, "")
+    assert "loom memory import: not applied by this server: labels; try again" in err
+    assert [bool(body.get("dry_run")) for body, _ in server.sent] == [True]
+    assert not server.stored and not Path(f"{path}.loom-import.json").exists()
+
+
+def test_a_finished_file_run_again_writes_nothing_new(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", _plain(450))
+    assert _import(capsys, path)[0] == 0
+    first = {key for _, key in server.sent}
+    Path(f"{path}.loom-import.json").unlink()
+    del server.sent[:]
+    code, out, _ = _import(capsys, path)
+    assert code == 0 and "duplicates 450" in out and "written 0" in out
+    assert not {key for _, key in server.sent} & first
+    assert set(server.stored.values()) == {1} and len(server.stored) == 450
+
+
+def test_a_complete_checkpoint_of_the_same_file_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", _plain(3))
+    assert _import(capsys, path)[0] == 0
+    del server.sent[:]
+    for args in ((), ("--resume",)):
+        code, out, _ = _import(capsys, path, *args)
+        assert code == 0 and not server.sent
+        lines = out.splitlines()
+        assert lines[0].startswith("this file was imported on ") and "written 3" in lines
+
+
+def test_a_complete_checkpoint_of_another_file_starts_a_fresh_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", _plain(3))
+    assert _import(capsys, path)[0] == 0
+    run_id = _checkpoint(path)["run_id"]
+    _write(path, _plain(250, start=3))
+    code, out, err = _import(capsys, path)
+    assert code == 0 and "written 250" in out
+    assert "starting a new import: the checkpoint" in err and "file_sha256 differs" in err
+    assert _checkpoint(path)["run_id"] != run_id and len(server.stored) == 253
+    # An unfinished import of other content still blocks.
+    _kill_after(monkeypatch, 0)
+    with pytest.raises(_Killed):
+        _import(capsys, _write(path, _plain(250, start=300)))
+    _write(path, _plain(250, start=600))
+    assert _import(capsys, path)[0] == 2
+
+
+def test_a_dry_run_with_holds_exits_0_and_lists_their_lines(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    rows = _plain(4)
+    rows[1]["value"], rows[3]["source_trace"] = SECRETS[0], SECRETS[1]
+    server.refused_values.add(rows[2]["value"])
+    code, out, err = _import(capsys, _write(tmp_path / "store.jsonl", rows), "--dry-run")
+    assert code == 0
+    assert "secret holds 2 (lines 2, 4; never sent)" in out.splitlines()
+    assert "would refuse 1: blacklist 1" in out.splitlines()
+    assert "line 3: would be refused (blacklist)" in err.splitlines()
+
+
+def test_a_run_that_held_or_refused_a_row_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    rows = _plain(3)
+    server.refused_values.add(rows[2]["value"])
+    code, out, err = _import(capsys, _write(tmp_path / "store.jsonl", rows))
+    assert code == 1 and "refused 1: blacklist 1" in out.splitlines()
+    assert "line 3: refused (blacklist)" in err.splitlines()
+    rows = _plain(2, start=10)
+    rows[0]["value"] = SECRETS[2]
+    assert _import(capsys, _write(tmp_path / "other.jsonl", rows))[0] == 1
+
+
+def test_json_is_one_document_for_the_dry_run_and_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Server())
+    rows = _plain(250)
+    rows[7]["value"] = SECRETS[0]
+    path = _write(tmp_path / "store.jsonl", rows)
+    for args, dry_run in ((("--dry-run",), True), ((), False)):
+        code, out, err = _import(capsys, path, "--json", *args)
+        assert code == (0 if dry_run else 1)
+        doc = json.loads(out)
+        assert doc == {
+            "dry_run": dry_run,
+            "rows": 250,
+            "duplicates": 0,
+            "secret_holds": 1,
+            "secret_lines": [8],
+            "batches": 2,
+            "complete": True,
+            "totals": {"written": 249, "held": 0, "skipped": 0, "refused": 0},
+            "reasons": {},
+            "checkpoint": None if dry_run else f"{path}.loom-import.json",
+        }
+        assert "batch 2/2: written 249, held 0, skipped 0, refused 0" in err.splitlines()
+        assert not any(row["value"] in out + err for row in rows)
+
+
+def test_the_next_step_names_min_age_seconds_0(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", _plain(2))
+    code, out, _ = _import(capsys, path, "--user-id", "u1")
+    assert code == 0
+    assert out.splitlines()[-4:] == [
+        "next, preview merges of near-duplicates:",
+        "  loom memory consolidate --namespace team --agent bot --user-id u1 "
+        "--min-age-seconds 0 --out clusters.json --org acme",
+        "then merge the clusters you choose, each by the hash the preview printed:",
+        "  loom memory consolidate --namespace team --agent bot --user-id u1 "
+        "--apply clusters.json --org acme --only <hash>",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("lines", "refused"),
+    [
+        (
+            ['{"value": "a"}', '{"text": "b"}'],
+            "line 2: unknown key 'text'; a row takes value, tags,",
+        ),
+        (
+            ['{"value": "a", "tags": ["x"]}', "", '{"value": "a", "tags": ["y"]}'],
+            "line 3: the same value as line 1 with other fields",
+        ),
+        (['["a"]'], "line 1: not a JSON object"),
+        (['{"value": " "}'], "line 1: value must be text"),
+        (['{"value": "a", "valid_at": "yesterday"}'], "line 1: valid_at must be an ISO 8601 time"),
+        (['{"value": "a", "labels": [""]}'], "line 1: each of labels is 1 to 128 characters"),
+        (
+            [json.dumps({"value": "a", "tags": ["t"] * 65})],
+            "line 1: tags holds 65 items; the most is 64",
+        ),
+        (['{"value": "a", "sensitivity": "secret"}'], "line 1: sensitivity is one of"),
+    ],
+)
+def test_conflicting_repeats_and_unknown_keys_stop_before_any_call(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    lines: list[str],
+    refused: str,
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = tmp_path / "store.jsonl"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    code, out, err = _import(capsys, path)
+    assert (code, out, server.sent) == (2, "", [])
+    assert err.startswith("loom memory import: the file is refused; nothing was sent:\n")
+    assert f"  {refused}" in err
+
+
+def test_only_the_first_errors_are_printed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Server())
+    path = tmp_path / "store.jsonl"
+    path.write_text("not json\n" * 25, encoding="utf-8")
+    code, _, err = _import(capsys, path)
+    assert code == 2 and err.count("not a JSON object") == 20 and "  and 5 more" in err
+
+
+def test_secret_rows_are_never_sent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    rows = _plain(5)
+    rows[0]["value"], rows[2]["tags"], rows[4]["category"] = SECRETS[0], [SECRETS[1]], SECRETS[2]
+    path = _write(tmp_path / "store.jsonl", rows)
+    for args in (("--dry-run",), ()):
+        code, out, err = _import(capsys, path, *args)
+        assert "secret holds 3 (lines 1, 3, 5; never sent)" in out.splitlines()
+    sent = json.dumps([body for body, _ in server.sent])
+    assert not any(secret in sent for secret in SECRETS)
+    assert not any(secret in out + err for secret in SECRETS)
+
+
+def test_the_checkpoint_holds_no_row_text_and_is_private(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Server())
+    rows = _plain(250)
+    path = _write(tmp_path / "store.jsonl", rows)
+    assert _import(capsys, path)[0] == 0
+    checkpoint = Path(f"{path}.loom-import.json")
+    text = checkpoint.read_text(encoding="utf-8")
+    assert not any(row["value"] in text or import_key(row["value"]) in text for row in rows)
+    assert stat.S_IMODE(checkpoint.stat().st_mode) == 0o600
+    held = json.loads(text)
+    assert (held["version"], held["batches"], held["next_batch"], held["complete"]) == (
+        1,
+        2,
+        2,
+        True,
+    )
+    assert (held["org"], held["namespace"], held["agent"], held["user_id"]) == (
+        "acme",
+        "team",
+        "bot",
+        "-",
+    )
+    assert held["file"] == str(path.resolve())
+
+
+def test_resume_refuses_another_file_or_identity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", _plain(450))
+    _kill_after(monkeypatch, 0)
+    with pytest.raises(_Killed):
+        _import(capsys, path)
+    checkpoint = f"{path}.loom-import.json"
+    del server.sent[:]
+    for differs, rows, agent in (("file_sha256", _plain(451), "bot"), ("agent", _plain(450), "x")):
+        _write(path, rows)
+        for args in ((), ("--resume",)):
+            code, _, err = _import(capsys, path, *args, agent=agent)
+            assert code == 2, (differs, args)
+            assert f"holds an unfinished import of other content ({differs} differs)" in err
+            assert f"delete the checkpoint {checkpoint}" in err and "--checkpoint" in err
+    code, _, err = _import(capsys, path, "--resume", "--checkpoint", str(tmp_path / "none.json"))
+    assert code == 2 and f"there is no checkpoint {tmp_path / 'none.json'} to continue" in err
+    assert not server.sent
+
+
+def test_an_existing_checkpoint_needs_resume(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", _plain(450))
+    _kill_after(monkeypatch, 0)
+    with pytest.raises(_Killed):
+        _import(capsys, path)
+    del server.sent[:]
+    code, _, err = _import(capsys, path)
+    assert (code, server.sent) == (2, [])
+    assert "an unfinished import of this file has sent 0 of 3 batches" in err
+    assert f"delete the checkpoint {path}.loom-import.json to start over" in err
+    assert "delete the file" not in err
+
+
+def test_ignored_args_exit_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    server.extra = {"ignored_args": ["entries"]}
+    path = _write(tmp_path / "store.jsonl", _plain(3))
+    code, _, err = _import(capsys, path)
+    assert code == 1
+    assert "not applied by this server: entries; the server stored the batch without it" in err
+    assert _checkpoint(path)["next_batch"] == 0
+
+
+def test_a_viewer_is_refused_and_the_checkpoint_does_not_advance(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    server.refusal = (403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "writer required"}})
+    path = _write(tmp_path / "store.jsonl", _plain(3))
+    code, out, err = _import(capsys, path, "--json")
+    assert code == 1 and json.loads(out)["complete"] is False
+    assert "loom memory import: [AUTH_INSUFFICIENT] writer required" in err
+    assert (
+        f"continue with: loom memory import --namespace team --agent bot --file {path} "
+        "--resume --org acme"
+    ) in err.splitlines()
+    assert _checkpoint(path)["next_batch"] == 0 and not server.stored
+    server.refusal = None
+    assert _import(capsys, path, "--resume")[0] == 0 and len(server.stored) == 3
+
+
+def test_agent_is_required(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", _plain(1))
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["memory", "import", "--namespace", "team", "--file", str(path)])
+    assert refused.value.code == 2 and not server.sent
+    assert "--agent" in capsys.readouterr().err

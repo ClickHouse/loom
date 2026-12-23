@@ -777,6 +777,78 @@ To check that an imported item is searchable, read its `key` with `memory.get` a
 vector of its text, and vector search reads only the configured model's
 ([re-embedding](../../operations/maintenance.md#re-embed-and-re-extract)).
 
+### Importing a file with the CLI
+
+`loom memory import` sends a whole export to `memory.import`, 200 rows at a time, and
+picks up where it stopped when a run is killed or refused:
+
+```bash
+loom memory import --namespace team --agent bot --file notes.jsonl --dry-run
+loom memory import --namespace team --agent bot --file notes.jsonl
+loom memory import --namespace team --agent bot --file notes.jsonl --resume
+```
+
+The file holds one JSON object per line, blank lines skipped. A row takes the fields of an
+entry: `value` (required), `tags`, `labels`, `valid_at`, `source_trace`, `category` and
+`sensitivity`, under the same bounds. `labels` names the namespaces the item came from
+beyond what the import read, `[]` for content from outside Loom. `valid_at` is an ISO 8601
+time, and a time with no zone is read as UTC. `--agent` is required; `--user-id` defaults
+to `-`.
+
+Before anything is sent, the command checks every line:
+
+- A line that is not such an object, a key outside that list, or a value past a bound stops
+  the command with exit 2. So does a row with the same `value` as an earlier row but other
+  fields, since the item's key comes from its text and the later row's fields would be
+  lost. The command prints each line's number and what is wrong, never the row's text.
+- A row that repeats an earlier row exactly counts as a duplicate and is not sent.
+- A row whose value, tags, source trace or category holds a credential (a token, a private
+  key, a password in a link) is held. The command never sends it and lists its line under
+  `secret holds`, with the same patterns the coding-agent plugins redact.
+
+`--dry-run` sends each batch with `dry_run=true` and writes no checkpoint. It prints the
+rows, the duplicates (exact repeats in the file, plus entries answered `held` or `skipped`
+as `unchanged` or `repeated`), the secret holds with their lines, and how many rows would
+be written, left as stored or refused, by reason. It exits 0 once every batch is answered,
+so the lines it lists are what to fix before the import.
+
+The import sends batches in file order, each under an `Idempotency-Key` drawn from a random
+id of the run, the file's SHA-256, the batch's index and the batch's own hash. After each
+batch the server answered, the checkpoint (`<file>.loom-import.json`, or `--checkpoint`)
+records how far the import got. It holds counts and the import's org, namespace, agent and
+user id, never a row's text, and only its owner can read it. A stopped import prints the
+`--resume` command that continues it. The resume sends the batch in flight again under the
+same key: within the server's 24-hour idempotency window the server replays its answer,
+and after it the rows' text keys answer `skipped` (`unchanged`). Either way no row is
+stored twice.
+
+The checkpoint decides what a run may do:
+
+| The checkpoint holds                           | Without `--resume`                           | With `--resume` |
+| ---------------------------------------------- | -------------------------------------------- | --------------- |
+| nothing                                        | a new import                                 | exit 2          |
+| an unfinished import of this file and identity | exit 2: continue it or delete the checkpoint | continues it    |
+| an unfinished import of other content          | exit 2, naming the field that differs        | exit 2          |
+| a finished import of this file and identity    | prints its counts, sends nothing, exits 0    | the same        |
+| a finished import of other content             | a new import that replaces the checkpoint    | exit 2          |
+
+When a row carries `labels`, the first batch that does is sent as a dry run before anything
+is written, and the answer to each batch with labels must carry `labels_applied`: a server
+that would store the rows without their labels stops the command with exit 1 and nothing
+written.
+
+Progress and refusals go to standard error, and the summary to standard output, ending
+with the next step: a `loom memory consolidate` preview with `--min-age-seconds 0`, since
+every row just imported is under the preview's default hour (see
+[duplicates](./conflicts-and-refusal.md#duplicates)). `--json` prints one JSON document on
+standard output instead: `dry_run`, `rows`, `duplicates`, `secret_holds`, `secret_lines`,
+`batches`, `complete`, `totals`, `reasons` (each `outcome:reason` with its count) and
+`checkpoint`.
+
+The command exits 0 when every row was written or already held, 1 when a batch was refused
+or not answered, a sent field was not applied, or the import held a row for a secret or had
+a row refused, and 2 for bad flags, a refused file or a checkpoint that does not match.
+
 ## Proposals
 
 `memory.set(proposed=true)` writes a fact on trial (`status='proposed'`). It is served only

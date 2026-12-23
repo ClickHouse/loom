@@ -1,0 +1,747 @@
+"""`loom memory import`: import a memory store another system exported as JSON lines into
+one agent's memory, in batches of at most 200 that a stopped run continues.
+
+  loom memory import --namespace team --agent bot --file notes.jsonl --dry-run
+  loom memory import --namespace team --agent bot --file notes.jsonl
+  loom memory import --namespace team --agent bot --file notes.jsonl --resume
+
+Each line of the file is one JSON object: an item the other system distilled. A row
+takes `value`, the item's text, and optionally `tags`, `labels` (the namespaces the
+item came from beyond what this run read, `[]` for content from outside Loom),
+`valid_at` (when the source first knew it, ISO 8601; a time with no zone is read as
+UTC), `source_trace` (its id or path there), `category` and `sensitivity`: the fields of
+an entry of memory.import, under its bounds. Blank lines are skipped.
+
+The whole file is checked before anything is sent. A line that is not such an object, a
+key outside that list, a value past a bound, and a row with the same `value` as an
+earlier row but other fields each stop the command, which prints the line's number and
+what is wrong. A row that repeats an earlier row exactly is a duplicate and is not sent.
+A row whose value, tags, source trace or category hold a credential (a token, a private
+key, a password in a link) is held: it is counted, its line is listed, and it is never
+sent. No row's text is printed.
+
+`--dry-run` sends each batch to memory.import as a dry run, which makes every check and
+writes nothing, then prints the rows, the duplicates (repeats in the file, and items the
+memory already holds), the secret holds with their lines, and the rows that would be
+written, left as stored and refused, by reason. It writes no checkpoint.
+
+The import sends the rows in batches of at most 200, in file order, each with an
+idempotency key drawn from the run, the file and the batch. After each batch the server
+answered, the checkpoint (FILE.loom-import.json, or `--checkpoint`) records how far the
+import got: counts, never a row's text, readable by its owner alone. An import that
+stops, refused or killed, continues with `--resume`: the batch in flight is sent again
+under its key, which the server answers as before, so no row is stored twice. An import
+of a file the checkpoint says was imported prints that import's counts and sends
+nothing; with the checkpoint deleted, the file is imported again and stores nothing new.
+When a row carries `labels`, the first batch that does is sent as a dry run first: a
+server that would drop them stops the command before anything is written.
+
+Progress and refusals go to standard error. The summary goes to standard output: the
+counts, then the next step, a preview of merges of near-duplicates. `--json` prints one
+JSON document on standard output in its place, and the summary on standard error.
+
+Exit 0 when the import wrote every row or found it held, when every batch of a dry run
+was answered (its holds and the rows it would refuse listed), and when the checkpoint
+says the file was imported. Exit 1 when a batch was refused or not answered, when the
+server did not apply a field the command sent, and when the import held a row for a
+secret or the server refused a row. Exit 2 for bad flags, a file the command refuses,
+and a checkpoint that does not match the import.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import dataclasses
+import hashlib
+import json
+import secrets
+import sys
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final, TextIO
+
+from loom._files import write_atomic
+from loom._not_applied import missing_fields, not_applied_error
+from loom.cli_curator import _session, _session_options
+from loom.cli_docs import _escaped
+from loom.cli_output import (
+    FAILURES,
+    THEN_RETRY,
+    notes,
+    option,
+    print_notes,
+    printed_command,
+    refuse_unapplied,
+    report,
+    session_words,
+    utc_minute,
+)
+from loom.pointers import redact_secrets
+
+OP: Final = "memory.import"
+COMMAND: Final = "memory import"
+# The op's wire bounds (server/memory/api/models_import.py and models_labels.py); a unit
+# test holds each equal to the server's.
+BATCH_MAX: Final = 200
+VALUE_MAX: Final = 30_000
+TAGS_MAX: Final = 64
+TAG_CHARS: Final = 256
+LABELS_MAX: Final = 64
+LABEL_CHARS: Final = 128
+TRACE_MAX: Final = 512
+CATEGORY_MAX: Final = 256
+SENSITIVITIES: Final = ("", "low", "medium", "high")
+ROW_KEYS: Final = ("value", "tags", "labels", "valid_at", "source_trace", "category", "sensitivity")
+CHECKPOINT_SUFFIX: Final = ".loom-import.json"
+CHECKPOINT_VERSION: Final = 1
+KEY_PREFIX: Final = "import-batch:"
+# The file errors, and the refused rows, printed before the rest are counted.
+ERRORS_SHOWN: Final = 20
+# How long one batch may take: the server embeds and conflict-checks each entry.
+BATCH_TIMEOUT_S: Final = 120.0
+# A server a release behind drops a field of each entry without naming it in
+# `ignored_args`; one that applied the rows' labels says so in this answer field.
+LABELS_PROOF: Final = {"entries[].labels": "labels_applied"}
+OUTCOMES: Final = ("written", "held", "skipped", "refused")
+# The answers that mean the memory already holds the row: the same fact or text under
+# another key, or the row's own key holding it.
+DUPLICATE_REASONS: Final = frozenset(
+    {"held:merge", "held:identity_duplicate", "skipped:unchanged", "skipped:repeated"}
+)
+# What a checkpoint of another import differs in: the file's content, then its identity.
+# An unfinished import also compares its batches, which a resume continues by index.
+_SAME_IMPORT: Final = ("file_sha256", "org", "namespace", "agent", "user_id")
+_SAME_BATCHES: Final = (*_SAME_IMPORT, "batches")
+# The preview of merges reads memories at least this old by default; an imported row is new.
+_MIN_AGE: Final = ("--min-age-seconds", "0")
+_CLUSTERS: Final = "clusters.json"
+
+
+class InputError(Exception):
+    """A file or checkpoint the command refuses before it sends a batch: exit 2."""
+
+
+def add_parser(commands: Any) -> None:
+    p = commands.add_parser(
+        "import",
+        help="import a memory store exported as JSON lines in batches of 200: "
+        "--dry-run previews, --resume continues a stopped import",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--namespace", required=True, help="the namespace to import into")
+    p.add_argument("--agent", required=True, help="the agent whose memories the rows become")
+    p.add_argument(
+        "--user-id", default="-", help="the end user they belong to (default: '-', none)"
+    )
+    p.add_argument("--file", required=True, metavar="FILE", help="the JSON lines file")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="make every check and write nothing")
+    mode.add_argument(
+        "--resume", action="store_true", help="continue the import the checkpoint records"
+    )
+    p.add_argument(
+        "--checkpoint",
+        metavar="PATH",
+        help=f"where the import records its progress (default: FILE{CHECKPOINT_SUFFIX})",
+    )
+    p.add_argument("--json", action="store_true", help="print the summary as one JSON document")
+    _session_options(p)
+
+
+# --------------------------------------------------------------------------- the file
+
+
+@dataclass(frozen=True, slots=True)
+class Row:
+    """A row to send: its line in the file, its entry and the entry's canonical JSON."""
+
+    line: int
+    entry: dict[str, Any]
+    canonical: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class ImportPlan:
+    """The file, checked: what is sent, in batches, and what is not."""
+
+    file_sha256: str
+    # Non-blank lines.
+    rows: int
+    # Exact repeats of an earlier row, not sent.
+    file_duplicates: int
+    # Rows held for a credential, never sent.
+    secret_lines: tuple[int, ...]
+    batches: tuple[tuple[Row, ...], ...]
+
+    def entries(self, i: int) -> list[dict[str, Any]]:
+        return [row.entry for row in self.batches[i]]
+
+    def batch_sha256(self, i: int) -> str:
+        """The SHA-256 of the canonical JSON of batch `i`'s entries."""
+        body = b"[" + b",".join(row.canonical for row in self.batches[i]) + b"]"
+        return hashlib.sha256(body).hexdigest()
+
+    def first_labelled(self) -> int | None:
+        """The first batch a row of which carries `labels`, None when none does."""
+        return next(
+            (
+                i
+                for i, batch in enumerate(self.batches)
+                if any(row.entry.get("labels") is not None for row in batch)
+            ),
+            None,
+        )
+
+
+def _texts(entry: Mapping[str, Any], key: str, most: int, chars: int, *, least: int = 0) -> None:
+    """`entry[key]`, when given, is a list of at most `most` texts of `least` to `chars`
+    characters each; raises ValueError otherwise."""
+    if key not in entry:
+        return
+    given = entry[key]
+    if not isinstance(given, list) or not all(isinstance(t, str) for t in given):
+        raise ValueError(f"{key} must be a list of texts")
+    if len(given) > most:
+        raise ValueError(f"{key} holds {len(given)} items; the most is {most}")
+    if any(not least <= len(t) <= chars for t in given):
+        raise ValueError(f"each of {key} is {least} to {chars} characters")
+
+
+def _text(entry: Mapping[str, Any], key: str, chars: int) -> None:
+    """`entry[key]`, when given, is a text of at most `chars` characters."""
+    given = entry.get(key, "")
+    if not isinstance(given, str):
+        raise ValueError(f"{key} must be text")
+    if len(given) > chars:
+        raise ValueError(f"{key} is {len(given)} characters; the most is {chars}")
+
+
+def _entry(line: str) -> dict[str, Any]:
+    """The entry a line holds, checked against the op's entry fields and bounds; raises
+    ValueError naming what is wrong, never the row's text."""
+    try:
+        entry = json.loads(line)
+    except (ValueError, RecursionError):
+        raise ValueError("not a JSON object") from None
+    if not isinstance(entry, dict):
+        raise ValueError("not a JSON object")
+    for key in entry:
+        if key not in ROW_KEYS:
+            raise ValueError(f"unknown key {key!r}; a row takes {', '.join(ROW_KEYS)}")
+    value = entry.get("value")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("value must be text with a character that is not a space")
+    _text(entry, "value", VALUE_MAX)
+    _texts(entry, "tags", TAGS_MAX, TAG_CHARS)
+    if entry.get("labels") is not None:
+        _texts(entry, "labels", LABELS_MAX, LABEL_CHARS, least=1)
+    _text(entry, "source_trace", TRACE_MAX)
+    _text(entry, "category", CATEGORY_MAX)
+    if entry.get("sensitivity", "") not in SENSITIVITIES:
+        raise ValueError(f"sensitivity is one of {', '.join(repr(s) for s in SENSITIVITIES)}")
+    at = entry.get("valid_at")
+    if at is not None:
+        try:
+            datetime.fromisoformat(at)
+        except (TypeError, ValueError):
+            raise ValueError("valid_at must be an ISO 8601 time") from None
+    return entry
+
+
+def _holds_secret(entry: Mapping[str, Any]) -> bool:
+    """Whether a text the row stores holds a credential the shared patterns redact."""
+    texts = (entry["value"], entry.get("source_trace", ""), entry.get("category", ""))
+    return any(redact_secrets(t) != t for t in (*texts, *entry.get("tags", ())))
+
+
+def plan(path: Path) -> ImportPlan:
+    """The file at `path`, checked line by line and cut into batches of `BATCH_MAX` in
+    file order; raises InputError naming each refused line, at most `ERRORS_SHOWN`."""
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        why = e.strerror or type(e).__name__
+        raise InputError(f"the file {_escaped(path)} cannot be read ({why})") from None
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise InputError(f"the file is not UTF-8 text (byte {e.start})") from None
+    errors: list[str] = []
+    rows: list[Row] = []
+    held: list[int] = []
+    seen: set[bytes] = set()
+    first_of: dict[str, int] = {}
+    count = repeats = 0
+    # Split on line feeds alone: a JSON string may hold a raw U+2028, which splitlines cuts.
+    for n, line in enumerate(text.split("\n"), 1):
+        if not line.strip():
+            continue
+        count += 1
+        try:
+            entry = _entry(line)
+            canonical = json.dumps(
+                entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8")
+        except UnicodeEncodeError:
+            errors.append(f"line {n}: holds text that is not valid Unicode")
+            continue
+        except ValueError as e:
+            errors.append(f"line {n}: {e}")
+            continue
+        if canonical in seen:
+            repeats += 1
+            continue
+        seen.add(canonical)
+        first = first_of.setdefault(entry["value"], n)
+        if first != n:
+            # The server keys an item by its text: the later row's fields would be lost.
+            errors.append(f"line {n}: the same value as line {first} with other fields")
+        elif _holds_secret(entry):
+            held.append(n)
+        else:
+            rows.append(Row(n, entry, canonical))
+    if errors:
+        shown = [f"  {e}" for e in errors[:ERRORS_SHOWN]]
+        more = len(errors) - ERRORS_SHOWN
+        tail = [f"  and {more} more"] if more > 0 else []
+        raise InputError("\n".join(["the file is refused; nothing was sent:", *shown, *tail]))
+    if not count:
+        raise InputError("the file holds no row")
+    return ImportPlan(
+        file_sha256=hashlib.sha256(data).hexdigest(),
+        rows=count,
+        file_duplicates=repeats,
+        secret_lines=tuple(held),
+        batches=tuple(tuple(rows[i : i + BATCH_MAX]) for i in range(0, len(rows), BATCH_MAX)),
+    )
+
+
+def batch_key(run_id: str, file_sha256: str, index: int, batch_sha256: str) -> str:
+    """The Idempotency-Key of batch `index` of a run: a resume sends a batch under the key
+    it was first sent under, and a new run of the same file under new keys."""
+    raw = f"{run_id}\n{file_sha256}\n{index}\n{batch_sha256}".encode()
+    return KEY_PREFIX + hashlib.sha256(raw).hexdigest()
+
+
+# --------------------------------------------------------------------------- the answers
+
+
+def _line_of(batch: Sequence[Row], result: Mapping[str, Any]) -> str:
+    """`line <n>` of the row a result answers, by its index in the batch."""
+    index = result.get("index")
+    if isinstance(index, int) and 0 <= index < len(batch):
+        return f"line {batch[index].line}"
+    return f"entry {_escaped(index)}"
+
+
+@dataclass(slots=True)
+class Tally:
+    """The batches' answers folded: the outcome totals, the reasons by outcome, how many
+    refused rows were printed, and the answers that carry notes."""
+
+    totals: Counter[str] = field(default_factory=Counter)
+    reasons: Counter[str] = field(default_factory=Counter)
+    refused_shown: int = 0
+    noted: list[Mapping[str, Any]] = field(default_factory=list)
+
+    def fold(self, batch: Sequence[Row], out: Mapping[str, Any], *, dry_run: bool) -> None:
+        """Add batch's answer, and print the line and reason of each row it refused."""
+        given = out.get("totals") or {}
+        for outcome in OUTCOMES:
+            self.totals[outcome] += int(given.get(outcome) or 0)
+        verb = "would be refused" if dry_run else "refused"
+        for result in out.get("results") or ():
+            outcome, reason = str(result.get("outcome", "")), str(result.get("reason") or "")
+            if reason:
+                self.reasons[f"{outcome}:{reason}"] += 1
+            if outcome == "refused":
+                if self.refused_shown < ERRORS_SHOWN:
+                    print(
+                        f"{_line_of(batch, result)}: {verb} ({_escaped(reason)})", file=sys.stderr
+                    )
+                self.refused_shown += 1
+
+    def duplicates(self, plan: ImportPlan) -> int:
+        return plan.file_duplicates + sum(self.reasons[r] for r in DUPLICATE_REASONS)
+
+    def by_reason(self, *outcomes: str) -> dict[str, int]:
+        """The reasons of `outcomes` that are no duplicate, each with its count."""
+        return {
+            reason.partition(":")[2]: n
+            for reason, n in sorted(self.reasons.items())
+            if reason.partition(":")[0] in outcomes and reason not in DUPLICATE_REASONS
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class Checkpoint:
+    """How far an import got. It holds counts and the import's identity, never a row's
+    text, key or value."""
+
+    run_id: str
+    file: str
+    file_sha256: str
+    org: str
+    namespace: str
+    agent: str
+    user_id: str
+    batches: int
+    next_batch: int
+    complete: bool
+    totals: dict[str, int]
+    reasons: dict[str, int]
+    secret_holds: int
+    file_duplicates: int
+    started_at: str
+    updated_at: str
+
+    def to_bytes(self) -> bytes:
+        body = {"version": CHECKPOINT_VERSION, **dataclasses.asdict(self)}
+        return (json.dumps(body, indent=2) + "\n").encode("utf-8")
+
+    def after(self, next_batch: int, tally: Tally, *, complete: bool = False) -> Checkpoint:
+        return dataclasses.replace(
+            self,
+            next_batch=next_batch,
+            complete=complete,
+            totals={o: tally.totals[o] for o in OUTCOMES},
+            reasons=dict(sorted(tally.reasons.items())),
+            updated_at=_now(),
+        )
+
+
+# The type of each field a checkpoint holds, by its annotation.
+_KINDS: Final[dict[str, type]] = {"str": str, "int": int, "bool": bool, "dict[str, int]": dict}
+
+
+def read_checkpoint(path: Path) -> Checkpoint | None:
+    """The checkpoint at `path`, None when there is none; InputError for one that cannot
+    be read or that another version of the command wrote."""
+    unreadable = (
+        f"the checkpoint {_escaped(path)} cannot be read: "
+        f"delete the checkpoint {_escaped(path)} to start over"
+    )
+    try:
+        raw = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise InputError(unreadable) from None
+    fields = dataclasses.fields(Checkpoint)
+    if (
+        not isinstance(raw, dict)
+        or raw.pop("version", None) != CHECKPOINT_VERSION
+        or set(raw) != {f.name for f in fields}
+        or not all(isinstance(raw[f.name], _KINDS[str(f.type)]) for f in fields)
+    ):
+        raise InputError(unreadable)
+    return Checkpoint(**raw)
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _differs(held: Checkpoint, fresh: Checkpoint, names: Iterable[str]) -> str | None:
+    """The first of `names` the two checkpoints differ in, None when they agree."""
+    return next((n for n in names if getattr(held, n) != getattr(fresh, n)), None)
+
+
+def checkpoint_for(args: argparse.Namespace, p: ImportPlan, org: str, path: Path) -> Checkpoint:
+    """The import to run: the checkpoint's at `path` when `--resume` continues it, a
+    finished one of the same file and identity, or a new one with a new `run_id`;
+    InputError for a checkpoint the run may not start beside or continue."""
+    now = _now()
+    fresh = Checkpoint(
+        run_id=secrets.token_hex(16),
+        file=str(Path(args.file).resolve()),
+        file_sha256=p.file_sha256,
+        org=org,
+        namespace=args.namespace,
+        agent=args.agent,
+        user_id=args.user_id,
+        batches=len(p.batches),
+        next_batch=0,
+        complete=False,
+        totals=dict.fromkeys(OUTCOMES, 0),
+        reasons={},
+        secret_holds=len(p.secret_lines),
+        file_duplicates=p.file_duplicates,
+        started_at=now,
+        updated_at=now,
+    )
+    held = read_checkpoint(path)
+    shown = _escaped(path)
+    if held is None:
+        if args.resume:
+            raise InputError(
+                f"there is no checkpoint {shown} to continue: start the import without --resume"
+            )
+        return fresh
+    if held.complete:
+        other = _differs(held, fresh, _SAME_IMPORT)
+        if other is None:
+            return held
+        if args.resume:
+            raise InputError(
+                f"the checkpoint {shown} holds a finished import of other content "
+                f"({other} differs): start this one without --resume"
+            )
+        # A later export saved under the same name is the common case.
+        print(
+            f"starting a new import: the checkpoint {shown} was of a finished import of "
+            f"other content ({other} differs), which this import replaces",
+            file=sys.stderr,
+        )
+        return fresh
+    other = _differs(held, fresh, _SAME_BATCHES)
+    if other is not None:
+        raise InputError(
+            f"the checkpoint {shown} holds an unfinished import of other content "
+            f"({other} differs): finish that import with --resume on its own file, delete "
+            f"the checkpoint {shown} to start this one over, or keep it and give this "
+            "import another checkpoint with --checkpoint"
+        )
+    if not args.resume:
+        raise InputError(
+            f"an unfinished import of this file has sent {held.next_batch} of "
+            f"{held.batches} batches: continue it with --resume, or delete the checkpoint "
+            f"{shown} to start over"
+        )
+    return held
+
+
+# --------------------------------------------------------------------------- the calls
+
+
+async def send(
+    agent: Any,
+    args: argparse.Namespace,
+    p: ImportPlan,
+    i: int,
+    tally: Tally,
+    *,
+    dry_run: bool,
+    key: str | None = None,
+) -> dict[str, Any] | None:
+    """Batch `i`'s answer, sent as a dry run or under `key`; None, after the reason on
+    standard error, for a batch refused, not answered, or answered without applying a
+    field it sent. A dry run sends no key of its own, so the SDK draws one."""
+    body: dict[str, Any] = {"entries": p.entries(i)}
+    if dry_run:
+        body["dry_run"] = True
+    try:
+        out: dict[str, Any] = await agent.call(
+            OP,
+            body,
+            agent_id=args.agent,
+            user_id=args.user_id,
+            idempotency_key=key,
+            timeout_s=BATCH_TIMEOUT_S,
+        )
+        if missing_fields(LABELS_PROOF, body, out):
+            raise not_applied_error(OP, ["labels"], stored=not dry_run)
+    except FAILURES as e:
+        report(COMMAND, e)
+        return None
+    then = THEN_RETRY if dry_run else "the server stored the batch without it"
+    if refuse_unapplied(out, body, then=then) is not None:
+        return None
+    if notes(out):
+        tally.noted.append(out)
+    return out
+
+
+def _progress(i: int, p: ImportPlan, tally: Tally) -> None:
+    counts = ", ".join(f"{o} {tally.totals[o]}" for o in OUTCOMES)
+    print(f"batch {i + 1}/{len(p.batches)}: {counts}", file=sys.stderr)
+
+
+def _counted(label: str, counts: Mapping[str, int]) -> str:
+    """`label n`, then each reason and its count after a colon."""
+    total = sum(counts.values())
+    reasons = ", ".join(f"{_escaped(r)} {n}" for r, n in counts.items())
+    return f"{label} {total}: {reasons}" if reasons else f"{label} {total}"
+
+
+# The summary's words for the rows written, left as stored and refused.
+_WOULD: Final = ("would write", "would leave as stored", "would refuse")
+_DID: Final = ("written", "left as stored", "refused")
+
+
+def summary(p: ImportPlan, tally: Tally, *, dry_run: bool) -> list[str]:
+    """The counts: rows, duplicates, secret holds with their lines, then the rows written,
+    left as stored and refused, by reason. Never a row's text."""
+    holds = f"secret holds {len(p.secret_lines)}"
+    if p.secret_lines:
+        holds += f" (lines {', '.join(map(str, p.secret_lines))}; never sent)"
+    words = _WOULD if dry_run else _DID
+    lines = [f"rows {p.rows}", f"duplicates {tally.duplicates(p)}", holds]
+    lines.append(f"{words[0]} {tally.totals['written']}")
+    if left := tally.by_reason("held", "skipped"):
+        lines.append(_counted(words[1], left))
+    lines.append(_counted(words[2], tally.by_reason("refused")))
+    return lines
+
+
+def document(
+    p: ImportPlan, tally: Tally, *, dry_run: bool, complete: bool, checkpoint: Path | None
+) -> dict[str, Any]:
+    """The `--json` document: the summary's counts at the top level, never a row's text."""
+    return {
+        "dry_run": dry_run,
+        "rows": p.rows,
+        "duplicates": tally.duplicates(p),
+        "secret_holds": len(p.secret_lines),
+        "secret_lines": list(p.secret_lines),
+        "batches": len(p.batches),
+        "complete": complete,
+        "totals": {o: tally.totals[o] for o in OUTCOMES},
+        "reasons": dict(sorted(tally.reasons.items())),
+        "checkpoint": None if checkpoint is None else str(checkpoint),
+    }
+
+
+def _identity_words(args: argparse.Namespace) -> list[str]:
+    words = [*option("--namespace", args.namespace), *option("--agent", args.agent)]
+    return words + (option("--user-id", args.user_id) if args.user_id != "-" else [])
+
+
+def _resume_words(args: argparse.Namespace) -> list[str]:
+    words = ["loom", "memory", "import", *_identity_words(args), *option("--file", args.file)]
+    if args.checkpoint:
+        words += option("--checkpoint", args.checkpoint)
+    return [*words, "--resume"]
+
+
+def next_steps(args: argparse.Namespace) -> list[str]:
+    """The preview of merges of the agent's near-duplicates, then the merge of the
+    clusters chosen. The preview reads memories at least an hour old unless told."""
+    consolidate = ["loom", "memory", "consolidate", *_identity_words(args)]
+    session = session_words(args)
+    return [
+        "next, preview merges of near-duplicates:",
+        f"  {printed_command([*consolidate, *_MIN_AGE, '--out', _CLUSTERS], session)}",
+        "then merge the clusters you choose, each by the hash the preview printed:",
+        f"  {printed_command([*consolidate, '--apply', _CLUSTERS], session)} --only <hash>",
+    ]
+
+
+def finish(
+    args: argparse.Namespace,
+    p: ImportPlan,
+    tally: Tally,
+    lines: Sequence[str],
+    *,
+    complete: bool,
+    checkpoint: Path | None,
+) -> None:
+    """The summary `lines` on standard output, or with `--json` the document there and
+    the lines on standard error; then the notes of the answers that carry them."""
+    out: TextIO = sys.stdout
+    if args.json:
+        doc = document(p, tally, dry_run=args.dry_run, complete=complete, checkpoint=checkpoint)
+        print(json.dumps(doc, indent=2))
+        out = sys.stderr
+    if lines:
+        sys.stdout.flush()
+        print("\n".join(lines), file=out)
+    print_notes(*tally.noted)
+
+
+async def preview(agent: Any, args: argparse.Namespace, p: ImportPlan) -> int:
+    """Every batch as a dry run, summed; 0 once each was answered."""
+    tally = Tally()
+    for i in range(len(p.batches)):
+        out = await send(agent, args, p, i, tally, dry_run=True)
+        if out is None:
+            finish(args, p, tally, (), complete=False, checkpoint=None)
+            return 1
+        tally.fold(p.batches[i], out, dry_run=True)
+        _progress(i, p, tally)
+    finish(args, p, tally, summary(p, tally, dry_run=True), complete=True, checkpoint=None)
+    return 0
+
+
+def _recorded(path: Path, cp: Checkpoint) -> bool:
+    """Whether `cp` was written to `path`, readable by its owner alone; the reason on
+    standard error when it was not."""
+    try:
+        write_atomic(path, cp.to_bytes(), mode=0o600)
+    except OSError as e:
+        report(COMMAND, e)
+        return False
+    return True
+
+
+def _stopped(args: argparse.Namespace, p: ImportPlan, tally: Tally, path: Path) -> int:
+    """After a batch the checkpoint does not record: the command that continues the
+    import, then the document of the batches it does record; 1."""
+    resume = printed_command(_resume_words(args), session_words(args))
+    print(f"continue with: {resume}", file=sys.stderr)
+    finish(args, p, tally, (), complete=False, checkpoint=path)
+    return 1
+
+
+async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: Path) -> int:
+    """The import from where the checkpoint at `path` stopped, recording each batch the
+    server answered there before the next is sent."""
+    cp = checkpoint_for(args, p, agent.org, path)
+    tally = Tally(Counter(cp.totals), Counter(cp.reasons))
+    if cp.complete:
+        lines = [f"this file was imported on {utc_minute(cp.updated_at)}:"]
+        lines += summary(p, tally, dry_run=False)
+        finish(args, p, tally, lines, complete=True, checkpoint=path)
+        return 0
+    if cp.next_batch == 0:
+        first = p.first_labelled()
+        # A server that drops the labels stops the import here, with nothing written.
+        if first is not None and await send(agent, args, p, first, tally, dry_run=True) is None:
+            finish(args, p, tally, (), complete=False, checkpoint=None)
+            return 1
+        try:
+            write_atomic(path, cp.to_bytes(), mode=0o600)
+        except OSError as e:
+            why = e.strerror or type(e).__name__
+            raise InputError(
+                f"the checkpoint {_escaped(path)} cannot be written ({why}): "
+                "name another with --checkpoint"
+            ) from None
+    for i in range(cp.next_batch, len(p.batches)):
+        key = batch_key(cp.run_id, p.file_sha256, i, p.batch_sha256(i))
+        out = await send(agent, args, p, i, tally, dry_run=False, key=key)
+        if out is not None:
+            tally.fold(p.batches[i], out, dry_run=False)
+            cp = cp.after(i + 1, tally)
+        # Recorded only after the answer: a resume sends the batch again otherwise.
+        if out is None or not _recorded(path, cp):
+            return _stopped(args, p, tally, path)
+        _progress(i, p, tally)
+    if not _recorded(path, cp.after(len(p.batches), tally, complete=True)):
+        return _stopped(args, p, tally, path)
+    lines = [*summary(p, tally, dry_run=False), *next_steps(args)]
+    finish(args, p, tally, lines, complete=True, checkpoint=path)
+    return 1 if tally.totals["refused"] or p.secret_lines else 0
+
+
+async def _run(args: argparse.Namespace, base_url: str | None, p: ImportPlan) -> int:
+    async with _session(args, base_url) as agent:
+        if args.dry_run:
+            return await preview(agent, args, p)
+        path = Path(args.checkpoint or f"{args.file}{CHECKPOINT_SUFFIX}")
+        return await run_import(agent, args, p, path)
+
+
+def run(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom memory import`; its exit code. A file or checkpoint refused before any
+    batch exits 2."""
+    try:
+        return asyncio.run(_run(args, base_url, plan(Path(args.file))))
+    except InputError as e:
+        print(f"loom memory import: {e}", file=sys.stderr)
+        return 2

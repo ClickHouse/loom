@@ -38,6 +38,9 @@ were not served, and expires one group of them or lowers its confidence
 
 `loom memory copy` copies one memory into another namespace (`loom memory copy --help`).
 
+`loom memory import` imports a memory store another system exported as JSON lines into
+one agent's memory, in batches a stopped import continues (`loom memory import --help`).
+
 `loom memory chain` prints what a memory rests on, or what rests on it, one sentence per
 edge (`loom memory chain --help`).
 
@@ -63,6 +66,7 @@ from loom import (
     cli_apply_everywhere,
     cli_memory_chain,
     cli_memory_health,
+    cli_memory_import,
     cli_memory_prune,
     cli_user_corrections,
 )
@@ -320,7 +324,8 @@ def add_parser(sub: Any) -> None:
         "make a scoped memory apply everywhere; list, dismiss and undecline user corrections; "
         "print a namespace's health report, consolidation runs and extraction batches; list "
         "the memories to consider removing, and expire them; copy a memory into another "
-        "namespace; print what a memory rests on",
+        "namespace; print what a memory rests on; import a memory store exported as JSON "
+        "lines",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -335,6 +340,7 @@ def add_parser(sub: Any) -> None:
     cli_memory_health.add_parsers(commands)
     cli_memory_prune.add_parser(commands)
     _copy_parser(commands)
+    cli_memory_import.add_parser(commands)
     apply = commands.add_parser(
         "apply",
         help=summary,
@@ -714,10 +720,12 @@ async def _apply(args: argparse.Namespace, base_url: str | None, name: str, data
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom memory apply`, `consolidate`, `apply-everywhere`, `user-corrections`,
-    `chain`, `prune`, `copy` or one of the readers of `cli_memory_health`; a request that
-    fails raises, as every command's does."""
+    `chain`, `prune`, `copy`, `import` or one of the readers of `cli_memory_health`; a
+    request that fails raises, as every command's does."""
     if args.memory_command in cli_memory_health.COMMANDS:
         return cli_memory_health.run(args, base_url)
+    if args.memory_command == "import":
+        return cli_memory_import.run(args, base_url)
     if args.memory_command == "copy":
         return _run_copy(args, base_url)
     if args.memory_command == "consolidate":
