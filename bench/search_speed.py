@@ -11,11 +11,11 @@ versions and two random vectors each, as `bench/scale_load.py` shapes them, unde
 `proxy` puts a network round trip in front of that ClickHouse: each request waits `--rtt-ms`
 before its first byte goes on, and a new connection waits `--connect-ms` (TCP and TLS)
 before its first byte. The event loop sleeps whole milliseconds, so a fraction rounds up.
-The defaults, 3 ms and 25 ms, model a ClickHouse Cloud service as measured with curl from a
-host in its region: a `SELECT 1` on an open connection answered in 3 to 4 ms against 1.2 ms
-on a local server, and a new connection finished its TCP and TLS handshakes in 25 ms
-(`time_appconnect`), its first answer starting about 5 ms later. Point a server's
-`LOOM_CH_PORT` at `--listen`:
+The defaults, 2 ms and 26 ms, model a ClickHouse Cloud service as measured with curl from a
+host in its region: a `SELECT 1` on an open connection began answering after 2.7 to 3.8 ms,
+and on a new connection after 29 to 31 ms. Through the proxy, a local server that answers in
+1.2 ms begins answering after 3.2 ms and 29.2 ms. Point a server's `LOOM_CH_PORT` at
+`--listen`:
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \\
         --target 127.0.0.1:18471
@@ -343,8 +343,8 @@ def main(argv: list[str] | None = None) -> None:
     px = sub.add_parser("proxy", help="a round trip in front of a ClickHouse")
     px.add_argument("--listen", type=int, required=True)
     px.add_argument("--target", required=True, help="host:port of the ClickHouse HTTP port")
-    px.add_argument("--rtt-ms", type=float, default=3.0)
-    px.add_argument("--connect-ms", type=float, default=25.0)
+    px.add_argument("--rtt-ms", type=float, default=2.0)
+    px.add_argument("--connect-ms", type=float, default=26.0)
     px.set_defaults(fn=proxy)
     me = sub.add_parser("measure", help="paired requests to each server")
     me.add_argument("--base-url", action="append", required=True)

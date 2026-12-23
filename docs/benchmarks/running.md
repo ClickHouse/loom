@@ -1355,17 +1355,20 @@ and assigned traffic class; exit 0 means at least one call succeeded.
 
 `bench/search_speed.py` compares builds on the same data, offline: `load` writes memory
 namespaces of 10,000, 80,000 and 340,000 keys into a ClickHouse of your own, `proxy` adds a
-network round trip in front of it (by default 3 ms a request and 25 ms a new connection, as
-measured against a ClickHouse Cloud service from its region), and `measure` sends the same
-requests to each server as the measurement reader `latency-bench`. It prints the build that
-answered, each stage at p50 and at p99 (the maximum below 563 requests), the wall's paired
-difference from the first server with the 95% interval of its median, and the statements a
-request sent with how many of them ran one after another. With the harness ClickHouse on
-port 18471, start the base build's server on 7872 and the change's on 7871, each from its
-own checkout with its `LOOM_CH_PORT` on the proxy:
+network round trip in front of it (by default 2 ms a request and 26 ms a new connection,
+which reproduce the answer times measured against a ClickHouse Cloud service from its
+region), and `measure` sends the same requests to each server as the measurement reader
+`latency-bench`. It prints the build that answered, each stage at p50 and at p99 (the
+maximum below 563 requests), the wall's paired difference from the first server with the 95%
+interval of its median, and the statements a request sent with how many of them ran one
+after another. With the harness ClickHouse on port 18471, start the base build's server on
+7872 and the change's on 7871, each from its own checkout with its `LOOM_CH_PORT` on the
+proxy:
 
 ```bash
-export LOOM_CH_PORT=18471   # migrate, load and measure read the harness ClickHouse
+# migrate, load and measure read the harness ClickHouse; export its user and password too
+# where a checkout's .env names another ClickHouse's
+export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18471
 # the schema and both servers take the loaded vectors' width
 export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072
 make migrate
@@ -1377,8 +1380,9 @@ echo $! >> "$pids"
 serve() {   # serve <checkout> <port>
     (cd "$1" && LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD) \
         LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off \
-        .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port "$2" \
-        --loop asyncio & echo $! >> "$pids")
+        exec .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port "$2" \
+        --loop asyncio) &
+    echo $! >> "$pids"
 }
 serve ../loom-base 7872   # a checkout of the base commit
 serve . 7871
@@ -1388,7 +1392,7 @@ done
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \
     --namespace speed-80000 --base-url http://127.0.0.1:7872 \
     --base-url http://127.0.0.1:7871
-kill $(cat "$pids")
+kill $(cat "$pids") && rm "$pids"
 ```
 
 ### Documents load mix

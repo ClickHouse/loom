@@ -131,6 +131,8 @@ def test_statements_end_each_span_on_the_log_s_microsecond_clock(tmp_path: Path)
     assert sorted(spans) == ["r1", "r2", "r3"]
     # A statement that failed, while running or before it started, was sent all the same.
     assert len(spans["r3"]) == 2
+    # The check `measure` runs before its first request: no request ids, no spans.
+    assert statements(ch, "memory.search", [], log="qlog") == {}
     assert len(spans["r1"]) == 2 and serial_depth(spans["r1"]) == 1
     (only,) = spans["r2"]
     assert only[1] - only[0] == pytest.approx(0.0004, abs=1e-6)
