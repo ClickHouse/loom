@@ -1334,6 +1334,41 @@ async def test_the_open_absorbs_are_those_that_apply_queued_or_running(tmp_path:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_an_absorb_is_a_leftover_for_its_credentials_only_once_it_ended(
+    tmp_path: Path,
+) -> None:
+    """An absorb that ended, done or failed, with an older version that still holds its
+    sealed credentials is a leftover, whose older versions the worker drops. A queued or
+    running absorb is none, whatever its latest version's `sealed` reads. The rows go in
+    one part that the insert does not collapse, so no merge drops an older version before
+    the read."""
+    ch = KeptCH(tmp_path, ddl("instance_transfers"), ddl("instance_transfer_parts"))
+    rows = (
+        ("done", "queued", "x", 1),
+        ("done", "done", "", 2),
+        ("failed", "running", "x", 1),
+        ("failed", "failed", "", 2),
+        ("live", "queued", "x", 1),
+        ("live", "running", "", 2),
+        ("held", "queued", "x", 1),
+        ("held", "running", "x", 2),
+    )
+    await ch.execute(
+        "INSERT INTO loom.instance_transfers (id, version, kind, status, requested_by, apply, "
+        "sealed, created_at, updated_at, expires_at) SELECT r.1, r.2, 'absorb', r.3, 'root', "
+        "true, r.4, now64(3), now64(3), toDateTime64('2099-01-01 00:00:00', 3, 'UTC') "
+        "FROM (SELECT arrayJoin({rows:Array(Tuple(String, UInt64, String, String))}) AS r) "
+        "SETTINGS optimize_on_insert = 0",
+        {"rows": [(tid, version, status, sealed) for tid, status, sealed, version in rows]},
+    )
+    left = await store.leftovers(10, ch=ch)  # type: ignore[arg-type]
+    assert sorted((r["id"], r["status"], r["version"]) for r in left) == [
+        ("done", "done", 2),
+        ("failed", "failed", 2),
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
 async def test_session_delete_refuses_running_bundle(tmp_path: Path) -> None:
     """A session delete fails a running transfer as any erasure does, named by its
     namespace and time; an unfinished one only for the 6 days its row is read."""

@@ -198,12 +198,15 @@ async def open_transfers(
 async def open_absorbs(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """The absorb transfers that apply, queued or running here, each with its id and
     `source`: what keeps a second pass or abandon from being queued beside one
-    (`instance_transfers._refuse_beside`)."""
+    (`instance_transfers._refuse_beside`). It reads the rows a request just wrote, on
+    whichever replica they landed."""
     ch = ch or _default_client()
-    rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT id, source FROM {LEDGER} FINAL "
-        "WHERE kind = 'absorb' AND apply AND status IN ('queued', 'running') ORDER BY created_at"
-    )
+    with own_write_reads():
+        rows: list[dict[str, Any]] = await ch.query_all(
+            f"SELECT id, source FROM {LEDGER} FINAL "
+            "WHERE kind = 'absorb' AND apply AND status IN ('queued', 'running') "
+            "ORDER BY created_at"
+        )
     return rows
 
 
@@ -222,7 +225,7 @@ async def leftovers(limit: int, *, ch: _CHClient | None = None) -> list[dict[str
             f"(SELECT id FROM {LEDGER} WHERE version < {{deleted:UInt64}})) "
             f"OR (status = 'failed' AND kind = 'import' AND map_yaml = '' AND id IN "
             f"(SELECT id FROM {LEDGER} WHERE map_yaml != '')) "
-            f"OR (kind = 'absorb' AND sealed = '' AND id IN "
+            f"OR (kind = 'absorb' AND status IN ('done', 'failed') AND sealed = '' AND id IN "
             f"(SELECT id FROM {LEDGER} WHERE sealed != '')) "
             "LIMIT {limit:UInt32}",
             params={"deleted": DELETED_VERSION, "limit": limit},
