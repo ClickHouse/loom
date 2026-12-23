@@ -453,6 +453,23 @@ test("a read asks again for a repository whose lookup had less time than this on
   }
 });
 
+test("a read asks again for a repository whose lookup lost its time to its own git", SLOW_GIT, async () => {
+  const box = sandbox();
+  const srv = await loom("hang");
+  addRemote(box);
+  // The lookup's own calls, before its request: they leave it about half of its second.
+  const env = slowGit(box, { "remote*": 0.55, "*refs/remotes/[*]/HEAD": 0.6 });
+  try {
+    await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, env);
+    assert.deepEqual(srv.urls.splice(0), ["/v1/code.repos"]);
+    await hook(box, srv.url, "PostToolUse", read(box, "src/b.py"));
+    assert.equal(srv.urls[0], "/v1/code.repos");
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
 test("an error from the repository lookup is no miss when git uses up the rest of the time", SLOW_GIT, async () => {
   const box = sandbox();
   const srv = await loom("error");

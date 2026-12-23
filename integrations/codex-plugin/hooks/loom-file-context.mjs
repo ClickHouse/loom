@@ -15,7 +15,7 @@
 // (team file rules and design decisions, marked "Team rule (by …)" or
 // "Decision (by …)") when the checkout's cached repo entry names one (a
 // fresh cache: the primer and the shunt write it, and a read or an edit
-// renews one that has lapsed).
+// renews one that has lapsed or whose lookup was cut short).
 //
 // One lookup per session, agent context and file. Seen files are kept in
 // $TMPDIR (sessionStatePath "file-context") by their path on disk, keyed
@@ -339,7 +339,8 @@ async function renewRepoEntry(root, deadline = Infinity) {
   };
   const timeoutMs = Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs());
   try {
-    const { unresolved } = await resolveIndexedRepo(root, { consumer: "claude-code-file-context", timeoutMs, post });
+    const asked = { consumer: "claude-code-file-context", timeoutMs, until: deadline, post };
+    const { unresolved } = await resolveIndexedRepo(root, asked);
     return Boolean(unresolved) && answeredCall(...ends) === false;
   } catch (e) {
     if (e !== notSent) throw e;
