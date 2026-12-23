@@ -16567,7 +16567,7 @@ in ClickHouse as before.
      `tests/integration/test_code_registrations_live_ch.py` the look; the mixed-version
      gate does not check this rule.
 
-718. **Sources write links by their profiles** (no migration; rows of kinds `profile`
+719. **Sources write links by their profiles** (no migration; rows of kinds `profile`
      and `trust` in `loom.knowledge_source_rules`; wire change): N writes a source's
      profile rows only once the link writers' gate reads open (`links_open`, rule 602),
      and before it answers an apply, and an add that carries a profile, 503 `OVERLOADED`
