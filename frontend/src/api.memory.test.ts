@@ -186,15 +186,44 @@ describe("setMemory", () => {
     expect(none).not.toHaveProperty("recheck_after_seconds");
   });
 
-  // ...and its stated validity and confidence, which a version without them resets.
-  it("sends the validity and confidence it is given, and none it is not given", async () => {
-    expect(
-      await setBody({ validAt: "2026-12-06 09:00:00", validTo: "2026-12-08 09:00:00", confidence: 0.7 }),
-    ).toMatchObject({ valid_at: "2026-12-06 09:00:00", valid_to: "2026-12-08 09:00:00", confidence: 0.7 });
-    const open = await setBody({ validAt: null, validTo: null, confidence: null });
-    expect(open).not.toHaveProperty("valid_at");
-    expect(open).not.toHaveProperty("valid_to");
-    expect(open).not.toHaveProperty("confidence");
+  // ...with the other fields of the row they restate, which a version without them resets,
+  // under the tags and expiry the change names.
+  it("sends the fields of the row it restates under the ones it names", async () => {
+    const row: MemoryDetail = {
+      found: true,
+      value: "v",
+      memory_type: "semantic",
+      confidence: 0.7,
+      version: 3,
+      pinned: false,
+      created_at: "2026-12-01T09:00:00Z",
+      tags: ["release"],
+      entities: ["acme"],
+      source_trace: "memory:team/vendor",
+      source_class: "imported",
+      sensitivity: "high",
+      valid_at: "2026-12-06 09:00:00",
+      valid_to: "2026-12-08 09:00:00",
+      char_limit: null,
+    };
+    const body = await setBody({ row, tags: ["release", "ops"], ttlSeconds: 3600 });
+    expect(body).toMatchObject({
+      memory_key: "release/blocker",
+      value: "v",
+      tags: ["release", "ops"],
+      ttl_seconds: 3600,
+      entities: ["acme"],
+      confidence: 0.7,
+      sensitivity: "high",
+      source_trace: "memory:team/vendor",
+      source_class: "imported",
+      valid_at: "2026-12-06 09:00:00",
+      valid_to: "2026-12-08 09:00:00",
+    });
+    const plain = await setBody({ tags: ["release"] });
+    for (const field of ["confidence", "sensitivity", "source_trace", "valid_at", "valid_to"]) {
+      expect(plain).not.toHaveProperty(field);
+    }
   });
 
   // ...with the hash of the text they restate, so a row whose text changed refuses them.

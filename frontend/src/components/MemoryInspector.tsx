@@ -1631,13 +1631,13 @@ export function MemoryInspector({
   // The read a tag or expiry change keeps the row's recheck time by (`keptRecheck`). A read
   // that does not answer the time (`recheck_due`), one a server from before it served during
   // an upgrade, cannot keep it, and the write without it would confirm the time on a server
-  // that has it: the change is refused. The change keeps the validity and confidence that
-  // read found too: without them a row past its `valid_to` would be served as current again.
+  // that has it: the change is refused. The change restates the row that read found with
+  // its other fields (`rowFields`, as Pin sends them): without its validity a row past its
+  // `valid_to` would be served as current again, and its provenance and level would reset.
   const keptTime = async (d: MemoryDetail) => {
     const now = await keptRecheck(d);
     if (now.row.recheck_due === undefined) throw new Error(ROLLOUT_LINE);
-    const { valid_at: validAt, valid_to: validTo, confidence } = now.row;
-    return { ...now, kept: { ...now.kept, validAt, validTo, confidence } };
+    return { ...now, kept: { ...now.kept, row: now.row } };
   };
 
   // A refusal because the row went, another row of the key stands, or it holds other text.
