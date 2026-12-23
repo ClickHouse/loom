@@ -4550,7 +4550,7 @@ export interface ComplianceExportInput {
   /** Window end, exclusive; clamped to now. */
   until: string; // date-time
   /** The sections to export; default every section. */
-  sections?: Array<"audit" | "reads_summary" | "erasures">;
+  sections?: Array<"audit" | "reads_summary" | "erasures" | "canaries">;
   /** Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. */
   read_rows?: boolean;
 }
@@ -9824,6 +9824,17 @@ export interface CharRange {
   end?: number | null;
 }
 
+export interface LinksRequest {
+  relations?: string[] | null;
+  direction?: "out" | "in" | "both";
+  authority?: "strong" | "all";
+  depth?: number;
+  limit?: number | null;
+  as_of?: string | null;
+  derived?: boolean;
+  cursor?: string | null;
+}
+
 export interface KnowledgeGetInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -9849,6 +9860,7 @@ export interface KnowledgeGetInput {
   machine_authored?: "demote" | "include" | "exclude";
   draft?: "mine" | null;
   draft_id?: string | null;
+  links?: LinksRequest | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -10023,6 +10035,58 @@ export interface FetchItemOut {
   deferred?: boolean;
 }
 
+export interface Graph {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  truncated?: boolean;
+  cut?: GraphCut | null;
+}
+
+export interface GraphNode {
+  address: string;
+  title?: string;
+  kind: string;
+  namespace?: string;
+  source_class?: string | null;
+  state: "live" | "revised" | "gone" | "unresolved";
+  hop: number;
+  moved_from?: string | null;
+  hub?: boolean | null;
+  degree?: number | null;
+  degree_bounded?: boolean | null;
+  truncated?: boolean | null;
+  cut?: NodeCut | null;
+}
+
+export interface NodeCut {
+  reason: "limit" | "hub";
+  remaining?: number | null;
+  next: NextCall;
+}
+
+export interface GraphEdge {
+  from: string;
+  to: string;
+  relation: string;
+  direction: "out" | "in";
+  authority: "strong" | "lead";
+  basis: "declared" | "stated" | "inferred" | "decided";
+  asserters: string[];
+  attributes?: Record<string, string>;
+  validity?: Validity;
+  hop: number;
+}
+
+export interface Validity {
+  from?: string | null;
+  to?: string | null;
+}
+
+export interface GraphCut {
+  reason: "nodes" | "reply_budget" | "transport_ceiling";
+  next: NextCall;
+}
+
 export interface KnowledgeGetOutput {
   audience?: string | null;
   namespace?: string | null;
@@ -10094,6 +10158,10 @@ export interface KnowledgeGetOutput {
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   items?: FetchItemOut[] | null;
+  graph?: Graph | null;
+  applied?: Applied[];
+  ignored_args?: string[] | null;
+  namespaces_unread_count?: number | null;
 }
 
 export interface KnowledgeGrepInput {
@@ -27660,7 +27728,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "fresh": "", "include_hidden": "", "include_turns": "", "items": "items", "lines": "", "machine_authored": "", "reply_unit": "", "turns_cursor": "", "reply_offset": "", "audience": "audience"} },
+  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "fresh": "", "include_hidden": "", "include_turns": "", "items": "items", "lines": "", "links": "", "machine_authored": "", "reply_unit": "", "turns_cursor": "", "reply_offset": "", "audience": "audience"} },
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": "", "reply_offset": "", "audience": "audience"} },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": "", "transcription": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },

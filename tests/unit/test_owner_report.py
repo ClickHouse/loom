@@ -153,7 +153,7 @@ def grants(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     the claim, and what the canonical check falls back to."""
     held: dict[str, list[str]] = {"acme": []}
 
-    async def _resolve(org: str, subject: str | None = None) -> list[str]:
+    async def _resolve(org: str, subject: str | None = None, **_: object) -> list[str]:
         from server.auth.context import current_auth
 
         auth = current_auth()

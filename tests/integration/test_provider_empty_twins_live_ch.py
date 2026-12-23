@@ -1,4 +1,4 @@
-"""Cache rebuild clears staging without touching currently served cache rows."""
+"""Emptying the cache's twin clears staging without touching currently served cache rows."""
 
 import os
 from uuid import UUID, uuid4
@@ -7,7 +7,7 @@ import pytest
 
 from server.core.repo_base import _default_client
 from server.insights.app.provider_rebuild_page import rebuild_snapshot_page
-from server.insights.store.provider_cache import verify_staged_cache
+from server.insights.store.provider_empty_twins import verify_empty_twin
 from server.insights.store.provider_staging import (
     StagingNames,
     discard_snapshot,
@@ -18,7 +18,7 @@ from server.insights.store.provider_target import ensure_target
 
 
 @pytest.mark.asyncio
-async def test_cache_rebuild_is_empty_idempotent_and_keeps_live_rows():
+async def test_a_cache_twin_rebuild_is_empty_idempotent_and_keeps_live_rows():
     if os.environ.get("LOOM_PROVIDER_STAGING_LIVE_TEST") != "1":
         pytest.skip("Set LOOM_PROVIDER_STAGING_LIVE_TEST=1 for a disposable migrated database")
     client = _default_client()
@@ -37,7 +37,7 @@ async def test_cache_rebuild_is_empty_idempotent_and_keeps_live_rows():
             "VALUES (1, 'old-model', 'old-endpoint-cache-entry', 3, [1, 0, 0])"
         )
         with pytest.raises(ValueError, match="incomplete"):
-            await verify_staged_cache(names, schema, snapshot, target, "a" * 64, ch=client)
+            await verify_empty_twin(names, schema, snapshot, target, "a" * 64, ch=client)
         for _ in range(2):
             # A deliberately unusable embedder proves this path needs no provider.
             checkpoint = await rebuild_snapshot_page(
@@ -45,7 +45,7 @@ async def test_cache_rebuild_is_empty_idempotent_and_keeps_live_rows():
             )
             assert checkpoint.done and checkpoint.rows_written == checkpoint.cursor == 0
             assert (
-                await verify_staged_cache(names, schema, snapshot, target, "a" * 64, ch=client) == 0
+                await verify_empty_twin(names, schema, snapshot, target, "a" * 64, ch=client) == 0
             )
         assert (
             await client.query_all("SELECT * FROM loom.embedding_cache FINAL ORDER BY model, key")

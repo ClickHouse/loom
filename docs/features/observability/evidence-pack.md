@@ -29,15 +29,26 @@ downloaded pack is outside Loom: no erasure reaches it.
 | `reads_summary.jsonl` | the [read receipts](./audit.md#read-receipts) `audit.reads` answers the caller, counted by day, namespace, operation, bot, leg and person, oldest first     |
 | `reads.jsonl`         | with `read_rows` (`--read-rows`) only: those receipts one per line, in each receipt table's key order                                                       |
 | `erasures.jsonl`      | each erasure `erasure.list` shows the caller, requested in the window, as `erasure.status` answers it, newest first                                         |
+| `canaries.jsonl`      | each [security canary](../../architecture/security.md#security-canary) check of the rounds of `security_canary_org` in the window ([below](#canary-rows))   |
 | `manifest.json`       | the format, org, window, role and its scope sentence, the integrity sentence, each file's `name`, `sha256` and `bytes`, the signing key and the key history |
 | `manifest.sig`        | a signed note whose body is `loom-evidence-pack/1` and `sha256:<the manifest's SHA-256>`, signed by the audit key                                           |
 
-`sections` selects among `audit`, `reads_summary` and `erasures` (default: all three);
+`sections` selects among `audit`, `reads_summary`, `erasures` and `canaries` (default: all four);
 the files keep the order above whatever order they were sent in. Each line is one row as
 JSON with sorted keys, keeping only the fields its section lists: no stored row hash,
 content hash or digest of an operation's input reaches a pack. Every zip entry carries
 the same timestamp, so two exports of the same rows differ only in the manifest's
 `created_at` and its signature.
+
+### Canary rows
+
+`canaries.jsonl` lists each check of the rounds that started in the window in the
+deployment's `security_canary_org`, whatever org the pack is of, to a platform admin
+alone: an org admin's pack holds none. The rows are read from the store of the server
+that exports the pack. On a cell deployment they live only on the cell that takes
+`security_canary_org`'s work, where the rounds run: a pack exported there holds the same
+rows for every org and platform admin of a window, and a pack exported on another cell
+holds none.
 
 ### What the caller's reads leave out
 
@@ -65,11 +76,13 @@ shows, with database access, that the stored rows were not edited before the exp
 
 `compliance.export` answers the plan and writes nothing: the window as the pack covers
 it (`until` clamped to now), each file's estimated size, the role and its sentence, the
-active audit key and the stream route with the body to send it. `POST
-/v1/compliance/pack` with that body streams the zip. The SDK's `agent.compliance.export(path,
-since=..., until=...)` and `loom compliance export` do both (`export(path, plan=...)` takes a
-plan already read), writing `<file>.partial`, created anew and readable by its owner alone,
-and renaming it once the stream ended whole. `--check` prints the plan only.
+active audit key and the stream route with the body to send it: the fields the request
+sent, `until` clamped, so a pack streamed during a rolling upgrade by a server of another
+build holds that build's default sections. `POST /v1/compliance/pack` with that body
+streams the zip. The SDK's `agent.compliance.export(path, since=..., until=...)` and
+`loom compliance export` do both (`export(path, plan=...)` takes a plan already read),
+writing `<file>.partial`, created anew and readable by its owner alone, and renaming it
+once the stream ended whole. `--check` prints the plan only.
 
 `loom compliance export` takes dates: `--from 2026-01-01` starts at that day's 00:00Z and
 `--to 2026-01-31` covers that whole day (the window ends at 2026-02-01T00:00:00Z); a
@@ -84,7 +97,7 @@ The plan and the stream refuse the same way:
   `window_invalid`.
 - **One pack at most `compliance_export_max_bytes`** (default 2 GiB): the estimate is the
   rows each file's read counts times a fixed size per row (`audit` 220 bytes,
-  `reads_summary` 160, `reads` 420, `erasures` 2,048), and a larger one answers 422
+  `reads_summary` 160, `reads` 420, `erasures` 2,048, `canaries` 300), and a larger one answers 422
   `pack_too_large` with each file's estimate in `sections`. A pack that grows past the
   limit while it streams stops there.
 - **One export per org at a time**: another answers 409 `export_running`.

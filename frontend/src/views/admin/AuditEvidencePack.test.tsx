@@ -37,6 +37,7 @@ const plan = (body: ComplianceExportInput): ComplianceExportOutput => ({
     { section: "audit", bytes: 4096 },
     { section: "reads_summary", bytes: 2 * 1024 * 1024 },
     { section: "erasures", bytes: 512 },
+    { section: "canaries", bytes: 0 },
   ],
   estimated_bytes: 4096 + 2 * 1024 * 1024 + 512,
   max_bytes: 2 * 1024 ** 3,
@@ -102,17 +103,18 @@ afterEach(() => {
 });
 
 describe("Evidence pack: Check", () => {
-  it("sends every section without the read rows, and shows the estimate", async () => {
+  it("sends no sections for every section, without the read rows, and shows the estimate", async () => {
     render(<AuditEvidencePack org="acme" />);
     setDay("From", "2026-01-01");
     setDay("To", "2026-01-31");
     expect(exportButton()).toBeDisabled();
     await check();
+    // The server's default is every section it knows: a replica of an older build, which
+    // refuses a section it does not know, answers the default Check as well.
     expect(vi.mocked(compliancePlan).mock.calls[0][0]).toEqual({
       org: "acme",
       since: "2026-01-01T00:00:00.000Z",
       until: "2026-02-01T00:00:00.000Z",
-      sections: ["audit", "reads_summary", "erasures"],
       read_rows: false,
     });
     const estimate = await screen.findByRole("region", { name: "Estimate" });
@@ -163,7 +165,7 @@ describe("Evidence pack: Check", () => {
     await check();
     const last = vi.mocked(compliancePlan).mock.calls.at(-1)?.[0];
     expect(last?.read_rows).toBe(true);
-    expect(last?.sections).toEqual(["audit", "reads_summary"]);
+    expect(last?.sections).toEqual(["audit", "reads_summary", "canaries"]);
   });
 
   it("shows the upgrade line while the servers roll out", async () => {
@@ -321,6 +323,7 @@ describe("Evidence pack: Export", () => {
     setDay("To", "2026-01-31");
     await userEvent.click(screen.getByRole("checkbox", { name: "Read receipts, summarized by day" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Erasures" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Security canary checks" }));
     await userEvent.click(screen.getByRole("switch", { name: "Include read-audit rows" }));
     await check();
     const estimate = await screen.findByRole("region", { name: "Estimate" });

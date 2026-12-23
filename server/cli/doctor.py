@@ -57,7 +57,7 @@ def _doctor_llm_provider_check() -> tuple[str, str, str]:
     the provider is keyed but its key is not in the environment: an inferred
     `openai` from `LOOM_LLM_MODEL=gpt-6-luna` with no OPENAI_API_KEY runs
     extraction on the fake client and yields zero facts. An explicit `fake` is
-    a PASS: the operator chose it.
+    a PASS: the operator chose it, and so is `none`, which runs no server-side LLM job.
     """
     from server.core.llm_provider import KEY_ENV_BY_PROVIDER
     from server.llm.client import provider_key_missing
@@ -71,6 +71,21 @@ def _doctor_llm_provider_check() -> tuple[str, str, str]:
     )
     if provider == "vertex":
         how += ", uses Google Application Default Credentials"
+    if settings.llm_disabled():
+        # Ask AI runs on its own provider, which `none` leaves as it is.
+        assistant = (
+            f"; Ask AI still calls {settings.assistant_model or 'its model'} on "
+            f"LOOM_ASSISTANT_PROVIDER={settings.assistant_provider}"
+            if settings.assistant_provider
+            else ""
+        )
+        return (
+            "llm_provider",
+            PASS,
+            f"none ({how}): unless an LLM saved in Models & keys is in force, no "
+            "server-side LLM job runs; extraction, entity tagging, conflict resolution and "
+            f"answer synthesis are off, and the per-job model settings are unused{assistant}",
+        )
     if provider_key_missing(provider):
         key_env = KEY_ENV_BY_PROVIDER.get(provider, "its API key")
         return (
@@ -1517,6 +1532,13 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     operator sees the full picture. Exit 0 = nothing failed (warnings are
     listed but do not fail); 1 = at least one FAIL.
     """
+    from server.cli import doctor_security
+
+    if refusal := doctor_security.usage_refusal(_args):
+        print(f"ERROR: {refusal}", file=sys.stderr)
+        return 2
+    if getattr(_args, "security", False):
+        return doctor_security.run_security(_args)
     checks = _run_doctor_checks(tuple(getattr(_args, "pg_allow_role", None) or ()))
     if getattr(_args, "capacity", False):
         from server.cli.doctor_capacity import capacity_checks
@@ -1637,7 +1659,10 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
     p_doc.add_argument(
         "--json",
         action="store_true",
-        help="Emit the checks and the problem list as JSON.",
+        help=(
+            "Emit the checks and the problem list as JSON; with --security, the round "
+            "(or the removal) as one object."
+        ),
     )
     p_doc.add_argument(
         "--client",
@@ -1680,3 +1705,25 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         help="The single namespace to observe with --capacity-org.",
     )
     p_doc.add_argument("--token", default=None, help="Override the client's token.")
+    p_doc.add_argument(
+        "--security",
+        action="store_true",
+        help="Run one security canary round on the server, or attach to the one running, "
+        "and print each check; exit 1 on any failure.",
+    )
+    p_doc.add_argument(
+        "--last",
+        action="store_true",
+        help="With --security: print the newest finished round without starting one.",
+    )
+    p_doc.add_argument(
+        "--remove",
+        action="store_true",
+        help="With --security: disable the canary principal and erase and delete its two "
+        "namespaces, after a confirmation.",
+    )
+    p_doc.add_argument(
+        "--yes",
+        action="store_true",
+        help="With --remove: skip the confirmation; needed off a terminal.",
+    )

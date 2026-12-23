@@ -921,6 +921,10 @@ _CENSUS: tuple[Substrate, ...] = (
     # carry their `user_id`, as term rows carry none. A delete removes a chunk's term rows
     # first and its chunk row last, so a user's chunk row left reopens the step.
     Substrate("loom.chunk_terms", UID, "chunk_terms.erase", "chunk_terms.erase"),
+    # The narrow coded copy of each chunk's vector under the chunk's identity, one row a
+    # version. Deleted by row: by user through `user_bloom`, by namespace, by document
+    # under legal holds.
+    Substrate("loom.chunk_ivf", UID, "chunk_ivf.delete", "chunk_ivf.delete"),
     Substrate(
         "loom.documents",
         f"({UID} OR {DOCUMENT_PERSON})",
@@ -1301,6 +1305,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.knowledge_mirror_latch": (
         "One deployment-wide enablement timestamp; no identity or content. Tenant erasure "
         "cannot lift protection; only the deployment mirror eraser clears this row last."
+    ),
+    "loom.security_canaries": (
+        "Security canary results: one row per check of a round with its name, pass, fail or "
+        "not_run, and a status code or a reason word; no content, token or secret."
     ),
     "loom.analysis_canary": (
         "One constant row in a reserved scope (org '', namespace '') that insights.query's "

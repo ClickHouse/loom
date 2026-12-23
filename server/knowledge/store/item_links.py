@@ -1,8 +1,8 @@
 """Row builders and statements for `loom.item_links`, `loom.address_aliases` and
-`loom.item_derivations` (docs/architecture/links.md#tables-and-keys).
-`loom.item_link_ends` and `loom.address_alias_owners` are written by their materialized
-views only. The table names are `server.knowledge.domain.item_links`', which the erasure
-shares.
+`loom.item_derivations` (docs/architecture/links.md#tables-and-keys), and the reads of a
+links read (docs/architecture/links.md#reading-links). `loom.item_link_ends` and
+`loom.address_alias_owners` are written by their materialized views only. The table
+names are `server.knowledge.domain.item_links`', which the erasure shares.
 
 A builder takes the owner (`ItemRef`) and the writer's identity (`Writer`) apart, and
 every version from its caller in nanoseconds: no builder reads the clock. The write
@@ -12,30 +12,38 @@ path's reads are keyed by owner and read no FINAL: the newest version of each ke
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+from itertools import batched
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core import ch_params
+from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
+from server.core.key_range import after_named_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import (
     ALIAS_OWNERS_TABLE,
     ALIAS_TABLE,
     DERIVATION_TABLE,
+    ENDS_TABLE,
     EPOCH,
     FAILED_ALONE,
     LINK_TABLE,
     AliasKey,
     AliasReason,
+    AuthorityTerms,
     DerivationCounts,
+    EndRow,
     ItemRef,
     LinkAssertion,
+    LinkPosition,
     LiveAlias,
     LiveRow,
     OwnedKey,
+    RowPosition,
     Writer,
     first_page,
     next_page,
@@ -658,3 +666,185 @@ async def mark_source_pending(
         return await (ch or _default_client()).execute(
             _PENDING_RECORDS, params, settings=_RETRACT_BLOCKS, dedup=False
         )
+
+
+# --- Reads of a links read ---------------------------------------------------------------
+
+END_ARMS_MAX: Final = 128  # not a setting: the per-key arms of one `end_rows` statement
+END_STATEMENTS_AT_ONCE: Final = 4  # not a setting: the `end_rows` statements run at once
+ALIASES_READ_MAX: Final = 64  # not a setting: the alias addresses one item is linked by
+# A position in an end key's rows, column by column, as the primary index prunes it.
+_POSITION_COLUMNS: Final = (
+    "relation",
+    "direction",
+    "other_key",
+    "namespace",
+    "owner_uri",
+    "asserter",
+)
+_POSITION_TYPES: Final = ("String", "String", "UInt64", "String", "String", "String")
+# `direction` is read as the column itself: an alias of `toString(direction)` would
+# shadow it in WHERE and ORDER BY, which would then compare names and lose the key order.
+_END_COLUMNS: Final = (
+    "end_key, relation, direction, namespace, owner_uri, asserter, other_key, end_address, "
+    "other_address, basis, {served} AS served, authority_rule, attributes, valid_from, "
+    "valid_to, asserted_at"
+)
+_ARM_ORDER: Final = "org, end_key, relation, direction, other_key, namespace, owner_uri, asserter"
+_DIRECTIONS: Final = ("", "out", "in")
+
+
+def _position_term(i: int, at: LinkPosition | RowPosition | None, params: dict[str, Any]) -> str:
+    """` AND` the rows of arm `i` past `at`: a whole link (relation, direction, other key)
+    or one row (all six key columns after the end key); '' for an arm read from its
+    start."""
+    if at is None:
+        return ""
+    values: tuple[Any, ...] = at.link if isinstance(at, LinkPosition) else tuple(at)
+    values = (values[0], _DIRECTIONS[values[1]], *values[2:])
+    names = [f"p{i}_{j}" for j in range(len(values))]
+    params.update(zip(names, values, strict=True))
+    n = len(values)
+    return " AND " + after_named_sql(_POSITION_COLUMNS[:n], names, _POSITION_TYPES[:n])
+
+
+def _arm(
+    i: int,
+    at: LinkPosition | RowPosition | None,
+    columns: str,
+    filters: str,
+    params: dict[str, Any],
+) -> str:
+    """The arm of the `i`th key: its rows in key order past `at`, `per_end` at most."""
+    return (
+        f"(SELECT {columns} FROM {ENDS_TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND end_key = {{k{i}:UInt64}}"
+        f"{_position_term(i, at, params)}{filters} "
+        f"ORDER BY {_ARM_ORDER} LIMIT {{per_end:UInt32}})"
+    )
+
+
+def _end_row(r: Mapping[str, Any]) -> EndRow:
+    return EndRow(
+        int(r["end_key"]),
+        str(r["relation"]),
+        str(r["direction"]),
+        str(r["namespace"]),
+        str(r["owner_uri"]),
+        str(r["asserter"]),
+        int(r["other_key"]),
+        str(r["end_address"]),
+        str(r["other_address"]),
+        str(r["basis"]),
+        str(r["served"]),
+        str(r["authority_rule"]),
+        dict(r["attributes"] or {}),
+        r["valid_from"],
+        r["valid_to"],
+        r["asserted_at"],
+    )
+
+
+async def end_rows(
+    org: str,
+    keys: Sequence[int],
+    owners: Sequence[str],
+    *,
+    pairs: Sequence[tuple[str, str]],
+    direction: Literal["out", "in", "both"],
+    terms: AuthorityTerms,
+    after: Mapping[int, LinkPosition | RowPosition],
+    per_end: int,
+    ch: _CHClient | None = None,
+) -> list[EndRow]:
+    """The live rows at each of `keys`, at most `per_end` per key in the key's order past
+    its position in `after` (a key absent from it reads from its start), of links that
+    owner namespaces in `owners` assert: the stored `(relation, direction)` `pairs`, or
+    every relation in `direction` with no pairs; under `terms`, the one authority rule.
+    One `UNION ALL` arm per key, so each key's read stops at its own `LIMIT`, and
+    END_ARMS_MAX arms a statement, END_STATEMENTS_AT_ONCE statements at once."""
+    if not keys or not owners:
+        return []
+    params: dict[str, Any] = {
+        "org": org,
+        "owners": list(owners),
+        "per_end": per_end,
+        **terms.params,
+    }
+    filters = " AND namespace IN {owners:Array(String)} AND removed = 0"
+    if pairs:
+        params["pairs"] = [tuple(p) for p in pairs]  # a tuple binds as a Tuple
+        filters += " AND (relation, toString(direction)) IN {pairs:Array(Tuple(String, String))}"
+    elif direction != "both":
+        params["direction"] = direction
+        filters += " AND direction = {direction:String}"
+    if terms.where:
+        filters += f" AND {terms.where}"
+    columns = _END_COLUMNS.format(served=terms.served)
+    client = ch or _default_client()
+
+    async def statement(part: tuple[int, ...]) -> list[dict[str, Any]]:
+        bound = dict(params)
+        arms = []
+        for i, k in enumerate(part):
+            bound[f"k{i}"] = k
+            arms.append(_arm(i, after.get(k), columns, filters, bound))
+        return await client.query_all(" UNION ALL ".join(arms), params=bound)
+
+    pages = await bounded_gather(
+        END_STATEMENTS_AT_ONCE, (statement(part) for part in batched(keys, END_ARMS_MAX))
+    )
+    return [_end_row(r) for page in pages for r in page]
+
+
+async def alias_rows(
+    org: str, keys: Sequence[int], owners: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The live aliases at each of `keys` that owner namespaces in `owners` assert, each
+    with the item that asserts it (`owner_uri`, '' for a source's own mapping): a keyed
+    read per form field's worth of keys, END_STATEMENTS_AT_ONCE at once."""
+    if not keys or not owners:
+        return []
+    client = ch or _default_client()
+
+    async def read(part: list[int]) -> list[dict[str, Any]]:
+        return await client.query_all(
+            "SELECT alias_key, namespace, canonical_address, owner_uri, alias_address, reason, "
+            f"asserted_at FROM {ALIAS_TABLE} FINAL "
+            "WHERE org = {org:String} AND alias_key IN {keys:Array(UInt64)} "
+            "AND namespace IN {owners:Array(String)} AND removed = 0",
+            params={"org": org, "keys": part, "owners": list(owners)},
+        )
+
+    pages = await bounded_gather(
+        END_STATEMENTS_AT_ONCE, (read(part) for part in ch_params.chunks(list(keys)))
+    )
+    return [r for page in pages for r in page]
+
+
+async def owned_alias_addresses(
+    org: str,
+    namespace: str,
+    owner_uri: str,
+    names: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The addresses an item's live aliases name it by: the aliases it asserts whose
+    canonical address is one of `names`, its own addresses (one it asserts for another
+    item names that item), the first ALIASES_READ_MAX in key order, so every read takes
+    the same ones: a key-prefix read of the owner-keyed copy."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT alias_address FROM {ALIAS_OWNERS_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND owner_uri = {uri:String} "
+        "AND canonical_address IN {names:Array(String)} "
+        "AND removed = 0 ORDER BY alias_key, canonical_address LIMIT {n:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uri": owner_uri,
+            "names": list(names),
+            "n": ALIASES_READ_MAX,
+        },
+    )
+    return [str(r["alias_address"]) for r in rows]

@@ -21,7 +21,7 @@ import pytest
 from loom import cli_curator
 
 from server.core.ch import sequential_reads_active
-from server.core.errors import ModelCallRefused
+from server.core.errors import LLMDisabledError, ModelCallRefused
 from server.identity.api.models import NamespaceRegisterInput
 from server.llm import customer
 from server.memory.api.models_curator import CuratorOpinion, CuratorStatusInput
@@ -134,6 +134,8 @@ class _Assist:
         self.world = world
         self.model = _Model(world.clock)
         self.no_model = ""
+        # Set: the client build refuses, as under a `none` applied since the gate.
+        self.refused = ""
         # (revision, text) of the namespace's guide; None for a namespace without one.
         self.guide: tuple[int, str] | None = (3, GUIDE)
         # The pending proposals a model may be sent, the newest first.
@@ -217,6 +219,8 @@ def assist(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Assist:
             a.events.append("flush")
 
     def get_llm_client() -> _Model:
+        if a.refused:
+            raise LLMDisabledError(a.refused)
         a.events.append("call")
         return a.model
 
@@ -359,6 +363,34 @@ async def test_three_failures_stop_the_calls(assist: _Assist) -> None:
         "model_error",
     ]
     assert [o["memory_id"] for o in row["metadata"]["opinions"]] == [_id(6), _id(3)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("when", "sent"), [("after a call", 1), ("at the first call", 0), ("at the second call", 1)]
+)
+async def test_none_applied_during_the_calls_ends_them_with_no_provider(
+    assist: _Assist, when: str, sent: int
+) -> None:
+    """LOOM_LLM_PROVIDER=none applied after the first call answered, read by the gate
+    before the next, or before a call, whose client build refuses: the calls end as
+    `no_provider` with no failure noted, and the pass counts only the calls it sent.
+    Fails when the gate reads no provider, the refusal counts as a model error, or a
+    refused build counts as a call."""
+
+    def refuse(_n: int = 0) -> None:
+        assist.refused = "LOOM_LLM_PROVIDER=none"
+
+    assist.proposals = [_proposal(n) for n in range(1, 6)]
+    if when == "after a call":
+        assist.model.after = lambda n: setattr(assist, "no_model", "LOOM_LLM_PROVIDER=none")
+    elif when == "at the first call":
+        refuse()
+    else:
+        assist.model.after = refuse
+    row = await assist.tick()
+    assert (_model_of(row), assist.model.asked()) == (("no_provider", sent), [1] * sent)
+    assert assist.failures == []
 
 
 def _unanswered(*numbers: int, revision: int = 3) -> list[dict[str, Any]]:

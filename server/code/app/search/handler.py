@@ -45,7 +45,7 @@ from server.code.domain.units import remaining_token_budget
 from server.code.store.index import CodeRepo
 from server.core import label_scope
 from server.core.ch import caller_shaped
-from server.core.llm_free import reads_llm_free
+from server.core.llm_free import no_llm_call
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import customer, endpoint_posture
@@ -278,11 +278,11 @@ async def _expand_query(
     input: CodeSearchInput, org: str, ns: str, budget: code_deadline.Budget | None
 ) -> tuple[list[str] | None, int]:
     """(the identifiers the LLM proposes beside the query, the model calls spent: 1), or
-    (None, 0) when `expand` is unset, the read is LLM-free, the budget has no room for the
-    call or the namespace is over its LLM cap."""
+    (None, 0) when `expand` is unset, the read is LLM-free, LOOM_LLM_PROVIDER=none, the
+    budget has no room for the call or the namespace is over its LLM cap."""
     if (
         input.expand
-        and not reads_llm_free()  # an LLM-free read expands no query
+        and not no_llm_call()  # an LLM-free read, or LOOM_LLM_PROVIDER=none, expands no query
         and _budget_allows(budget, "query expansion", MODEL_LEG_MIN_MS)
     ):
         from server.code.app.answers import _propose_identifiers

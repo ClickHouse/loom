@@ -170,3 +170,33 @@ tests:
       - eval_time: 30m
         alertname: LoomDelegationRefusals
         exp_alerts: []
+  - name: a security canary round with one failed check, read by two web pods
+    interval: 1m
+    input_series:
+      - series: loom_security_canary_failing_checks{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0x10 1x20
+      - series: loom_security_canary_failing_checks{job="loom/loom.loom",instance="loom-web-2:12"}
+        values: 0x11 1x19
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomSecurityCanaryFailed
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LoomSecurityCanaryFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: loom/loom.loom
+            exp_annotations:
+              summary: The security canary's last round failed 1 checks
+              description: "A refusal the deployment must make did not hold, or a check could not run. loom doctor --security names each check."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsecuritycanaryfailed
+  - name: a security canary whose checks all pass fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_security_canary_failing_checks{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomSecurityCanaryFailed
+        exp_alerts: []

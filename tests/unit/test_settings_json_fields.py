@@ -60,7 +60,14 @@ _COMPANIONS = {
     "inference_identity_headers_json": {"inference_gateway_hosts": "gateway.example"},
     "document_extractor_tokens_json": {"document_extractor_url": "http://extractor:8790"},
 }
-_ARRAYS = ["code_repos_json", "code_test_gate_run_templates", "sealing_kms_command"]
+_ARRAYS = [
+    "code_repos_json",
+    "code_test_gate_run_templates",
+    "sealing_kms_command",
+    "security_canary_namespaces",
+]
+# An array field whose own check takes only some arrays: one it takes.
+_ARRAY_SAMPLES = {"security_canary_namespaces": '["probe-x", "probe-y"]'}
 _CANARY = "s3cr3t-canary"
 
 
@@ -90,7 +97,8 @@ def test_an_object_field_takes_empty_or_an_object(field: str) -> None:
 
 @pytest.mark.parametrize("field", _ARRAYS)
 def test_an_array_field_takes_empty_or_an_array(field: str) -> None:
-    assert getattr(_load(**{field: '[{"a": 1}]'}), field) == '[{"a": 1}]'
+    sample = _ARRAY_SAMPLES.get(field, '[{"a": 1}]')
+    assert getattr(_load(**{field: sample}), field) == sample
     with pytest.raises(ValidationError, match="must be a JSON array"):
         _load(**{field: '{"a": 1}'})
 

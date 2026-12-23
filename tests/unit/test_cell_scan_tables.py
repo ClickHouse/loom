@@ -34,6 +34,7 @@ _DATA_TABLES = frozenset(
         "loom.blob_uploads",
         "loom.governance_outbox",
         "loom.categories",
+        "loom.chunk_ivf",
         "loom.chunk_supersessions",
         "loom.chunk_term_freq",
         "loom.chunk_terms",
@@ -253,6 +254,8 @@ _DATA_TABLES = frozenset(
         "loom.run_state",
         "loom.search_misses",
         "loom.search_trace_log",
+        # A round's org is security_canary_org, run only where it takes the org's work.
+        "loom.security_canaries",
         "loom.service_accounts",
         "loom.session_brief_marks",
         "loom.session_brief_revisions",
