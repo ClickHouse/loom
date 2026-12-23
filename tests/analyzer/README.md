@@ -32,7 +32,8 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      admin readers, boot reads
   tracker.py         tracker links, daily roll-up, backport report and record-vector readers
   auth.py            server/auth/: grant and revocation reads, the sign-in state's
-                     compare-and-set, the JIT registry reads, SCIM reads
+                     compare-and-set, the JIT registry reads, SCIM reads, the
+                     namespace label state reads
 shapes.txt           committed shape list: <shape12>\t<200-char head, literals masked>
 test_corpus.py       the tests CI runs
 ```

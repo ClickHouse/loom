@@ -18,6 +18,7 @@ import pytest
 from server.auth import context as auth_context
 from server.core import ch, key_rewrite, pg
 from server.core.datetimes import UNIX_EPOCH
+from server.erasure.app import receipt_markers
 from server.knowledge.app import catalog, document_removals, mirrors
 from server.knowledge.app import revocation_purge as rp
 from server.knowledge.app.removal_audit import address_sha256
@@ -100,6 +101,8 @@ class World:
         self.receipts_deleted: list[tuple[str, str, str]] = []
         # (namespace, addresses, recalled only) of each delete of receipts by address
         self.receipts_at: list[tuple[str, list[str], bool]] = []
+        # the removal id of the audit chain's markers each receipt delete writes first
+        self.marked: list[str] = []
         self.walk_bounds: list[datetime] = []  # each copy walk's deletion bound
         self.own_docs: set[str] = set()  # addresses where the source's namespace holds a document
         self.now = LEARNED + timedelta(minutes=20)
@@ -374,12 +377,22 @@ class World:
         assert ns == NS and ch.decision_reads_var.get()
         return {u: SimpleNamespace(deleted=False) for u in uris if u in self.own_docs}
 
-    async def delete_receipts(self, org: str, ns: str, source_id: str) -> None:
+    async def delete_receipts(
+        self, org: str, ns: str, source_id: str, *, mark: receipt_markers.Revoked
+    ) -> None:
+        self.marked.append(mark.removal_id)
         self.receipts_deleted.append((org, ns, source_id))
 
     async def delete_receipts_at(
-        self, org: str, ns: str, uris: Sequence[str], *, recalled_only: bool = False
+        self,
+        org: str,
+        ns: str,
+        uris: Sequence[str],
+        *,
+        mark: receipt_markers.Revoked,
+        recalled_only: bool = False,
     ) -> None:
+        self.marked.append(mark.removal_id)
         self.receipts_at.append((ns, list(uris), recalled_only))
 
     @contextlib.asynccontextmanager
@@ -625,6 +638,8 @@ async def test_the_leg_removes_then_purges_every_copy_and_files_the_receipt(
     walked = [u for c in world.removed_calls for u in c["uris"]]
     assert world.receipts_at == [(NS, sorted(walked, key=address_sha256), False)]
     assert world.receipts_deleted == [(ORG, NS, "s-1")]
+    # each writes the audit chain's `revoked` markers first, under the revocation's id
+    assert world.marked == [f"s-1@{LEARNED.isoformat()}"] * 2
     entry = world.entry()
     assert (entry.state, entry.purged, entry.deferred) == ("done", rp.PURGE_SLICE + 5, 0)
     n = rp.PURGE_SLICE + 5
