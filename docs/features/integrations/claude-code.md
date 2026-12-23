@@ -2255,7 +2255,7 @@ that stayed silent as `on the same topic`, `past the limit`, `after 8 lookups` o
 The comparison runs on your machine. Its state files hold hashes of terms and file names,
 never a word of a prompt or a path, and are not sent. A `loom: no-recall` prompt is
 compared too and asks for nothing, so its follow-up is no new topic; off the record nothing
-is kept. A plugin older than 1.2.658 reads `topic` as `off`.
+is kept. A plugin older than 1.2.664 reads `topic` as `off`.
 
 ### Compare sessions with and without recalled memory
 

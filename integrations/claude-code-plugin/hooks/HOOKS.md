@@ -649,7 +649,7 @@ asks for nothing, so its follow-up is no new topic. A change of topic that comes
 during a pause, or in a prompt with nothing to look up, is read into the state
 and not recalled later. A host's own notice that a background task ended is not
 read. In a session that recalled before the mode was `topic`, the next prompt
-fills the state and is not recalled. A plugin older than 1.2.658 reads `topic`
+fills the state and is not recalled. A plugin older than 1.2.664 reads `topic`
 as `off`.
 
 **What the run says of the recall.** `cost.record_turns` and the metadata of

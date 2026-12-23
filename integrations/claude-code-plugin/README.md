@@ -775,7 +775,7 @@ follow-up is not searched in memory and sends no recall request. After the first
 recall a session gets at most four more that add something, of at most eight
 asked, and one after each compaction. The words are compared on this machine;
 the state file holds hashes, never a word, and is not sent. A plugin older than
-1.2.658 reads `topic` as `off`.
+1.2.664 reads `topic` as `off`.
 
 **A share of sessions can go without recalled memory**, to measure what the
 recall changes. `LOOM_RECALL_HOLDOUT=10` holds out one session in ten: its hooks
