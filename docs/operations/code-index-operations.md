@@ -3607,8 +3607,8 @@ from that one; one the two passes name from different commits is owed in full. A
 the key names whose `go.mod` the branch no longer holds leaves the key, and each module
 that holds one of its files marked from its base runs from that base in its place, or in
 full where the key names it from another commit: where the module was added after the
-watermark's commit and taken out again, no window from there names those files. For a
-module the key owes in full, which may have been owed from an earlier commit whose
+watermark's commit and taken out again, no window from there names those files. For such
+a module the key owes in full, which may have been owed from an earlier commit whose
 unbuilt marks still stand, a file marked unbuilt from any base counts, and the module
 holding it runs in full. Where the window from the watermark takes the `go.mod` out, it
 hands each such file on to the module above or deletes it, and no module runs from the

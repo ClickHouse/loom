@@ -133,9 +133,10 @@ async def test_a_read_by_value_prefix_takes_the_unbuilt_marks_of_every_base(
         "b.go": "unbuilt:",
         "c.go": "b" * 40,
         "d.go": REVISION_MARK + "c" * 40,
-        "e.go": "",
+        "e.go": "unbuilt:" + "e" * 40,
     }
     await repo.set_states(org, ns, {f"scip_stale:go:{p}": v for p, v in marks.items()})
+    await repo.set_states(org, ns, {"scip_stale:go:e.go": ""})  # a later version empties it
     assert await repo.scip_stale_marks(org, ns, "go", value_prefix="unbuilt:") == {"a.go", "b.go"}
     assert await repo.scip_stale_marks(org, ns, "go") == {"a.go", "b.go", "c.go", "d.go"}
 

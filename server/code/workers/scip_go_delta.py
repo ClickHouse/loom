@@ -50,19 +50,19 @@ that entry past its move unless a run of it built the module from the entry's ba
 in full, and owes in full a module the two name from different commits; one the key
 owes in full where the pass's map did not, as another pass may have written its rows,
 has its files with rows marked stale (`_absorb`, `_still_owed`, `_keep_owed_whole`). A
-module still owed whose `go.mod` the target lacks leaves the key, and each module that
-holds one of its files marked from its base, or from any base where the key owes it in
-full, is owed from that entry's base in its place, or in full where the pass's map owes
-it from another commit, whether the pass read the entry or another pass wrote it since
-(`_known_retry`, `_absorb`, `_of_checkout`), but for a file the window from the
-watermark hands on or deletes with it, which that window's runs answer for. A module
-whose delta applied is built, whatever line of the output names it failed. A module
-noted `unavailable` runs again when a window changes it, or with a module that failed or
-was held beside it. A module failure that no retry key names clears the watermark, so
-every module runs until a run gets as far as naming the modules that failed; the commit
-it clears is kept first (`DELETED_SINCE`), so the full run, in that pass or a later one,
-still retires the Go files the branch deleted since, and so does a pass that finds the
-watermark set to its target since by another writer.
+module still owed whose `go.mod` the target lacks leaves the key, and each module
+holding one of its files marked from the entry's base, or from any base where the entry
+is a full run's, is owed in its place from that base, or in full where the pass's map
+owes the holder from another commit, whether the pass read the entry or another pass
+wrote it since (`_known_retry`, `_absorb`, `_of_checkout`), but for a file the window
+from the watermark hands on or deletes with it, which that window's runs answer for. A
+module whose delta applied is built, whatever line of the output names it failed. A
+module noted `unavailable` runs again when a window changes it, or with a module that
+failed or was held beside it. A module failure that no retry key names clears the
+watermark, so every module runs until a run gets as far as naming the modules that
+failed; the commit it clears is kept first (`DELETED_SINCE`), so the full run, in that
+pass or a later one, still retires the Go files the branch deleted since, and so does a
+pass that finds the watermark set to its target since by another writer.
 Each refused delta holds the run it came from (a retry's base, or the window's), and a
 pass runs the runs that are not held. A held module is still owed. Every pass
 writes the record its own modules give, whatever record it finds (`_record_pass`): a
@@ -740,10 +740,9 @@ async def _unbuilt_under(repo: CodeRepo, cfg: RepoConfig, base: str, gone: list[
     mark (`_apply_run`). A skipped document's mark and a revision mark are no unbuilt
     marks, and the read leaves them out; the paths are matched off the event loop, as the
     marks of every module can be many."""
-    value, value_prefix = (_UNBUILT + base, "") if base else ("", _UNBUILT)
     with own_write_reads():  # a stopped pass can have written them just now
-        marked = await repo.scip_stale_marks(
-            cfg.org, cfg.namespace, PRODUCER, value=value, value_prefix=value_prefix
+        marked = await repo.scip_stale_marks(  # a base is a whole sha, or "" for every base
+            cfg.org, cfg.namespace, PRODUCER, value_prefix=_UNBUILT + base
         )
     return await asyncio.to_thread(
         lambda: {p for p in marked if any(m == "." or p.startswith(f"{m}/") for m in gone)}

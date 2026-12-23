@@ -17041,10 +17041,10 @@ in ClickHouse as before.
      the module above or deletes with it, which N's run of that module over the window
      applies or retires, or leaves the module owed from the window's base, and which a
      module the key already owes from another base applies or retires in its run from
-     there, or in full where that run misses the file. For an entry owed in full, whose
-     `""` can have replaced an earlier base whose `unbuilt:` marks still stand, a file
-     marked `unbuilt:` from any base counts, and the module holding it is owed in full. N
-     writes a module that failed to the key before it marks the module's files
+     there, or in full where that run misses the file. For such an entry owed in full,
+     whose `""` can have replaced an earlier base whose `unbuilt:` marks still stand, a
+     file marked `unbuilt:` from any base counts, and the module holding it is owed in
+     full. N writes a module that failed to the key before it marks the module's files
      `unbuilt:`, so an N pass that stops between leaves no mark that no retry ends; N-1
      writes no such mark. N-1 writes the key from the map it read, holding no such lease,
      just before its move, and after its checkout where it drops a name that is no module

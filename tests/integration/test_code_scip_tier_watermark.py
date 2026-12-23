@@ -689,7 +689,7 @@ async def test_a_pass_that_stops_at_any_write_of_a_failed_module_leaves_no_mark_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["after", "while-it-builds", "moved"])
+@pytest.mark.parametrize("case", ["after", "while-it-builds", "moved", "in-full"])
 async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no_mark_unowed(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
 ) -> None:
@@ -706,10 +706,13 @@ async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no
     stale, and the next pass at `d` runs the root from `a` and ends the mark. Where the
     pass at `b` moves, the window from `b` names the manifest's removal and hands the file
     on to the root: the pass at `d` runs the root from `b` beside `lib`, not in full, and
-    the root's build at `d` applies the file and ends its mark."""
+    the root's build at `d` applies the file and ends its mark. Where the key owes `svc`
+    in full by then, as a retry of it from `a` writes before its apply (`_owe_whole`),
+    the pass at `d` reads the file's mark from `a` as one of `svc`'s, runs the root in
+    full in `svc`'s place, and the root's build at `d` applies the file and ends the mark."""
     from server.code.app.index.entry_lock import tier_rows
 
-    overlap, moved = case == "while-it-builds", case == "moved"
+    overlap, moved, whole = case == "while-it-builds", case == "moved", case == "in-full"
 
     org, ns = unique_org("scip-go-unmoduled"), "code-go-unmoduled"
     repo = await _repo()
@@ -804,6 +807,8 @@ async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no
         b_stopped.set()
         assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": a})
         assert await repo.scip_stale_marks(org, ns, "go", value=f"unbuilt:{a}") == {old}
+        if whole:
+            await repo.set_state(org, ns, go_worker.RETRY, json.dumps({"svc": ""}))
         if overlap:
             assert await later
     if overlap:
@@ -823,9 +828,10 @@ async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no
         "after": [(a, d, [".", "lib"])],
         "while-it-builds": [(a, d, ["lib"]), (a, d, ["."])],
         "moved": [(b, d, [".", "lib"])],
+        "in-full": [("--full", d, ["."]), (a, d, ["lib"])],
     }
     assert runs[1:] == after[case]
-    assert await _names(repo, org, ns, old) == {"root.d" if moved else "root.a"}
+    assert await _names(repo, org, ns, old) == {"root.d" if moved or whole else "root.a"}
     assert await _names(repo, org, ns, other) == {"lib.d"}
 
 
