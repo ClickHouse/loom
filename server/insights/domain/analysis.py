@@ -199,14 +199,15 @@ _EVENT_COLUMNS = (
         "returned_items",
         "Nullable(UInt32)",
         "how many items the reply to a served read carried, an abstaining search's "
-        "included: the hits, rows or finds of a list read (memory.search, memory.list, "
-        "knowledge.search with its live sources' hits, code.search, every record list of "
-        "search.query's sections, its tracker's closest and nearest records included, a "
-        "knowledge.get of several documents and others), a bulk read's keys found, 1 or 0 "
-        "for a read of one item; 0 only when it carried no find; NULL when no count is "
-        "recorded: a failed call, a marked row, a write or admin op, a read whose op "
-        "records no list count, a list read an older build recorded (whose knowledge.get "
-        "of several documents reads 1 or 0)",
+        "included: the hits, rows or finds of a list read (memory.search with the hits of "
+        "the namespaces a taken_up search reads, memory.list, knowledge.search with its "
+        "live sources' hits, code.search, every record list of search.query's sections, "
+        "its tracker's closest and nearest records included, a knowledge.get of several "
+        "documents and others), a bulk read's keys found, 1 or 0 for a read of one item; "
+        "0 only when it carried no find; NULL when no count is recorded: a failed call, a "
+        "marked row, an idempotent replay, whose row records no answer, a write or admin "
+        "op, a read whose op records no list count, a list read an older build recorded "
+        "(whose knowledge.get of several documents reads 1 or 0)",
     ),
     _c(
         "error_class",

@@ -1149,9 +1149,15 @@ def _spanned(
 ) -> Fitted:
     """The reply `payload` holding the first `k` of `lists`' items in serve order, with
     its `Fitted.kept` and `Fitted.carried`."""
-    kept = _kept_counts(lists, k, offset)
-    carried = _kept_counts(lists, k, offset, in_part=True)
-    return Fitted(payload, dropped, cut, kept, carried, live_dropped, live_handle)
+    return Fitted(
+        payload,
+        dropped,
+        cut,
+        kept=_kept_counts(lists, k, offset),
+        carried=_kept_counts(lists, k, offset, in_part=True),
+        live_dropped=live_dropped,
+        live_handle=live_handle,
+    )
 
 
 def _kept_counts(

@@ -1380,19 +1380,10 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "hits": "0" if result.get("abstain") is True else str(hits)}
 
 
-# The table form of a section's `results` beside it, which the transport renders from
-# those results under `format: "table"`.
-_TABLE_FORM = "the table form of the results beside it, rendered from them"
-
-# The lists of each read's answer whose items `out_served_n` counts (`_list_count`): the
-# found lists `ASSISTANT_FOUND_FIELD` names, a knowledge search's hits and its live
-# sources' hits, the documents of a knowledge.get of several, and every record list of a
-# sectioned search's sections: its planes' and catalogue cards' hits, its profile
-# sections, its tracker's records with the closest and nearest ones, and its live sources'
-# hits and rows. A list the reply carries less of is read as the reply carried it
-# (`_held`).
+# The lists of each read's answer whose items `out_served_n` counts (`_list_count`).
 SERVED_LISTS: dict[str, tuple[str, ...]] = {
     **ASSISTANT_FOUND_FIELD,
+    "memory.search": ("results", "taken_up_results"),
     "knowledge.search": ("results", "live.results"),
     "knowledge.get": ("items",),
     "search.query": (
@@ -1409,23 +1400,134 @@ SERVED_LISTS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-# The lists of those answers' sections that hold no item the reply carries, each with
-# why. Every list of an op's reply shape and of the sections of `search.query` and
-# `knowledge.search` is in `SERVED_LISTS` or here (tests/unit/test_ledger_served_items.py).
+_TABLE_FORM = "the table form the transport renders in place of `results`, from the same hits"
+_APPLIED = "the request options served otherwise than sent"
+_SKIPPED = "the parts of the read that did not run, each with why"
+_COUNTS = "row counts by a property, not rows"
+_IDENTITY = "the names the namespace's identity widened or hides"
+_NAMED = "named by the one document a single read serves, not served"
+_OF_THE_HITS = "of the hits in `results`, not hits"
+
+# The lists of those answers that hold no item `out_served_n` counts, each with why. Every
+# list of a counted op's answer, and of each section a counted list is in, is in
+# `SERVED_LISTS` or here (tests/unit/test_ledger_served_items.py).
 UNSERVED_LISTS: dict[str, dict[str, str]] = {
+    "memory.search": {
+        "namespaces_searched": "the namespaces the search read",
+        "namespaces_skipped": "the namespaces the search left unread",
+        "degraded": "what the answer fell back on or left out",
+        "identity": _IDENTITY,
+    },
+    "memory.ask": {
+        "memory_keys": "the keys " + _OF_THE_HITS,
+        "memory_key_versions": "the versions of `memory_keys`",
+        "upstream_changed_keys": "the keys of `memory_keys` whose upstream changed",
+        "cited_sessions": "the sessions " + _OF_THE_HITS,
+        "facets": "the facets that widened the synthesis window",
+        "decomposed": "the sub-questions the read retrieved apart",
+        "entity_followed": "the entities the second hop followed",
+        "deep_keys": "the keys whose source turns the read opened",
+    },
+    "memory.inspect": {
+        "skipped": _SKIPPED,
+        **{
+            f"{side}.{breakdown}": _COUNTS
+            for side in ("own", "others")
+            for breakdown in ("by_type", "by_status", "by_source_class", "top_tags", "categories")
+        },
+        "own.refs": "the identity column and scope the view's definition names",
+        "others.refs": "the identity column and scope the view's definition names",
+    },
+    "facts.traverse": {
+        "hubs": "the entities the walk reported but did not expand",
+        "identity": _IDENTITY,
+    },
     "knowledge.search": {
+        "columns": _TABLE_FORM,
+        "rows": _TABLE_FORM,
+        "applied": _APPLIED,
+        "namespaces_skipped": "the namespaces the search left unread",
+        "vector_methods": "the methods that ranked the vector leg",
+        "lexical_methods": "the methods that ranked the lexical leg",
+        "vector_index_skipped": "the namespaces whose vector index the search did not use",
+        "tie_shortlisted_legs": "the legs whose ties the vector read broke",
         "live.sources": "each live source's outcome, not a hit",
         "live.columns": _TABLE_FORM,
         "live.rows": _TABLE_FORM,
     },
+    "knowledge.list": {
+        "drafts": "the drafts of the listed namespaces and prefix, asked beside the rows",
+        "checked": "the check state of each repository, answered with no rows too",
+    },
+    "knowledge.inspect": {
+        "findings": "the document checks' results, a clean check among them",
+        "ingest_findings": "the ingestion checks' results, a clean check among them",
+        "memory_findings": "the memory rows an audit flags, beside the documents",
+        "repositories": "the repositories the documents describe",
+        "check_results": "one per text the call asked checked",
+        "removal_effects": "one per address the call named",
+        "skipped": _SKIPPED,
+    },
+    "knowledge.get": {
+        "tags": "the document's tags",
+        "stale_sections": "the document's open marks",
+        "derived_from": "the documents it was built from, " + _NAMED,
+        "replaces": "the documents it replaces, " + _NAMED,
+        "rests_on": "the decisions it rests on, " + _NAMED,
+        "drafts": "the document's drafts, without their text",
+        "passages": "the one document's text, by passage",
+        "hidden_passages": "where the document's hidden passages are",
+        "hold_ids": "the holds that preserve the document",
+        "applied": _APPLIED,
+        "ignored_args": "the request fields the answer did not apply",
+    },
     "search.query": {
+        "applied": _APPLIED,
         **{
             f"{section}.{form}": _TABLE_FORM
             for section in ("memory", "knowledge", "catalog", "live")
             for form in ("columns", "rows")
         },
         "tracker.signals": "the defect report's signals the query showed, not records",
-        "tracker.namespaces": "the namespaces the duplicate check read",
+        "tracker.namespaces": "the trackers a duplicate check or a tracker search read",
+    },
+    "code.search": {
+        "lessons": "the memories about the top hits' files, beside the hits",
+        "legs_timed_out": _SKIPPED,
+    },
+    "code.symbol": {
+        "lead": "the first definition's callers and tests",
+        "candidates": "source pointers when nothing resolved, which are no find",
+        "uses": "the lines that mention the definitions' name",
+        "documented_in": "the document sections that cite the definition",
+        "neighbours": "the graph around the definitions",
+        "edit_targets": "each name an edit context resolved, over the same definitions",
+        "names_not_read": "the names the call did not answer",
+        "read_sources": "the source an edit context read beside the definitions",
+    },
+    "insights.query": {
+        "columns": "the columns of `rows`",
+        "doc_sets": "the document sets the statement read",
+    },
+    "namespace.audit": {"skipped": _SKIPPED},
+    "namespace.validate": {"skipped": _SKIPPED},
+    "namespace.tune": {
+        "skipped": _SKIPPED,
+        "code_skipped": "why the code source drafted less, beside `skipped`",
+    },
+    "namespace.taxonomy": {
+        "entities": "a ranking of the same rows' entities, beside the tags this read's find is",
+        "memory_types": _COUNTS,
+        "communities": "the clusters of the entity graph",
+    },
+    "namespace.summary": {
+        "top_entities": "the best-linked entities, beside the type counts this read's find is",
+    },
+    "namespace.worklist": {
+        "items": "the memory rows of the kinds counted, a kind that waits being this read's find",
+        "entries": "the other rows of the kinds counted, a kind that waits being this read's find",
+        "not_listed": "the kinds not read, each with why",
+        "unknown_kinds": "the kind names the server does not know",
     },
 }
 

@@ -3,8 +3,10 @@ fit the reply to its budget (`reply_budget.fit_answer`), which notes the lists i
 less of, and the ledger counts those of the handler's answer the reply held. A cut reply
 counts what it kept, each page that continues it counts its own slice, an MCP
 `code.search` reply counts the places it lists, which the transport cuts before the fit,
-an MCP `search.query` reply counts the hits of every section it carries, and an HTTP
-`knowledge.search` reply counts its live sources' hits."""
+an MCP `search.query` reply counts the hits of every section it carries, an HTTP
+`knowledge.search` reply counts its live sources' hits and an HTTP `memory.search` reply
+the hits of the namespaces its caller took up. Every list of a counted op's answer is
+counted or left out with a reason (`SERVED_LISTS`, `UNSERVED_LISTS`)."""
 
 from __future__ import annotations
 
@@ -13,11 +15,14 @@ from types import SimpleNamespace, UnionType
 from typing import Annotated, Any, Union, get_args, get_origin, get_type_hints
 
 import pytest
+from pydantic import BaseModel
+from typing_extensions import is_typeddict
 
 from server.code.domain.units import estimate_json_tokens
 from server.core import request_work
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.memory.api.models_crud import MemoryListInput
+from server.memory.api.models_loom_search import SearchOutput
 from server.observability import ledger
 from server.observability.event_args import SERVED_LISTS, UNSERVED_LISTS
 from server.observability.events import AgentEvent
@@ -105,6 +110,27 @@ async def test_a_cut_reply_counts_the_items_it_kept_and_each_page_its_slice(
     assert sum(counts) == ENTRIES
 
 
+async def test_the_items_a_cut_reply_carried_are_read_by_its_own_op_alone() -> None:
+    op = OPERATIONS_BY_NAME["memory.list"]
+    arguments = {"org": "acme", "namespace": "team", "agent": "a"}
+    answer = _answer()
+    with request_work.bind(request_work.RequestWork()), bind_budget(ReplyBudget(CHARS, "call")):
+        fitted = await fit_answer(
+            op,
+            answer,
+            dict(answer),
+            input_obj=MemoryListInput(**arguments),
+            auth=None,
+            measure=HTTP_MEASURE,
+        )
+        kept = len(fitted.payload["entries"])
+        assert 0 < kept < ENTRIES
+        # The fit noted the span of `entries` the reply carried (`Fitted.carried`) for the
+        # row of `memory.list`; a row of another op in the same request reads none of it.
+        assert request_work.reply_carried("memory.list") == {"entries": (0, kept, ENTRIES)}
+        assert request_work.reply_carried("memory.search") == {}
+
+
 async def test_a_reply_that_holds_the_whole_answer_counts_all_of_it(emitter: _Emitter) -> None:
     op = OPERATIONS_BY_NAME["memory.list"]
     arguments = {"org": "acme", "namespace": "team", "agent": "a"}
@@ -118,8 +144,6 @@ async def test_a_reply_that_holds_the_whole_answer_counts_all_of_it(emitter: _Em
             auth=None,
             measure=HTTP_MEASURE,
         )
-        # A row of another op in the same request reads no kept list of this one.
-        assert request_work.reply_carried("memory.search") == {}
         ledger.emit_agent_event(
             op_name=op.name,
             identity=IDENTITY,
@@ -318,12 +342,17 @@ async def test_an_mcp_search_query_counts_the_hits_its_reply_carries(
     assert row.args["out_served_n"] == str(sum(carried))
 
 
-async def _http_knowledge_search(
-    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch, chars: int | None
+async def _http_finish(
+    emitter: _Emitter,
+    monkeypatch: pytest.MonkeyPatch,
+    op_name: str,
+    arguments: dict[str, Any],
+    answer: dict[str, Any],
+    chars: int | None,
 ) -> tuple[dict[str, Any], AgentEvent]:
-    """An HTTP `knowledge.search` over an empty index whose asker's live sources answered
-    eight hits, finished by the transport (`_finish_success`) under a reply budget of
-    `chars` when given, in the call's own work bag."""
+    """An HTTP call of `op_name` whose handler answered `answer`, finished by the transport
+    (`_finish_success`) under a reply budget of `chars` when given, in the call's own work
+    bag."""
     from server.observability import metrics
 
     async def no_rows(op: Any, **kw: Any) -> None:
@@ -331,6 +360,23 @@ async def _http_knowledge_search(
 
     monkeypatch.setattr(http, "post_handler_rows", no_rows)
     monkeypatch.setattr(metrics, "record_search_quality", lambda *a, **kw: None)
+    op = OPERATIONS_BY_NAME[op_name]
+    call = http._HttpCall(
+        request_id="r", raw_body=dict(arguments), identity={"org": "acme", "namespace": "team"}
+    )
+    budget = ReplyBudget(chars, "call") if chars is not None else ReplyBudget()
+    with request_work.bind(request_work.RequestWork()), bind_budget(budget):
+        body = await http._finish_success(
+            op, call, op.input_model(**arguments), answer, 0, (None, None)
+        )
+    return body, emitter.events[-1]
+
+
+async def _http_knowledge_search(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch, chars: int | None
+) -> tuple[dict[str, Any], AgentEvent]:
+    """An HTTP `knowledge.search` over an empty index whose asker's live sources answered
+    eight hits."""
     live = [
         {
             "id": f"l{i}",
@@ -343,16 +389,7 @@ async def _http_knowledge_search(
     ]
     answer = {"results": [], "embedding_model": "m", "live": {"results": live}}
     arguments = {"org": "acme", "namespace": "team", "query": "plan"}
-    op = OPERATIONS_BY_NAME["knowledge.search"]
-    call = http._HttpCall(
-        request_id="r", raw_body=dict(arguments), identity={"org": "acme", "namespace": "team"}
-    )
-    budget = ReplyBudget(chars, "call") if chars is not None else ReplyBudget()
-    with request_work.bind(request_work.RequestWork()), bind_budget(budget):
-        body = await http._finish_success(
-            op, call, op.input_model(**arguments), answer, 0, (None, None)
-        )
-    return body, emitter.events[-1]
+    return await _http_finish(emitter, monkeypatch, "knowledge.search", arguments, answer, chars)
 
 
 async def test_an_http_knowledge_search_counts_its_live_sources_hits(
@@ -368,67 +405,94 @@ async def test_an_http_knowledge_search_counts_its_live_sources_hits(
     assert row.args["out_served_n"] == str(carried)
 
 
-def _list_fields(model: Any) -> set[str]:
-    """The fields of `model`, a pydantic model or a typed dict, that hold a list."""
-    from pydantic import BaseModel
+async def test_an_http_memory_search_counts_the_hits_of_the_namespaces_taken_up(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hits = [
+        {"memory_key": f"k{i}", "value": "v", "namespace": "other", "author": "b"} for i in range(3)
+    ]
+    answer = {"results": [], "taken_up_results": hits, "embedding_model": "m"}
+    arguments = {
+        "org": "acme",
+        "namespace": "team",
+        "query": "plan",
+        "namespace_scope": "taken_up",
+    }
+    body, row = await _http_finish(emitter, monkeypatch, "memory.search", arguments, answer, None)
+    # The home namespace answered nothing; the reply carried the taken-up hits.
+    assert (body["results"], len(body["taken_up_results"])) == ([], 3)
+    assert row.args["out_served_n"] == "3"
 
-    def is_list(hint: Any) -> bool:
-        while get_origin(hint) is Annotated:
-            hint = get_args(hint)[0]
-        if get_origin(hint) in (Union, UnionType):
-            return any(is_list(arg) for arg in get_args(hint) if arg is not type(None))
-        return get_origin(hint) is list
 
+def _unwrapped(hint: Any) -> list[Any]:
+    """The types `hint` allows, without `Annotated` and `None`."""
+    while get_origin(hint) is Annotated:
+        hint = get_args(hint)[0]
+    if get_origin(hint) in (Union, UnionType):
+        return [t for arg in get_args(hint) if arg is not type(None) for t in _unwrapped(arg)]
+    return [hint]
+
+
+def _fields(model: Any) -> dict[str, Any]:
+    """The fields of `model`, a pydantic model or a typed dict, with their types."""
     if isinstance(model, type) and issubclass(model, BaseModel):
-        return {name for name, f in model.model_fields.items() if is_list(f.annotation)}
+        return {name: f.annotation for name, f in model.model_fields.items()}
+    return get_type_hints(model, include_extras=True)
+
+
+def _list_fields(model: Any) -> set[str]:
+    """The fields of `model` that hold a list."""
     return {
-        name for name, hint in get_type_hints(model, include_extras=True).items() if is_list(hint)
+        name
+        for name, hint in _fields(model).items()
+        if any(get_origin(t) is list for t in _unwrapped(hint))
     }
 
 
-def _section_lists() -> dict[str, set[str]]:
-    """Every list of the sections of `search.query`'s and `knowledge.search`'s answers, as
-    their models declare them, or as their builders write an untyped section."""
-    from server.knowledge.api.models_live_search import KnowledgeLiveResults
-    from server.memory.api.models_loom_search import (
-        CatalogSearchSection,
-        LiveSearchResults,
-        SearchSection,
-    )
-    from server.memory.app.loom_search.tracker_leg import lean_tracker_section
+def _section_lists(model: Any, section: str) -> set[str]:
+    """The lists of the `section` field of `model`, as its type declares them: a model or a
+    typed dict, or, for a search answer's sections its model types as a bare object, the
+    typed dict their builders return, and the conversation search's answer that
+    `_conversations_section` dumps with its hits under `results`."""
+    from server.knowledge.api.models_conversations import ConversationSearchOutput
+    from server.memory.app.loom_search.fanout import ProfileSection
+    from server.memory.app.loom_search.tracker_leg import TrackerSection
 
-    record = {"title": "t", "id": "1"}
-    tracker = lean_tracker_section(
-        {"items": [record], "closest": [record], "nearest": [record], "namespaces": ["ns"]},
-        {"signals": ["s"]},
-    )
-    conversations = OPERATIONS_BY_NAME["conversation.search"].output_model
-    sections = {
-        "memory": _list_fields(SearchSection),
-        "knowledge": _list_fields(SearchSection),
-        "catalog": _list_fields(CatalogSearchSection),
-        "live": _list_fields(LiveSearchResults),
-        # The conversation search's dump with its hits under `results` alone.
-        "conversations": (_list_fields(conversations) - {"hits"}) | {"results"},
-        # The profile section holds its matching sections under `results` alone.
-        "profile": {"results"},
-        "tracker": {key for key, value in tracker.items() if isinstance(value, list)},
-    }
-    return {
-        "search.query": {f"{name}.{key}" for name, keys in sections.items() for key in keys},
-        "knowledge.search": {f"live.{key}" for key in _list_fields(KnowledgeLiveResults)},
+    built = {"profile": ProfileSection, "tracker": TrackerSection}
+    if model is SearchOutput and section in built:
+        return _list_fields(built[section])
+    if model is SearchOutput and section == "conversations":
+        return (_list_fields(ConversationSearchOutput) - {"hits", "coverage"}) | {"results"}
+    (typed,) = [
+        t
+        for t in _unwrapped(_fields(model)[section])
+        if is_typeddict(t) or (isinstance(t, type) and issubclass(t, BaseModel))
+    ]
+    return _list_fields(typed)
+
+
+def _answer_lists(op_name: str) -> set[str]:
+    """Every list an answer of `op_name` holds: the lists of its output model, and those of
+    each section a list `SERVED_LISTS` counts for it is in."""
+    model = OPERATIONS_BY_NAME[op_name].output_model
+    sections = {path.split(".")[0] for path in SERVED_LISTS[op_name] if "." in path}
+    return _list_fields(model) | {
+        f"{section}.{key}" for section in sections for key in _section_lists(model, section)
     }
 
 
 def test_every_list_a_reply_holds_is_counted_or_left_out_with_a_reason() -> None:
-    reasons = {op: dict(paths) for op, paths in UNSERVED_LISTS.items()}
-    assert all(reason for paths in reasons.values() for reason in paths.values())
+    assert set(UNSERVED_LISTS) <= set(SERVED_LISTS)
     for op_name, served in SERVED_LISTS.items():
+        reasons = UNSERVED_LISTS.get(op_name, {})
+        assert all(reasons.values()), op_name
+        named = set(served) | set(reasons)
+        held = _answer_lists(op_name)
+        assert held - named == set(), op_name
+        # Nothing is counted or left out that the answer does not hold, and none both.
+        assert named - held == set(), op_name
+        assert set(served) & set(reasons) == set(), op_name
+        # The lists a reply budget cuts are lists of the answer.
         shape = OPERATIONS_BY_NAME[op_name].reply_shape
         cut = set(shape.paths) if shape is not None and shape.kind != "self" else set()
-        assert cut - set(served) - set(reasons.get(op_name, {})) == set(), op_name
-    for op_name, lists in _section_lists().items():
-        named = set(SERVED_LISTS[op_name]) | set(reasons.get(op_name, {}))
-        assert lists - named == set(), op_name
-    # Nothing is counted that no section of a sectioned search holds.
-    assert set(SERVED_LISTS["search.query"]) <= _section_lists()["search.query"]
+        assert cut <= held, op_name

@@ -478,6 +478,21 @@ def test_a_read_counts_the_items_its_reply_carried() -> None:
     assert cut["out_served_n"] == "2"
 
 
+def test_a_memory_search_counts_the_hits_of_the_namespaces_its_caller_took_up() -> None:
+    from server.observability.event_args import project_result
+
+    # Under `namespace_scope: "taken_up"` the home namespace can answer nothing while the
+    # taken-up namespaces answer: the reply carried those hits.
+    hit = {"memory_key": "a", "namespace": "other", "author": "b"}
+    taken_up = {"results": [], "taken_up_results": [hit, {**hit, "memory_key": "b"}]}
+    assert project_result(taken_up, op_name="memory.search")["out_served_n"] == "2"
+    both = {"results": [{"memory_key": "c"}], "taken_up_results": [{"memory_key": "a"}]}
+    assert project_result(both, op_name="memory.search")["out_served_n"] == "2"
+    # The fit cuts `results` alone, so a cut reply carries every taken-up hit.
+    cut = project_result(both, op_name="memory.search", carried={"results": (0, 0, 1)})
+    assert cut["out_served_n"] == "1"
+
+
 def test_a_count_of_finds_reads_0_for_an_answer_of_rows_that_are_no_find() -> None:
     from server.observability.event_args import project_result
 
