@@ -2,9 +2,10 @@
 schema.sql defines it. With merges stopped, the stub versions of keys filled,
 tombstoned, poisoned, spent or held since wait beside older stubs that are due: each key
 is judged by its newest row before the window's limit, so the due stubs come back, a held
-stub does not, and an older tombstoned row hides no newer live stub. The fakes elsewhere
-stand in for these reads; here they run (`tests/integration/test_embedding_dim_index.py`
-runs them on a live ClickHouse)."""
+stub does not, and an older tombstoned row hides no newer live stub. A stub row in
+another month's partition than its key's filled row, which no merge drops, takes no slot
+either. The fakes elsewhere stand in for these reads; here they run
+(`tests/integration/test_embedding_dim_index.py` runs them on a live ClickHouse)."""
 
 from __future__ import annotations
 
@@ -69,7 +70,7 @@ def test_each_key_is_judged_by_its_newest_row_before_the_limit() -> None:
 def test_a_key_whose_newest_row_is_tombstoned_poisoned_spent_or_held_takes_no_slot() -> None:
     """A tombstone, a poison mark, attempts at the limit (a lowered max_attempts leaves
     them without the mark) and a hold each write a newer row of a due stub's key, and the
-    due row stays a holder until a merge. Each kind's keys outnumber the window
+    due row keeps the key a holder until a merge. Each kind's keys outnumber the window
     (batch x 4) at versions above the stubs that wait, and none takes a slot from them."""
     batch, waiting, crowd = 5, 5, 21
     # Each kind: its first version, and the column and value its rewrite sets.
@@ -95,6 +96,40 @@ def test_a_key_whose_newest_row_is_tombstoned_poisoned_spent_or_held_takes_no_sl
             f"+ 1, {value} FROM numbers({crowd})",
         ]
     local = clickhouse_local.LocalCH(_table(), _NO_MERGES, *inserts)
+    rows = asyncio.run(
+        memory_repo.find_embedding_stubs(
+            batch_size=batch, max_attempts=5, ch=local, exclude_orgs=frozenset()
+        )
+    )
+    assert sorted(r["memory_key"] for r in rows) == [f"w{n:07d}" for n in range(waiting)]
+
+
+def test_stubs_stranded_in_another_months_partition_take_no_slot() -> None:
+    """A key's stub row of the memory's month, below a filled row of the current month,
+    never merges with it, since merges keep to a partition. More such keys than the
+    window (batch x 4), at versions above the stubs that wait, each judged by its newest
+    row, take no slot from them."""
+    batch, waiting, stranded = 5, 5, 21
+    key = "concat('{kind}', leftPad(toString(number), 7, '0'))"
+    local = clickhouse_local.LocalCH(
+        _table(),
+        f"INSERT INTO loom.memory_embeddings ({_COLUMNS}) SELECT {_ROW}, "
+        f"{key.format(kind='w')}, 'fact', 'shared', 'm', 0, now(), number + 1 "
+        f"FROM numbers({waiting})",
+        f"INSERT INTO loom.memory_embeddings ({_COLUMNS}) SELECT {_ROW}, "
+        f"{key.format(kind='s')}, 'fact', 'shared', 'm', 0, now() - INTERVAL 3 MONTH, "
+        f"100 + number FROM numbers({stranded})",
+        f"INSERT INTO loom.memory_embeddings ({_COLUMNS}) SELECT {_ROW}, "
+        f"{key.format(kind='s')}, 'fact', 'shared', 'm', 768, now(), 200 + number "
+        f"FROM numbers({stranded})",
+        "OPTIMIZE TABLE loom.memory_embeddings FINAL",
+    )
+    parts = clickhouse_local.run(
+        local.setup,
+        "SELECT memory_key, uniqExact(_partition_id) AS n FROM loom.memory_embeddings "
+        "WHERE memory_key LIKE 's%' GROUP BY memory_key HAVING n = 2",
+    )
+    assert len(parts) == stranded  # each key's two rows stay in two partitions
     rows = asyncio.run(
         memory_repo.find_embedding_stubs(
             batch_size=batch, max_attempts=5, ch=local, exclude_orgs=frozenset()
