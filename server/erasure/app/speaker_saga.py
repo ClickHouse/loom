@@ -978,6 +978,9 @@ async def name_only_count(run: SpeakerRun, ns: str) -> int:
 # ============================================================
 
 
+_NO_MATCH = DocMatch(turn_ids=(), labels=(), basis="", participants=(), turn_hashes=())
+
+
 @dataclass(frozen=True, slots=True)
 class Plan:
     m: DocMatch
@@ -1422,7 +1425,11 @@ async def _rewrite_page(
 async def _rewrite_retrying(
     run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], d: LoadedDoc, p: Plan
 ) -> Rewritten:
-    """The rewrite, and once more over a fresh head when the head moved since the load."""
+    """The rewrite, and once more over a fresh head when the head moved since the load.
+    A fresh head with nothing to change is recorded in place of the one planned, with no
+    turn removed: a turn of the planned head it still holds is kept by its own match (a
+    name alone, say), not one the saga removed that came back, and the versions below it
+    go as below any recorded document."""
     r = await speaker_documents.rewrite_document(
         run.org, ns, d, p.m, p.retitle_at, erasure_id=run.erasure_id, actor=run.actor
     )
@@ -1433,6 +1440,8 @@ async def _rewrite_retrying(
         return r
     again = plan_document(run, ns, fresh, sel)
     if again is None or not again.writes():
+        kept = again or Plan(m=_NO_MATCH, retitle_at=None, title_kept=False, new=p.new)
+        await run.record([("document", ns, fresh.source_uri, kept.value(fresh))])
         return Rewritten(False, False, fresh.row.revision, 0, 0, False)
     await run.record([("document", ns, fresh.source_uri, again.value(fresh))])
     r = await speaker_documents.rewrite_document(
@@ -2391,9 +2400,6 @@ def _release_retitle(se: SuppressionEntry, d: LoadedDoc, *, mirror: bool) -> dat
     return speaker_text.neutral_title_time(d.turn_map, d.row.ingested_at)
 
 
-_NO_MATCH = DocMatch(turn_ids=(), labels=(), basis="", participants=(), turn_hashes=())
-
-
 def _release_plan(
     se: SuppressionEntry, d: LoadedDoc, *, mirror: bool
 ) -> tuple[DocMatch, datetime | None]:
@@ -2432,9 +2438,9 @@ async def erase_released(
     any other deleted head, such as one written during the hold, one an `erased` record
     does not name, or a mirror's that names the person by a name alone, only the rows go
     (`_release_deleted`). ReleaseLeft for those still held, written again as their removal
-    ran, conflicted twice, leaky, still holding the person, or with a decision not
-    confirmed purged. Decision statements: a short read reports a document erased with the
-    person still stored."""
+    ran, deleted or purged as their rewrite ran, conflicted twice, leaky, still holding the
+    person, or with a decision not confirmed purged. Decision statements: a short read
+    reports a document erased with the person still stored."""
     with decision_reads():
         await _erase_released(org, namespace, docs, erasure_id=erasure_id, rows=rows)
 
@@ -2627,10 +2633,12 @@ async def _release_again(
     """The release's rewrite once more over the head written since its load, judged anew
     (`_release_plan`): what it wrote, and the keys of the turns it removed (none when the
     fresh head holds nothing of the person, so a passage the first head held by a stronger
-    key is not residue in a head that names them by a name alone)."""
+    key is not residue in a head that names them by a name alone). A conflict when no live
+    head is left: a deleted one, or none, is the next try's to judge."""
     fresh = (await speaker_documents.load_current(org, namespace, [uri])).get(uri)
     if fresh is None:
-        return Rewritten(False, False, 0, 0, 0, False), frozenset()
+        # Deleted since the load, or purged whole: the next try judges what is there.
+        return Rewritten(False, True, 0, 0, 0, False), frozenset()
     m, retitle_at = _release_plan(se, fresh, mirror=mirror)
     if not (m.turn_ids or m.participants or retitle_at is not None):
         return Rewritten(False, False, fresh.row.revision, 0, 0, False), frozenset()

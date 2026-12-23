@@ -10,7 +10,8 @@ pass purges (its head is gone, so no read finds it again), also once a namespace
 removed the entry, a deleted document whose removal a hold deferred purged, a silent
 attendee left on a document reported done, a held deleted document's rows left below a
 deleted head written since, a document written as the removal ran reported done before
-a try judged it, and a held deleted head that names the person in its title alone kept.
+a try judged it, a held deleted head that names the person in its title alone kept, and
+a document deleted as its rewrite ran reported done with its deleted head kept.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from server.erasure.domain.person_hash import person_hash
 from server.erasure.store.speaker_items import key_text
 from server.knowledge.app import removal_requests, speaker_documents
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.speaker_documents import Rewritten
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.store.document_purge import PurgeResult
 from tests.unit import speaker_world as sw
@@ -266,6 +268,28 @@ async def test_a_held_deleted_document_below_a_deleted_head_written_since_is_pur
     assert await _release(world, PLANNING) == []
     assert world.gone[(NS, PLANNING)] == again and (NS, PLANNING) not in world.privacy
     assert (NS, PLANNING) not in world.versions and world.below[(NS, PLANNING)] == 0
+
+
+# Fails when the release finishes a held document deleted between its load and its
+# rewrite: the rewrite's second try found no live head and answered as though nothing
+# were left to do, so the rows below were purged and the deleted head kept the person's
+# turns, restorable. The next try judges the deleted head and removes it for good.
+async def test_a_held_document_deleted_as_the_release_rewrites_it_is_removed_at_the_next_try(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    said = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
+    world.add(said)
+
+    async def deleted_meanwhile(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        world.add(world.live.pop((NS, PLANNING)), deleted=True)
+        return Rewritten(False, True, d.row.revision, 0, 0, False)
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", deleted_meanwhile)
+    assert await _release(world, PLANNING) == [PLANNING]
+    assert world.gone[(NS, PLANNING)] == said and (NS, PLANNING) not in world.privacy
+    assert await _release(world, PLANNING) == []
+    assert world.privacy[(NS, PLANNING)] == said.row.doc_id and (NS, PLANNING) not in world.gone
 
 
 # Fails when the release keeps a held deleted document whose head names the person in its

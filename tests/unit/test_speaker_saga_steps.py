@@ -1628,6 +1628,26 @@ async def test_a_new_deleted_document_titled_by_the_person_is_counted(world: Wor
     assert await speaker_saga.speaker_residue(run) == {}
 
 
+# Fails when a scope namespace's census counts a document recorded `erased` with its
+# deleted head and no removal record under a key that reopens the rewrite alone: only
+# `speaker.purge_versions` writes that record, so the resumes would rerun the rewrite and
+# fail on the same count for good.
+async def test_a_scope_document_recorded_erased_under_a_deleted_head_reopens_the_purge(
+    world: World,
+) -> None:
+    _removed_since(world, held=True)
+    last = world.live.pop((NS, PLANNING))
+    world.add(last, deleted=True)
+    run = _from_preview(world)
+    await _all_but_the_purge(run)
+    value = {"rev": 3, "deleted": True, "doc_id": last.row.doc_id}
+    assert world.recorded("erased", NS) == {PLANNING: value}
+    seen = await _resume_until_clean(run)
+    assert seen == [{"versions:loom.documents": 1}, {}]
+    assert census.steps_to_reopen(seen[0], "speaker") == {"speaker.purge_versions"}
+    assert (NS, PLANNING) not in world.gone and world.privacy[(NS, PLANNING)] == last.row.doc_id
+
+
 # Fails when a scope namespace's purge removes an address recorded `erased` with its
 # deleted head by that record alone once the source wrote the address again: the removal
 # takes the new head and its record then names it, so the purge of the document recorded
@@ -1904,6 +1924,44 @@ async def test_a_released_mirror_head_written_since_naming_the_person_by_name_al
     assert world.rewritten == []
     assert world.head(PLANNING, ns=MIRROR).text == named.text
     assert (MIRROR, PLANNING) not in world.versions
+
+
+# Fails when the rewrite's second try at a mirror document keeps a head the source wrote
+# since that names the person by a name alone, while the document's record still names
+# the turns the first plan removed: that head holds one of them byte for byte, which the
+# census counts as a removed turn back, so every resume reruns the rewrite, which keeps
+# the head again, and the saga never completes.
+async def test_a_mirror_head_written_during_the_rewrite_naming_the_person_by_name_alone_is_kept(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)], ns=MIRROR)
+    world.add(said)
+    named = sw.timed(
+        PLANNING,
+        [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)],
+        (Participant("Ana Ruiz", "", ""), BEN),
+        revision=3,
+        ns=MIRROR,
+    )
+    rewrite = speaker_documents.rewrite_document
+
+    async def written_since(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        if d == said:  # the source writes the address as the first rewrite runs
+            world.below_head(world.live.pop((MIRROR, PLANNING)))
+            world.add(named)
+            return Rewritten(False, True, d.row.revision, 0, 0, False)
+        return await rewrite(org, ns, d, *args, **kw)
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", written_since)
+    world.preview()
+    world.live_mirrors = {NS: MIRROR}
+    run = _from_preview(world, names=["Ana Ruiz"], mirrors={MIRROR: "include"})
+    await _all_steps(run)
+    assert world.rewritten == []
+    assert world.head(PLANNING, ns=MIRROR).text == named.text
+    assert world.recorded("document", MIRROR)[PLANNING]["removed"] == []
+    assert (MIRROR, PLANNING) not in world.versions
+    assert await _resume_until_clean(run) == [{}]
 
 
 # Fails when the release of a held mirror copy applies the choices made for the document
