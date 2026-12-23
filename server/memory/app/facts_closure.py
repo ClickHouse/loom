@@ -57,19 +57,18 @@ class Closure:
     """What a closure walks: the stored forms of the verb's name and aliases, read in
     `direction`."""
 
-    forms: list[str]
+    forms: tuple[str, ...]
     direction: Literal["out", "in"]
 
 
-async def closure_walk(input: FactsTraverseInput, ch: Any) -> FactsTraverseOutput:
-    """The closure of `input.relations[0]` from the seed in the direction `input.closure`.
-    `handle_facts_traverse` has checked the relation; it is resolved again here, from the
-    cached snapshot, for the forms and the direction the walk reads."""
-    follow = await require_transitive(input)
+async def closure_walk(input: FactsTraverseInput, follow: Closure, ch: Any) -> FactsTraverseOutput:
+    """The closure of `input.relations[0]` from the seed, over what `handle_facts_traverse`
+    resolved it to (`require_transitive`): the walk reads the forms its memo entry is
+    keyed by, even when a register lands in this process in between."""
     setup = await walk_setup(input, ch)
     if setup.hidden:
         return setup.unwalked()
-    setup.params["rels"] = follow.forms
+    setup.params["rels"] = list(follow.forms)
     sql = _traverse_hop_sql(
         typed=True,
         relation_predicate=RELATIONS_SQL,
@@ -173,7 +172,7 @@ async def require_transitive(input: FactsTraverseInput) -> Closure:
         if forms:
             asked = input.closure
             assert asked is not None  # only a closure is checked
-            return Closure(sorted(forms), _REVERSED[asked] if hit.is_inverse else asked)
+            return Closure(tuple(sorted(forms)), _REVERSED[asked] if hit.is_inverse else asked)
     text, name = _refusal_text(sent, hit, snapshot, input.namespace)
     raise ValidationError(text, reason="relation_not_transitive", relation=name)
 
@@ -257,9 +256,13 @@ def not_transitive_text(
     rel: str, sent: str, index: RelationIndex, namespace: str
 ) -> tuple[str, str]:
     """(the refusal's words, the relation they name) for `rel`, a stored form no accepted
-    transitive verb of the namespace has: an accepted verb not marked transitive (a seed
-    relation with no entry of the namespace), a pending one, a retired one, or none."""
-    same = [d for d in index.relations.values() if stored_form(d.name) == rel]
+    transitive verb of the namespace has, refused in the name of the relation that spells
+    it by its name, an alias or its inverse: an accepted relation not marked transitive (a
+    seed relation with no entry of the namespace, asked as `causes` for `caused_by`), a
+    pending one, a retired one, or none."""
+    same = [
+        d for d in index.relations.values() if any(stored_form(s) == rel for s, _ in d.spellings())
+    ]
     accepted = next((d for d in same if d.status == "accepted"), None)
     pending = next((d for d in same if d.status == "pending"), None)
     retired = next((d for d in same if d.status == "tombstoned"), None)

@@ -116,7 +116,7 @@ def server(monkeypatch: pytest.MonkeyPatch):
 def _walk_counter(monkeypatch: pytest.MonkeyPatch, server: _Server) -> dict[str, Any]:
     state: dict[str, Any] = {"walks": 0, "sequential": [], "graph": ["alice"], "read_at": []}
 
-    async def fake_walk(inp: FactsTraverseInput) -> FactsTraverseOutput:
+    async def fake_walk(inp: FactsTraverseInput, follow: Any = None) -> FactsTraverseOutput:
         state["walks"] += 1
         state["sequential"].append(ch_mod.sequential_reads_active())
         state["read_at"].append(server.now())

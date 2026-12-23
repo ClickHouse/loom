@@ -1311,14 +1311,34 @@ async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
             if r["status"] == "accepted"
         ),
         relations=index,
-        relation_map=relation_map.build(
-            d for d in index.relations.values() if d.origin == "namespace"
-        ),
+        relation_map=_relation_map(org, namespace, index),
         entity_kinds=_entity_kinds(org, namespace, rows),
     )
     if _registrations == registrations:
         _ontology_cache.put(key, (now, snapshot), started=now)
     return snapshot
+
+
+def _relation_map(org: str, namespace: str, index: RelationIndex) -> RelationMap:
+    """The relation map of the namespace's own verbs; an entry of a seed name that sets no
+    relation field carries the seed's aliases and inverse (`relations.inherited`). A form
+    the map leaves out declares no cardinality and refuses a closure, and nothing else
+    shows it: one warning per snapshot build names the first, so the line repeats at most
+    once per cache lifetime."""
+    rmap = relation_map.build(d for d in index.relations.values() if d.origin == "namespace")
+    if rmap.collisions:
+        stored, names = min(rmap.collisions.items())
+        log.warning(
+            "relation_lemma_collision in %s/%s: the stored form %s is claimed more than once, "
+            "by %s; it declares no cardinality and a closure over it is refused (forms left "
+            "out: %d)",
+            org,
+            namespace,
+            stored,
+            " and ".join(names),
+            len(rmap.collisions),
+        )
+    return rmap
 
 
 def _entity_kinds(

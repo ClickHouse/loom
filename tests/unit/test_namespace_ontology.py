@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import shlex
 from datetime import datetime, timedelta
@@ -2283,6 +2284,37 @@ async def test_a_declared_cardinality_covers_the_verbs_aliases_in_their_stored_f
         "start_by": "one",
         "manag": "many",
     }
+
+
+async def test_an_entry_of_a_seed_name_declares_its_cardinality_for_the_seeds_aliases(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # An entry with no relation field takes the seed's aliases, so `references` covers
+    # the `related_to` facts tracker rows store; its inverse `referenced_by` declares none.
+    await _register(name="references", cardinality="one")
+    assert await onto.load_relation_cardinality("acme", "eng") == {
+        "refer": "one",
+        "relat_to": "one",
+    }
+
+
+async def test_a_stored_form_two_verbs_claim_is_logged_once_per_snapshot_build(
+    table: Ontology, fleet: list[int], clock: list[datetime], caplog: pytest.LogCaptureFixture
+) -> None:
+    # Fails when the declarations a collision voids go unreported: the writer falls back
+    # to its seed list for the form, and nothing else says so. Two verb drafts, each a
+    # stored form, where `found_by` stems again to `find_by`.
+    await _register(name="find_by", cardinality="one")
+    await _register(name="found_by", cardinality="one")
+    with caplog.at_level(logging.WARNING, logger=onto.log.name):
+        assert await onto.load_relation_cardinality("acme", "eng") == {}
+        await onto.load_snapshot("acme", "eng")  # from the cache: no second line
+    (line,) = [r.getMessage() for r in caplog.records if "relation_lemma_collision" in r.msg]
+    assert line == (
+        "relation_lemma_collision in acme/eng: the stored form find_by is claimed more than "
+        "once, by find_by and found_by; it declares no cardinality and a closure over it is "
+        "refused (forms left out: 1)"
+    )
 
 
 async def test_a_relation_this_build_cannot_read_declares_no_cardinality(

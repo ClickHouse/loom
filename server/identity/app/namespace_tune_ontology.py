@@ -291,12 +291,27 @@ async def _verb_drafts(
                     "Once the namespace accepts any verb, extraction answers the agents named "
                     "here with an ontology warning for each verb it uses that is not accepted; "
                     "accepting a verb stemmed twice (`find_by` for `founded by`) does not end "
-                    "the warning for `founded by`."
+                    "the warning for `founded by`." + _stems_again(verb)
                 ),
                 refs=_VERB_REFS,
             )
         )
     return out
+
+
+def _stems_again(verb: str) -> str:
+    """The limit of a drafted form that a register stems again (`found_by` to `find_by`):
+    what the entry declares covers the triples of the second stem, not the ones the draft
+    counts. "" for a form that stems to itself."""
+    again = lemma_relation(verb)
+    if again == verb:
+        return ""
+    return (
+        f" A registered name is stemmed as a stated verb is, and `{verb}` stems again to "
+        f"`{again}`, so a cardinality or a transitive mark on this entry covers the triples "
+        f"stored as `{again}`, not the ones counted here; the verb as the memories state it "
+        f"(the spelling stored as `{verb}`), added as an alias, covers them."
+    )
 
 
 async def _type_drafts(

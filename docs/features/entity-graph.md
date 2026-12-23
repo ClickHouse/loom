@@ -93,9 +93,11 @@ edges of the entities its writer declared, never its text.
    A verb declared `one` or `many` applies to the triples stored under its name and under each alias, in the form
    triples store them: `founded_by` with the alias `started_by` covers `found_by` and `start_by`. Each of those forms
    holds one value on its own: a value stated under the alias does not close one stated under the name. Its inverse is
-   not covered, since one value holds per stored subject. Two verbs whose spellings store as one form declare nothing
-   for that form until one of them is retired, and an entry this server cannot read (a later build's format) declares
-   nothing.
+   not covered, since one value holds per stored subject. An entry of a seed relation's name that sets no relation
+   field takes the seed's aliases and inverse, so `references` declared `one` covers `related_to` as well. Two verbs
+   whose spellings store as one form declare nothing for that form until one of them is retired, and the server logs a
+   `relation_lemma_collision` warning naming the form once per ontology cache lifetime. An entry this server cannot
+   read (a later build's format) declares nothing.
    - Values order by the day they start (an undated value starts when it arrives, or a second before its end when
      that end had passed by then), then by arrival to the microsecond, so racing writers agree on one current value.
      Within one write, the later-stated value is newer.
@@ -508,17 +510,19 @@ recorded in memories, not code imports: for code dependencies use `code.impact` 
 `relations` must name exactly one relation, with `labeled` false, or the call is refused 422 with reason
 `closure_needs_one_relation`. The relation must name an accepted relation of the namespace marked transitive
 ([team vocabulary](team-vocabulary.md#terms-and-fields)), by its name, an alias or its inverse; a seed relation
-counts once the namespace stores an entry of its name. An alias walks as the name does. The inverse walks the
-other way: `out` over `needed_by`, the inverse of `depends_on`, lists what depends on the seed. Every hop reads the
-facts stored under the relation's name and each alias. Otherwise the call is refused 422 with reason
+counts once the namespace stores an entry of its name, which takes the seed's aliases and inverse when it sets no
+relation field: `references` marked transitive walks the `related_to` facts too. An alias walks as the name does.
+The inverse walks the other way: `out` over `needed_by`, the inverse of `depends_on`, lists what depends on the seed.
+Every hop reads the facts stored under the relation's name and each alias. Otherwise the call is refused 422 with reason
 `relation_not_transitive` and `detail.relation`. The message says why: not marked, pending, retired, no such
 relation, two relations stored as one verb, one relation that stores a spelling both as stated and from the other end
 (an alias, or its name, stored as its inverse is), or a name stored as no verb (one character or none, under which no
 fact is stored). It gives the `loom ontology` command that changes it, with `--namespace`: the mark, accept or
 restore, the retire of all but one of the relations stored as one verb, or the removal of the alias. A relation whose
 name stores as its inverse takes another inverse through `namespace.register_ontology`, which `loom ontology set`
-does not send, and a name stored as no verb has no command. An alias or the inverse of an accepted relation is
-refused in that relation's name.
+does not send, and a name stored as no verb has no command. An alias or the inverse of a relation is refused in
+that relation's name, a seed relation's with no entry too: `causes` is refused as `caused_by`, with the command
+that marks it.
 
 A closure reads one direction of the typed triples per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4
 hops unless `max_hops` is sent, and stops at `max_nodes`, with `truncated: true` when more nodes were left. Each entity

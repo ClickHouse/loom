@@ -2185,7 +2185,11 @@ is read again, when the card closes, or as the page goes; Undo sends nothing.
   `manag_by` or `found_by`, or a registered `founded_by`, draws no entry for `managed by`
   or `founded by`, while an accepted `find_by` still draws one for `founded by`. A name
   whose stored form stems again also accepts that second stem: an accepted `found_by`
-  draws no entry for `found by` (located), which triples store as `find_by`.
+  draws no entry for `found by` (located), which triples store as `find_by`. A cardinality
+  or a transitive mark reads a registered name as a stated verb, stemmed once, so on an
+  accepted `found_by` it covers the `find_by` triples, not the `found_by` ones the draft
+  counted; the draft's limits say so, and the verb as stated (`founded_by`) added as an
+  alias covers them.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads

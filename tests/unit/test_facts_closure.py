@@ -5,6 +5,7 @@ fold, and the chain behind each node."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -211,6 +212,60 @@ async def test_an_alias_of_a_verb_not_marked_transitive_is_refused_in_the_verbs_
     assert str(refused.value).startswith("relation calls is not marked transitive")
 
 
+def _unmarked(name: str) -> str:
+    return (
+        f"relation {name} is not marked transitive in namespace n; an admin marks it with "
+        f"`loom ontology set {name} --kind relation_verb --transitive --namespace n --apply` "
+        "(namespace.register_ontology transitive=true)"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("defs", "sent", "relation", "text"),
+    [
+        # A seed relation with no entry of the namespace, asked by its inverse or an alias.
+        ((), "causes", "caused_by", _unmarked("caused_by")),
+        ((), "related_to", "references", _unmarked("references")),
+        # An entry of a seed name takes the seed's inverse, at any status.
+        (
+            (RelationDef("caused_by", status="tombstoned"),),
+            "causes",
+            "caused_by",
+            "relation caused_by is retired in namespace n; an admin restores it with "
+            "`loom ontology restore caused_by --kind relation_verb --namespace n --apply`, "
+            "then marks it with "
+            "`loom ontology set caused_by --kind relation_verb --transitive --namespace n --apply`",
+        ),
+        (
+            (RelationDef("depends_on", inverse="needed_by", status="pending"),),
+            "needed_by",
+            "depends_on",
+            "relation depends_on is pending in namespace n; an admin accepts and marks it "
+            "with `loom ontology set depends_on --kind relation_verb --status accepted "
+            "--transitive --namespace n --apply` "
+            "(namespace.register_ontology status=accepted transitive=true)",
+        ),
+    ],
+)
+async def test_an_inverse_or_alias_outside_the_map_is_refused_in_its_relations_name(
+    monkeypatch: pytest.MonkeyPatch,
+    defs: tuple[RelationDef, ...],
+    sent: str,
+    relation: str,
+    text: str,
+) -> None:
+    # Fails when the refusal finds the relation by its name alone: `causes` is called no
+    # relation, though marking `caused_by` transitive makes a closure over it walk.
+    _verbs(monkeypatch, *defs)
+    ch = ClosureCH(GRAPH)
+    with pytest.raises(ValidationError) as refused:
+        await _closure(monkeypatch, ch, relations=[sent])
+    assert refused.value.extra == {"reason": "relation_not_transitive", "relation": relation}
+    assert str(refused.value) == text
+    assert not ch.calls
+
+
 DEPENDS = RelationDef("depends_on", inverse="needed_by", transitive=True)
 IS_A = RelationDef("is_a", inverse="has_instance", transitive=True)
 RETIRE = "`loom ontology retire {} --kind relation_verb --namespace n --apply`"
@@ -289,6 +344,32 @@ async def test_a_remembered_closure_is_walked_again_once_an_alias_is_registered(
     ch = ClosureCH(GRAPH)
     await _closure(monkeypatch, ch)
     assert ch.hops() and all(h["rels"] == ["depend_on", "requir"] for h in ch.hops())
+
+
+@pytest.mark.asyncio
+async def test_a_closure_walks_the_forms_its_memo_entry_is_keyed_by(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the walk resolves the relation a second time: a register that lands
+    # between the check and the walk would make it read `requir` too, under the key of a
+    # walk over `depend_on` alone.
+    before = namespace_ontology.OntologySnapshot(
+        entries=(),
+        relations=relations.index(()),
+        relation_map=relation_map.build([RelationDef("depends_on", transitive=True)]),
+    )
+    after = relation_map.build([RelationDef("depends_on", aliases=("requires",), transitive=True)])
+    loads: list[int] = []
+
+    async def load(org: str, ns: str) -> namespace_ontology.OntologySnapshot:
+        loads.append(1)
+        return before if len(loads) == 1 else replace(before, relation_map=after)
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load)
+    ch = ClosureCH(GRAPH)
+    await _closure(monkeypatch, ch)
+    assert len(loads) == 1
+    assert ch.hops() and all(h["rels"] == ["depend_on"] for h in ch.hops())
 
 
 @pytest.mark.asyncio

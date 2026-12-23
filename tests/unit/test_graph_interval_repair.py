@@ -176,6 +176,9 @@ def test_single_valued_gate_matches_stored_lemma_forms() -> None:
     said, is held stemmed, or interval repair would never fire for a verb it lists."""
     from server.memory.domain.graph_quality import is_single_valued_relation, lemma_relation
 
+    # The literal stored forms: the loop below holds whatever the stemmer makes of the list.
+    for stored in ("work_at", "live_in", "employ_by", "base_in"):
+        assert is_single_valued_relation(stored), stored
     for surface in ("works_at", "lives_in", "employed_by", "based_in"):
         assert is_single_valued_relation(lemma_relation(surface)), surface
     assert not is_single_valued_relation(lemma_relation("mentions"))

@@ -579,7 +579,7 @@ async def _remembered_walk(
     except Exception as e:  # noqa: BLE001 — a walk never fails on its memo's marks
         degradations.partial("facts.traverse", "graph_marks_unread", e)
         log.warning("facts.traverse: graph marks unread (%s); walking without the memo", e)
-        return await _handle_facts_traverse_uncached(input)
+        return await _handle_facts_traverse_uncached(input, follow)
     started = marks.started
     key = _traverse_key(input, follow)
     hit = _walks.get(key)
@@ -596,9 +596,9 @@ async def _remembered_walk(
     with degradations.unit():
         if settling and read_your_writes_enabled() and not sequential_reads_active():
             with sequential_reads():
-                out = await _handle_facts_traverse_uncached(input)
+                out = await _handle_facts_traverse_uncached(input, follow)
         else:
-            out = await _handle_facts_traverse_uncached(input)
+            out = await _handle_facts_traverse_uncached(input, follow)
         whole = degradations.keepable()  # a walk a read left smaller is not kept
     # A seed too long to be an entity is not kept either: no writer stores a node of that
     # length, and the walk answers the seed as sent.
@@ -650,7 +650,7 @@ def _traverse_key(input: FactsTraverseInput, follow: Closure | None = None) -> t
         bool(input.labeled),
         trim,
         input.closure or "",
-        (tuple(follow.forms), follow.direction) if follow is not None else (),
+        (follow.forms, follow.direction) if follow is not None else (),
     )
     digest = hashlib.blake2b(repr(walk).encode(), digest_size=16)
     return (input.org, input.namespace, digest.hexdigest())
@@ -682,7 +682,9 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
     return _dated(await _remembered_walk(input, follow), input)
 
 
-async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTraverseOutput:
+async def _handle_facts_traverse_uncached(
+    input: FactsTraverseInput, follow: Closure | None = None
+) -> FactsTraverseOutput:
     """N-hop entity graph walk, one bounded ClickHouse query per hop; a hop under the
     support test whose window cannot answer is read a second time (`_supported_rows`).
 
@@ -711,15 +713,15 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     the shortest chain the walk found and a reader can draw the result as
     a tree.
 
-    A `closure` follows one transitive relation in one direction instead
-    (`facts_closure.closure_walk`).
+    A closure follows one transitive relation in one direction instead, over `follow`,
+    what `handle_facts_traverse` resolved its relation to (`facts_closure.closure_walk`).
     """
     ch = get_client()
-    if input.closure:
+    if follow is not None:
         # Imported here: the closure module imports this one.
         from server.memory.app.facts_closure import closure_walk
 
-        return await closure_walk(input, ch)
+        return await closure_walk(input, follow, ch)
     setup = await walk_setup(input, ch)
     if setup.hidden:
         return setup.unwalked()
