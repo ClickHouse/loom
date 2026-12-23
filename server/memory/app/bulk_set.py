@@ -108,6 +108,7 @@ from server.memory.domain.conflicts import (
     kept_versions,
 )
 from server.memory.domain.memory_types import is_embedded, judged_alone
+from server.memory.domain.record_kinds import is_reserved
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import (
@@ -1729,7 +1730,7 @@ async def handle_memory_bulk_set(
     ontology notes are read before the batch writes anything, or taken from the entry an
     extraction noted, and answered and counted on its result once its row states its
     facts. A dry run states none, so it reads none."""
-    if any(e.stage or e.only_for for e in input.entries):
+    if any(e.stage or e.only_for or any(map(is_reserved, e.tags)) for e in input.entries):
         said = [
             e.model_copy(update={"tags": said_tags(e, input.session_id)}) for e in input.entries
         ]

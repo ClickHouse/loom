@@ -66,7 +66,7 @@ from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.me_callers import route_operation
 from server.identity.app.namespace_autoregister import NewNameRefused
 from server.identity.app.request_scope import request_narrowed
-from server.memory.app import read_receipts
+from server.memory.app import private_notes, read_receipts
 from server.memory.app.receipt_commit import ReceiptsUnavailable
 from server.memory.domain.request_repo import (
     set_request_branch,
@@ -551,6 +551,15 @@ async def _resolve_branch_name(
             op, call.request_id, call.raw_body, 0, success=False, error_code=e.code, error=e
         )
         raise
+
+
+async def _address_private(op: Operation, call: _HttpCall, args: dict[str, Any]) -> None:
+    """A private save addressed to the person's own namespace, in `args`
+    (`private_notes.address`), or its refusal."""
+    try:
+        await private_notes.address(op.name, args, call.auth)
+    except LoomServerError as e:
+        raise _refuse_error(op, call, e) from e
 
 
 def _refuse(
@@ -1157,6 +1166,9 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
 
             call.raw_body = raw_body = await _resolve_branch_name(op, call, raw_body)
             resolved = gates.with_resolved_org(op, raw_body, auth, fill_missing=True)
+            await _address_private(op, call, resolved)
+            if private_notes.addressed():
+                call.raw_body = raw_body = resolved
             payload = _validate_payload(op, request_id, resolved)
             payload, raw_body = _resolve_personal(op, call, payload, raw_body, auth)
             call.raw_body = raw_body

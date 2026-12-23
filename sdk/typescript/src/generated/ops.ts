@@ -19049,6 +19049,20 @@ export interface MemoryMoveOutput {
   rows_sharing_edges?: number;
 }
 
+export interface MemoryMoveToTeamInput {
+  org: string;
+  namespace: string;
+  memory_key: string;
+  new_key?: string;
+}
+
+export interface MemoryMoveToTeamOutput {
+  moved: boolean;
+  already_there?: boolean;
+  version: number;
+  memory_key: string;
+}
+
 export interface MemoryOutcomeInput {
   org: string;
   namespace: string;
@@ -19195,6 +19209,7 @@ export interface MemorySetInput {
   stage?: "" | "decided" | "undecided";
   /** Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without. Default everywhere. */
   only_for?: "" | "session" | "branch";
+  private?: boolean;
   entities?: string[];
   relations?: Array<[string, string, string]>;
   files?: string[] | null;
@@ -19244,6 +19259,9 @@ export interface MemorySetOutput {
   advisories?: string[];
   chunks_written?: number;
   ontology_notes?: OntologyNote[];
+  private?: boolean;
+  private_to?: string;
+  recorded_conversation_note?: string;
 }
 
 export interface MemoryPromoteInput {
@@ -27234,6 +27252,7 @@ export type OpName =
   | "memory.list"
   | "memory.lock"
   | "memory.move"
+  | "memory.move_to_team"
   | "memory.outcome"
   | "memory.outcome_run"
   | "memory.outline"
@@ -27825,6 +27844,7 @@ export interface OpMap {
   "memory.list": { input: MemoryListInput; output: MemoryListOutput };
   "memory.lock": { input: MemoryLockInput; output: MemoryLockOutput };
   "memory.move": { input: MemoryMoveInput; output: MemoryMoveOutput };
+  "memory.move_to_team": { input: MemoryMoveToTeamInput; output: MemoryMoveToTeamOutput };
   "memory.outcome": { input: MemoryOutcomeInput; output: MemoryOutcomeOutput };
   "memory.outcome_run": { input: MemoryOutcomeRunInput; output: MemoryOutcomeRunOutput };
   "memory.outline": { input: MemoryOutlineInput; output: MemoryOutlineOutput };
@@ -28416,6 +28436,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.lock", group: "memory", method: "lock", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.move", group: "memory", method: "move", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "memory.move_to_team", group: "memory", method: "moveToTeam", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "memory.outcome", group: "memory", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "memory.outcome_run", group: "memory", method: "outcomeRun", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "memory.outline", group: "memory", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -28924,6 +28945,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_memory_list": "memory.list",
   "loom_memory_lock": "memory.lock",
   "loom_memory_move": "memory.move",
+  "loom_memory_move_to_team": "memory.move_to_team",
   "loom_memory_outcome_run": "memory.outcome_run",
   "loom_memory_outline": "memory.outline",
   "loom_memory_owner_report": "memory.owner_report",

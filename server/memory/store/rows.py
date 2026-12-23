@@ -16,7 +16,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Final, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -641,7 +641,7 @@ REVISION_RESETS: dict[str, Any] = {
 # when stay visible, namespace.validate reports it, memory.verify re-binds
 # it). Readers bind trust to the content hash through verification_state,
 # never to verified_by alone.
-_ATTESTATION_RESETS: dict[str, Any] = {
+ATTESTATION_RESETS: Final[dict[str, Any]] = {
     "verified_by": "",
     "verified_at": None,
     "verified_sha256": "",
@@ -687,7 +687,7 @@ def capture_columns(origin: str, content_sha256: str) -> dict[str, str]:
 # write that omits one is refused by `check_memory_rows`.
 FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     **REVISION_RESETS,
-    **_ATTESTATION_RESETS,
+    **ATTESTATION_RESETS,
     "cross_promoted_from_memory_id": None,
     "cross_promoted_from_namespace": "",
     "evidence_count": 1,

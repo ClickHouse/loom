@@ -2058,6 +2058,26 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `old_edges_kept` | `bool` | True when the old key keeps the edges out of it, because other live rows remain there or the write merged into a row the store already held; false when it had none or they were removed from it with its last live row. |
 | `rows_sharing_edges` | `int` | How many other live rows at the new key, among those the caller may read, rest on the carried edges. |
 
+## `memory.move_to_team`
+
+Move the caller's own private note about `namespace` into that namespace, where everyone who can read it sees the note with its author and its date.
+
+`POST /v1/memory.move_to_team` · MCP `loom_memory_move_to_team` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The team's namespace, which the note was saved about. |
+| `memory_key` | `str` | required | The note's key in the person's own namespace. |
+| `new_key` | `str` | `''` | The key the team's memory takes; empty = the note's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `moved` | `bool` | True when the team's namespace holds the text and the private note is retired. |
+| `already_there` | `bool` | True when the team held that text before this call, which then wrote nothing there: an earlier send of the same move, or a memory of the team's own. |
+| `version` | `int` | The version of the team's memory. |
+| `memory_key` | `str` | The key of the team's memory: another than the one asked for when the team held the text under it. |
+
 ## `memory.outcome`
 
 External outcome signal for a memory row.
@@ -2187,6 +2207,7 @@ WHAT: Save a standing fact and protect it.
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
 | `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without. |
+| `private` | `bool` | `False` | Save it as the person's private note about `namespace`, the team's: the memory is stored in the person's own namespace, which the answer names, and never in the team's. |
 | `entities` | `list[str]` | *(computed)* | Explicit entities for a point write. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
@@ -2233,6 +2254,9 @@ WHAT: Save a standing fact and protect it.
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
 | `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
+| `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
+| `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |
+| `recorded_conversation_note` | `str` | Said when the team's namespace records conversations: the note is private, the conversation it was written in is not. |
 
 ## `memory.promote`
 
@@ -2978,6 +3002,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
 | `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without. |
+| `private` | `bool` | `False` | Save it as the person's private note about `namespace`, the team's: the memory is stored in the person's own namespace, which the answer names, and never in the team's. |
 | `entities` | `list[str]` | *(computed)* | Explicit entities for a point write. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
@@ -3024,6 +3049,9 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
 | `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
+| `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
+| `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |
+| `recorded_conversation_note` | `str` | Said when the team's namespace records conversations: the note is private, the conversation it was written in is not. |
 
 ## `memory.set_aside`
 

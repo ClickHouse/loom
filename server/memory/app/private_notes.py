@@ -1,0 +1,290 @@
+"""A person's private notes about a team: ordinary memories in the person's own namespace
+(their home), each marked by the tag `private-to:<team>`, which only the server writes.
+
+A private save is addressed to the home before any gate reads the call (`address`), so
+authorization, the ledger, audit, webhooks and quotas all land there. The handler files the
+memory as the team's note (`as_note`) and refuses a call that was not addressed. `reach` is
+the only door of a private read: it answers None, and the caller says nothing, for everyone
+the notes are not for."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Any, Final
+
+from pydantic import TypeAdapter
+from pydantic import ValidationError as InvalidValue
+
+from server.auth import reach as audience
+from server.auth.authz import Role, check_authorized
+from server.auth.context import current_auth
+from server.auth.jwt import AuthInfo
+from server.auth.machines import fleet_at_cached
+from server.auth.own_namespace import person_behind, person_owns
+from server.auth.personal_namespace import (
+    OWN_PREFIXES,
+    PersonalNamespaceBusy,
+    ensure_personal_namespace,
+)
+from server.auth.sharing import PERSONAL_ALIAS
+from server.core import request_work
+from server.core.ch import get_client
+from server.core.errors import KeyInUseError, OverloadedError, PrivateUnavailableError
+from server.core.naming import SENTINEL, named, org_or_sentinel, present
+from server.core.ttl_cache import MISS, TtlCache
+from server.identity.app.request_scope import request_narrowed
+from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
+from server.memory.app.set_commit import said_tags
+from server.memory.domain.fact_scope import tag_value
+from server.memory.domain.record_kinds import PRIVATE_TO
+from server.memory.store import private_notes as store
+from server.memory.store.rows import row_field
+from server.settings import settings
+
+MOVE_TO_TEAM: Final = "memory.move_to_team"
+
+# The migration whose number says that every live server knows private notes. A server that
+# does not would save one in the team's namespace, so None, no such migration, refuses all.
+PRIVATE_NOTES_MIGRATION: int | None = None
+
+# A person's home by (org, person in lower case); no home is kept for a shorter time.
+_HOMES: Final[TtlCache[tuple[str, str], str | None]] = TtlCache(
+    30.0, name="memory.private_homes", maxsize=10_000
+)
+_NO_HOME_S = 5.0  # not a setting: how soon a namespace made elsewhere is found
+
+SAVED: Final = (
+    "Saved to your private notes. Your team cannot read it. You, the agents that use your "
+    "token and your organisation's admins can."
+)
+# Why a private save was refused, by reason: each says what is missing and the step.
+_REFUSED: Final = {
+    "no_person": (
+        "This token writes as itself, not as you, so Loom cannot tell whose private note this "
+        "is. Run `loom login`, then `loom token create --personal`."
+    ),
+    "no_reach": (
+        "This token does not reach your own namespace, `{home}`. Create one that does: "
+        "`loom token create --personal --namespace {home} --namespace {team}`."
+    ),
+    "no_home": "Sign in to the dashboard once, which creates your own namespace.",
+    "no_sign_in": (
+        "Everyone who can reach this server reads everything on it, so a note here cannot be "
+        "private."
+    ),
+    "not_addressed": "Send the team's namespace in `namespace`.",
+    "key_in_use": (
+        "Your own namespace already holds `{key}` for something else: choose another key."
+    ),
+    "rollout": "This server is being updated and cannot keep a private note yet.",
+    "busy": "Your own namespace is being created: try again in a second.",
+}
+_BOOL: Final = TypeAdapter(bool)
+
+
+@dataclass(frozen=True, slots=True)
+class PrivateReach:
+    """The namespace that holds a person's private notes about `team`."""
+
+    home: str
+    team: str
+    person: str
+    org: str
+
+
+@dataclass(frozen=True, slots=True)
+class Addressed(PrivateReach):
+    """The private save this call was addressed as; `session` is the one it named, or ''."""
+
+    session: str
+
+
+_ADDRESSED: ContextVar[Addressed | None] = ContextVar("private_note_addressed", default=None)
+
+
+def addressed() -> Addressed | None:
+    """What `address` made of this call: None for every call but a private save."""
+    return _ADDRESSED.get()
+
+
+def refusal(why: str, **names: str) -> str:
+    """What a refused private save answers for `why`: agents read that nothing was saved, and
+    that the team is no place to save it instead."""
+    reason = _REFUSED[why].format(**names)
+    return f"Not saved. {reason} Do not save it to the team instead; tell the user."
+
+
+def _unavailable(why: str) -> PrivateUnavailableError:
+    return PrivateUnavailableError(refusal(why), why=why)
+
+
+def tag(team: str) -> str:
+    """The tag of a private note about `team`."""
+    return PRIVATE_TO + team
+
+
+def private_to(row: Any) -> str:
+    """The team a row is a private note about; '' for any other row."""
+    return tag_value(row_field(row, "tags") or (), PRIVATE_TO)
+
+
+async def heads(
+    org: str, namespace: str, keys: Sequence[str], *, team: str = "", dead: bool = False
+) -> list[dict[str, Any]]:
+    """The memories a home holds under `keys`, newest version first: with `team` only the
+    private notes about it, with `dead` the deleted and expired ones too."""
+    rows = await store.heads(org, namespace, keys, dead=dead)
+    return [r for r in rows if private_to(r) == team] if team else rows
+
+
+async def ready() -> bool:
+    """Whether every live server keeps a private note private."""
+    return PRIVATE_NOTES_MIGRATION is not None and await fleet_at_cached(PRIVATE_NOTES_MIGRATION)
+
+
+async def home_of(org: str, person: str, *, fresh: bool = False) -> str | None:
+    """The oldest namespace that is `person`'s own, None for none. `fresh` asks again where
+    none was found."""
+    key = (org, person.lower())
+    home = _HOMES.get(key, MISS)
+    if home is MISS or (fresh and home is None):
+        rows = await store.owned_namespaces(*key, OWN_PREFIXES)
+        owned = (str(r["namespace"]) for r in rows if _owns(person, r))
+        home = next(owned, None)
+        _HOMES.put(key, home, ttl_s=_NO_HOME_S if home is None else None)
+    return home
+
+
+def _owns(person: str, row: dict[str, Any]) -> bool:
+    return person_owns(person, str(row["namespace"]), str(row["owner_email"]))
+
+
+async def allowed(auth: AuthInfo | None, role: Role, org: str, namespace: str) -> bool:
+    try:
+        await check_authorized(auth, role, org, namespace)
+    except PermissionError:
+        return False
+    return True
+
+
+async def reach(org: str, team: str) -> PrivateReach | None:
+    """Where the current caller's private notes about `team` are, None for a caller who has
+    none to be shown: a token that is not a person's, or that reads less than the person
+    does, a reply more people read, and a home the token does not reach. A failed read
+    raises."""
+    if not settings.auth_actually_required() or request_narrowed() or audience.narrowed():
+        return None
+    auth = current_auth()
+    person = person_behind(auth)
+    if not person or not await ready():
+        return None
+    home = await home_of(org, person)
+    if home is None or home == team or not await allowed(auth, Role.VIEWER, org, home):
+        return None
+    return PrivateReach(home, team, person, org)
+
+
+def _asks_private(arguments: dict[str, Any]) -> bool | None:
+    """The call's `private`, read as the input model reads it; None for a value that model
+    refuses."""
+    try:
+        return _BOOL.validate_python(arguments.get("private", False))
+    except InvalidValue:
+        return None
+
+
+async def address(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None) -> None:
+    """Address a `memory.set` with `private: true` to the person's own namespace, in place,
+    before any gate reads it. Its rows are filed there from here on, or in no namespace
+    while none is known: the team reads its own ledger. A move to the team is filed in none
+    until its handler knows the home. What it leaves alone, validation, the gate or the
+    handler refuses."""
+    _ADDRESSED.set(None)
+    private = op_name == "memory.set" and _asks_private(arguments)
+    if private is False and op_name != MOVE_TO_TEAM:
+        return
+    org = org_or_sentinel(present(arguments.get("org")) or (auth.org if auth else ""))
+    request_work.file_in(org, SENTINEL)
+    named_team = arguments.get("namespace")
+    team = present(named_team) if isinstance(named_team, str) else None
+    if not private or org == SENTINEL or team is None or team == PERSONAL_ALIAS:
+        return
+    if not await ready():
+        raise OverloadedError(refusal("rollout"), retry_after_s=30, reason="rollout_incomplete")
+    if not settings.auth_actually_required():
+        raise _unavailable("no_sign_in")
+    if not await allowed(auth, Role.VIEWER, org, team):
+        return
+    person = person_behind(auth)
+    if not person:
+        raise _unavailable("no_person")
+    home = await _home_or_new(org, person)
+    if home is None:
+        raise PrivateUnavailableError(refusal("no_home"), why="no_reach")
+    request_work.file_in(org, home)
+    if not await allowed(auth, Role.WRITER, org, home):
+        raise PrivateUnavailableError(refusal("no_reach", home=home, team=team), why="no_reach")
+    session = named(present(arguments.get("session_id"))) or ""
+    _ADDRESSED.set(Addressed(home, team, person, org, session))
+    # One live copy per note, whatever session writes it.
+    arguments.update(namespace=home, user_id=SENTINEL, session_id=SENTINEL)
+
+
+async def _home_or_new(org: str, person: str) -> str | None:
+    """`person`'s home, provisioned for a person who has none; None where no name is free."""
+    if home := await home_of(org, person, fresh=True):
+        return home
+    try:
+        await ensure_personal_namespace(get_client(), org, person)
+    except PersonalNamespaceBusy:
+        raise OverloadedError(refusal("busy"), retry_after_s=1) from None
+    return await home_of(org, person, fresh=True)
+
+
+async def as_note(input: MemorySetInput) -> tuple[MemorySetInput, Addressed]:
+    """The save that stores `input` as the private note its call was addressed as: under the
+    agent of the note it changes, with the team's tag, which only a `state_writer` that owns
+    it stores. Refused for a call no transport addressed and for a key the home holds for
+    something else. In a home a team shares its name with, nothing marks the note."""
+    to = addressed()
+    if to is None or to.home != input.namespace:
+        raise _unavailable("not_addressed")
+    update: dict[str, Any] = {"private": False, "only_for": ""}
+    update["tags"] = tags = said_tags(input, to.session)
+    if to.home != to.team:
+        rows = await heads(to.org, to.home, [input.memory_key])
+        note = next((r for r in rows if private_to(r) == to.team), None)
+        if note is not None:
+            update["agent"] = note["agent"]
+        elif rows:
+            raise KeyInUseError(refusal("key_in_use", key=input.memory_key))
+        tags.append(tag(to.team))
+    return input.model_copy(update=update), to
+
+
+async def told(out: MemorySetOutput, to: Addressed) -> MemorySetOutput:
+    """`out` as the answer of a private save: who can read the note, and that the
+    conversation it was written in is recorded where the team reads it."""
+    out.private = True
+    if not out.dry_run:
+        out.next = f"{SAVED} {out.next}".rstrip()
+    if to.home != to.team:
+        out.private_to = to.team
+        if await _records(to.org, to.team):
+            out.recorded_conversation_note = (
+                f"This conversation is recorded in {to.team}. The note is private; what you "
+                "typed here is not."
+            )
+    return out
+
+
+async def _records(org: str, team: str) -> bool:
+    # Imported here: that module's import chain comes back to memory.set.
+    from server.knowledge.app.conversations import namespace_recording_enabled
+
+    try:
+        return await namespace_recording_enabled(org, team)
+    except Exception:  # noqa: BLE001 — the note is saved; a switch that cannot be read is told as on
+        return True

@@ -325,6 +325,38 @@ class ScopeUnknownError(ValidationError):
     status_code = 422
 
 
+class PrivateUnavailableError(LoomServerError):
+    """403 — a `memory.set` with `private: true` was not saved, in the person's own namespace
+    or anywhere else. `why` says what is missing: `no_person` (the token is not a person's),
+    `no_reach` (the person's own namespace is outside the token's reach, or they have none),
+    `no_sign_in` (a server without sign-in keeps nothing private) or `not_addressed` (the
+    call names no team namespace). The message names the step. Do not save the note to the
+    team instead: tell the user."""
+
+    code = "PRIVATE_UNAVAILABLE"
+    status_code = 403
+
+
+class KeyInUseError(LoomServerError):
+    """409 — a `memory.set` with `private: true` names a key that the person's own namespace
+    already holds for something else: a memory of their own, or a private note about another
+    team. Nothing was saved: choose another key."""
+
+    code = "KEY_IN_USE"
+    status_code = 409
+
+
+class KeyTakenError(LoomServerError):
+    """409 — `memory.move_to_team` found another text under the note's key in the team
+    namespace, or the same text stored for another repository, and moved nothing. `private`
+    and `team` hold both, each with its `key` and `value`, and `team` its `memory_id`; the
+    team's `value` is null for a high-sensitivity memory. Move the note under another key
+    with `new_key`, or change the team's memory."""
+
+    code = "KEY_TAKEN"
+    status_code = 409
+
+
 class ScopeTooLargeError(ValidationError):
     """422 — the scope is too large: a search, a coding-agent report, a source's retention
     preview or a cost summary by group would read past its bound. A memory.search or

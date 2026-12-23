@@ -340,6 +340,7 @@ ROUTES: tuple[Route, ...] = (
             "memory.cross_promote",
             "memory.dedup_resolve",
             "memory.move",
+            "memory.move_to_team",
             "memory.resolve_orphan_duplicates",
             "memory.restore",
             "memory.update",

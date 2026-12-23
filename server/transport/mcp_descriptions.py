@@ -1003,6 +1003,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "hide the old one. Use instead of set + delete when another writer "
         "may still read the old key. keep_redirect: false tombstones it."
     ),
+    "memory.move_to_team": (
+        "Give a team a private note the caller saved about it: the team's memory gets the "
+        "note's text, author and date, and the note is retired. Use only when the user asks "
+        "for it. Another memory under that key in the team refuses with KEY_TAKEN: show both, "
+        "or send `new_key`."
+    ),
     "memory.redact": (
         "Strip sensitive content from a memory's value while keeping the "
         "row + audit trail. Use when the user wants to remove specifics "

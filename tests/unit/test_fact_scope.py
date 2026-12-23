@@ -512,6 +512,11 @@ SCOPE_ROWS: list[tuple[str, list[str], str]] = [
     ("non_ascii_session", ["scope:session"], "S-ÄÖ-é"),
     ("person_without_tag", ["scope:person"], "s"),
     ("provenance_only", ["branch:feat/x", "lineage:abc", f"repo:{REPO}", "topic"], "s"),
+    ("private", ["topic", "private-to:team-a"], "s"),
+    ("private_other_team", ["private-to:team-b"], "s"),
+    ("private_session", ["scope:session", "lineage:abc", "private-to:team-a"], "s"),
+    ("private_branch", ["private-to:team-a", *BRANCH_TAGS], "s"),
+    ("private_person", ["scope:person", f"person:{MINE}", "private-to:team-a"], "s"),
 ]
 
 
