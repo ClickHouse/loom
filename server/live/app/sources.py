@@ -810,7 +810,11 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
     # that ends does too: a cards run skips a refused registration, so one refused at its
     # add, rotate or approval has no cards of the description it stored.
     ended = current.check_state == "refused" and row["check_state"] != "refused"
-    if ended or schema_cards.schema_changed(current.objects_json, row["objects_json"]):
+    if (
+        ended
+        or schema_cards.schema_changed(current.objects_json, row["objects_json"])
+        or (row["check_state"] != "refused" and cards.needs_resume(org, ns, name))
+    ):
         cards.schedule_refresh(org, ns, name)
     failing = [r.code for r in results if not r.ok]
     if notify and row["check_state"] == "refused":

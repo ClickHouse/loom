@@ -738,3 +738,45 @@ async def test_a_row_count_within_its_band_schedules_no_cards(store: Store, told
     store.target.total_rows = 5_000
     await handlers.recheck(*KEY, notify=False)
     assert store.refreshes == [KEY, KEY]  # 1 thousand to 1 million
+
+
+async def test_owed_wait_follows_pg_delivery_idle_interval_and_marks_incomplete(
+    world: World, slept: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When pg_delivery_idle_interval_seconds exceeds OWED_WAIT_S, owed waits follow it,
+    and giving up marks the source incomplete so a later recheck resumes it."""
+    monkeypatch.setattr(live_cards.settings, "pg_delivery_idle_interval_seconds", 60)
+    world.owed = [True] * (live_cards.OWED_WAITS + 1)
+    live_cards._INCOMPLETE.discard(KEY)
+
+    assert await live_cards.run_cards(*KEY) is True
+    assert slept == [60.0] * live_cards.OWED_WAITS
+    assert live_cards.needs_resume(*KEY) is True
+
+    # Once owed clears, the resumed run finishes and clears the incomplete mark.
+    world.owed.clear()
+    assert await live_cards.run_cards(*KEY) is True
+    assert live_cards.needs_resume(*KEY) is False
+
+
+async def test_recheck_resumes_incomplete_cards_run_even_without_schema_change(
+    store: Store, told: Told, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source whose previous cards run stopped early (e.g. owed timeout) gets resumed
+    on the next passing re-check even when its schema has not changed."""
+    _ready(store)
+    await handlers.recheck(*KEY, notify=False)
+    store.refreshes.clear()
+
+    # Without an incomplete mark, an unchanged recheck schedules nothing.
+    live_cards._INCOMPLETE.discard(KEY)
+    await handlers.recheck(*KEY, notify=False)
+    assert store.refreshes == []
+
+    # With an incomplete mark, an unchanged passing recheck schedules a resume.
+    live_cards._INCOMPLETE.add(KEY)
+    try:
+        await handlers.recheck(*KEY, notify=False)
+        assert store.refreshes == [KEY]
+    finally:
+        live_cards._INCOMPLETE.discard(KEY)

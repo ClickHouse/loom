@@ -154,6 +154,19 @@ VALUES_SQL: Final = (
 _VALUES_COMMENT: Final = {"loom_check": checks.CHECK_ITEMS["objects"].number, "part": "values"}
 
 _STEPS = asyncio.Semaphore(CARDS_STEPS_AT_ONCE)
+_INCOMPLETE: set[tuple[str, str, str]] = set()
+
+
+def owed_wait_s() -> float:
+    """Wait between checks for a card still owed to ClickHouse: follows the delivery
+    worker's configured idle interval with OWED_WAIT_S as the floor."""
+    return max(OWED_WAIT_S, float(settings.pg_delivery_idle_interval_seconds))
+
+
+def needs_resume(org: str, ns: str, name: str) -> bool:
+    """Whether a prior cards run for this source stopped before finishing (e.g. owed
+    publication timeout or step cap) and should be resumed on the next re-check."""
+    return (org, ns, name) in _INCOMPLETE
 _Ops = dict[tuple[str, str], tuple[ActiveOp, ...]]
 _Headers = dict[tuple[str, str], Mapping[str, Any]]
 _OPS: TtlCache[tuple[str, frozenset[tuple[str, str, str]]], tuple[_Ops, _Headers]] = TtlCache(
@@ -572,7 +585,7 @@ async def retiring(org: str, ns: str, name: str) -> AsyncIterator[None]:
         if await _owed(org, ns, name):
             raise OverloadedError(
                 f"a schema card of {name} is still being published; remove it again shortly",
-                retry_after_s=int(OWED_WAIT_S),
+                retry_after_s=int(math.ceil(owed_wait_s())),
             )
         yield
 
@@ -618,6 +631,7 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
             # Read under the claim: a step never writes from a stale head.
             row = await registrations.row(org, ns, name, fresh=True)
             if row is None or row.deleted or row.check_state not in ("pending", "ready"):
+                _INCOMPLETE.discard((org, ns, name))
                 return True
             # A page of the stored cards misses a card owed to ClickHouse, which the step
             # would write again.
@@ -637,15 +651,18 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
                     )
         if out is None:
             if waits == OWED_WAITS:
+                _INCOMPLETE.add((org, ns, name))
                 log.info("live cards %s/%s: a card still waits on its publication", ns, name)
                 return True
             waits += 1
-            await asyncio.sleep(OWED_WAIT_S)  # the delivery worker publishes it
+            await asyncio.sleep(owed_wait_s())  # the delivery worker publishes it
             continue
         refused.update(out.refused)
         steps, waits = steps + 1, 0
         if not out.more or not (out.written or out.retired or out.refused):
-            break
+            _INCOMPLETE.discard((org, ns, name))
+            return True
+    _INCOMPLETE.add((org, ns, name))
     return True
 
 
