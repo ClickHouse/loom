@@ -232,12 +232,16 @@ export class Delegation {
       if (!required(res, body)) return this.#issued(person, audience, res, body, what);
       await this.#store.drop(`grant:${person}`);
       this.#tokens.delete(person);
-      if (audience || !isAddress(person))
-        throw new DelegationRequired(
-          `${person}'s consent to this bot no longer holds: show them consentLink`,
-          linkOf(body),
-          { status: 400, code: "invalid_grant" },
-        );
+      if (audience || !isAddress(person)) {
+        // The refusal carries no link when the lapsed consent's audiences make it too long for a
+        // sign-in: ask for the one audience this token needs.
+        let link = linkOf(body);
+        if (!link && audience) link = await this.#consentLink({ person, audiences: [audience], clientState });
+        throw new DelegationRequired(`${person}'s consent to this bot no longer holds: show them consentLink`, link, {
+          status: 400,
+          code: "invalid_grant",
+        });
+      }
     }
     // A group consent binds no audience: it answers only a token asked for none.
     if (!audience && isAddress(person)) {

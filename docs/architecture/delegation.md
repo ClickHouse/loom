@@ -106,7 +106,8 @@ the same `invalid_grant` with `reason: delegation_required`, with a consent link
 bot sent the fields one needs: the bot cannot probe addresses for membership, and only the
 `loom.auth.delegation` outcomes (`person_unknown`, `not_member`, `opted_out`) tell them
 apart. The person's own consent wins: the SDKs exchange a stored refresh grant first, and
-try a person assertion only with none.
+try a person assertion only with none and when no audience is asked, since a group consent
+binds none.
 
 A member opts out of one bot's group consents with `delegation.revoke` on a group consent
 that holds them, from their own list of bots that read as them. The opt-out is a row of
@@ -222,9 +223,10 @@ it says, while the list names each group as one whose name could not be read and
 shows every consent and its Revoke.
 
 A consent that names no audience is the widest: its tokens may read for any audience a
-request names. So the governance journal records a consent's first audience as a
-restriction and the removal of its last one as a widening; between, an added audience
-widens and a removed one restricts.
+request names. So when a live consent is approved again with its first audience, the
+governance journal records a restriction, and the removal of its last one a widening;
+between, an added audience widens and a removed one restricts. A new consent records only
+what it widens, as every new row does: its audiences narrow no token issued before it.
 
 Every token of such a consent is bound to one of them: its `aud_principal` claim, which
 `reach.resolve` makes the audience of every content read and which refuses another one
@@ -238,10 +240,14 @@ refused field stays unspent. A consent that names no audience binds nothing: its
 read as the person, and each request may narrow them with an audience of its own. An org
 admin's group consent names none, so the person-assertion exchange refuses any
 `aud_principal` the same way, before it spends the assertion or reads the person, and
-answers every person alike. The
-bound audience is read from the token, not the consent row, so a consent the person
-approves again with other audiences binds the next token; one issued before lives out its
-few minutes.
+answers every person alike. Nor does a group consent read for a person whose own live
+consent to the bot names audiences: its token would read wider than they consented to. The
+exchange reads that consent (`consent.binding_consent`) before the person's groups and
+answers the same `delegation_required` as for a person no group consent covers, with a
+consent link that asks for those audiences; the consent is the bot's own, so the answer
+says nothing of the person's membership. The bound audience is read from the token, not
+the consent row, so a consent the person approves again with other audiences binds the
+next token; one issued before lives out its few minutes.
 
 Before a person consents, a bot registered with `delegation: consented` can still read
 for them with its own token under the person's audience (`user:<person>`), within the

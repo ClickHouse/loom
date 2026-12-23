@@ -326,7 +326,9 @@ def test_each_spelling_of_one_audience_shares_its_cached_token(agent, endpoint) 
     assert [f["aud_principal"] for f in endpoint.sent] == ["group:eng"]
 
 
-def test_a_consent_that_no_longer_holds_drops_the_token_of_every_audience(agent, endpoint) -> None:
+def test_a_consent_that_no_longer_holds_drops_the_token_of_every_audience(
+    agent, endpoint, links
+) -> None:
     store = MemoryGrantStore()
     store.put(f"grant:{PERSON}", "grant-1")
     client = _client(agent, store)
@@ -339,6 +341,23 @@ def test_a_consent_that_no_longer_holds_drops_the_token_of_every_audience(agent,
     store.put(f"grant:{PERSON}", "grant-1")  # the person approved again
     again = asyncio.run(client.token_for(PERSON, audience="group:eng"))
     assert first.access_token == "at-eng" and again.access_token == "at-eng-2"
+
+
+def test_a_lapsed_consent_whose_refusal_carries_no_link_asks_for_the_audience_asked(
+    agent, endpoint, links
+) -> None:
+    """The server leaves the link out when the lapsed consent's audiences make it longer
+    than a sign-in carries; the person is then asked for the one audience the token needs."""
+    store = MemoryGrantStore()
+    store.put(f"grant:{PERSON}", "grant-1")
+    client = _client(agent, store)
+    endpoint.answers(400, {"error": "invalid_grant", "reason": "delegation_required"})
+    with pytest.raises(DelegationRequired) as refused:
+        asyncio.run(client.token_for(PERSON, audience=" Group:ENG ", client_state="t-1"))
+    assert refused.value.consent_link == f"{SERVER}/oauth/delegate?state=s1"
+    assert (links[0]["audiences"], links[0]["client_state"]) == (["group:eng"], "t-1")
+    assert [f["subject_token_type"] for f in endpoint.sent] == [REFRESH]
+    assert store.get(f"grant:{PERSON}") is None
 
 
 def test_redeem_asks_for_the_audience_its_first_token_binds(agent, endpoint) -> None:

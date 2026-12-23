@@ -171,9 +171,16 @@ class DelegationClient:
             for held in [k for k in self._tokens if k[0] == person]:
                 del self._tokens[held]
             if audience or not _is_address(person):
+                # The refusal carries no link when the lapsed consent's audiences make it too
+                # long for a sign-in: ask for the one audience this token needs.
+                link = _link_of(body)
+                if not link and audience:
+                    link = await self.consent_link(
+                        person, audiences=[audience], client_state=client_state
+                    )
                 raise DelegationRequired(
                     f"{person}'s consent to this bot no longer holds: show them consent_link",
-                    consent_link=_link_of(body),
+                    consent_link=link,
                 )
         # A group consent binds no audience: it answers only a token asked for none.
         if not audience and _is_address(person):

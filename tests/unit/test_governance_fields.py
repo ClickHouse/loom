@@ -388,6 +388,14 @@ def test_a_consents_first_audience_restricts_and_its_last_one_removed_widens(
     assert found.filed_on == {effect: "org"}
 
 
+def test_a_new_consent_that_names_audiences_restricts_nothing_that_existed() -> None:
+    """A new row records only what it widens: its first audience narrows no token issued
+    before it, since none was."""
+    found = classify("loom.delegation_consents", None, _consent(["group:g"]))
+    assert found.restrictive == {}
+    assert "kind" in found.widening and "audiences" not in found.widening
+
+
 def test_a_consents_audiences_changed_both_ways_record_each_side() -> None:
     found = classify(
         "loom.delegation_consents", _consent(["group:g"]), _consent(["group:h"], version=2)

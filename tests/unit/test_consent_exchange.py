@@ -796,6 +796,10 @@ class Members:
         self.opted: set[str] = set()
         self.groups_fail = False
         self.asked: list[tuple[str, list[str], str]] = []
+        # The addresses the directory was asked for, in order.
+        self.resolved: list[str] = []
+        # Each person's own live consent to the bot that binds audiences, by person.
+        self.bound: dict[str, consent.Consent] = {}
         self.consent = consent.Consent(
             org="acme",
             bot="helpdesk",
@@ -822,7 +826,12 @@ def members(bed: Bed, monkeypatch: pytest.MonkeyPatch) -> Members:
 
     async def resolve(email: str, *, org: str) -> list[str]:
         assert org == "acme"
+        w.resolved.append(email)
         return [w.addresses[email]] if email in w.addresses else []
+
+    async def binding_consent(org: str, bot: str, spellings: list[str]) -> consent.Consent | None:
+        assert (org, bot) == ("acme", "helpdesk")
+        return next((w.bound[p] for p in spellings if p in w.bound), None)
 
     async def canonical(org: str, subject: str) -> str:
         return subject
@@ -850,6 +859,7 @@ def members(bed: Bed, monkeypatch: pytest.MonkeyPatch) -> Members:
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
     monkeypatch.setattr(aliases, "aliases_of", aliases_of)
     monkeypatch.setattr(consent, "covering", covering)
+    monkeypatch.setattr(consent, "binding_consent", binding_consent)
     return w
 
 
@@ -986,16 +996,47 @@ def test_a_group_consent_binds_no_audience_and_refuses_one_alike_for_every_perso
         _member_exchange(bed, _person(bed.key, "nobody@example.com"), aud_principal="public"),
     ]
     for a in answers:
-        assert "on each request" in _refused(a, "invalid_target")
+        assert "a group consent binds no audience" in _refused(a, "invalid_target")
         assert a.json()["reason"] == "audience_not_permitted"
     assert len({a.text for a in answers}) == 1, [a.text for a in answers]
-    assert members.asked == [] and bed.audit == []
+    # Before the person is looked up: no address was resolved, no group read.
+    assert members.resolved == [] and members.asked == [] and bed.audit == []
     assert bed.outcomes == ["audience_not_permitted"] * 2
     # Refused before it was spent: sent again without one, it reads as the member, unbound.
     r = _member_exchange(bed, person)
     assert r.status_code == 200, r.text
     assert "aud_principal" not in r.json()
     assert "aud_principal" not in _decode(r.json()["access_token"])
+
+
+def test_a_person_whose_own_consent_binds_audiences_is_never_read_for_through_a_group(
+    bed: Bed, members: Members
+) -> None:
+    """Fails when a bot without `aud_principal` gets a group consent's token, unbound, for a
+    person who consented to it only for one audience: every read would answer for them
+    alone. The refusal comes before their groups are read, so a member and a non-member
+    whose consents bind get one answer."""
+    for name in ("ada", "bob"):
+        members.bound[f"user:{name}"] = replace(
+            bed.consent, person=name, consent_id=name * 8, audiences=("group:eng",)
+        )
+    answers = [
+        _member_exchange(bed, _person(bed.key, "ada@example.com")),
+        _member_exchange(bed, _person(bed.key, "bob@example.com")),
+    ]
+    for a in answers:
+        _refused(a)
+        assert a.json()["reason"] == "delegation_required"
+    assert len({a.text for a in answers}) == 1, [a.text for a in answers]
+    assert members.asked == [] and bed.audit == []
+    assert bed.outcomes == ["audience_not_permitted"] * 2
+    # The link it carries asks the person again for the audiences their consent binds.
+    r = _member_exchange(bed, _person(bed.key), **_with_link())
+    link = _state(r.json()["consent_link"])
+    assert (link.hint, link.audiences) == ("ada@example.com", ("group:eng",))
+    # A member whose own consent binds none still reads through the group consent.
+    members.bound.clear()
+    assert _member_exchange(bed, _person(bed.key)).status_code == 200
 
 
 @pytest.mark.parametrize(

@@ -345,6 +345,20 @@ describe("Delegation audiences", () => {
     expect(s.forms).toHaveLength(3);
   });
 
+  it("asks for the audience asked when a lapsed consent's refusal carries no link", async () => {
+    const s = server([requiredAnswer()]);
+    const store = withGrant();
+    const d = new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch });
+    const err = await d
+      .tokenFor({ person: PERSON, audience: " Group:ENG ", clientState: "t-1" })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DelegationRequired);
+    expect((err as DelegationRequired).consentLink).toBe(`${BASE}/oauth/delegate?state=s1`);
+    expect(s.links[0]).toMatchObject({ audiences: ["group:eng"], client_state: "t-1" });
+    expect(s.forms.map((f) => f.subject_token_type)).toEqual([REFRESH]);
+    expect(store.get(`grant:${PERSON}`)).toBeUndefined();
+  });
+
   it("binds the first token of a redeemed code to the audience given", async () => {
     const s = server([issued("at1", { refresh_token: "grant-1", aud_principal: "everyone" })]);
     const store = new MemoryGrantStore();

@@ -884,6 +884,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "group consents of an org": lambda c: consent.admin_count("acme"),
     "group consents covering a person": _group_consents_covering,
+    # A person's own consent that binds audiences, which refuses them a group consent's token.
+    "delegation consent that binds audiences": lambda c: consent.binding_consent(
+        "acme", "helpdesk", ["ada", "user:ada"]
+    ),
     "group consent listing": lambda c: consent.admin_listing("acme", view=None, limit=10),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),

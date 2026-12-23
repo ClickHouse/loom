@@ -655,10 +655,14 @@ token that reads as one person from `agent.delegation`, a `DelegationClient`:
   audience the token is bound to). It hands out the cached token for the person and
   `audience` while it has 30 s left, and exchanges the person's refresh grant with a fresh
   proof of the bot's key otherwise, or when `refused` is the token a call just answered 401
-  for. With no grant, or one whose consent was revoked or ended, it raises
-  `DelegationRequired` (an `AuthInvalid`) whose `consent_link` the bot shows that person
-  alone. `audience` binds the token to one of the audiences the consent names, needed when
-  it names several. `client_state` rides through the approval to the return URL.
+  for. With no grant, or one whose consent was revoked or ended, and no `audience` asked,
+  it exchanges a person assertion for a `person` that is an address, which an org admin's
+  group consent answers for a member of the group. Otherwise, or when no group consent
+  covers the person, it raises `DelegationRequired` (an `AuthInvalid`) whose
+  `consent_link` the bot shows that person alone, one that asks for `audience` when it was
+  asked. `audience` binds the token to one of the audiences the consent names, needed when
+  it names several; a group consent binds none. `client_state` rides through the approval
+  to the return URL.
 - `await agent.delegation.consent_link(person, *, audiences=(), client_state="")` answers a
   consent link for `person`; `audiences` (`group:<id>`, `everyone`, `public`) binds every
   token of the consent to one of them

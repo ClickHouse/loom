@@ -933,6 +933,27 @@ async def _groups_of(org: str, subject: str) -> list[str]:
     return [g.removeprefix("group:") for g in held]
 
 
+async def binding_consent(org: str, bot: str, spellings: Sequence[str]) -> Consent | None:
+    """The person's own live consent to `bot`, under any of `spellings`, that binds its
+    tokens to audiences; None for none. No group consent reads for such a person
+    (`exchange_for_member`): its token would read wider than the person consented to.
+    ConsentUnavailable when it cannot be read."""
+    row = await _one(
+        f"""
+        SELECT {_COLUMNS}
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}} AND bot_id = {{bot:String}}
+          AND person_id IN {{persons:Array(String)}} AND kind = '{PERSON}'
+          AND notEmpty(audiences) AND {_LIVE}
+        ORDER BY granted_at DESC
+        LIMIT 1
+        """,
+        {"org": org, "bot": bot, "persons": list(spellings)},
+        "delegation.binding_consent",
+    )
+    return None if row is None else _consent(org, row)
+
+
 async def covering(
     org: str, subject: str, spellings: Sequence[str], *, bot: str = ""
 ) -> dict[str, Coverage]:
@@ -1941,8 +1962,12 @@ async def exchange_for_member(
     link from `params`: the bot cannot probe addresses for membership. Only the metric
     tells them apart. A group consent binds no audience, so an `audience` the bot asks
     (its `aud_principal`) is refused `audience_not_permitted` before the assertion is
-    spent or the person read, alike for every person. `since` was taken before anything
-    was read; `jkt`, when given, the DPoP key the token is bound to."""
+    spent or the person read, alike for every person. A person whose own live consent to
+    the bot binds audiences gets that `delegation_required` answer too, with a link that
+    asks for those audiences, before their groups are read: a group consent's token would
+    read wider than they consented to, and the answer says nothing of their membership.
+    `since` was taken before anything was read; `jkt`, when given, the DPoP key the token
+    is bound to."""
     from server.auth import login
     from server.auth.oauth_store import token_id
 
@@ -1950,7 +1975,7 @@ async def exchange_for_member(
     with _counted_unavailable():
         _consented(m)
         if audience:
-            raise _binds_none()
+            raise _binds_none("a group consent")
         try:
             proof = machines.verify_person_assertion(assertion, m, audiences)
         except machines.Refused:
@@ -1970,6 +1995,10 @@ async def exchange_for_member(
             spellings = await aliases.aliases_of(org, person) if person else []
         if not person:
             raise required("person_unknown")
+        if (own := await binding_consent(org, bot, spellings)) is not None:
+            raise _required(
+                m, proof.email, params, now, lapsed=own, outcome="audience_not_permitted"
+            )
         coverage = (await covering(org, person, spellings, bot=bot)).get(bot)
         if coverage is None:
             raise required("not_member")
@@ -2049,11 +2078,11 @@ async def _checked_roles(
     return ns_roles
 
 
-def _binds_none() -> machines.Refused:
-    """The refusal of an `aud_principal` under a consent that binds no audience: its token
-    reads as the person, and each request may narrow it."""
+def _binds_none(what: str = "this consent") -> machines.Refused:
+    """The refusal of an `aud_principal` under a consent that binds no audience (`what`
+    names it): its token reads as the person, and each request may narrow it."""
     return _counted_refusal(
-        "this consent binds no audience: name the audience on each request instead",
+        f"{what} binds no audience: name the audience on each request instead",
         error="invalid_target",
         outcome="audience_not_permitted",
         extra={"reason": "audience_not_permitted"},
