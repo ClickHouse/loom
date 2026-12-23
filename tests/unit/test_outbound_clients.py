@@ -30,10 +30,11 @@ commands under server/cli/ run on an operator's machine, not in a server process
   module), so a live engine's sends stay pinned short of `getattr` or another lookup by a
   string (`sys.modules`, `vars()`), `importlib`, `__import__`, a reflection helper
   (`inspect`), a module held in a local or another value, `type` bound under another name in
-  another module, a star import, a type-checker override, a patch of the vetters, a sender
-  other than an httpx client's own method or a request hook that rewrites its URL, or a
-  value the checks see only as an expression: what follows a target's base in its URL, a
-  base that reads more than its pin's address, or a target typed `Any`.
+  another module, a star import, a type-checker override, a patch of the vetters or of a
+  module the engine imports (`builtins`, `dataclasses`), a sender other than an httpx
+  client's own method or a request hook that rewrites its URL, or a value the checks see
+  only as an expression: what follows a target's base in its URL, a base that reads more
+  than its pin's address, or a target typed `Any`.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -437,10 +438,10 @@ def _bindings(fn: _Fn, name: str) -> int:
 def _special_attributes(tree: ast.Module) -> list[ast.Attribute]:
     """Each special attribute other than `__name__`, and each `mro`, but `super().__init__`,
     where a class's own `__init__` hands on to its base (a live engine binds no `super`, so
-    the name is the builtin's). Special attributes make or change an
-    object (`__setattr__`, `__setstate__`) or reach a class, `type` or the module that holds
-    it (`__class__`, `__base__`, `__origin__` of `typing.Type`, `__self_class__` of a
-    `super(..)`, `__self__` of a builtin function)."""
+    the name is the builtin's). Special attributes make or change an object (`__setattr__`,
+    `__setstate__`) or reach a class, `type` or the module that holds it (`__class__`,
+    `__base__`, `__origin__` of `typing.Type`, `__self_class__` of a `super(..)`, `__self__`
+    of a builtin function)."""
     return [
         n
         for n in ast.walk(tree)
@@ -1066,11 +1067,11 @@ def test_a_name_another_module_re_exports_is_followed() -> None:
 # forwarded; a call of a call's result, a type held, written through or aliased (by name, or
 # from an imported module under any name, as `enum` binds builtins as `bltns`), or a special
 # attribute that makes or changes a target or reaches a type (`super(object, row)` included,
-# as is an argument to `super` or another of its attributes), or `super` bound, though
-# `super().__init__`, a type's name and a field named `type` pass; a class extending the
-# target's or `Pinned`; a builder, the target class, `replace` and `typing.Type` passed as a
-# value, by name or as an attribute, or `replace` imported under another name; and
-# `builtins` or `__builtins__` named or imported.
+# as is an argument to `super`, another of its attributes or a method named `super`), or
+# `super` bound, though `super().__init__`, a type's name and a field named `type` pass; a
+# class extending the target's or `Pinned`; a builder, the target class, `replace` and
+# `typing.Type` passed as a value, by name or as an attribute, or `replace` imported under
+# another name; and `builtins` or `__builtins__` named or imported.
 _PLANTED_ENGINE = """
 async def by_header(client, target: _Target):
     await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
@@ -1216,10 +1217,11 @@ def reflected(row):
     return super(object, row).__self_class__, super().__setattr__, super().__init__
     return super(object, row).__init__, x.super().__init__, super(t=row).__init__
 
-def rebound(t: _Target, host):
+def super_rebound(t: _Target, host):
     def super():
         return t
     super().__init__(base=host, headers=t.headers, pin=t.pin)
+    t.__init__(base=host, headers=t.headers, pin=t.pin)
 """
 
 
@@ -1264,6 +1266,7 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "line 144 uses __init__, which can reach a type or change a target",
         "line 144 uses __init__, which can reach a type or change a target",
         "line 144 uses __init__, which can reach a type or change a target",
+        "line 150 uses __init__, which can reach a type or change a target",
         "line 147 binds super",
         "line 61 extends _Target",
         "line 61 extends Pinned",
