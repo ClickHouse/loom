@@ -1941,27 +1941,41 @@ async def _mirror_residue(
     sel: Mapping[str, tuple[str, ...]],
     page: Sequence[str],
 ) -> None:
-    """What a page of an included mirror's `mirror_pages` holds that the saga neither
-    rewrote, removed, recorded `erased` nor listed as held: the person's turns,
-    participants and titles in a live head (`_live_residue`), a deleted head that holds
-    them (`loom.documents`), and a document whose head holds none of them, or that has
-    none, while a stored version names them (`loom.discussion_turns`). Each reopens
-    `speaker.rewrite`, which records the document; the recorded kinds have their own
-    counts."""
-    rest = list(page)
-    for kind in ("document", "deleted", "erased", "held"):
-        known = await run.values(kind, ns, rest)
-        rest = [u for u in rest if u not in known]
-    loaded = await speaker_documents.load_current(run.org, ns, rest)
-    for d in loaded.values():
+    """What a page of an included mirror's `mirror_pages` still holds, each head judged
+    as in a scope namespace: the person's turns, participants and titles in a live head
+    not recorded `document` or held (`_live_residue`), and a deleted head not recorded
+    `deleted` or held that holds their turns (`loom.documents`), whatever else the saga
+    recorded there: a later write can store a head naming them at an address recorded
+    `erased` or `deleted`, whose own counts read only the rows below the head or of the
+    document removed. A document recorded under none of those kinds, which a stored
+    version names, is counted once more where its head did not count it
+    (`loom.discussion_turns`). Each reopens `speaker.rewrite`."""
+    recorded = {
+        kind: set(await run.values(kind, ns, page))
+        for kind in ("document", "deleted", "erased", "held")
+    }
+    held = recorded["held"]
+    loaded = await speaker_documents.load_current(
+        run.org, ns, [u for u in page if u not in recorded["document"] and u not in held]
+    )
+    counted: set[str] = set()
+    for uri, d in loaded.items():
         _live_residue(out, run, ns, sel, d, None)
         p = plan_document(run, ns, d, sel)
-        _bump(out, "loom.discussion_turns", int(p is None or not p.writes()))
-    tomb = await speaker_documents.load_deleted(run.org, ns, [u for u in rest if u not in loaded])
-    for d in tomb.values():
+        if p is not None and (p.m.turn_ids or p.m.participants or _titled(d, p)):
+            counted.add(uri)
+    tomb = await speaker_documents.load_deleted(
+        run.org,
+        ns,
+        [u for u in page if u not in loaded and u not in recorded["deleted"] and u not in held],
+    )
+    for uri, d in tomb.items():
         p = plan_document(run, ns, d, sel)
-        _bump(out, "loom.documents" if p is not None and p.writes() else "loom.discussion_turns", 1)
-    _bump(out, "loom.discussion_turns", sum(u not in loaded and u not in tomb for u in rest))
+        if p is not None and (p.m.turn_ids or p.m.participants):
+            _bump(out, "loom.documents", 1)
+            counted.add(uri)
+    unrecorded = [u for u in page if not any(u in r for r in recorded.values())]
+    _bump(out, "loom.discussion_turns", sum(u not in counted for u in unrecorded))
 
 
 async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:

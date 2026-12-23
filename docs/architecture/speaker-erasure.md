@@ -261,8 +261,9 @@ compares the documents the preview listed, none of a mirror, so a change in a mi
 between the preview and the run is caught by reading it again instead: each step reads
 the mirror as it then is, a mirrored source's turns apply the keep-out entries
 `speaker.suppress` writes ([suppression](#suppression)), and the census reads the mirror
-by every version after the last step and fails the run while a document no step recorded
-still has a version that names the person ([census keys](#census-keys-and-recovery)).
+by every version after the last step and fails the run while a head there not held names
+the person, whatever the saga recorded at its address, or a document no step recorded
+still has a version that does ([census keys](#census-keys-and-recovery)).
 
 The erasure's purges in an included mirror leave their `knowledge.document.purged` rows
 under the mirror, as its purges in a namespace leave theirs under the namespace, and the
@@ -282,7 +283,7 @@ only with emails); the others run per namespace that may hold the person:
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | S0        | The org's namespaces with a turn map or a discussion document, by name, never a reserved name (both legs carry `not_reserved_sql`).                                     |
 | S6        | The saga's: the heads of a namespace whose map names the person by email, Slack id or a name alone, by address after a given one.                                       |
-| S6a       | The saga's, in an included mirror: the addresses any stored map of which, every revision and unmerged version, names the person by email, Slack id or upstream id.      |
+| S6a       | The saga's, in an included mirror: the addresses a stored map of which, any revision's at its latest version, names the person by email, Slack id or upstream id.       |
 | S1m       | Which of the namespaces have a map naming one of the person's keys.                                                                                                     |
 | S3m       | Per namespace and source, the documents that cannot be checked, by reason.                                                                                              |
 | S5m       | Per namespace, the live discussion titles and topics holding a token sequence of a name given or an email's local part.                                                 |
@@ -977,8 +978,9 @@ N-1 resumes fails before any step, and N's `loom erasure-re-verify --resume` fin
 A scope with no included mirror holds no such key and runs on either build alike. A scope
 N-1 stored with an included mirror parses on N, and a saga of it N resumes reads the
 mirror by every version from the step it resumes at; its census, which ends every run,
-counts what a step N-1 completed left there, and the next resume runs that step again. A
-saga a build before 367 completed with a mirror included may have left such versions:
+counts what a step N-1 completed left there, and the next resume runs that step again. If
+N-1 then runs its `speaker.purge_versions`, it purges the documents N recorded `erased`
+there but leaves them out of the mirror line's count. A saga a build before 367 completed with a mirror included may have left such versions:
 once N serves alone, `loom erasure-re-verify --completed-since <time> --resume` counts
 them and runs the steps that own them again
 ([rolling upgrades](rolling-upgrades.md), rule 711).

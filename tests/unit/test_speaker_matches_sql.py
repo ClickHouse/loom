@@ -375,17 +375,22 @@ def test_s6a_finds_a_version_below_any_head_that_names_the_person() -> None:
         # the head names her too
         _map("eng", "zoom://d", 1, 1, [_ANA]),
         _doc("eng", "zoom://d", 1),
-        # an older unmerged version of one revision named her
+        # an older unmerged version of the head's revision named her: the merge's to remove
         _map("eng", "zoom://e", 1, 1, [_ANA]),
         _map("eng", "zoom://e", 1, 2, [_BEN]),
         _doc("eng", "zoom://e", 1),
+        # the later version of a revision below the head names her
+        _map("eng", "zoom://i", 1, 1, [_BEN]),
+        _map("eng", "zoom://i", 1, 2, [_ANA]),
+        _map("eng", "zoom://i", 2, 3, [_BEN]),
+        _doc("eng", "zoom://i", 2),
         # never named her, by name only, or in another namespace
         _map("eng", "zoom://f", 1, 1, [_BEN]),
         _doc("eng", "zoom://f", 1),
         _map("eng", "zoom://g", 1, 1, [_ANA_NAME]),
         _map("ops", "zoom://h", 1, 1, [_ANA]),
     ]
-    found = ["zoom://a", "zoom://b", "zoom://c", "zoom://d", "zoom://e"]
+    found = ["zoom://a", "zoom://b", "zoom://c", "zoom://d", "zoom://i"]
     assert _s6a(setup) == found
     assert _s6a(setup, after="zoom://b") == found[2:]
     assert _s6a(setup, keys=[_ANA_NAME]) == []

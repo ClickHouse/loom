@@ -30,6 +30,7 @@ from server.erasure.domain.scope_sentences import SCOPE_SENTENCES, UNATTRIBUTED_
 from server.erasure.domain.scopes import read_speaker_scope
 from server.erasure.store import census, speaker_items
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import BEN, DEMO, NS, SHIP, World
@@ -1337,3 +1338,107 @@ async def test_the_receipt_reads_back_every_field_of_a_saga_with_a_mirror(world:
     }
     assert world.recorded("document", MIRROR).keys() == {INTERVIEW}
     assert world.recorded("erased", MIRROR).keys() == {PLANNING}
+
+
+# Fails when the census leaves out a mirror document the saga recorded `erased` or
+# `deleted` once a later write stores a head that names the person there: those records'
+# own counts read only the rows below the head or of the document removed, so the saga
+# would complete with the person's words in the head.
+@pytest.mark.parametrize(
+    ("recorded", "head"),
+    [("erased", "live"), ("erased", "deleted"), ("deleted", "live")],
+)
+async def test_a_head_written_since_that_names_the_person_at_a_recorded_mirror_document_is_counted(
+    world: World, recorded: str, head: str
+) -> None:
+    if recorded == "erased":
+        _mirror_copy_left(world, "live")
+    else:
+        world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP)], ns=MIRROR), deleted=True)
+        world.preview()
+        world.live_mirrors = {NS: MIRROR}
+    run = _from_preview(world, mirrors={MIRROR: "include"})
+    await _all_steps(run)
+    assert set(world.recorded(recorded, MIRROR)) == {PLANNING}
+    assert await speaker_saga.speaker_residue(run) == {}
+    # The source writes the document again, Ana speaking, live or deleted at once.
+    world.live.pop((MIRROR, PLANNING), None)
+    again = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)], revision=5, ns=MIRROR)
+    world.add(again, deleted=head == "deleted")
+    residue = await speaker_saga.speaker_residue(run)
+    left = {"loom.documents": 1} if head == "deleted" else {"loom.discussion_turns": 2}
+    assert residue == left
+    assert census.steps_to_reopen(residue, "speaker") == {"speaker.rewrite"}
+    await speaker_saga.step_rewrite(run)
+    await speaker_saga.step_purge_versions(run)
+    assert await speaker_saga.speaker_residue(run) == {}
+    if head == "live":
+        assert SHIP not in world.head(PLANNING, ns=MIRROR).text
+    else:
+        assert (MIRROR, PLANNING) not in world.gone
+
+
+# Fails when a mirror document whose head names the person by a name alone is skipped
+# while a version below names them by email: no plan is made for a name-only head, and
+# the version below is the person's words.
+async def test_a_mirror_head_naming_the_person_by_name_alone_has_the_version_below_purged(
+    world: World,
+) -> None:
+    said = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)], ns=MIRROR)
+    world.below_head(said)
+    # The head's map knows her by her label alone: no email, no Slack id.
+    head = sw.timed(
+        PLANNING,
+        [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)],
+        (Participant("Ana Ruiz", "", ""), BEN),
+        revision=3,
+        ns=MIRROR,
+    )
+    world.add(head)
+    world.preview()
+    world.live_mirrors = {NS: MIRROR}
+    run = _from_preview(world, names=["Ana Ruiz"], mirrors={MIRROR: "include"})
+    match = sm.match_turn_map(run.person, head.turn_map, head.text, selected=None)
+    assert match.basis == "name_only"
+    assert speaker_saga.plan_document(run, MIRROR, head, {}) is None
+    await _all_steps(run)
+    assert world.rewritten == []  # a name another person may share is never erased
+    assert set(world.recorded("erased", MIRROR)) == {PLANNING}
+    assert (MIRROR, PLANNING) not in world.versions
+    assert world.head(PLANNING, ns=MIRROR).text == head.text
+    assert run.detail["mirror_lines"] == {MIRROR: 1}
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+# Fails when a hold on a mirror document recorded `erased` loses the version below its
+# head to the purge, or when its release leaves that version: the release purges below
+# the head as `speaker.purge_versions` would have.
+async def test_a_held_mirror_document_that_left_the_person_is_purged_below_its_head_on_release(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said = _mirror_copy_left(world, "live")
+    scope = sw.stored(sw.request(preview_id=sw.PREVIEW_ID, mirrors={MIRROR: "include"}))
+    run = sw.run_of(scope)
+    await _all_but_the_purge(run)
+    assert set(world.recorded("erased", MIRROR)) == {PLANNING}
+    world.holds[(MIRROR, PLANNING)] = (7,)
+    await speaker_saga.step_purge_versions(run)
+    home = speaker_entries.entry_id_of(sw.ERASURE_ID, NS)
+    [wait] = world.waits
+    assert (wait["namespace"], wait["suppression_entry"]) == (MIRROR, home)
+    assert world.copies[(MIRROR, PLANNING)] == [said.text]
+    assert run.detail["mirror_lines"] == {MIRROR: 0}
+    assert await speaker_saga.speaker_residue(run) == {}
+
+    async def entry(org: str, ns: str, entry_id: str) -> sm.SuppressionEntry | None:
+        return sw.entry_of(scope) if (ns, entry_id) == (NS, home) else None
+
+    monkeypatch.setattr(speaker_entries, "entry", entry)
+    del world.holds[(MIRROR, PLANNING)]
+    rows = world.rows([PLANNING], wait["suppression_entry"])
+    await speaker_saga.erase_released(
+        sw.ORG, MIRROR, [PLANNING], erasure_id=sw.ERASURE_ID, rows=rows
+    )
+    assert f"purge_below:{PLANNING}" in world.calls
+    assert (MIRROR, PLANNING) not in world.copies and (MIRROR, PLANNING) not in world.versions
+    assert DEMO in world.head(PLANNING, ns=MIRROR).text
