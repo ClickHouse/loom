@@ -4776,7 +4776,7 @@ def test_a_request_whose_ledger_write_raises_closes_its_ledger_row(
     assert org == "org-a" and (deleted_org, deleted_id) == (org, erasure_id)
     assert checkpoints == []
     # The delete's answer is lost on this connection too: one line with the erasure's id
-    # and the error's summary, and nothing of the statement or its arguments.
+    # and the error's summary, which holds nothing of the statement or its arguments.
     (warning,) = [r for r in caplog.records if r.name == saga.log.name]
     assert warning.levelname == "WARNING"
     assert warning.getMessage() == (
@@ -4785,7 +4785,7 @@ def test_a_request_whose_ledger_write_raises_closes_its_ledger_row(
     )
 
 
-def test_a_request_that_fails_before_its_ledger_write_sends_postgres_nothing(
+def test_a_request_that_fails_before_its_ledger_write_sends_no_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The record of the removal is written before the ledger row: a request that fails
