@@ -905,10 +905,12 @@ async def _end_group_tokens(org: str, bot: str, person: str, *, reason: str) -> 
     from server.auth.oauth import setting_cap
 
     lifetime = TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds")
-    # `_now()` is read under the change's claim, whose write lands at most 50 s after it: by
-    # the claim's end, 40 s, plus a statement still committing, 10 s
-    # (`to_its_end_within_claims`), within the claim's TTL. The minting replica's clock may
-    # also run ahead (`CLOCK_SKEW_S`).
+    # `_now()` is read under the change's claim, of TTL `CLAIM_TTL_S` (`grant_claims.TTL_S`).
+    # The change is cut off at the claim's end, the TTL less two statement bounds
+    # (`grant_claims._claimed_all`, `grant_claims._STATEMENT_S` each), and a statement sent
+    # before then may still commit within one more bound (`to_its_end_within_claims`): the
+    # write lands by the TTL less one bound, and the bound left up to `CLAIM_TTL_S` is
+    # margin. The minting replica's clock may also run ahead (`CLOCK_SKEW_S`).
     lands = CLAIM_TTL_S + revocation.CLOCK_SKEW_S
     until = _now() + timedelta(seconds=lifetime + lands)
     with unavailable("revoke the bot's tokens"):

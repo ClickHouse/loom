@@ -186,7 +186,9 @@ async def test_a_platform_admins_pack_lists_the_failed_checks_and_an_org_admins_
     round_id = uuid.uuid4().hex
     results, _ = await _raised_round(org, round_id)
     assert results["reader_cannot_write"] == ("fail", "200")
-    await audit_keys.ensure()  # the pack's signing key, which a server's upkeep makes
+    # The pack's signing key, which a server's upkeep makes. `keep=None` blanks no retired
+    # key's private part: this process cannot tell which key the governance journal signs with.
+    await audit_keys.ensure(keep=None)
 
     platform = mint_test_token(
         org=org, namespaces=["*"], roles=["platform_admin"], subject="ops@example.com"
