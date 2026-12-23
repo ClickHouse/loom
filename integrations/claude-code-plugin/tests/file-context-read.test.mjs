@@ -332,14 +332,16 @@ function slowGit(box, slow) {
   fs.writeFileSync(path.join(bin, "git"), script, { mode: 0o755 });
   return { PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_PATH: process.env.PATH };
 }
+/** Give the checkout an `origin` for the repository lookup to ask about. */
+const addRemote = (box) =>
+  execFileSync("git", ["remote", "add", "origin", "https://git.example/o/x.git"], { cwd: box.dir });
 // Node does not start the slow `git`, a shell script, on Windows.
 const SLOW_GIT = { skip: process.platform === "win32" };
 
 test("a miss is noted in time when git is slow to name the request's branch", SLOW_GIT, async () => {
   const box = sandbox();
   const srv = await loom("hang");
-  const remote = ["remote", "add", "origin", "https://git.example/o/x.git"];
-  execFileSync("git", remote, { cwd: box.dir });
+  addRemote(box);
   // The two calls that name the branch for the request's headers.
   const env = slowGit(box, { "symbolic-ref*": 0.55, "*symref:short*": 0.55 });
   const slowRead = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, env);
@@ -359,11 +361,33 @@ test("a miss is noted in time when git is slow to name the request's branch", SL
   }
 });
 
+test("a miss of the repository lookup is noted in time when the lookup's own git is slow", SLOW_GIT, async () => {
+  const box = sandbox();
+  const srv = await loom("hang");
+  addRemote(box);
+  // The lookup lists the remotes and their default branches before its request. The
+  // last call, after it, runs past the read's 2 s and holds back the exit until it ends.
+  const env = slowGit(box, { "remote*": 0.55, "*refs/remotes/[*]/HEAD": 0.6, "*--get-regexp*": 0.4 });
+  try {
+    for (const f of ["src/a.py", "src/b.py"]) {
+      await hook(box, srv.url, "PostToolUse", read(box, f), HOOK, env);
+      // The unresolved entry lapses after a minute: the next read renews it again.
+      fs.rmSync(cachePathFor(box.dir, box.tmp, { serverUrl: srv.url, token: TOKEN }));
+    }
+    const { calls, pauses } = counts(box);
+    assert.deepEqual([srv.urls, calls, pauses.length], [["/v1/code.repos", "/v1/code.repos"], 2, 1]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
 test("an error from the repository lookup is no miss when git uses up the rest of the time", SLOW_GIT, async () => {
   const box = sandbox();
   const srv = await loom("error");
-  // The second call is the lookup's own, after its bound is set.
-  const env = { LOOM_CODE_REPO: "o/x", ...slowGit(box, { "*--show-toplevel": 0.6, "*--abbrev-ref*": 1 }) };
+  addRemote(box);
+  // The second call reads the remotes' ids, after the lookup.
+  const env = slowGit(box, { "*--show-toplevel": 0.6, "*--get-regexp*": 1 });
   try {
     await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, env);
     assert.deepEqual([srv.urls, counts(box).calls], [["/v1/code.repos"], 0]);

@@ -599,7 +599,9 @@ stored text: no pack, saved briefs, user corrections or workstream pointer.
 The gate's log holds times, counts and reasons, no text of a prompt, a path
 or a memory. The status check (`bin/loom-client-status.mjs`, the `recall`
 line) prints it as one sentence for the session it runs in: the notes added
-after the start, the prompts that got none and why, and the pauses.
+after the start, the prompts that got none and why, and the pauses. A note
+counts each time a hook adds it: a prompt's one-line pointer to a record of a
+file, and the record in that file's block later, are two.
 
 **What a recall's request names.** Each request of the four hooks that count
 carries the session's run (`X-Loom-Run-Id`) and what started it
@@ -1265,10 +1267,11 @@ in.
   namespace comes from it and under Claude Code only a shell read, search or
   issue search the code hook judges looks the checkout up before a shell
   command: 1 s for its first request and what is left of it, 0.5 s at
-  least, for its second, ahead of the request's own bound. On a read the
-  lookup, and then the request, has at most what is left of the read's 2 s,
-  less 0.25 s, and with under 0.25 s of that left it is not sent: the file
-  stays unseen, and its next read asks with the renewed lookup.
+  least, for its second, ahead of the request's own bound. On a read each
+  request, the lookup's and then the file's, has at most what is left of the
+  read's 2 s, less 0.25 s, as it is sent, and with under 0.25 s of that left
+  it is not sent: the file stays unseen, and its next read asks with the
+  renewed lookup.
   A read's lookups are bounded: at most three files per call, asked side by
   side and given up after 1 s (the result is held no longer than 2 s
   whatever hangs: the script ends its process by then, and the launcher

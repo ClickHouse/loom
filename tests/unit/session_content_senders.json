@@ -1,7 +1,7 @@
 {
   "description": "Reviewed exceptions to automatic content classification. Module and body-builder hashes require a provenance review when an exemption changes. This is a conservative source-change detector, not general dataflow analysis. Session content no agent chose (a prompt, transcript, files or a figure derived from them) goes only to an op marked session_content (server/operations/base.py), or is not sent; each entry's reason says why its send carries none or, for a delivery entry, which scanned sends build what it forwards.",
   "sites": {
-    "integrations/claude-code-plugin/hooks/loom-file-context.mjs:<dynamic>:a09a79e570f6f273d9c5:1": {
+    "integrations/claude-code-plugin/hooks/loom-file-context.mjs:<dynamic>:189fed4059d30c4ce851:1": {
       "category": "delivery",
       "reason": "Forwards the code.repos and code.index_status requests lib/repo-scope.mjs builds, which the census scans there; it keeps each reply's status."
     },
@@ -169,7 +169,7 @@
       "category": "scope",
       "reason": "Sends the organization, namespace, agent, the fixed `work/` key prefix and the branch brief key built from the checkout directory's name and the current branch, the repository slug, the branch name, a fixed age bound, a fixed open state and a fixed limit; no prompt text, transcript or changed-file payload."
     },
-    "integrations/codex-plugin/hooks/loom-file-context.mjs:<dynamic>:a09a79e570f6f273d9c5:1": {
+    "integrations/codex-plugin/hooks/loom-file-context.mjs:<dynamic>:189fed4059d30c4ce851:1": {
       "category": "delivery",
       "reason": "Forwards the code.repos and code.index_status requests lib/repo-scope.mjs builds, which the census scans there; it keeps each reply's status."
     },
@@ -591,7 +591,7 @@
     }
   },
   "reviewed_source_sha256": {
-    "integrations/claude-code-plugin/hooks/loom-file-context.mjs": "42b48797dda63a277a0ffc8f16b10358168989294faf422ba16a605e04185280",
+    "integrations/claude-code-plugin/hooks/loom-file-context.mjs": "4b78341bd66e260c81cc7158a672ce8e97a1cfbf9f66617f4574c31db1e4ee24",
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",
@@ -619,7 +619,7 @@
     "integrations/claude-code-plugin/lib/tracker-shunt.mjs": "7f997c9822fce984bfec3d62843cb97aa3a9a0b85469f62a2777ec43ca8b8ec1",
     "integrations/claude-code-plugin/lib/user-corrections.mjs": "925bcd8fd0e146450dab8a1f688ea270627b7d4ca127493880d326d4ad352f05",
     "integrations/claude-code-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
-    "integrations/codex-plugin/hooks/loom-file-context.mjs": "42b48797dda63a277a0ffc8f16b10358168989294faf422ba16a605e04185280",
+    "integrations/codex-plugin/hooks/loom-file-context.mjs": "4b78341bd66e260c81cc7158a672ce8e97a1cfbf9f66617f4574c31db1e4ee24",
     "integrations/codex-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",

@@ -311,20 +311,25 @@ function diskPath(abs) {
  *  the shared entry lapse, and with it the team namespace of this request. The
  *  lookup has READ_LOOKUP_TIMEOUT_MS for its first request and what is left of
  *  it, half a second at least, for its second, ahead of the request's own
- *  bound. A read, which has `leftMs` for both, gives the lookup no more than
- *  that and the request what the lookup leaves: one it cuts short leaves the
- *  file unseen, and the next read asks with the renewed entry. True when the
+ *  bound. A read has until `deadline` (epoch ms) for both: each request of the
+ *  lookup gets no more than what is left as it is sent, since the lookup asks
+ *  git and waits for another process's lookup before it, and none is sent with
+ *  less than READ_LEAST_MS left. A file the lookup leaves no time for stays
+ *  unseen, and its next read asks with the renewed entry. True when the
  *  server left this lookup unanswered: an HTTP error is an answer, though the
  *  entry is unresolved after it too. */
-async function renewRepoEntry(root, leftMs = READ_LOOKUP_TIMEOUT_MS) {
-  if (!CODE || !root || leftMs < READ_LEAST_MS || readCache(root)) return false;
+async function renewRepoEntry(root, deadline = Infinity) {
+  const leftMs = () => deadline - Date.now();
+  if (!CODE || !root || leftMs() < READ_LEAST_MS || readCache(root)) return false;
   const ends = [];
-  const post = async (...call) => {
-    const res = await postBoundedResult(...call);
+  const post = async (op, body, bound) => {
+    const left = leftMs();
+    if (left < READ_LEAST_MS) return null;
+    const res = await postBoundedResult(op, body, { ...bound, timeoutMs: Math.min(bound.timeoutMs, left) });
     ends.push(res);
     return okBody(res);
   };
-  const timeoutMs = Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs);
+  const timeoutMs = Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs());
   const { unresolved } = await resolveIndexedRepo(root, { consumer: "claude-code-file-context", timeoutMs, post });
   return Boolean(unresolved) && answeredCall(...ends) === false;
 }
@@ -521,7 +526,7 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
     hookLine(payload);
     // Over before the process ends, so that a miss is noted and counts towards the pause.
     const deadline = started + READ_EXIT_MS - READ_MARGIN_MS;
-    const renewalMissed = await renewRepoEntry(root, deadline - Date.now());
+    const renewalMissed = await renewRepoEntry(root, deadline);
     // An empty answer is also an answer for this session, unless the request
     // may have lacked a repository id (repoLookupUnanswered). Read where the
     // request's ids are: another hook's repository lookup can be answered while
