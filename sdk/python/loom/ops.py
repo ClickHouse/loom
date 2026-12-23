@@ -22390,7 +22390,7 @@ class PartSummary(TypedDict, total=False):
 
 
 class LintView(TypedDict, total=False):
-    "A finding of the card lint on the description."
+    "A finding of the card lint on a text the card shows."
 
     rule: Required[str]
     action: Required[Literal["refuse", "advise"]]

@@ -58,7 +58,7 @@ export function PartList({ entry, detail, open }: { entry: CompositeEntry; detai
   );
 }
 
-/** The lint findings on the description, refusing ones first. */
+/** The lint findings on the texts the card shows, refusing ones first. */
 export function LintList({ lint }: { lint: readonly CompositeLint[] }) {
   if (!lint.length) return null;
   const ordered = [...lint].sort((a, b) => Number(b.action === "refuse") - Number(a.action === "refuse"));

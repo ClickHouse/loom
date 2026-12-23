@@ -82,12 +82,8 @@ def example(decl: dom.Declaration, namespace: str) -> dict[str, Any]:
 
 
 def _request_loc(kind: dom.PartKind, loc: Sequence[str | int]) -> str:
-    """Where an op's input refuses a part, from the part's request: `request.top_k`; a
-    live part's call fields are its request's."""
-    at = list(loc)
-    if kind == "live" and at[:2] == ["calls", 0]:
-        at = at[2:]
-    return ".".join(["request", *map(str, at)])
+    """Where an op's input refuses a part, from the part's request: `request.top_k`."""
+    return ".".join(["request", *map(str, dom.request_loc(kind, loc))])
 
 
 def validate_part(org: str, namespace: str, decl: dom.Declaration, part: dom.Part) -> PartCheck:
@@ -120,33 +116,39 @@ def validate_part(org: str, namespace: str, decl: dom.Declaration, part: dom.Par
 
 
 def composite_origins() -> tuple[str, ...]:
-    """The host a description may link to: this deployment's own. With none set, any
+    """The host a card's text may link to: this deployment's own. With none set, any
     link is foreign, so the lint refuses it."""
     host = urlsplit(settings.public_base_url).hostname if settings.public_base_url else None
     return (host,) if host else ()
 
 
-def _lint(text: str) -> list[catalog_card.LintFinding]:
-    return catalog_card.lint(
-        text,
-        field="description",
-        max_chars=catalog_card.DESCRIPTION_MAX,
-        origins=composite_origins(),
-        registry_names=catalog_admin.registry_names(),
-        phrases=catalog_admin.phrases(),
-    )
+def _lint(decl: dom.Declaration) -> list[catalog_card.LintFinding]:
+    """The card lint on each text the card shows (`dom.card_texts`). A parameter's text
+    takes the refusing rules alone, as a source card's example does: the advice is the
+    description's."""
+    origins = composite_origins()
+    names, said = catalog_admin.registry_names(), catalog_admin.phrases()
+    found: list[catalog_card.LintFinding] = []
+    for field, text, most in dom.card_texts(decl):
+        findings = catalog_card.lint(
+            text, field=field, max_chars=most, origins=origins, registry_names=names, phrases=said
+        )
+        found += findings if field == "description" else catalog_card.refusing(findings)
+    return found
 
 
-def _served_description(text: str) -> str | None:
-    """The description as a card serves it: None while a refusing finding holds now."""
-    caught = catalog_card.caught_at_read(
-        text,
-        field="description",
-        max_chars=catalog_card.DESCRIPTION_MAX,
-        registry_names=catalog_admin.registry_names(),
-        phrases=catalog_admin.phrases(),
-    )
-    return None if caught or not text else text
+def _served(decl: dom.Declaration) -> dom.Declaration:
+    """The declaration as its card serves it: each text a refusing finding holds now left
+    out, as a source card leaves out such a text (`catalog_admin.summary_for`)."""
+    names, said = catalog_admin.registry_names(), catalog_admin.phrases()
+    caught = [
+        field
+        for field, text, most in dom.card_texts(decl)
+        if catalog_card.caught_at_read(
+            text, field=field, max_chars=most, registry_names=names, phrases=said
+        )
+    ]
+    return dom.without_texts(decl, caught) if caught else decl
 
 
 def _view(f: catalog_card.LintFinding) -> LintView:
@@ -233,7 +235,7 @@ async def handle_set(input: CompositeSetInput) -> CompositeSetOutput:
         stored=False,
         parts=checks,
         waves=dom.waves(decl),
-        lint=[_view(f) for f in _lint(decl.description)],
+        lint=[_view(f) for f in _lint(decl)],
     )
     if input.dry_run:
         return out
@@ -269,7 +271,9 @@ async def handle_approve(input: CompositeApproveInput) -> CompositeApproveOutput
     async with _name_lease(input.org, input.namespace, input.name):
         held = await store.rows(input.org, input.namespace, input.name)
         row = next((r for r in held if r.digest == input.digest and r.state != "removed"), None)
-        if row is None:
+        # A stored declaration that does not parse is treated as absent.
+        decl = dom.from_json(row.name, row.description, row.declaration) if row else None
+        if row is None or decl is None:
             raise NotFoundError(
                 f"No composite {input.name} with digest {input.digest[:12]} in this namespace."
             )
@@ -277,14 +281,17 @@ async def handle_approve(input: CompositeApproveInput) -> CompositeApproveOutput
             return CompositeApproveOutput(
                 name=row.name, digest=row.digest, state="approved", changed=False
             )
-        if refusing := catalog_card.refusing(_lint(row.description)):
+        if refusing := catalog_card.refusing(_lint(decl)):
+            first = refusing[0]
             raise ValidationError(
                 mark_notes.refusal_text(
                     "composite_description_lint",
-                    rule=refusing[0].rule,
-                    detail=refusing[0].detail,
+                    field=first.field,
+                    rule=first.rule,
+                    detail=first.detail,
                 ),
                 reason="description_lint",
+                field=first.field,
                 findings=[_view(f).model_dump() for f in refusing],
             )
         current = next((r for r in held if r.state == "approved"), None)
@@ -337,8 +344,9 @@ async def handle_remove(input: CompositeRemoveInput) -> CompositeRemoveOutput:
 
 def _entry(row: store.CompositeRow, decl: dom.Declaration, *, admin: bool) -> CompositeEntry:
     """The row as `admin`, a namespace admin, or another reader is shown it: an admin
-    gets the description as written, with its lint, and each part's request; another
-    reader the description as the card serves it, and each part's id and kind."""
+    gets the texts as written, with their lint, and each part's request; another reader
+    the texts as the card serves them, and each part's id and kind."""
+    shown = decl if admin else _served(decl)
     parts: list[PartDetail | PartSummary] = []
     for p in decl.parts:
         if not admin:
@@ -371,7 +379,7 @@ def _entry(row: store.CompositeRow, decl: dom.Declaration, *, admin: bool) -> Co
         name=row.name,
         digest=row.digest,
         state=row.state,
-        description=row.description if admin else _served_description(row.description) or "",
+        description=shown.description,
         params=[
             ParamView(
                 name=p.name,
@@ -380,14 +388,14 @@ def _entry(row: store.CompositeRow, decl: dom.Declaration, *, admin: bool) -> Co
                 default=p.default,
                 description=p.description,
             )
-            for p in decl.params
+            for p in shown.params
         ],
         parts=parts,
         waves=dom.waves(decl),
-        example=example(decl, row.namespace),
+        example=example(shown, row.namespace),
         approved_at=row.approved_at,
         set_at=row.set_at if admin else None,
-        lint=[_view(f) for f in _lint(row.description)] if admin else None,
+        lint=[_view(f) for f in _lint(decl)] if admin else None,
     )
 
 
@@ -439,6 +447,7 @@ def remove_audit_subject(i: CompositeRemoveInput, o: CompositeRemoveOutput) -> d
 
 
 def _card(row: store.CompositeRow, decl: dom.Declaration) -> CatalogCard:
+    shown = _served(decl)
     return CatalogCard(
         type=CARD_TYPE,
         name=row.name,
@@ -447,35 +456,32 @@ def _card(row: store.CompositeRow, decl: dom.Declaration) -> CatalogCard:
         engine="native",
         owner="namespace",
         state="current",
-        description=_served_description(row.description),
+        description=shown.description or None,
         date_kind="",
         composite=CompositeCardView(
             digest=row.digest,
-            params=dom.params_schema(decl),
-            example=example(decl, row.namespace),
+            params=dom.params_schema(shown),
+            example=example(shown, row.namespace),
             parts=[{"id": p.id, "kind": p.kind} for p in decl.parts],
         ),
     )
 
 
-def _index_line(decl: dom.Declaration, description: str | None) -> str:
-    """`<name> · composite read[ · parameters <a>, <b>] — <first sentence>`, at most
-    INDEX_LINE_MAX characters."""
+def _index_line(decl: dom.Declaration) -> str:
+    """`<name> · composite read[ · parameters <a>, <b>] — <first sentence>` of the
+    description as the card serves it, at most INDEX_LINE_MAX characters."""
     kind = "composite read"
     if decl.params:
         kind += f" · parameters {', '.join(p.name for p in decl.params)}"
+    description = _served(decl).description or None
     return catalog_card.index_line(decl.name, kind, None, None, description)
 
 
 async def _approved(
     org: str, namespaces: Sequence[str], names: Collection[str] = ()
 ) -> list[tuple[store.CompositeRow, dom.Declaration]]:
-    one = next(iter(names)) if len(names) == 1 else ""
     cap = len(set(namespaces)) * (dom.COMPOSITES_PER_NAMESPACE_MAX + 1)
-    rows = await store.serving(org, namespaces, name=one, cap=cap)
-    if names:
-        wanted = set(names)
-        rows = [r for r in rows if r.name in wanted]
+    rows = await store.serving(org, namespaces, names=names, cap=cap)
     out: list[tuple[store.CompositeRow, dom.Declaration]] = []
     for row in rows:
         decl = dom.from_json(row.name, row.description, row.declaration)
@@ -520,12 +526,4 @@ class CompositeCards:
             raise BackendUnavailableError("the Loom servers' versions are not read yet")
         if not ready:
             return []
-        return [
-            IndexLine(
-                CARD_TYPE,
-                row.name,
-                row.name,
-                _index_line(decl, _served_description(row.description)),
-            )
-            for row, decl in found
-        ]
+        return [IndexLine(CARD_TYPE, row.name, row.name, _index_line(decl)) for row, decl in found]

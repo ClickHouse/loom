@@ -967,10 +967,11 @@ REFUSALS: dict[str, str] = {
         "Part {part} does not fit its op's input at {field}; run with dry_run for every "
         "part's errors."
     ),
-    # An approval of a description the card lint refuses (422 description_lint).
+    # An approval of a version whose description, a parameter's description or a string
+    # default the card lint refuses (422 description_lint); `field` names the text.
     "composite_description_lint": (
-        "The description cannot be published: {rule} ({detail}). Edit the description and "
-        "set the composite again."
+        "The composite's {field} cannot be published: {rule} ({detail}). Edit it and set "
+        "the composite again."
     ),
     # A change to one composite read while another holds its lease, or one that brings a
     # name into service while another holds the namespace's (503).

@@ -33,7 +33,7 @@ export interface CompositePartDetail extends CompositePartSummary {
   bindings: Record<string, string>[];
 }
 
-/** One card lint finding on the description. */
+/** One card lint finding on a text the card shows: `field` is `description`, or a parameter's `params.<i>.description` or `params.<i>.default`. */
 export interface CompositeLint {
   rule: string;
   action: "refuse" | "advise";

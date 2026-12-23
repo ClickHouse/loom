@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -54,7 +54,7 @@ _SERVING_SQL: Final = f"""
 SELECT {", ".join(COLUMNS)}
 FROM {TABLE} FINAL
 WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
-  AND ({{name:String}} = '' OR name = {{name:String}})
+  AND (empty({{names:Array(String)}}) OR name IN {{names:Array(String)}})
   AND state = 'approved'
 ORDER BY namespace, name, approved_at DESC
 LIMIT {{cap:UInt32}}
@@ -131,15 +131,16 @@ async def rows(org: str, namespace: str, name: str) -> list[CompositeRow]:
 
 
 async def serving(
-    org: str, namespaces: Sequence[str], *, name: str = "", cap: int
+    org: str, namespaces: Sequence[str], *, names: Collection[str] = (), cap: int
 ) -> list[CompositeRow]:
-    """The approved digest of each name of `namespaces`, of `name` alone when given, in
+    """The approved digest of each name of `namespaces`, of `names` alone when given, in
     name order; at most `cap` rows. Two approved digests of one name would be a broken
     write: the one approved last serves, and the other is logged."""
     wanted = sorted(set(namespaces))
     if not wanted:
         return []
-    found = await _read(_SERVING_SQL, {"org": org, "nss": wanted, "name": name, "cap": max(cap, 0)})
+    params = {"org": org, "nss": wanted, "names": sorted(set(names)), "cap": max(cap, 0)}
+    found = await _read(_SERVING_SQL, params)
     out: dict[tuple[str, str], CompositeRow] = {}
     for r in found:
         if (r.namespace, r.name) in out:

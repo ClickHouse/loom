@@ -13,14 +13,15 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_value
 from server.knowledge.domain import mark_notes
+from server.knowledge.domain.catalog_card import DESCRIPTION_MAX
 
 PartKind = Literal["search", "fetch", "query", "live"]
 # The op each part kind runs, with its own input model and handler.
@@ -41,6 +42,7 @@ PARAM_PATTERN: Final = r"^[a-z][a-z0-9_]{0,31}$"
 PATH_PATTERN: Final = r"^[a-z_][a-z0-9_]*(\[\])?(\.[a-z_][a-z0-9_]*(\[\])?){0,7}$"
 SELECT_PATTERN: Final = r"^(addresses|column:[A-Za-z_][A-Za-z0-9_]{0,63})$"
 PARAMS_MAX: Final = 16  # not a setting: parameters fit one form and one card
+PARAM_DESCRIPTION_MAX: Final = 300  # not a setting: one parameter's line on the card
 BINDINGS_MAX: Final = 16  # not a setting: bindings of one part
 # The most parts the wire takes: the setting's ceiling, so N-1 and N accept the same
 # requests whatever the setting says.
@@ -510,10 +512,17 @@ def part_namespace(kind: PartKind, request: Mapping[str, Any], default: str) -> 
     return str(request.get("namespace") or default)
 
 
+def request_loc(kind: PartKind, loc: Sequence[str | int]) -> list[str | int]:
+    """`loc`, a place in the op input a part sends (`op_payload`), from the part's request:
+    a live part's request is the input's `calls[0]`."""
+    at = list(loc)
+    return at[2:] if kind == "live" and at[:2] == ["calls", 0] else at
+
+
 def column_bound(part: Part, loc: Sequence[str | int]) -> bool:
-    """Whether a validation error at `loc` lies under a path a column binding fills: the
-    value exists only at run, where the op checks it."""
-    at = list(loc[2:]) if part.kind == "live" and list(loc[:2]) == ["calls", 0] else list(loc)
+    """Whether a validation error at `loc` of the op input lies under a path a column
+    binding fills: the value exists only at run, where the op checks it."""
+    at = request_loc(part.kind, loc)
     for b in part.bindings:
         if not b.select.startswith("column:"):
             continue
@@ -524,6 +533,41 @@ def column_bound(part: Part, loc: Sequence[str | int]) -> bool:
         ):
             return True
     return False
+
+
+def card_texts(decl: Declaration) -> list[tuple[str, str, int]]:
+    """(field, text, bound) of each admin-written text the card shows every reader: the
+    description, each parameter's description at `params.<i>.description`, and its
+    default's string at `params.<i>.default`, or each at `params.<i>.default.<j>`."""
+    texts = [("description", decl.description, DESCRIPTION_MAX)]
+    for i, p in enumerate(decl.params):
+        at = f"params.{i}"
+        if p.description:
+            texts.append((f"{at}.description", p.description, PARAM_DESCRIPTION_MAX))
+        if isinstance(p.default, str):
+            texts.append((f"{at}.default", p.default, STRING_PARAM_MAX))
+        elif isinstance(p.default, list):
+            texts += [(f"{at}.default.{j}", v, STRING_PARAM_MAX) for j, v in enumerate(p.default)]
+    return texts
+
+
+def without_texts(decl: Declaration, fields: Collection[str]) -> Declaration:
+    """`decl` without the texts at `fields`, as `card_texts` names them: a description
+    as '', and a default that holds one as none."""
+
+    def held(at: str) -> bool:
+        return any(f == at or f.startswith(f"{at}.") for f in fields)
+
+    params = tuple(
+        replace(
+            p,
+            description="" if f"params.{i}.description" in fields else p.description,
+            default=None if held(f"params.{i}.default") else p.default,
+        )
+        for i, p in enumerate(decl.params)
+    )
+    description = "" if "description" in fields else decl.description
+    return replace(decl, description=description, params=params)
 
 
 def example_params(decl: Declaration) -> dict[str, Any]:

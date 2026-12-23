@@ -284,7 +284,7 @@ Declare a composite read of the namespace, or check one with `dry_run`.
 | `stored` | `bool` | Whether this call wrote it: false on a dry run and when the digest was already pending or approved. |
 | `parts` | `list[PartCheck]` | Each part's check against its op's input. |
 | `waves` | `list[list[str]]` | The part ids by dependency depth: a wave runs once the waves before it answered. |
-| `lint` | `list[LintView]` | The card lint's findings on the description; approval refuses a refusing one. |
+| `lint` | `list[LintView]` | The card lint's findings on the texts the card shows: the description, and each parameter's description and default; approval refuses a refusing one. |
 
 ## `knowledge.corrections.apply`
 

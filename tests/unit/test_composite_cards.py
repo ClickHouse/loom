@@ -19,6 +19,7 @@ from server.knowledge.domain import catalog_card
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
 from server.operations.base import Role
+from server.settings import settings
 from tests.fixtures.composite_decl import composite_decl
 
 ORG = "acme"
@@ -55,12 +56,14 @@ def reach(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     an unverifiable grant)."""
 
     async def serving(
-        org: str, namespaces: Sequence[str], *, name: str = "", cap: int
+        org: str, namespaces: Sequence[str], *, names: Sequence[str] = (), cap: int
     ) -> list[store.CompositeRow]:
         return [
             r
             for r in ROWS
-            if r.namespace in namespaces and r.state == "approved" and (not name or r.name == name)
+            if r.namespace in namespaces
+            and r.state == "approved"
+            and (not names or r.name in names)
         ]
 
     monkeypatch.setattr(store, "serving", serving)
@@ -90,8 +93,11 @@ async def test_cards_are_the_approved_composites_the_reader_reads(reach: AsyncMo
     assert card.description is not None and card.description.startswith("Blocker issues")
     # A description a refusing finding holds now is not served.
     assert cards[1].description is None
+    # The names reach the store's read, which takes no other row.
     named = await h.CompositeCards().cards(ORG, ["eng"], names=["linted"])
     assert [c.name for c in named] == ["linted"]
+    two = await h.CompositeCards().cards(ORG, ["eng"], names=["linted", "blocker_fixes", "gone"])
+    assert sorted(c.name for c in two) == ["blocker_fixes", "linted"]
 
 
 async def test_an_unreadable_namespace_gives_no_card(reach: AsyncMock) -> None:
@@ -137,3 +143,28 @@ async def test_the_rendered_card_shows_the_parameters_parts_and_call(reach: Asyn
         '- `live.query` with `{"calls": [{"id": "1", "op": "eng/composite/blocker_fixes", '
         '"params": {"topic": "<topic>"}}]}`'
     ) in text
+
+
+async def test_a_parameters_text_a_refusing_finding_holds_is_left_off_the_card(
+    reach: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A parameter's description and default leave the card, its call and its rendering
+    while a refusing finding holds on them now, as the description does."""
+    params = [
+        *composite_decl()["params"],
+        {"name": "board", "type": "string", "default": "triage", "description": "The board."},
+    ]
+    row = _row("eng", "boards", "approved", params=params)
+    monkeypatch.setattr(store, "serving", AsyncMock(return_value=[row]))
+    monkeypatch.setattr(settings, "catalog_lint_agent_phrases", "the board,triage")
+    [card] = await h.CompositeCards().cards(ORG, ["eng"])
+    assert card.composite is not None
+    assert card.composite.params["properties"]["board"] == {
+        "type": "string",
+        "maxLength": dom.STRING_PARAM_MAX,
+    }
+    assert card.composite.example["params"] == {"topic": "<topic>", "board": "<board>"}
+    assert card.description == row.description
+    text = catalog_fetch.render_card(card)
+    assert "| `board` | string | no |  |  |" in text
+    assert "triage" not in text and "The board." not in text

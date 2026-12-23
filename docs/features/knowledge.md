@@ -2760,16 +2760,17 @@ binding takes `param`, a declared parameter (`string`, `integer`, `number`, `boo
 `addresses` of a `search` or `fetch` part's items, or `column:<name>` of a `query` or
 `live` part's rows. A binding never fills `namespace`, `namespace_scope` or `namespaces`,
 at any depth (`items[].namespace`), so the person who approves sees the namespace each
-part reads, nor a `live` part's field other than `params`, `fields` and `max_rows`. A binding reads only an earlier part, so the
-parts run in waves: the ones bound to no part first, then each part once every part it
-reads answered.
+part reads, nor a `live` part's field other than `params`, `fields` and `max_rows`. A
+binding reads only an earlier part, so the parts run in waves: the ones bound to no part
+first, then each part once every part it reads answered.
 
 `knowledge.composite.set` checks each part's request, its bindings filled with
 placeholders, against the input of the op it runs. With `dry_run` it answers each part's
-check, the waves, the digest and the card lint's findings on the description, and stores
-nothing. A field a column fills is checked only when the composite runs, where its value
-exists; so are the op's own limits, such as `knowledge_fetch_max_items`, and whether the
-caller reads a part's namespace. From the command line, with the declaration in a file:
+check, the waves, the digest and the card lint's findings on the texts the card shows,
+and stores nothing. A field a column fills is checked only when the composite runs, where
+its value exists; so are the op's own limits, such as `knowledge_fetch_max_items`, and
+whether the caller reads a part's namespace. From the command line, with the declaration
+in a file:
 
 ```bash
 loom call knowledge.composite.set --data @composite.json dry_run=true
@@ -2803,33 +2804,37 @@ findings and the digest, before the approve control is enabled; or with
 `loom call knowledge.composite.approve name=<name> digest=<digest>`, which asks at the
 terminal first. An agent's token and every MCP call are refused with `person_only`: an
 agent may declare a composite read through `loom_op`, and it runs under every reader's
-authority once approved. Approval runs the card lint on the description and refuses a
-description that names an operation or a `loom_` word, instructs agents, links to a host
-other than this deployment's own `public_base_url` (any link, when it is unset) or holds
-a hidden character (`description_lint`). The approved version serves; the one approved
-before it is superseded, and a pending change leaves the approved version serving until
-it is approved itself.
+authority once approved. Approval runs the card lint on each text the card shows: the
+description, each parameter's description and each string of a parameter's default. It
+refuses a text that names an operation or a `loom_` word, instructs agents, links to a
+host other than this deployment's own `public_base_url` (any link, when it is unset) or
+holds a hidden character (`description_lint`, with `field` naming the text, such as
+`params.1.description`). The approved version serves; the one approved before it is
+superseded, and a pending change leaves the approved version serving until it is
+approved itself.
 
 `knowledge.composite.remove` with a pending version's `digest` discards that version and
 leaves the serving one; without `digest` it retires the name, its pending version and its
 card, and a person who approves one of its superseded versions brings it back.
-`knowledge.composite.list` answers the approved versions with their parameters,
-parts and the call that runs them, and each description as the card serves it. A
-namespace admin's answer also holds each part's request and bindings, the description as
-written with its lint findings and when each version was set, and `include_pending` adds
-the pending versions. Another caller's `include_pending` is answered the approved versions
-alone, and `applied` names the field.
+`knowledge.composite.list` answers the approved versions with their parameters, parts and
+the call that runs them, and each text as the card serves it. A namespace admin's answer
+also holds each part's request and bindings, the texts as written with their lint
+findings and when each version was set, and `include_pending` adds the pending versions.
+Another caller's `include_pending` is answered the approved versions alone, and `applied`
+names the field.
 
 Each approved composite read is a catalogue card of type `composite`, at
 `catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the call
 that runs it, and a line of the catalogue index, so a `loom_search` for its name finds
-it. The card and the line serve only to readers of its namespace; a card whose namespace
-grant cannot be verified is left out, and the answer says so in `degraded`
-(`identity: composite_reach_unverified`). `live.query` does not
-run a composite read yet: a call of `<namespace>/composite/<name>` answers as an operation
-that does not exist. Each version is a row of `loom.knowledge_composites` that names no
-person: who set, approved or removed it is in the audit log, whose rows hold the name and
-digest only.
+it. Each text is linted again at every read with the phrases and operation names in
+force: a description or a parameter's description that a refusing finding holds is left
+out, and so is a parameter's default that holds one. The card and the line serve only to
+readers of its namespace; a card whose namespace grant cannot be verified is left out,
+and the answer says so in `degraded` (`identity: composite_reach_unverified`).
+`live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
+answers as an operation that does not exist. Each version is a row of
+`loom.knowledge_composites` that names no person: who set, approved or removed it is in
+the audit log, whose rows hold the name and digest only.
 
 ### A source's contract
 

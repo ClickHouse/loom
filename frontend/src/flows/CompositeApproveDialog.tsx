@@ -3,7 +3,7 @@
  * what the person publishes to every reader of the namespace: the description, the
  * parameters, each part's op, namespace, request and bindings and, when a version serves
  * now, what this one changes; then the lint findings and the digest. A refusing finding
- * keeps the checkbox and Approve disabled, since the server would refuse the description.
+ * keeps the checkbox and Approve disabled, since the server would refuse the version.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -19,7 +19,7 @@ import { refusalFindings, refusalReason } from "../lib/liveSources";
 import { ChangeList, LintList, ParamTable, PartList } from "../views/CompositeParts";
 
 export const CANNOT_PUBLISH =
-  "This description cannot be published. Edit the description and set the composite again, then approve the new version.";
+  "This version cannot be published: the lint refuses a text its card shows. Edit that text and set the composite again, then approve the new version.";
 
 export const approveLabel = (digest: string) =>
   `I approve version ${digestShort(digest)} for every reader of this namespace`;

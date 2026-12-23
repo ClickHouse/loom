@@ -41,7 +41,7 @@ class ParamIn(ClosedModel):
     # The value a call that leaves it out runs with; of the parameter's type.
     default: ParamValue | None = None
     # What the parameter means, shown on the card.
-    description: str = Field(default="", max_length=300)
+    description: str = Field(default="", max_length=dom.PARAM_DESCRIPTION_MAX)
 
     @model_validator(mode="after")
     def _default_fits(self) -> Self:
@@ -138,11 +138,13 @@ class PartCheck(BaseModel):
 
 
 class LintView(BaseModel):
-    """A finding of the card lint on the description."""
+    """A finding of the card lint on a text the card shows."""
 
     rule: str
-    # refuse (approval refuses the description) or advise.
+    # refuse (approval refuses the version) or advise.
     action: Literal["refuse", "advise"]
+    # The text: `description`, `params.<i>.description`, or `params.<i>.default` (of a
+    # `strings` default, `params.<i>.default.<j>`).
     field: str
     # The matched word, phrase or host; never the whole text.
     detail: str
@@ -161,7 +163,8 @@ class CompositeSetOutput(BaseModel):
     parts: list[PartCheck]
     # The part ids by dependency depth: a wave runs once the waves before it answered.
     waves: list[list[str]]
-    # The card lint's findings on the description; approval refuses a refusing one.
+    # The card lint's findings on the texts the card shows: the description, and each
+    # parameter's description and default; approval refuses a refusing one.
     lint: list[LintView]
 
 
@@ -232,6 +235,8 @@ class CompositeEntry(BaseModel):
     # As written, to a namespace admin; to another reader as the card serves it, empty
     # while the card lint refuses it.
     description: str
+    # As the description: to another reader, a parameter's description empty and its
+    # default null while the card lint refuses it.
     params: list[ParamView]
     parts: list[PartDetail | PartSummary]
     waves: list[list[str]]
@@ -240,7 +245,7 @@ class CompositeEntry(BaseModel):
     approved_at: datetime | None = None
     # When it was set; to a namespace admin.
     set_at: datetime | None = None
-    # The card lint's findings on the description; to a namespace admin.
+    # The card lint's findings on the texts the card shows; to a namespace admin.
     lint: list[LintView] | None = None
 
 

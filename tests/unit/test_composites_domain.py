@@ -1,7 +1,7 @@
 """The pure rules of a composite read declaration (`server.knowledge.domain.composites`):
 each refusal of `parse` with its reason and detail, the digest, the waves, the
 placeholders a declaration check fills, the column-bound errors it leaves to the run,
-and the parameter schema a card shows."""
+the texts the card lint reads, and the parameter schema a card shows."""
 
 from __future__ import annotations
 
@@ -344,6 +344,54 @@ def test_only_errors_under_a_column_bound_path_are_left_to_the_run() -> None:
     assert not dom.column_bound(rows, ("calls", 0, "max_rows"))
     # An address binding's value exists at declaration: its errors stand.
     assert not dom.column_bound(fixes, ("items", 0, "source_uri"))
+
+
+def test_a_place_in_the_op_input_is_read_from_the_parts_request() -> None:
+    assert dom.request_loc("live", ("calls", 0, "params", "day")) == ["params", "day"]
+    assert dom.request_loc("search", ("top_k",)) == ["top_k"]
+    # Only a live part's request is a call of its op's input.
+    assert dom.request_loc("fetch", ("calls", 0, "x")) == ["calls", 0, "x"]
+
+
+def _with_param_texts() -> dom.Declaration:
+    raw = composite_decl()
+    raw["params"] += [
+        {"name": "board", "type": "string", "default": "triage"},
+        {"name": "labels", "type": "strings", "default": ["p1", "p2"], "description": "Labels."},
+        {"name": "limit", "type": "integer", "default": 5},
+    ]
+    return dom.parse(raw, max_parts=16)
+
+
+def test_the_card_texts_are_the_description_and_each_parameters_strings() -> None:
+    decl = _with_param_texts()
+    assert [(field, text) for field, text, _ in dom.card_texts(decl)] == [
+        ("description", decl.description),
+        ("params.0.description", "Words the blocker issues contain."),
+        ("params.1.default", "triage"),
+        ("params.2.description", "Labels."),
+        ("params.2.default.0", "p1"),
+        ("params.2.default.1", "p2"),
+    ]
+    assert {most for field, _, most in dom.card_texts(decl) if field.startswith("params")} == {
+        dom.PARAM_DESCRIPTION_MAX,
+        dom.STRING_PARAM_MAX,
+    }
+
+
+def test_a_text_left_out_blanks_its_description_or_drops_its_default() -> None:
+    decl = _with_param_texts()
+    shown = dom.without_texts(decl, ["description", "params.0.description", "params.2.default.1"])
+    assert shown.description == ""
+    assert [(p.description, p.default) for p in shown.params] == [
+        ("", None),
+        ("", "triage"),
+        ("Labels.", None),
+        ("", 5),
+    ]
+    assert dom.example_params(shown)["labels"] == ["<labels>"]
+    assert dom.without_texts(decl, ["params.1.default"]).params[1].default is None
+    assert dom.without_texts(decl, []) == decl
 
 
 def test_the_parameter_schema_refuses_extra_keys() -> None:
