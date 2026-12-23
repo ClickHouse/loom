@@ -619,6 +619,45 @@ describe("MemoryInspector recheck due", () => {
     expect(due()).toBeVisible();
   });
 
+  it("keeps the validity and confidence its read finds on a tag or expiry change", async () => {
+    // memory.set builds the version from its input: a change that left them out would serve
+    // a fact past its valid_to as current again, and due.
+    const stated: MemoryDetail = {
+      ...DUE,
+      tags: ["release"],
+      valid_at: "2026-12-06 09:00:00",
+      valid_to: "2026-12-08 09:00:00",
+      confidence: 0.7,
+    };
+    const kept = { validAt: "2026-12-06 09:00:00", validTo: "2026-12-08 09:00:00", confidence: 0.7 };
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.getMemory).mockResolvedValue(stated);
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(api.setMemory).toHaveBeenCalledWith(
+        row,
+        "release/blocker",
+        DUE.value,
+        expect.objectContaining({ tags: ["release", "ops"], ...kept }),
+      ),
+    );
+    cleanup();
+    vi.mocked(api.setMemory).mockClear();
+
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.getMemory).mockResolvedValue(stated);
+    await userEvent.click(screen.getByRole("button", { name: "Change" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "1 hour" }));
+    await waitFor(() =>
+      expect(api.setMemory).toHaveBeenCalledWith(
+        row,
+        "release/blocker",
+        DUE.value,
+        expect.objectContaining({ ttlSeconds: 3600, ...kept }),
+      ),
+    );
+  });
+
   it("refuses a tag or expiry change when the read before it does not answer the recheck time", async () => {
     // A server from before recheck times answers none of the three fields, the same row
     // and text otherwise: a write without the time would confirm it on a server that has it.

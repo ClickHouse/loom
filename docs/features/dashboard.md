@@ -1182,7 +1182,8 @@ reads the memory again to show it: a cadence moves on, and a one-off date that p
 goes. **Pin** restates the value, which confirms the time as well, and the drawer reads
 the memory again after it. Adding or removing a tag and changing the expiry restate the
 value too, so they read the memory's recheck time again and send it back with the value,
-which leaves the time where it is; when that read fails, finds another memory of the key
+which leaves the time where it is, with the validity and confidence that read finds, so a
+memory past its end of validity stays out of search; when that read fails, finds another memory of the key
 or finds other text, the drawer makes no change and says the memory changed since it was
 opened. A read that answers no recheck time at all, from a server still on a release
 before recheck times during an upgrade, cannot keep it: the drawer makes no change and

@@ -253,6 +253,12 @@ export async function setMemory(
      *  as a confirmation; sending the row's own keeps it where it is. */
     recheckAt?: string | null;
     recheckAfterSeconds?: number | null;
+    /** The fact's stated validity and its writer's confidence. memory.set builds the
+     *  version from its input, so a write that restates a row sends the row's own back:
+     *  left out, they reset on the new row. */
+    validAt?: string | null;
+    validTo?: string | null;
+    confidence?: number | null;
     /** The hash of the text the write restates: a row that holds other text refuses it
      *  with 409 `PRECONDITION_FAILED`. */
     ifMatchSha256?: string;
@@ -279,6 +285,9 @@ export async function setMemory(
   }
   if (opts.recheckAt) body.recheck_at = opts.recheckAt;
   if (opts.recheckAfterSeconds) body.recheck_after_seconds = opts.recheckAfterSeconds;
+  if (opts.validAt) body.valid_at = opts.validAt;
+  if (opts.validTo) body.valid_to = opts.validTo;
+  if (opts.confidence != null) body.confidence = opts.confidence;
   if (opts.ifMatchSha256) body.if_match_sha256 = opts.ifMatchSha256;
   // `content_sha256` is the hash of the text written.
   return post<{ version: number; pinned: boolean; content_sha256?: string }>("/v1/memory.set", body);
