@@ -471,11 +471,14 @@ class _Source:
         directory: dict[str, str],
         moved: str | None = None,
         released_at: datetime | None = None,
+        target: str | None = None,
     ) -> None:
         from server.auth.local_orgs import COLUMNS
 
         self.orgs = orgs
         self.moved = moved  # the state of the absorb's source row, if it has one
+        # The deployment the source row names, when an absorb into another wrote it.
+        self.target = target
         self.released_at = released_at  # when a source row of it was released, if one was
         self.rows = {
             o: {c: None for c in COLUMNS}
@@ -494,6 +497,8 @@ class _Source:
             found = [(int(self.released_at is not None and self.released_at >= since),)]
         elif "deployment_moves" in sql:
             row = {**_LANDED, "state": self.moved, "updated_at": _RECORDED}
+            if self.target is not None:
+                row |= {"target": self.target, "started_at": _RECORDED - timedelta(days=2)}
             found = [tuple(row[c] for c in MOVE_COLUMNS)] if self.moved else []
         elif "org_directory" in sql:
             found = [tuple(r[c] for c in COLUMNS) for r in self.rows.values()]
@@ -583,6 +588,26 @@ def test_a_source_fenced_or_released_once_is_not_fenced_again(state: str) -> Non
     assert row == {**_LANDED, "state": state, "updated_at": _RECORDED}
     _fence(src, ["initech"])
     assert src.inserts == {}
+
+
+@pytest.mark.parametrize("state", ["released", "copied"])
+def test_a_source_another_deployment_absorbed_under_the_key_is_fenced_by_this_absorb(
+    state: str,
+) -> None:
+    """An absorb into another deployment, under the key every deployment gives an absorb
+    of this source, recorded the source's row: released since, or `copied` with orgs that
+    deployment took deleted there since. This absorb took every org the source holds, so
+    it fences the source whole, under its own target and start. Fails when the other
+    deployment's row stops this fence: the source then serves these orgs too."""
+    src = _Source(["initech"], {}, moved=state, target="b")
+    _fence(src, ["initech"])
+    (moved,) = src.inserts["deployment_moves"]
+    assert (moved["role"], moved["state"], moved["target"], moved["started_at"]) == (
+        "source",
+        "moved",
+        _LANDED["target"],
+        _LANDED["started_at"],
+    )
 
 
 def test_a_source_that_kept_orgs_is_fenced_whole_by_a_rerun_once_they_left() -> None:
@@ -1780,8 +1805,8 @@ class _KeptClient:
 def test_an_abandon_deletes_the_absorbs_own_records_and_no_others(tmp_path: Path) -> None:
     """On clickhouse-local: `forget_units` deletes the absorb's units alone, so an abandon
     run again finds its orgs and its mark; `forget_absorb` its record, its mark and its
-    claim, and `_forget_move` its move row here. Another absorb's rows stay, and the abandoned one is listed no
-    more."""
+    claim, and `_forget_move` its move row here. Another absorb's rows stay, and the
+    abandoned one is listed no more."""
     kept = KeptCH(
         tmp_path,
         ddl("move_partitions"),

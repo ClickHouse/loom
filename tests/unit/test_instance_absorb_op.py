@@ -177,9 +177,21 @@ def test_a_pass_refuses_under_an_abandon_begun_or_orgs_an_absorb_elsewhere_took(
         raise ia.AbsorbRefused("taken elsewhere")
 
     monkeypatch.setattr(ia, "_refuse_absorbed_elsewhere", elsewhere)
+    begun: dict[str, list[str]] = {}
+    monkeypatch.setattr(cc, "begun_absorbs", lambda client, db, prefix: begun)
     with pytest.raises(ia.AbsorbRefused, match="^taken elsewhere$"):
         ia.absorb(request)
-    assert asked == [["acme"]]
+    # An absorb of them begun here keeps what it copied: the refusal says how to let it go.
+    begun["absorb:d:acme"] = ["acme"]
+    with pytest.raises(
+        ia.AbsorbRefused,
+        match=re.escape(
+            "taken elsewhere; its claim here is let go by `loom instance absorb --abandon "
+            "'absorb:d:acme' --apply`, which deletes what its passes copied"
+        ),
+    ):
+        ia.absorb(request)
+    assert asked == [["acme"], ["acme"]]
 
 
 def _departed(
@@ -1644,6 +1656,53 @@ def test_loom_instance_absorb_abandon_takes_the_absorb_alone(
     for flags, dry_run in (([], True), (["--apply"], False)):
         assert ia._cli(p.parse_args(["absorb", "--abandon", "absorb:d:*", *flags])) == 0
         assert ran.pop() == ("absorb:d:*", dry_run, not dry_run)
+
+
+def test_a_cli_run_on_lite_is_refused_before_the_lease_and_only_a_run_that_applies_holds_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On Loom Lite an abandon or a `--live` pass that applies is refused with what to run
+    instead before any lease is asked for. Elsewhere a pass that applies runs under the
+    lease, and a dry run does not."""
+    import argparse
+
+    from server.core.lite_command import lite_flags
+    from server.identity.domain import deployment_versions as rules
+
+    p = argparse.ArgumentParser()
+    ia.add_absorb_parser(p.add_subparsers())
+    monkeypatch.setattr(ia, "_run_alone", lambda work, *, why: pytest.fail("the lease"))
+    monkeypatch.setattr(settings, "storage", "chdb")
+    lite = rules.absorb_on_lite(lite_flags(settings.chdb_path), postgres=False)
+    for argv in (
+        ["--abandon", "absorb:d:*", "--apply"],
+        ["--from-clickhouse", URL, "--live", "--apply"],
+    ):
+        with pytest.raises(SystemExit, match=re.escape(lite)):
+            ia._cli(p.parse_args(["absorb", *argv]))
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(ia, "_refuse_this_deployment", lambda request: False)
+    monkeypatch.setattr(ia, "_refuse_before_rollout", lambda: None)
+    held: list[bool] = []
+
+    def alone(work: Any, *, why: str) -> Any:
+        held.append(True)
+        try:
+            return work(lambda: False)
+        finally:
+            held.pop()
+
+    ran: list[tuple[bool, bool]] = []
+
+    def absorb(request: Any, stop: Any = None) -> Any:
+        ran.append((request.dry_run, bool(held)))
+        return ia.Outcome([], landed=False)
+
+    monkeypatch.setattr(ia, "_run_alone", alone)
+    monkeypatch.setattr(ia, "absorb", absorb)
+    for flag, dry_run in (("--dry-run", True), ("--apply", False)):
+        assert ia._cli(p.parse_args(["absorb", "--from-clickhouse", URL, flag])) == 0
+        assert ran.pop() == (dry_run, not dry_run)
 
 
 @pytest.mark.parametrize("fails", [None, "busy", "unavailable", "lost"])

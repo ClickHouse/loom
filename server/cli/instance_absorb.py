@@ -176,6 +176,8 @@ def _run_alone[T](work: Callable[[Callable[[], bool]], T], *, why: str) -> T:
                     stop.set()
                     with anyio.CancelScope(shield=True):
                         await asyncio.wait({step})
+                if not step.cancelled():
+                    step.exception()  # retrieved here: the step's error, if any, is raised above
 
     try:
         return run_control_connected(go, org_free=writes(why))
@@ -217,6 +219,8 @@ def run_absorb(args: argparse.Namespace) -> int:
         if args.dry_run:
             abandon(args.abandon, dry_run=True)
         else:
+            # Before the lease: Lite and a cell are told what to run instead.
+            _refuse_lite_or_cell(postgres=False)
             _run_alone(
                 lambda _stop: abandon(args.abandon, dry_run=False),
                 why="deletes what an absorb copied here",
@@ -234,9 +238,11 @@ def run_absorb(args: argparse.Namespace) -> int:
         live=args.live,
         dry_run=args.dry_run,
     )
-    if not (request.dry_run or request.live):
+    if not request.dry_run:
+        # Before the lease: Lite and a cell are told what to run instead.
         _refuse_this_deployment(request)
-        _refuse_before_rollout()
+        if not request.live:
+            _refuse_before_rollout()
     if request.source_root is not None and not request.dry_run:
         _refuse_unsealable()
     if request.dry_run:
@@ -417,7 +423,11 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
             f"an abandon of the absorb {absorb_id} began here and did not end: finish it with "
             f"`loom instance absorb --abandon {absorb_id}`, then absorb again"
         )
-    _refuse_absorbed_elsewhere(checked, named)
+    try:
+        _refuse_absorbed_elsewhere(checked, named)
+    except AbsorbRefused as e:
+        # An absorb of them begun here keeps what it copied until it is abandoned.
+        raise AbsorbRefused(f"{e}{_abandon_hint(checked, absorb_id)}") from None
     done = cc.recorded(dst, target.database, absorb_id)
     if not done:
         _refuse_unheld(request.orgs, checked, absorb_id)
@@ -1883,6 +1893,11 @@ class _Fence:
 
         (src, database), (dst, here_db), say = self.there, self.here, self.say
         written = _move_row(src, database, landed["move_id"], "source")
+        if written is not None and not _same_absorb(written, landed):
+            # Another deployment's absorb under this key: released since, or one that left
+            # the orgs this absorb took (`_refuse_moved_away`, `_refuse_absorbed_elsewhere`).
+            # This absorb fences the source for itself.
+            written = None
         if written is not None and (
             written["state"] != "copied" or _released_since(src, database, written["updated_at"])
         ):
@@ -1919,6 +1934,16 @@ class _Fence:
                 "org.delete once this deployment serves them"
             )
         say("  Each person signs in here again, and agents and bots take new tokens from here.")
+
+
+def _same_absorb(source_row: dict[str, Any], landed: dict[str, Any]) -> bool:
+    """Whether the source's row is this absorb's: the fence writes it from the row that
+    landed here, so it names the same target and start. Every deployment keys an absorb of
+    a source alike, so the key alone does not tell."""
+    return (source_row["target"], source_row["started_at"]) == (
+        landed["target"],
+        landed["started_at"],
+    )
 
 
 def _move_row(client: Any, database: str, move_id: str, role: str) -> dict[str, Any] | None:
