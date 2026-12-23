@@ -51,9 +51,6 @@ RETRACTABLE_EVENT_TYPES: tuple[str, ...] = (
     MISLED_EVENT,
     LIKELY_USED_EVENT,
 )
-# What a run's report says of a memory, strongest first: a run reports each once, under
-# the strongest it was told.
-REPORT_KINDS: tuple[str, ...] = (MISLED_EVENT, USED_EVENT, LIKELY_USED_EVENT)
 # The columns that tie a compensation to the label it cancels, kept as a label's are.
 COMPENSATION_COLUMNS = LABEL_COLUMNS | {"credited_at"}
 
@@ -277,7 +274,6 @@ async def insert_compensation(
 
 __all__ = [
     "COMPENSATION_COLUMNS",
-    "REPORT_KINDS",
     "RETRACTABLE_EVENT_TYPES",
     "compensating_rows",
     "compensation_token",

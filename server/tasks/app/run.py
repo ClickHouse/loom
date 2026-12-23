@@ -934,10 +934,10 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     # usage twice.
     recorded = await run_progress.record_close_checks(ch, existing, input.checks)
     linked = await run_progress.record_close_links(ch, existing, input.commits, input.pr_number)
-    version = existing.pop("version", 0)  # a close takes the clock's
     if _is_report(existing):
-        out = await _add_report(ch, input, existing, version=version + 1)
+        out = await _add_report(ch, input, existing)
     else:
+        existing.pop("version", None)  # a close takes the clock's
         out = await _complete(ch, input, existing)
     out.checks_recorded = recorded
     out.commits_recorded = linked
@@ -1087,12 +1087,12 @@ async def _take_report(
 
 
 async def _add_report(
-    ch: Any, input: RunCompleteInput, existing: RunLedgerRow, *, version: int
+    ch: Any, input: RunCompleteInput, existing: RunLedgerRow
 ) -> RunCompleteOutput:
     """Take an agent's report on a run it does not end (`_is_report`): what it names is
     credited and joins the run's row, whose every other column stays, the texts and the
-    `retain` sent with the report left out. The row is written at `version`, one above the
-    one read, never at the clock, so a close that landed meanwhile stands."""
+    `retain` sent with the report left out. The row is written one version above the one
+    read, never at the clock, so a close that landed meanwhile stands."""
     credit, out = await _take_report(ch, input, existing, status=existing["status"], now=_now())
     counts = credit.counts
     if counts.used_keys or counts.misled_keys or counts.likely_keys:
@@ -1100,7 +1100,7 @@ async def _add_report(
         _add_reported(meta, counts)
         row = RunLedgerRow(**existing)
         row.update(_used_columns(existing, credit))
-        row.update({"metadata": _metadata_json(meta), "version": version})
+        row.update({"metadata": _metadata_json(meta), "version": existing["version"] + 1})
         await runs_store.insert_runs(ch, [row])
     return out
 

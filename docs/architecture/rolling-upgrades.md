@@ -16614,11 +16614,15 @@ in ClickHouse as before.
      N-1 began carries no `begun_over_mcp`, so N takes one an agent opened over MCP with a
      plugin's `environment` in a connection with no session run for the plugin's: the
      agent's `run.complete` leaves it open, and the idle sweep closes it.
-     Neither build's totals count the two event types, so the ranking is the same on
-     both; N-1's `run.retract_credit` leaves them, and N's, run later, cancels them. A
-     rollback leaves the lists in the `metadata` N-1 answers.
-     `tests/unit/test_run_report.py` and `tests/unit/test_mcp_claimed_run.py` check N's
-     side; the mixed-version gate does not check this rule.
+     Neither build's totals count the two event types, so neither label ranks a memory
+     on either; N-1's `run.retract_credit` leaves them, and N's, run later, cancels them.
+     A usage fold pass of N-1 takes a cancelled `likely_used` for a retraction: the
+     memory's boost then decays from its last write, or replaces the one another session's
+     copy of the key earned, until N folds the memory's next activity. A rollback leaves
+     the lists in the `metadata` N-1 answers.
+     `tests/unit/test_run_report.py`, `tests/unit/test_mcp_claimed_run.py` and
+     `tests/unit/test_usage_fold_sql.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

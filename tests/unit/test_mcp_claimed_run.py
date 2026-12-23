@@ -3,12 +3,12 @@ claims, when that run is an active run of the caller in the connection's default
 namespace; any other claim, any other op and a named run keep what the session stamp
 left. A call of an SDK connection (`x-loom-caller-type: sdk`) that names no run, or names
 the claimed one, is filed under the claimed run, and a write the session run was stamped
-into carries it instead; another caller type keeps the session run. A call that takes its claim begins no session
-run. The check runs once the call is admitted and its answer is kept for the caller's MCP
-session, but for a negative one a decision checks again. A `run.complete` that names no run
-takes the claim unchecked, before validation, and its handler answers for it, which leaves
-the run open. Handlers, the
-run read and `run.begin` are stubbed; no ClickHouse."""
+into carries it instead; another caller type keeps the session run. A call that takes its
+claim begins no session run. The check runs once the call is admitted and its answer is
+kept for the caller's MCP session, but for a negative one a decision checks again. A
+`run.complete` that names no run takes the claim unchecked, before validation, and its
+handler answers for it, which leaves the run open. Handlers, the run read and `run.begin`
+are stubbed; no ClickHouse."""
 
 from __future__ import annotations
 

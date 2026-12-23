@@ -43,6 +43,10 @@ log = logging.getLogger(__name__)
 
 Outcome = Literal["positive", "negative", "none"]
 
+# What a run's report says of a memory, strongest first: a run reports each once, under
+# the strongest it was told.
+REPORT_KINDS: tuple[str, ...] = (MISLED_EVENT, USED_EVENT, LIKELY_USED_EVENT)
+
 
 @dataclass(frozen=True, slots=True)
 class ReportRun:
@@ -107,9 +111,10 @@ async def record_report(
     has (`memory.outcome` writes them too), and one with no live memory in scope is
     dropped. At most `room` used keys are taken.
     Best effort past the reads: a label that fails never fails the close."""
+    lists = {MISLED_EVENT: misled, USED_EVENT: used, LIKELY_USED_EVENT: likely_used}
     kinds: dict[str, str] = {}
-    for kind, named in zip(usage_credit.REPORT_KINDS, (misled, used, likely_used), strict=True):
-        for key in named:
+    for kind in REPORT_KINDS:
+        for key in lists[kind]:
             if key.strip():
                 kinds.setdefault(key.strip(), kind)
     if not kinds:
@@ -123,7 +128,7 @@ async def record_report(
     before = await usage_credit.reported_kinds(
         run.org, run.namespace, run.run_id, [str(r["memory_id"]) for r in rows.values()], ch=ch
     )
-    keys: dict[str, list[str]] = {kind: [] for kind in usage_credit.REPORT_KINDS}
+    keys: dict[str, list[str]] = {kind: [] for kind in REPORT_KINDS}
     credited: list[dict[str, Any]] = []
     written: Counter[str] = Counter()
     for key, named in kinds.items():
@@ -132,7 +137,7 @@ async def record_report(
             continue
         memory_id = str(row["memory_id"])
         counted = before.get(memory_id, set())
-        kind = next(k for k in usage_credit.REPORT_KINDS if k == named or k in counted)
+        kind = next(k for k in REPORT_KINDS if k == named or k in counted)
         if kind == USED_EVENT and len(keys[kind]) >= room:
             continue
         keys[kind].append(key)
