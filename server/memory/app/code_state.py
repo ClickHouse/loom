@@ -9,7 +9,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from server.code.app import memory_links as code
 from server.code.domain.index.repos import derived_once
@@ -57,7 +57,9 @@ class CodeStateOut:
 
     code_state: CodeState
     changed_since: str
-    links: tuple[LinkRow, ...]  # current and in repositories the caller may read
+    # current and in repositories the caller may read, each in the state its last check left,
+    # with `confirmed` where that mark is cleared and `code_state` leaves it out
+    links: tuple[LinkRow, ...]
 
 
 def wants_states(fields: Sequence[str]) -> bool:
@@ -123,11 +125,16 @@ async def _states(org: str, linkable: list[tuple[dict[str, Any], str]]) -> dict[
     }
     seen = await readable_namespaces(org, {a["code_namespace"] for v in links.values() for a in v})
     states: dict[str, CodeStateOut] = {}
-    for mid, mine in links.items():
-        visible = sorted((a for a in mine if a["code_namespace"] in seen), key=by_place)
-        if state := code_change.worst([a["state"] for a in visible]):
-            commit = code_change.worst_commit(visible)
-            states[mid] = CodeStateOut(state, commit, tuple(visible))
+    for h, _ in linkable:
+        mine = [a for a in links.get(h["mid"], ()) if a["code_namespace"] in seen]
+        visible = sorted(mine, key=by_place)
+        stand = code_change.standing(visible, *code_change.clear_times(h))
+        if state := code_change.worst([a["state"] for a in stand]):
+            kept = [
+                cast(LinkRow, {**a, "confirmed": s["confirmed"]})
+                for a, s in zip(visible, stand, strict=True)
+            ]
+            states[h["mid"]] = CodeStateOut(state, code_change.worst_commit(stand), tuple(kept))
     return states
 
 

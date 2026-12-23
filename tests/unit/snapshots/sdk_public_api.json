@@ -5240,6 +5240,7 @@
         ],
         "history": [
           "task_id",
+          "since_seq",
           "limit"
         ],
         "list": [

@@ -5771,9 +5771,10 @@ async def test_a_move_of_a_memory_gone_since_it_was_read_is_dropped(monkeypatch,
     inputs = code_link_reads.inputs_now("o", head)
     row = _full({"memory_id": "m1", "code_namespace": "code-a", "inputs_hash": inputs})
     move = anchor_rows.Move(row, anchor_reads.link_of(row))
-    assert await code_link_recheck._current_moves("o", [move]) == []
+    unhashed = anchor_rows.Move(row | {"inputs_hash": ""}, move.link)
+    assert await code_link_recheck._current_moves("o", [move, unhashed]) == []
     head = _row("m1")
-    assert await code_link_recheck._current_moves("o", [move]) == [move]
+    assert await code_link_recheck._current_moves("o", [move, unhashed]) == [move]
 
 
 @pytest.mark.asyncio

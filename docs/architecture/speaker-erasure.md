@@ -472,7 +472,7 @@ each identifier as `person_hash`, the narrowed labels as name hashes), and a req
 is the person as `person:<hash>`. A request that names an upstream id or a mirror line, or
 that accepts a passage its source removed (`erased` or `already_removed`), then waits
 until every live replica runs migration 327 (`scopes.PERSON_SOURCES_MIGRATION`), one that
-includes a mirror line until every live replica runs migration 367
+includes a mirror line until every live replica runs migration 368
 (`scopes.MIRROR_VERSIONS_MIGRATION`), and answers 503 `OVERLOADED`, reason
 `rollout_incomplete`, until then, having written nothing
 ([rolling upgrade](#rolling-upgrade)). The request answers `in_progress` at once: the saga
@@ -966,13 +966,13 @@ out, so the runbook's check before a rollback stops one while an active entry ho
 [rolling upgrades](rolling-upgrades.md), the rule for a person erasure by upstream ids and
 mirrors).
 
-Migration 367 (`scopes.MIRROR_VERSIONS_MIGRATION`, no statement) marks the build whose
+Migration 368 (`scopes.MIRROR_VERSIONS_MIGRATION`, no statement) marks the build whose
 saga reads an included mirror by every stored version (S6a), records `erased` a mirror
 document whose head no longer holds the person, and whose census counts one it did not
 record. A build N-1 reads a mirror by its heads alone, so it would leave the versions
 below a head edited or deleted since the preview and its census would not count them. A
 confirmation that includes a mirror line answers 503 `OVERLOADED`, reason
-`rollout_incomplete`, until every live replica runs 367, which implies 327, and its stored
+`rollout_incomplete`, until every live replica runs 368, which implies 327, and its stored
 scope holds `mirror_versions: true`, a key N-1's parser refuses: a saga N started that N-1
 resumes fails before any step, and N's `loom erasure-re-verify --resume` finishes it. A
 scope with no included mirror holds no such key and runs on either build alike. A scope
@@ -980,10 +980,10 @@ N-1 stored with an included mirror parses on N, and a saga of it N resumes reads
 mirror by every version from the step it resumes at; its census, which ends every run,
 counts what a step N-1 completed left there, and the next resume runs that step again. If
 N-1 then runs its `speaker.purge_versions`, it purges the documents N recorded `erased`
-there but leaves them out of the mirror line's count. A saga a build before 367 completed
+there but leaves them out of the mirror line's count. A saga a build before 368 completed
 with a mirror included may have left such versions: once N serves alone,
 `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the steps
-that own them again ([rolling upgrades](rolling-upgrades.md), rule 713).
+that own them again ([rolling upgrades](rolling-upgrades.md), rule 716).
 
 `erasure.suppressions_list` and `erasure.suppressions_remove` need no migration. A build
 N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a

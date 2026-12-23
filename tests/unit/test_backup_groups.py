@@ -1,0 +1,358 @@
+"""The table groups of a native backup (`server/core/backup_groups.py`): which tables each
+group takes, the statements and paths `loom backup` builds, and the restorable set the
+doctor line, `ops.health` and the backup age gauges read."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+
+import pytest
+
+from server.core import backup_groups as bg
+from server.core.backup_groups import HeadRow
+from server.core.governance_fields import GOVERNED_FIELDS
+from server.core.paths import MIGRATIONS_DIR
+from server.core.schema.journal import live_tables, migration_number, object_ddl, through_target
+from tests.unit.schema_ddl import ddl, schema_text, tables, views
+
+NOW = datetime(2026, 5, 3, 12, 0)
+
+# The lists as native backups first took them, at the migration that created
+# loom.backup_points: a backup taken since holds each of these tables under this group.
+FIRST_GOVERNANCE: frozenset[str] = frozenset(
+    {
+        "loom.audit_checkpoints",
+        "loom.audit_keys",
+        "loom.audit_log",
+        "loom.backup_points",
+        "loom.blacklist",
+        "loom.blacklist_version",
+        "loom.code_repo_audience",
+        "loom.code_repo_groups",
+        "loom.code_repos",
+        "loom.collections",
+        "loom.delegation_consents",
+        "loom.deployment_config",
+        "loom.document_rules",
+        "loom.erasure_hold_waits",
+        "loom.erasure_requests",
+        "loom.erasure_reversals",
+        "loom.extraction_policies",
+        "loom.governance_outbox",
+        "loom.knowledge_group_members",
+        "loom.knowledge_source_controls",
+        "loom.knowledge_source_rules",
+        "loom.knowledge_sources",
+        "loom.legal_holds",
+        "loom.machine_identities",
+        "loom.namespace_grants",
+        "loom.namespace_invites",
+        "loom.namespace_policies",
+        "loom.namespaces",
+        "loom.org_admins",
+        "loom.org_deletions",
+        "loom.org_directory",
+        "loom.org_retention",
+        "loom.principal_groups",
+        "loom.revoked_tokens",
+        "loom.runtime_overrides",
+        "loom.scim_users",
+        "loom.service_accounts",
+        "loom.signing_keys",
+        "loom.speaker_suppressions",
+        "loom.sql_access",
+        "loom.sso_links",
+        "loom.storage_authority",
+    }
+)
+FIRST_MEMORY: frozenset[str] = frozenset(
+    {
+        "loom.corrections",
+        "loom.entity_decisions",
+        "loom.memory",
+        "loom.memory_record_fields",
+        "loom.memory_record_versions",
+        "loom.memory_records",
+        "loom.memory_refusals",
+        "loom.memory_user_corrections",
+        "loom.memory_versions",
+        "loom.read_receipts",
+        "loom.shared",
+        "loom.shared_versions",
+        "loom.working_memory",
+    }
+)
+
+
+def _created_tables() -> set[str]:
+    """Every `loom` table a migration of this build creates, dropped since or not."""
+    return {
+        f"loom.{name}"
+        for path in MIGRATIONS_DIR.glob("*.sql")
+        for op, kind, name in object_ddl(path.read_text("utf-8"))
+        if op == "create" and kind == "table" and "." not in name
+    }
+
+
+def test_the_lists_are_disjoint_and_name_tables_a_migration_created() -> None:
+    """A table a later migration drops stays listed: a restore of a backup taken before
+    the drop migrates to that backup's head, where the table exists, and takes it from
+    its group's backup."""
+    assert not bg.GOVERNANCE_TABLES & bg.MEMORY_TABLES
+    assert sorted((bg.GOVERNANCE_TABLES | bg.MEMORY_TABLES) - _created_tables()) == []
+
+
+def test_a_table_joins_a_group_when_it_lands_and_never_moves() -> None:
+    """A restore takes each group's tables from the lists of the build that runs it. A
+    table that left the group an older backup holds it under would be named in the RESTORE
+    of a group whose backup lacks it, which fails (`Table ... not found in backup`), and
+    the backup of its old group would restore it nowhere."""
+    (created,) = MIGRATIONS_DIR.glob("*_backup_points.sql")
+    first = migration_number(created.name)
+    assert first is not None
+    at_first = {
+        f"loom.{t}" for t in live_tables(through_target(MIGRATIONS_DIR.glob("*.sql"), first))
+    }
+    for group, listed, first_listed in (
+        ("governance", bg.GOVERNANCE_TABLES, FIRST_GOVERNANCE),
+        ("memory", bg.MEMORY_TABLES, FIRST_MEMORY),
+    ):
+        left = sorted(first_listed - listed)
+        assert left == [], f"{left} left {group}: no restore of an older {group} backup holds them"
+    joined = (bg.GOVERNANCE_TABLES | bg.MEMORY_TABLES) - FIRST_GOVERNANCE - FIRST_MEMORY
+    moved = sorted(joined & at_first)
+    assert moved == [], (
+        f"{moved} were content tables when native backups began: a restore of an older backup "
+        "would name them in a group whose backup lacks them. A table joins a group in the "
+        "change that creates it"
+    )
+
+
+def test_every_governed_table_is_backed_up_every_30_minutes() -> None:
+    governed = {table for table, _ in GOVERNED_FIELDS}
+    frequent = bg.GOVERNANCE_TABLES | bg.MEMORY_TABLES
+    assert sorted(governed - frequent) == []
+
+
+def test_one_failed_30_minute_backup_stays_inside_the_recovery_point() -> None:
+    for group in ("governance", "memory"):
+        assert bg.BACKUP_INTERVAL[group] == timedelta(minutes=30)
+        assert bg.RECOVERY_POINT[group] >= 2 * bg.BACKUP_INTERVAL[group]
+
+
+def test_only_coordination_tables_are_left_out() -> None:
+    keeper = {f"loom.{t}" for t in tables() if re.search(r"^ENGINE = KeeperMap", ddl(t), re.M)}
+    runner = {t for t in bg.NOT_BACKED_UP if t.startswith("loom._")}
+    assert set(bg.NOT_BACKED_UP) == keeper | runner
+    assert bg.tables_of("content", ["loom.instances", "loom._migrations", "loom.memory"]) == []
+
+
+def test_every_materialized_view_writes_to_a_table_of_its_own() -> None:
+    # No `.inner` table holds a view's rows, so leaving them out loses nothing.
+    for view in views():
+        assert " TO loom." in ddl(view), view
+    assert ".inner" not in schema_text()
+
+
+def test_a_table_no_list_names_is_content() -> None:
+    assert bg.group_of("loom.a_table_added_later") == "content"
+    assert bg.group_of("loom.memory") == "memory"
+    assert bg.group_of("loom.namespace_grants") == "governance"
+    existing = ["loom.namespace_grants", "loom.memory", "loom.chunks", "loom.a_table_added_later"]
+    assert bg.tables_of("content", existing) == ["loom.a_table_added_later", "loom.chunks"]
+    assert bg.tables_of("governance", existing) == ["loom.namespace_grants"]
+
+
+@pytest.mark.parametrize(
+    ("setting", "dest"),
+    [
+        ("s3:backups_nc", "S3(backups_nc, 'memory/20260503T120000000Z-m340/')"),
+        ("disk:backups", "Disk('backups', 'memory/20260503T120000000Z-m340/')"),
+    ],
+)
+def test_a_destination_is_built_from_the_setting_and_a_path(setting: str, dest: str) -> None:
+    path = bg.backup_path("memory", NOW, 340, None, retake=False)
+    assert bg.destination(setting, path) == dest
+
+
+@pytest.mark.parametrize(
+    ("setting", "path"),
+    [
+        ("s3:x'; DROP TABLE loom.memory --", "memory/20260503T120000000Z-m340"),
+        ("ftp:backups", "memory/20260503T120000000Z-m340"),
+        ("disk:backups", "memory/../../etc"),
+        ("", "memory/20260503T120000000Z-m340"),
+    ],
+)
+def test_a_destination_takes_no_other_text(setting: str, path: str) -> None:
+    with pytest.raises(ValueError, match="s3:<named collection> or disk:<backup disk>"):
+        bg.destination(setting, path)
+
+
+def test_the_statements_name_each_table_and_the_id() -> None:
+    dest = "Disk('backups', 'content/x/')"
+    tables_ = ["loom.chunks", "loom.documents"]
+    assert bg.backup_statement(tables_, dest, backup_id="loom-1", base=None) == (
+        "BACKUP TABLE loom.chunks, TABLE loom.documents TO Disk('backups', 'content/x/') "
+        "SETTINGS id = 'loom-1' ASYNC"
+    )
+    based = bg.backup_statement(tables_, dest, backup_id="loom-2", base="Disk('backups', 'b/')")
+    assert based.endswith("SETTINGS id = 'loom-2', base_backup = Disk('backups', 'b/') ASYNC")
+    # ClickHouse refuses a table whose definition differs from the backup's.
+    assert bg.restore_statement(tables_, dest, restore_id="r-1") == (
+        "RESTORE TABLE loom.chunks, TABLE loom.documents FROM Disk('backups', 'content/x/') "
+        "SETTINGS id = 'r-1' ASYNC"
+    )
+    # The definitions alone go into copies the `_` prefix keeps out of every backup.
+    copies = bg.structure_copies(tables_, "a1b2")
+    assert copies == {
+        "loom.chunks": "loom._restore_a1b2_chunks",
+        "loom.documents": "loom._restore_a1b2_documents",
+    }
+    assert bg.tables_of("content", copies.values()) == []
+    assert bg.structure_statement(copies, dest, restore_id="r-2") == (
+        "RESTORE TABLE loom.chunks AS loom._restore_a1b2_chunks, TABLE loom.documents AS "
+        "loom._restore_a1b2_documents FROM Disk('backups', 'content/x/') "
+        "SETTINGS id = 'r-2', structure_only = 1 ASYNC"
+    )
+
+
+def test_a_path_round_trips_its_point_head_in_flight_start_and_retake() -> None:
+    since = datetime(2026, 4, 30, 23, 59, 58, 125000)
+    point = datetime(2026, 5, 3, 12, 0, 1, 7000)
+    path = bg.backup_path("governance", point, 212, since, retake=True)
+    assert path == "governance/20260503T120001007Z-m212-i20260430T235958125Z-r1"
+    parsed = bg.parse_path(path)
+    assert (parsed.group, parsed.point, parsed.head, parsed.in_flight_since) == (
+        "governance",
+        point,
+        212,
+        since,
+    )
+    assert parsed.retake and parsed.path == path and parsed.replay_from == since
+    plain = bg.parse_path(bg.backup_path("content", point, 212, None, retake=False))
+    assert not plain.retake and plain.replay_from == point and not plain.path.endswith("-r1")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "governance/20260503T120001007Z",
+        "memory/20260503T120001007Z-m212/extra",
+        "drill/20260503T120001007Z-m212",
+        "memory/20260503T120001007Z-m212-r2",
+        "../memory/20260503T120001007Z-m212",
+    ],
+)
+def test_parse_path_refuses_any_other_text(path: str) -> None:
+    with pytest.raises(ValueError, match="is not a path loom backup run wrote"):
+        bg.parse_path(path)
+
+
+def _row(group: str, head: int, newest: datetime | None, oldest: datetime) -> HeadRow:
+    return HeadRow(group, head, newest, oldest)  # type: ignore[arg-type]
+
+
+def _at(minutes: int) -> datetime:
+    return NOW - timedelta(minutes=minutes)
+
+
+def test_the_restorable_set_stays_at_the_head_every_group_has_a_backup_at() -> None:
+    rows = [
+        _row("governance", 1, _at(100), _at(2000)),
+        _row("governance", 2, _at(10), _at(90)),
+        _row("memory", 1, _at(100), _at(2000)),
+        _row("memory", 2, _at(12), _at(90)),
+        _row("content", 1, _at(300), _at(2000)),
+    ]
+    reading = bg.restorable_set(rows)
+    assert reading.head == 1 and reading.newest_head == 2
+    assert dict(reading.points) == {"governance": _at(100), "memory": _at(100), "content": _at(300)}
+    assert reading.behind == ("content",) and reading.age_from == reading.points
+    # A content backup still running at head 2 changes nothing.
+    running = bg.restorable_set([*rows, _row("content", 2, None, _at(20))])
+    assert running.head == 1 and dict(running.points) == dict(reading.points)
+    # Once it completes, the set moves to head 2.
+    done = bg.restorable_set([*rows, _row("content", 2, _at(5), _at(20))])
+    assert done.head == 2 and done.behind == ()
+    assert dict(done.points) == {"governance": _at(10), "memory": _at(12), "content": _at(5)}
+
+
+def test_a_group_with_only_failed_rows_has_no_restorable_point() -> None:
+    rows = [
+        _row("governance", 3, _at(10), _at(400)),
+        _row("memory", 3, _at(10), _at(400)),
+        _row("content", 3, None, _at(700)),
+    ]
+    reading = bg.restorable_set(rows)
+    assert reading.head == 3 and set(reading.points) == {"governance", "memory"}
+    assert reading.age_from["content"] == _at(700)
+
+
+def test_no_shared_head_ages_every_group_from_its_oldest_row() -> None:
+    rows = [_row("governance", 4, _at(10), _at(50)), _row("memory", 5, _at(20), _at(60))]
+    reading = bg.restorable_set(rows)
+    assert reading.head is None and dict(reading.points) == {} and reading.newest_head == 5
+    assert dict(reading.age_from) == {"governance": _at(50), "memory": _at(60)}
+    assert "content" not in reading.age_from  # a group with no row has no reading
+    empty = bg.restorable_set([])
+    assert (empty.head, empty.newest_head, dict(empty.age_from)) == (None, None, {})
+
+
+def test_the_gauges_publish_each_group_with_a_row() -> None:
+    reading = bg.restorable_set(
+        [_row("governance", 1, _at(61), _at(900)), _row("memory", 1, _at(5), _at(900))]
+    )
+    series = bg.age_series(reading, NOW)
+    assert series["backup_point_age_seconds"] == [
+        (3660.0, {"table_group": "governance"}),
+        (300.0, {"table_group": "memory"}),
+    ]
+    assert series["backup_recovery_point_seconds"] == [
+        (3600.0, {"table_group": "governance"}),
+        (3600.0, {"table_group": "memory"}),
+    ]
+    assert bg.age_series(bg.restorable_set([]), NOW) == {
+        "backup_point_age_seconds": [],
+        "backup_recovery_point_seconds": [],
+    }
+
+
+def test_the_check_reads_points_only_and_names_the_groups_behind() -> None:
+    rows = [
+        _row("governance", 211, _at(12), _at(900)),
+        _row("governance", 212, _at(5), _at(30)),
+        _row("memory", 211, _at(12), _at(900)),
+        _row("content", 211, None, _at(900)),
+    ]
+    status, detail, repair = bg.backups_check(bg.restorable_set(rows), NOW)
+    assert status == "fail" and "loom backup run" in repair
+    assert detail.startswith(
+        "restorable at migration head 211: governance 12m ago, memory 12m ago, "
+        "content: no restorable point (recovery points 1h, 1h, 24h); head 212 waits for a "
+        "backup of memory, content"
+    )
+    assert detail.endswith("past the recovery point: content")
+    assert "15h" not in detail  # never an age from age_from
+
+
+def test_the_check_is_ok_within_every_recovery_point_and_warns_with_no_row() -> None:
+    rows = [
+        _row("governance", 7, _at(20), _at(900)),
+        _row("memory", 7, _at(20), _at(900)),
+        _row("content", 7, _at(180), _at(900)),
+    ]
+    assert bg.backups_check(bg.restorable_set(rows), NOW)[:2] == (
+        "ok",
+        "restorable at migration head 7: governance 20m ago, memory 20m ago, content 3h ago "
+        "(recovery points 1h, 1h, 24h)",
+    )
+    assert bg.backups_check(bg.restorable_set([]), NOW)[:2] == ("warn", bg.NONE_RECORDED)
+    late = [*rows[:2], _row("content", 7, _at(25 * 60), _at(2000))]
+    assert bg.backups_check(bg.restorable_set(late), NOW)[0] == "fail"
+    apart = [_row("governance", 4, _at(10), _at(50)), _row("memory", 5, _at(20), _at(60))]
+    assert bg.backups_check(bg.restorable_set(apart), NOW)[:2] == (
+        "fail",
+        "no migration head at which every group has a completed backup (newest head 5)",
+    )

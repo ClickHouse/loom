@@ -638,15 +638,20 @@ starts at most once per `retention_restamp_interval_s` per table (a hold run mor
 after each change, and takes the orgs in turn. A restamp matches only rows whose stamp
 differs from the new value. On a lightweight-update server it is an `UPDATE … SET` that
 writes a patch part, under a guard of half the table's
-`max_uncompressed_bytes_in_patches`, and a recalculation folds old patches; elsewhere,
+`max_uncompressed_bytes_in_patches`, and the `patch_fold` worker folds the patches into
+their parts within one backup interval; elsewhere,
 on a table without the block-number columns a patch part names its rows by
 ([migrations](../development/migrations.md#runner-directives)), and on `memory_embeddings`,
 `chunks` and `chunk_ivf` where a patch part turns off the codes-first vector read, it is a tagged
 `ALTER … UPDATE` looked for at the next pass. `ch.insert`
 refuses to start an attempt for a batch whose stamps were read longer ago than the
 cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
-holds each table's recorded default, run times and fold. `BACKUP` copies no patch part,
-so the patch parts are [folded before a native backup](../operations/backup-and-recovery.md#patch-parts-and-a-native-backup).
+holds each table's recorded default and run times. The restamp writes no patch part into a
+table while a native backup of its table group runs, nor into a partition with a part that
+an unfinished mutation other than a fold has still to do, which a fold of the patch would
+wait behind. `BACKUP` copies no patch part, so
+[`loom backup run`](../operations/backup-and-recovery.md#patch-parts) folds and probes a
+group's tables before it backs them up.
 
 A metadata-only `MODIFY TTL` leaves each part's recorded expiry as it was, so a namespace
 whose window was shortened keeps rows that automatic TTL merges do not pick.
@@ -3035,6 +3040,12 @@ windows.
   the retention stamp columns of rows already stored, partition by partition, and touches
   no content or vector; only its worker calls it. A governance or sync path writes a new
   version row or a tombstone instead.
+- **The patch fold** (`ALTER TABLE … APPLY PATCHES IN PARTITION ID`,
+  `server/core/patch_parts.py`) writes a partition's patch parts into its parts, changing
+  no value a read returns. The `patch_fold` worker submits it without waiting and checks
+  it at its next pass; `loom backup run` and `loom backup prepare` submit it the same way
+  and wait for it up to 10 minutes, failing at once when it would wait behind another
+  mutation of its partition. The same test holds it to that one module.
 - **Private definition redaction** scrubs all versions of a matching learnings candidate
   in place, including status copies. A replacement version would leave the redacted text
   stored in older versions. This runs with the source's historical redaction, under the

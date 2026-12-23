@@ -23,6 +23,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth.jwt import AuthInfo
+from server.code.app.repo_scope import namespace_repo_tag
+from server.memory.domain.request_repo import set_request_repo
 from server.operations.base import Role
 from server.transport import namespace_resolve as nr
 from server.transport.mcp_auth import _screen_tool_call
@@ -40,6 +42,7 @@ def _entry(namespace: str, repo: str, classification: str = "standard") -> Any:
         org=ORG,
         namespace=namespace,
         repo=repo,
+        git_remote=f"https://github.com/{repo}.git",
         git_branch="main",
         classification=classification,
         org_readable=False,
@@ -85,6 +88,7 @@ class _World:
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     import server.tracker.domain.namespaces as tracker_ns
     from server.auth import aliases, authz
+    from server.code.app import repo_scope
     from server.code.app.index import repo_registry
     from server.code.domain.index import repos
     from server.identity.app import namespace_classification, registration
@@ -106,7 +110,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         live = {*w.grants, *w.requests}
         return [s for s in spellings if (namespace, s) in live] if org == ORG else []
 
-    monkeypatch.setattr(repos, "configured_repos", lambda: list(w.entries.values()))
+    for module in (repos, repo_scope):
+        monkeypatch.setattr(module, "configured_repos", lambda: list(w.entries.values()))
     monkeypatch.setattr(repos, "config_entry", lambda org, ns: w.entries.get(ns))
     monkeypatch.setattr(tracker_ns, "configured_namespaces", lambda: list(w.trackers.values()))
     monkeypatch.setattr(
@@ -139,10 +144,11 @@ def _org_wide() -> AuthInfo:
 
 
 def _dispatch(
-    name: str, auth: AuthInfo, tool: str = READ_TOOL, *, code_scope: str = ""
+    name: str, auth: AuthInfo, tool: str = READ_TOOL, *, code_scope: str = "", repo_tag: str = ""
 ) -> tuple[dict[str, Any] | None, dict[str, Any], dict[str, str] | None]:
     """The screen's answer, the arguments it dispatches with and the resolution it noted
-    (`RESOLVED`), with the client's `X-Loom-Code-Scope` header when given."""
+    (`RESOLVED`), with the client's `X-Loom-Code-Scope` and `X-Loom-Repo` headers when
+    given."""
     from server.code.domain.scope import reset_code_scope, set_code_scope
 
     args = {"org": ORG, "namespace": name, "query": "q"}
@@ -154,6 +160,7 @@ def _dispatch(
     }
 
     async def screen() -> tuple[dict[str, Any] | None, dict[str, str] | None]:
+        set_request_repo(repo_tag)
         return await _screen_tool_call(req, auth), nr.RESOLVED.get()
 
     scope = set_code_scope(code_scope or None)
@@ -165,9 +172,9 @@ def _dispatch(
 
 
 def _screen(
-    name: str, auth: AuthInfo, tool: str = READ_TOOL, *, code_scope: str = ""
+    name: str, auth: AuthInfo, tool: str = READ_TOOL, **headers: str
 ) -> dict[str, Any] | None:
-    return _dispatch(name, auth, tool, code_scope=code_scope)[0]
+    return _dispatch(name, auth, tool, **headers)[0]
 
 
 def _over_http(name: str, auth: AuthInfo) -> tuple[dict[str, Any], dict[str, str] | None]:
@@ -187,6 +194,19 @@ def _over_http(name: str, auth: AuthInfo) -> tuple[dict[str, Any], dict[str, str
 def _body(answer: dict[str, Any] | None) -> dict[str, Any]:
     assert answer is not None, "the call was dispatched"
     body: dict[str, Any] = answer["result"]["structuredContent"]
+    return body
+
+
+def _unknown(answer: dict[str, Any] | None) -> dict[str, Any]:
+    """The body an unknown name gets: a code read's is a plain answer, which says the
+    repository is not indexed where it has no name to offer, another tool's an error."""
+    body = _body(answer)
+    assert answer is not None
+    if answer["result"]["isError"]:
+        assert body["code"] == nr.UNKNOWN_NAMESPACE
+    else:
+        near = "did_you_mean" in body
+        assert body["abstain_code"] == ("unknown_namespace" if near else "repo_not_indexed")
     return body
 
 
@@ -215,9 +235,9 @@ def test_a_hidden_restricted_repository_answers_as_a_missing_name(
     HIDING_RULES[rule](world)
     hidden = _screen(HIDDEN, _member(), tool)
     assert hidden == _absent(world, HIDDEN, _member(), tool)
-    body = _body(hidden)
-    assert body["code"] == nr.UNKNOWN_NAMESPACE
-    assert HIDDEN not in body["did_you_mean"], "a suggestion names the hidden repository"
+    said = _unknown(hidden).get("did_you_mean", [])
+    assert HIDDEN not in said, "a suggestion names the hidden one"
+    assert hidden is not None and hidden["result"]["isError"] is (tool == WRITE_TOOL)
 
 
 @pytest.mark.parametrize("tool", [READ_TOOL, WRITE_TOOL])
@@ -226,9 +246,8 @@ def test_an_org_wide_token_is_told_of_no_hidden_repository(world: _World, tool: 
     restricted name apart for it. The screen adds nothing: the answer is the unknown
     name's, and it suggests no restricted namespace, since a `*` claim names none."""
     world.rows[HIDDEN] = _row("open")
-    body = _body(_screen(HIDDEN, _org_wide(), tool))
-    assert body["code"] == nr.UNKNOWN_NAMESPACE
-    assert body["did_you_mean"] == [SHOWN]
+    said = _unknown(_screen(HIDDEN, _org_wide(), tool)).get("did_you_mean", [])
+    assert said == ([SHOWN] if tool == WRITE_TOOL else [])
 
 
 @pytest.mark.parametrize(
@@ -250,10 +269,9 @@ def test_a_near_name_of_a_hidden_repository_answers_as_a_missing_name(
     world.rows[HIDDEN] = _row("open")
     hidden = _screen(name, _member())
     assert hidden == _absent(world, name, _member(), READ_TOOL)
-    body = _body(hidden)
-    assert body["code"] == nr.UNKNOWN_NAMESPACE
-    assert body["did_you_mean"] == [SHOWN]
-    assert f"{HIDDEN!r}" not in body["error"]
+    body = _unknown(hidden)
+    assert body["abstain_code"] == "repo_not_indexed"
+    assert f"`{HIDDEN}`" not in body["source_note"]
 
 
 @pytest.mark.parametrize("name", [HIDDEN, "secret"])
@@ -267,18 +285,20 @@ def test_a_code_scope_header_naming_a_hidden_repository_answers_as_a_missing_nam
     scope = f"{ORG}/{HIDDEN}"
     hidden = _screen(name, _member(), code_scope=scope)
     assert hidden == _absent(world, name, _member(), READ_TOOL, code_scope=scope)
-    assert _body(hidden)["did_you_mean"] == [SHOWN]
+    assert _unknown(hidden)["abstain_code"] == "repo_not_indexed"
 
 
+@pytest.mark.parametrize("tool", [READ_TOOL, WRITE_TOOL])
 def test_a_code_scope_header_naming_a_repository_the_caller_is_told_of_leads_the_fallback(
-    world: _World,
+    world: _World, tool: str
 ) -> None:
     """Where no name is near the one given, the checkout's own repository is the first
-    suggestion, ahead of the configured ones listed before it."""
+    suggestion, ahead of the configured ones listed before it, and a read's only one."""
     for ns in ("code-aa", "code-bb", "code-zeta"):
         world.entries[ns] = _entry(ns, f"acme/{ns}")
-    body = _body(_screen("xyz-qqq", _member(), code_scope=f"{ORG}/code-zeta"))
-    assert body["did_you_mean"][0] == "code-zeta"
+    near = _unknown(_screen("xyz-qqq", _member(), tool, code_scope=f"{ORG}/code-zeta"))
+    others = [SHOWN, "code-aa"] if tool == WRITE_TOOL else []
+    assert near["did_you_mean"] == ["code-zeta", *others]
 
 
 def test_a_near_name_resolves_past_a_hidden_repository_to_one_the_caller_reads(
@@ -400,7 +420,7 @@ def test_a_near_name_is_answered_as_the_servers_when_a_read_failed(
     monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **k: ledgered.append(k))
     down(monkeypatch)
     answer, args, resolved = _dispatch("secret-app", _member(*named))
-    assert _body(answer)["code"] == nr.UNKNOWN_NAMESPACE
+    assert _unknown(answer)
     assert args["namespace"] == "secret-app" and resolved is None
     assert [k["server_fault"] for k in ledgered] == [True], "the refusal is the server's"
 
@@ -438,7 +458,7 @@ def test_a_branch_name_no_other_repository_takes_answers_as_a_missing_one_when_a
     world.without_the_repository()
     absent = _dispatch("secret@main", _member(*named)), _over_http("secret@main", _member(*named))
     assert hidden == absent
-    assert _body(hidden[0][0])["code"] == nr.UNKNOWN_NAMESPACE
+    assert _unknown(hidden[0][0])
     assert [k["server_fault"] for k in ledgered] == [False, False]
 
 
@@ -459,7 +479,7 @@ def test_a_branch_name_does_not_pass_over_a_repository_the_caller_is_told_of(
     world.rows[HIDDEN_OWNER] = _row("closed")
     TOLD_OF[told](world)
     answer, args, resolved = _dispatch("secret-app@main", _member(READER))
-    assert _body(answer)["namespace"] == "secret-app@main"
+    assert "`secret-app@main`" in _unknown(answer)["source_note"]
     assert args["namespace"] == "secret-app@main" and resolved is None
     assert _over_http("secret-app@main", _member(READER)) == (
         {"org": ORG, "namespace": "secret-app@main"},
@@ -516,8 +536,7 @@ def test_a_tracker_namespace_restricted_by_its_row_answers_as_a_missing_name(
     hidden = _screen(name, _member(), "loom_tracker_item")
     _without_the_tracker(world, monkeypatch)
     assert hidden == _screen(name, _member(), "loom_tracker_item")
-    body = _body(hidden)
-    assert body["code"] == nr.UNKNOWN_NAMESPACE and TRACKER not in body["did_you_mean"]
+    assert TRACKER not in _unknown(hidden)["did_you_mean"]
 
 
 @pytest.mark.parametrize(
@@ -717,8 +736,37 @@ def test_a_closed_repository_answers_a_stranger_as_a_missing_name(
     world.rows.clear()
     assert said == {n: _screen(n, _member(), tool) for n in said}
     closed, near = said[SHOWN], said["ap"]
-    assert _body(closed)["code"] == nr.UNKNOWN_NAMESPACE
-    assert SHOWN not in _body(near)["did_you_mean"]
+    assert _unknown(closed)
+    assert SHOWN not in _unknown(near).get("did_you_mean", [])
+
+
+@pytest.mark.parametrize("header", ["code_scope", "repo_tag"])
+@pytest.mark.parametrize("namespace", [HIDDEN, SHOWN], ids=["restricted", "closed"])
+def test_a_misspelled_read_from_a_checkout_its_member_works_in_is_offered_that_repository(
+    world: _World, monkeypatch: pytest.MonkeyPatch, namespace: str, header: str
+) -> None:
+    """The suggestions leave a restricted or closed repository out for its members too, but
+    a read is not told that Loom has no index of the checkout it comes from."""
+    _closed_shown(world, monkeypatch)
+    world.entries.pop(HIDDEN_AT_COMMIT)
+    world.rows[HIDDEN] = _row("closed")
+    world.grants[(namespace, "bob")] = Role.VIEWER
+    sent = {"code_scope": f"{ORG}/{namespace}", "repo_tag": namespace_repo_tag(ORG, namespace)}
+    body = _unknown(_screen(namespace[:-1], _member(), **{header: sent[header]}))
+    assert body["abstain_code"] == "unknown_namespace" and body["did_you_mean"] == [namespace]
+
+
+def test_a_repository_a_failed_read_hid_is_not_offered_by_a_later_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name given was answered as a missing one, so it is not then the one to send."""
+    from server.identity.store import grants as grants_repo
+
+    world.rows[HIDDEN] = _row("closed")
+    once_down = AsyncMock(side_effect=[OSError("down"), ["bob"]])
+    monkeypatch.setattr(grants_repo, "stored_spellings", once_down)
+    body = _unknown(_screen(HIDDEN, _member(), code_scope=f"{ORG}/{HIDDEN}"))
+    assert once_down.await_count == 2 and body["abstain_code"] == "repo_not_indexed"
 
 
 @pytest.mark.parametrize("standing", ["grant", "request"])
