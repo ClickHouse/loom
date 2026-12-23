@@ -324,6 +324,7 @@ export function SourceDetailsDialog({
                   detail={detail}
                   caller={caller}
                   hidden={view.hidden}
+                  waitingAtMining={focusWaiting}
                   onWaitingChanged={() => {
                     setNonce((n) => n + 1);
                     onChanged();

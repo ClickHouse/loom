@@ -75,7 +75,6 @@ from __future__ import annotations
 import bisect
 import functools
 import itertools
-import json
 import logging
 import math
 import time
@@ -467,8 +466,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     namespace's mirror (`_mirrored_turn`)."""
     if slack_mirrored(src):
         return await _mirrored_turn(src, state, run)
-    result, _ = await _turn(src, state, run)
-    return _kept(result, src, json_object(state.get("detail", "")))
+    detail = json_object(state.get("detail", ""))
+    result, _ = await _turn(src, detail, run)
+    return _kept(result, src, detail)
 
 
 def _kept(result: sync.TurnResult, src: KnowledgeSource, detail: dict[str, Any]) -> sync.TurnResult:
@@ -509,7 +509,7 @@ async def _mirrored_turn(
         # A head whose row ClickHouse does not have yet is not among the copies the turn
         # reads, so one owed then leaves the listing vouching for nothing.
         owed = await documents.publications_owed(src.org, mirror, mirror_uri_suffix(src.source_id))
-        result, t = await _turn(src, {"detail": json.dumps(detail), "state_value": ""}, run)
+        result, t = await _turn(src, detail, run)
         result.mirror = mirror
         if t is not None:
             await source_sync_mirror.write_listing(
@@ -519,9 +519,8 @@ async def _mirrored_turn(
 
 
 async def _turn(
-    src: KnowledgeSource, state: dict[str, str], run: sync.Pass
+    src: KnowledgeSource, detail: dict[str, Any], run: sync.Pass
 ) -> tuple[sync.TurnResult, _Turn | None]:
-    detail = json_object(state.get("detail", ""))
     result = sync.TurnResult()
     sync.start_waits(result, detail)
     entries = _entries(detail, src)

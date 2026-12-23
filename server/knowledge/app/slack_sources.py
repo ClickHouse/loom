@@ -843,7 +843,7 @@ def mining_waiting(src: KnowledgeSource, detail: dict[str, Any]) -> dict[str, Mi
 
 async def copy_mining_hold(
     org: str, namespace: str, source_uri: str, metadata: Mapping[str, Any]
-) -> str:
+) -> slack_domain.MiningHold:
     """Why a Slack copy in `namespace` is not mined now (`slack_domain.mining_hold_of`),
     from the sync state of the source its `source_name` names there: `notice` while its
     channel's members were not told that a model reads it, `no_entry` when no such Slack
@@ -1504,7 +1504,8 @@ async def _write(
                 f"source {src.name!r} was removed and added again while its new items were "
                 "probed; update the current source"
             )
-        if source_ops._moved(fresh, src):
+        # The fleet gate and the notice the call attested were judged on `src`'s mining.
+        if source_ops._moved(fresh, src) or fresh.mine_decisions != src.mine_decisions:
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
         # Read before any write, so controls turned unreadable refuse with nothing written.
         controls = await _stored_controls(fresh) if optout is not None else None

@@ -4442,7 +4442,7 @@ def _ripe_of(
 
 def _held_of(
     src: KnowledgeSource, docs: list[dict[str, str]], detail: dict[str, Any]
-) -> dict[str, str]:
+) -> dict[str, slack_domain.MiningHold]:
     """The source's unmined documents the extraction leg holds back, address -> why
     (`slack.mining_hold_of`, from the sync state's `detail`): a Slack document whose
     channel's members were not told that a model reads it. {} for every other kind."""

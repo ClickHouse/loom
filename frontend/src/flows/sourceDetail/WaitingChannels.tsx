@@ -60,6 +60,7 @@ export function WaitingChannels({
   detail,
   expired,
   focusAfterId,
+  atMining = false,
   onChanged,
 }: {
   org: string;
@@ -69,6 +70,9 @@ export function WaitingChannels({
   expired: boolean;
   /** The element that takes the focus when the dialog closes and the list is gone. */
   focusAfterId: string;
+  /** Opened from the mining switch's answer: the list starts on the page that holds the
+   *  first channel waiting for the mining notice, which the details focus. */
+  atMining?: boolean;
   /** The server confirmed channels: the details are read again. */
   onChanged: () => void;
 }) {
@@ -98,7 +102,10 @@ export function WaitingChannels({
     ...(unread.some(offeredChannel) ? [OFFER_NOTE, SETTLE_UNOFFERED] : []),
     ...(unmined.length ? [MINING_WAIT_NOTE, SETTLE_UNMINED] : []),
   ];
-  const [page, setPage] = useState(0);
+  // The mining group follows every channel not read yet, so it may start past page one.
+  const [page, setPage] = useState(() =>
+    atMining && unmined.length ? Math.floor(unread.length / CHANNEL_PAGE) : 0,
+  );
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
   const pages = Math.max(1, Math.ceil(waiting.length / CHANNEL_PAGE));

@@ -24,6 +24,7 @@ import {
 import { ApiError } from "../lib/errors";
 import { listTimeTitle, utcDay } from "../lib/format";
 import {
+  CHANNEL_PAGE,
   CONTAINER_STATE_WORDS,
   sourceAddBody,
   type AccessRule,
@@ -1048,6 +1049,25 @@ describe("a slack source's stopped channels", () => {
     details(ADMIN, false, true);
     await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Waiting for the mining notice/));
     expect(screen.getByRole("checkbox", { name: `#design (${DESIGN})` })).toBeInTheDocument();
+  });
+
+  // Fails when the channels not read yet, listed first, fill the page the list opens on
+  // and leave the mining group off it.
+  it("opens the waiting list on the page of the mining group past a page of channels not read yet", async () => {
+    const unread = Array.from({ length: CHANNEL_PAGE + 1 }, (_, n) => ({
+      ...channel(`C1${String(n).padStart(7, "0")}`, `eng-${n}`),
+      follow: "pending_notice",
+      pending_since: "2026-12-01T00:00:00+00:00",
+    }));
+    const unmined = {
+      ...channel(DESIGN, "design", "mining_pending_notice", "2026-11-01T00:00:00+00:00"),
+      pending_since: "2026-12-02T00:00:00+00:00",
+    };
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue({ ...STOPPED, channels: [...unread, unmined] });
+    details(ADMIN, false, true);
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Waiting for the mining notice/));
+    expect(screen.getByRole("checkbox", { name: `#design (${DESIGN})` })).toBeInTheDocument();
+    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
   });
 
   it("says up to when Slack's deletions and edits are reflected", async () => {

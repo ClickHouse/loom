@@ -109,6 +109,7 @@ from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
 from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.slack import MiningHold
 from server.llm import customer
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision_lineage
@@ -164,7 +165,7 @@ EXTRACTED_CONFIDENCE = 0.5
 _OWN_EDGE_STATES = ("live", "kept", "retired")
 # What lets a Slack copy `extract_document` refused be mined, by why its channel's notice
 # holds it (`slack_sources.copy_mining_hold`).
-_NOTICE_HELD = {
+_NOTICE_HELD: Final[dict[MiningHold, str]] = {
     "notice": "post the source's notice that names decision mining in the channel and "
     "confirm it first",
     "no_entry": "its source records no notice confirmed for the channel",

@@ -6,9 +6,12 @@ registry, fake Slack and turn of `test_knowledge_source_slack`."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import dataclasses
 import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
@@ -17,6 +20,7 @@ from server.knowledge.app import slack_sources, source_sync
 from server.knowledge.app import sources as app
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import SLACK_MINING_NOTICE_MIGRATION, KnowledgeSource
+from server.memory.app import decision_extract
 from tests.unit.test_knowledge_source_slack import (
     DESIGN,
     LEADERSHIP,
@@ -37,6 +41,7 @@ from tests.unit.test_knowledge_source_slack import (
 )
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
+from tests.unit.test_knowledge_source_slack_follow import ENG_API, _following
 from tests.unit.test_knowledge_source_sync_slack import _Docs, _thread, _thread_uri
 from tests.unit.test_knowledge_source_sync_slack import docs as docs
 from tests.unit.test_knowledge_sources import NS, ORG
@@ -191,6 +196,32 @@ def test_mining_on_waits_for_every_process_to_hold_unmined_channels(world: _Worl
     assert _stored(world).mine_decisions is False
 
 
+def test_an_update_turning_mining_on_is_retried_when_mining_was_turned_off_meanwhile(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an update read while the source mined, which the fleet gate therefore let
+    through, turns mining on after another admin turned it off meanwhile: an older build's
+    mining leg would then mine every read channel."""
+    _added(world, links=[LINK])
+    world.fleet.update(ready=False, runs=SLACK_MINING_NOTICE_MIGRATION - 1)
+    lease = app.sources_lease
+
+    @contextlib.asynccontextmanager
+    async def turned_off(org: str, namespace: str, **kw: Any) -> AsyncIterator[None]:
+        # Another admin's update turned mining off once this one was read.
+        world.store.rows[(ORG, NS, "eng-slack")] = dataclasses.replace(
+            _stored(world), mine_decisions=False
+        )
+        async with lease(org, namespace, **kw):
+            yield
+
+    monkeypatch.setattr(app, "sources_lease", turned_off)
+    detail = _refusal(app.handle_knowledge_source_update(_update(mine_decisions=True)))
+    assert detail["code"] == "OVERLOADED"
+    assert _stored(world).mine_decisions is False
+    assert _notices(world) == {DESIGN: "named"}
+
+
 def test_a_turn_running_while_mining_is_turned_on_leaves_its_channels_waiting(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -229,6 +260,33 @@ def test_a_document_of_a_channel_the_source_records_no_entry_for_is_not_mined(
     src = _added(world, links=[LINK])
     held, mined = _held(src, _detail(world), _docs_of(DESIGN, "C0NOENTRY1"))
     assert (held, mined) == ((0, 1), [_thread_uri(DESIGN, "1765700000.000100")])
+
+
+def test_a_waiting_channel_that_is_no_longer_read_keeps_its_copies_unmined(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a followed channel waiting for the mining notice is mined once the app
+    leaves it: its stopped entry holds no walk and keeps no mark, and a copy that outlives
+    the stop, as one a legal hold keeps does, would be mined under a notice that never
+    named mining."""
+    _turn(world, _following(world, mine_decisions=False), monkeypatch)
+    world.advance(3600)
+    monkeypatch.setattr(slack_sources, "utc_now", lambda: world.now[0])
+    body = _update(confirm_channels=[ENG_API], members_notified=True)
+    asyncio.run(app.handle_knowledge_source_update(body))
+    world.advance(900)
+    _turn(world, _stored(world), monkeypatch)
+    assert _statuses(_mining_on(world))[ENG_API] == PENDING
+    world.slack.channel(ENG_API, "eng-api", member=False)
+    for _ in range(2):
+        world.advance(900)
+        _turn(world, _stored(world), monkeypatch)
+    assert _detail(world)["slack_channels"][ENG_API]["follow"] == "stopped"
+    copy = _docs_of(ENG_API)
+    assert _held(_stored(world), _detail(world), copy) == ((1, 0), [])
+    meta = {"source_name": "eng-slack"}
+    found = slack_sources.copy_mining_hold(ORG, NS, copy[0]["source_uri"], meta)
+    assert asyncio.run(found) == "notice"
 
 
 @pytest.mark.parametrize(("mining", "settled"), [(True, "named"), (False, "not_named")])
@@ -287,6 +345,11 @@ def test_decisions_extract_holds_back_the_copies_the_mining_leg_holds_back(
     assert hold(RANDOM) == "no_entry" and hold(DESIGN, {}) == "no_entry"
     other = slack_sources.copy_mining_hold(ORG, NS, "https://docs.example.com/plan", {})
     assert asyncio.run(other) == ""
+
+
+def test_decisions_extract_says_how_to_settle_each_hold() -> None:
+    reasons = set(get_args(slack_domain.MiningHold)) - {""}
+    assert set(decision_extract._NOTICE_HELD) == reasons
 
 
 class _Gauge:

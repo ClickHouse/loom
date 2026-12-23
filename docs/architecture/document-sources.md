@@ -3496,12 +3496,12 @@ listed nor confirmed: once read again it is listed, or `named` at once by a read
 that attested the notice that names mining.
 
 The extraction leg skips a Slack document whose channel the source records no entry for
-(`no_entry`) or whose entry is not `named` (`notice`; `slack.mining_hold_of`), leaving its
-`mined` revision unset so it is mined once confirmed. Each pass counts the documents it
-holds (`mining_held_notice`, `mining_held_no_entry` in the pass outcome) and sets the gauge
-`loom.knowledge.source.mining_held` from them. Its `pending_extract` counts only what it
-may mine. `loom decisions extract` refuses such a copy, a dry run too
-(`slack_sources.copy_mining_hold`).
+(`no_entry`), or whose entry holds no walk or is not `named` (`notice`;
+`slack.mining_hold_of`), leaving its `mined` revision unset so it is mined once confirmed.
+Each pass counts the documents it holds (`mining_held_notice`, `mining_held_no_entry` in
+the pass outcome) and sets the gauge `loom.knowledge.source.mining_held` from them. Its
+`pending_extract` counts only what it may mine. `loom decisions extract` refuses such a
+copy, a dry run too (`slack_sources.copy_mining_hold`).
 
 ### The follow item
 

@@ -145,6 +145,8 @@ MINING_CONFIRMED = "mining_confirmed"
 # second), written by that update alone: a read channel waits for a notice that names
 # mining since then, or since its reading started when that is later (`mining_since`).
 MINING_ON_AT = "mining_on_at"
+# Why a mining leg must not mine a Slack document now (`mining_hold`): '' when it may.
+MiningHold = Literal["", "no_entry", "notice"]
 # A followed channel's states: waiting for its notice to be confirmed, read, stopped (the
 # app left it or a pattern no longer matches; its copies retired), past the follow limit
 # (`knowledge_source_follow_max_channels`; nothing new read, its copies kept), read by
@@ -474,20 +476,23 @@ def channel_of(uri: str) -> str:
     return found.channel_id if found is not None else ""
 
 
-def mining_hold(entries: Mapping[str, Any], channel: str) -> Literal["", "no_entry", "notice"]:
+def mining_hold(entries: Mapping[str, Any], channel: str) -> MiningHold:
     """Why a mining leg must not mine a document of `channel` now, from the source's
     stored channel entries: `no_entry` when the source records no entry for it (no notice
     was confirmed for it, so none named mining), `notice` when its members were not told
-    that a model reads it (`not_named` or `pending`), '' when it may be mined. A leg runs
-    only for a source that mines, so an entry an older build wrote reads `named`
+    that a model reads it (`not_named` or `pending`) or nothing of it is read now (its
+    entry holds no walk, and keeps no mark: `stored_entry`), '' when it may be mined. A
+    leg runs only for a source that mines, so an entry an older build wrote reads `named`
     (`normalize_mining_notice`)."""
     entry = entries.get(channel)
     if not isinstance(entry, Mapping):
         return "no_entry"
-    return "" if normalize_mining_notice(entry, source_mines=True) == "named" else "notice"
+    if _walkless(entry) or normalize_mining_notice(entry, source_mines=True) != "named":
+        return "notice"
+    return ""
 
 
-def mining_hold_of(detail: Mapping[str, Any]) -> Callable[[str], Literal["", "no_entry", "notice"]]:
+def mining_hold_of(detail: Mapping[str, Any]) -> Callable[[str], MiningHold]:
     """`mining_hold` of each channel of a Slack source, from its sync state's `detail`:
     its stored channel entries, a mining confirmation no sync turn has taken yet
     (MINING_CONFIRMED) counting at once (`settled_mining_notice`)."""
@@ -1744,6 +1749,7 @@ __all__ = [
     "TITLE_SEPARATOR",
     "WRITTEN_SUBTYPES",
     "MemberIdentity",
+    "MiningHold",
     "Person",
     "Rendered",
     "SlackAddress",
