@@ -79,7 +79,7 @@ wait a release. A call answers `OP_NOT_ON_MCP` and names where a person asks. An
 user id, of one or more namespaces or of a person's words is asked for with the dashboard's
 **Erase data** or `loom erasure`; a collection is deleted on the dashboard's Documents page
 and a repository index retired on its Repositories page. HTTP and the SDKs serve all of them,
-and `loom call` sends any: an integration that sent one over MCP sends it there.
+and `loom call` sends any: an integration that needs one sends it there.
 
 ## Release artifacts
 

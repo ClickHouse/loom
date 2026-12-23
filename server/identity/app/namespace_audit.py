@@ -288,9 +288,9 @@ _TEXT: dict[str, tuple[str, str]] = {
         "count is the rows past the ceiling.",
         "Send new writes to narrower namespaces (one per project, team or user). A "
         "`memory.delete` keeps its tombstone row, which the scan still reads, so deletes "
-        "do not shrink the count; an org admin's `erasure.request` over a `namespace_list` "
-        "with `purge: true` removes every row of the namespaces it names, for ones being "
-        "retired (one namespace's erasure only tombstones).",
+        "do not shrink the count; an erasure removes every row of the namespaces it names, "
+        "for ones being retired: an admin asks for it with `erasure.request` over HTTP, with "
+        "`loom erasure request --namespace <namespace>`, or with Erase data on the dashboard.",
     ),
 }
 

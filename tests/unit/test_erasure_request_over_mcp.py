@@ -272,13 +272,34 @@ def test_the_listed_schema_offers_only_what_a_session_erasure_takes() -> None:
     assert unlisted <= set(ErasureRequestInput.model_fields)
 
 
+def test_the_guide_row_of_erasure_request_names_the_scope_mcp_serves() -> None:
+    """Fails when the guide `mentor.guide` serves names `erasure.request` on a line that
+    does not say MCP serves the `session` scope alone, or not where a person asks for the
+    other scopes."""
+    from server.core.paths import AGENT_GUIDE_DIR
+
+    lines = [
+        line
+        for name in ("SKILL.md", "reference.md")
+        for line in (AGENT_GUIDE_DIR / name).read_text(encoding="utf-8").splitlines()
+        if f"`{OP.name}`" in line
+    ]
+
+    assert lines, "the guide names no erasure.request"
+    for line in lines:
+        assert "Over MCP it serves the `session` scope alone" in line, line
+        assert "over HTTP" in line and "`loom erasure`" in line and "dashboard" in line, line
+
+
 def test_a_server_text_that_names_a_namespace_erasure_says_where_a_person_asks() -> None:
     """Fails when the answer for a retired index that was not erased, the mentor's erasure
-    line or the scope refusal of `memory.clear` names `erasure.request` without where a
-    person sends it, or names an op the registry does not hold."""
+    line, the scope refusal of `memory.clear` or a remedy of `namespace.audit` names
+    `erasure.request` without where a person sends it, or names an op the registry does
+    not hold."""
     from fastapi import HTTPException
 
     from server.code.app import repo_admin
+    from server.identity.app import namespace_audit
     from server.insights.app import mentor_rules
     from server.memory.api.models_crud import MemoryClearInput
     from server.memory.app.handlers import handle_memory_clear
@@ -288,13 +309,20 @@ def test_a_server_text_that_names_a_namespace_erasure_says_where_a_person_asks()
             handle_memory_clear(MemoryClearInput(org=ORG, namespace="team", confirm_subject="-"))
         )
     [mentor] = [when for prefix, _, when, _ in mentor_rules.PLANES if prefix == "erasure"]
+    audit = {
+        f"namespace.audit {code}": remedy
+        for code, (_, remedy) in namespace_audit._TEXT.items()
+        if "erasure" in remedy
+    }
     texts = {
         "code.repo.remove": repo_admin._RETIRED_NOT_ERASED,
         "memory.clear": refused.value.detail["message"],
         "mentor": mentor,
+        **audit,
     }
 
     assert refused.value.detail["code"] == "MISSING_SCOPE"
+    assert "namespace.audit namespace_over_scan_ceiling" in audit
     for where, text in texts.items():
         assert "erasure.request" in text and "over HTTP" in text, where
         assert "`loom erasure" in text and "dashboard" in text, where

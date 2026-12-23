@@ -79,6 +79,10 @@ def test_every_op_whose_handler_reaches_the_erasure_saga_is_closed_over_mcp() ->
 
     assert {name: chain for name, chain in reaching.items() if name not in CLOSED} == {}
     assert sorted(CLOSED) == sorted(reaching)
+    # A row's way is one this case checks, and the one `person_fields` row is the op whose
+    # scopes it walks below.
+    assert set(CLOSED.values()) <= {"hidden", "person_fields", "session"}
+    assert [name for name, how in CLOSED.items() if how == "person_fields"] == ["erasure.request"]
     for name, how in CLOSED.items():
         op = OPERATIONS_BY_NAME[name]
         assert (name in _MCP_HIDDEN_OPS) == (how == "hidden"), name
