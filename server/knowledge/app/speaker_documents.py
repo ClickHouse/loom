@@ -34,9 +34,11 @@ from server.erasure.domain.speaker_match import (
 )
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.app import (
+    copy_freshness,
     discussion_reads,
     document_removals,
     document_state,
+    hidden_reads,
     mirrors,
     removal_audit,
     source_draw,
@@ -1068,6 +1070,31 @@ async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Doc
         rows = await documents_store.get_many_by_uris(org, ns, wanted[i : i + 20], own_write=True)
         out.update((r.source_uri, r) for r in rows if r.superseded_at is None)
     return out
+
+
+@dataclass(frozen=True, slots=True)
+class ServedHead:
+    """A live head as a read of its namespace serves it."""
+
+    row: DocumentRow  # its stored text in `row.content`: what the person is matched in
+    served: str  # the text `knowledge.get` serves: the passages its original hid left out
+
+
+async def served_heads(org: str, ns: str, uris: Sequence[str], *, op: str) -> dict[str, ServedHead]:
+    """`derived_heads` as a read of `op` serves them to its caller: a copy every read
+    withholds while its source's connection is unverified (`copy_freshness`) is absent,
+    as a missing document is, and each other one carries the text served without the
+    passages its original hid (`hidden_reads.served`)."""
+    heads = await derived_heads(org, ns, uris)
+    return {
+        u: ServedHead(
+            heads[u],
+            hidden_reads.served(
+                heads[u].content, heads[u].hidden_json, heads[u].hidden_visible, op=op
+            ).text,
+        )
+        for u in await copy_freshness.served(org, ns, sorted(heads))
+    }
 
 
 async def erase_derived(

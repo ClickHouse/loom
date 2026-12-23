@@ -1,9 +1,11 @@
 """The rows a person erasure's requester adds from the identifier search, judged by pure
 rules (`server.erasure.domain.added_rows`): which lines of a row's current text write one
 of the person's forms, in which case, the label a row gets, and the fixed words of each
-label."""
+label and of each outcome a receipt shows."""
 
 from __future__ import annotations
+
+from typing import get_args
 
 import pytest
 
@@ -119,6 +121,23 @@ def test_the_label_words_are_fixed() -> None:
         ),
         "erased_whole": "erased whole, every author's text",
     }
+
+
+def test_a_receipts_row_is_worded_by_its_outcome_and_a_clear_head_by_its_label() -> None:
+    assert ar.OUTCOME_WORDS == {
+        "erased": "erased with every version",
+        "units_removed": "the person's units removed",
+        "head_kept": "current text kept, versions below it purged",
+        "held": "on legal hold: left until the hold is released",
+        "already_removed": "already removed",
+    }
+    assert ar.outcome_words("erased", "erased_whole") == "erased with every version"
+    # Recorded erased while its current text stays: never worded as erased whole; held
+    # for a hold placed before the step's writes, it is worded as waiting.
+    assert ar.outcome_words("erased", "head_clear") == ar.LABEL_WORDS["head_clear"]
+    assert ar.outcome_words("held", "head_clear") == ar.OUTCOME_WORDS["held"]
+    # Only the step gives `head_clear`; a preview never answers it.
+    assert "head_clear" not in get_args(ar.Label)
 
 
 def test_an_erased_row_names_what_else_its_kind_loses() -> None:

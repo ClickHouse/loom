@@ -62,7 +62,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
         texts = w.texts  # type: ignore[attr-defined]
         return {
-            u: SimpleNamespace(content=texts[(ns, u)], revision=2, tags=[])
+            u: SimpleNamespace(
+                content=texts[(ns, u)], revision=2, tags=[], hidden_json="", hidden_visible=[]
+            )
             for u in uris
             if (ns, u) in texts
         }

@@ -3,15 +3,16 @@ bytes the dashboard's Copy search commands gives (tests/fixtures/search_commands
 The namespace listing and every grep call follow `next_cursor`, a grep reading any case
 1,000 lines at a time; every memory.list call reads every agent, user and session and
 advances `offset` by `rows_read` until `truncated` is false; a form is one shell word
-whatever it holds, sent as JSON; a caller who may not list the org searches the active
-namespaces it holds a role in. The script runs against a fake `loom` and writes every
-answer to rows.json, which reads as the pages the preview takes.
+whatever it holds, and a form and a namespace are sent as JSON; a caller who may not list
+the org searches the active namespaces it holds a role in. The script runs against a fake
+`loom` and writes every answer to rows.json, which reads as the pages the preview takes.
 
 A defect these fail on: a namespace past the listing's first page left unsearched, a grep
 that misses a form stored in another case, a memory loop that stops at a page whose rows
-were filtered out, a form split or run by the shell, a form that starts with @ read as a
-file name, a namespace admin's search that stops at the org listing, or the two clients
-giving different scripts."""
+were filtered out, a form split or run by the shell, a namespace with a space or a `*`
+split or expanded by the shell, a form that starts with @ read as a file name, a
+namespace admin's search that stops at the org listing, or the two clients giving
+different scripts."""
 
 from __future__ import annotations
 
@@ -45,11 +46,12 @@ def test_every_call_carries_its_paging_arguments() -> None:
     assert "jq -r '.truncated')\" = true ] || break" in script
 
 
-# A fake `loom call` answering two namespace.list pages (or, under NOT_ORG_ADMIN, refusing
-# it and answering namespace.list_mine), then per namespace two grep pages and two
-# memory.list pages (the first truncated, with more rows read than listed), as the
-# guide's loop meets them. Like the real one it reads `name=@file` as a file, which no
-# call may send; each call's arguments are logged one a line to calls.log.
+# A fake `loom call` answering two namespace.list pages, the second naming a namespace
+# with a space and a `*` (or, under NOT_ORG_ADMIN, refusing it and answering
+# namespace.list_mine), then per namespace two grep pages, echoing the namespace sent as
+# JSON, and two memory.list pages (the first truncated, with more rows read than
+# listed), as the guide's loop meets them. Like the real one it reads `name=@file` as a
+# file, which no call may send; each call's arguments are logged one a line to calls.log.
 FAKE_LOOM = r"""#!/bin/sh
 shift  # call
 op=$1; shift
@@ -57,7 +59,7 @@ ns=''
 for arg in "$@"; do
   printf '%s\n' "$arg" >> calls.log
   case "$arg" in
-  namespace=*) ns=${arg#namespace=} ;;
+  namespace:=*) ns=${arg#namespace:=} ;;
   *:=*) ;;
   *=@*) echo "no such file: ${arg#*=@}" >&2; exit 2 ;;
   esac
@@ -66,15 +68,15 @@ case "$op" in
 namespace.list)
   [ -z "${NOT_ORG_ADMIN:-}" ] || { echo 'forbidden' >&2; exit 1; }
   case "$*" in
-  *'cursor:="n1"'*) echo '{"rows": [{"namespace": "ops"}], "next_cursor": null}' ;;
+  *'cursor:="n1"'*) echo '{"rows": [{"namespace": "q3 *plans"}], "next_cursor": null}' ;;
   *) echo '{"rows": [{"namespace": "eng"}], "next_cursor": "n1"}' ;;
   esac ;;
 namespace.list_mine)
   echo '{"rows": [{"namespace": "eng", "status": "active"}, {"namespace": "hr", "status": "pending"}]}' ;;
 knowledge.grep)
   case "$*" in
-  *'cursor:="c1"'*) echo "{\"lines\": [{\"namespace\": \"$ns\", \"source_uri\": \"drive://b\"}], \"next_cursor\": null}" ;;
-  *) echo "{\"lines\": [{\"namespace\": \"$ns\", \"source_uri\": \"drive://a\"}], \"next_cursor\": \"c1\"}" ;;
+  *'cursor:="c1"'*) echo "{\"lines\": [{\"namespace\": $ns, \"source_uri\": \"drive://b\"}], \"next_cursor\": null}" ;;
+  *) echo "{\"lines\": [{\"namespace\": $ns, \"source_uri\": \"drive://a\"}], \"next_cursor\": \"c1\"}" ;;
   esac ;;
 memory.list)
   case "$*" in
@@ -113,15 +115,17 @@ NEEDS_JQ = pytest.mark.skipif(shutil.which("jq") is None, reason="the script rea
 def test_the_script_writes_every_page_to_rows_json(tmp_path: Path) -> None:
     _run(tmp_path, ["@Ana O'Brien"])
     pages = erasure.read_added_file(tmp_path / "rows.json")
+    # A namespace with a space and a `*` is searched as one name, never split or expanded.
     assert pages == [
         {"namespace": "eng", "documents": ["drive://a", "drive://b"]},
-        {"namespace": "ops", "documents": ["drive://a", "drive://b"]},
+        {"namespace": "q3 *plans", "documents": ["drive://a", "drive://b"]},
         {"memories": ["m1", "m2"]},
     ]
-    # The form reaches each call whole, as JSON: never a file name.
+    # The form and the namespace reach each call whole, as JSON: never a file name.
     sent = (tmp_path / "calls.log").read_text().splitlines()
     form = json.dumps("@Ana O'Brien")
     assert sent.count(f"pattern:={form}") == 4 and sent.count(f"contains:={form}") == 4
+    assert sent.count('namespace:="q3 *plans"') == 4
 
 
 @NEEDS_JQ

@@ -921,8 +921,12 @@ export interface AddedOutcome {
   /** A document's address, or a memory's id. */
   key: string;
   kind: string;
+  /** The preview's label, or `head_clear`: a repository document whose head no longer names
+   *  the person, purged below it and recorded `erased` while its current text stays. */
   label: string;
   outcome: "erased" | "units_removed" | "head_kept" | "held" | "already_removed";
+  /** The outcome's fixed words, `head_clear`'s by its label: the same in the CLI. */
+  words: string;
   repo_file: boolean;
   /** Beside a repository's document whose current text keeps the person's forms. */
   follow_up: string;

@@ -56,6 +56,7 @@ type AddedOutcome struct {
 	Kind      string  `json:"kind"`
 	Label     string  `json:"label"`
 	Outcome   string  `json:"outcome"`
+	Words     string  `json:"words"`
 	RepoFile  *bool   `json:"repo_file,omitempty"`
 	FollowUp  *string `json:"follow_up,omitempty"`
 	Source    *string `json:"source,omitempty"`

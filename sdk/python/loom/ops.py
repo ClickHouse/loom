@@ -17196,7 +17196,6 @@ class SpeakerAddedRow(TypedDict, total=False):
             "matched_name_only",
             "not_erased_outside",
             "head_kept",
-            "head_clear",
             "erased_whole",
         ]
     ]
@@ -17310,6 +17309,7 @@ class AddedOutcome(TypedDict, total=False):
     kind: Required[str]
     label: Required[str]
     outcome: Required[str]
+    words: Required[str]
     repo_file: NotRequired[bool]
     follow_up: NotRequired[str]
     source: NotRequired[str]

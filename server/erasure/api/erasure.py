@@ -218,8 +218,13 @@ class AddedOutcome(BaseModel):
     namespace: str
     key: str  # a document's address, or a memory's id
     kind: str  # document | memory
+    # The preview's label, or `head_clear`: a repository's document whose head no longer
+    # names the person, purged below it and recorded `erased` while its current text stays.
     label: str
     outcome: str
+    # The outcome's fixed words, `head_clear`'s by its label: the same on the dashboard
+    # and the CLI.
+    words: str
     repo_file: bool = False
     # Beside a repository's document whose current text keeps the person's forms.
     follow_up: str = ""

@@ -468,6 +468,7 @@ class SpeakerAddedRow(BaseModel):
     namespace: str
     key: str  # a document's address, or a memory's id
     kind: AddedKind
+    # The preview's label (`label_for`); the receipt's `head_clear` is the erasure's.
     label: AddedLabel
     # The label's fixed words: the same on the dashboard, the CLI and `loom call`.
     words: str

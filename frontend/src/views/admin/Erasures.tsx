@@ -10,7 +10,6 @@ import {
   getErasureStatus,
   listErasures,
   requestErasure,
-  type AddedOutcome,
   type ErasureExport,
   type ErasureListRow,
   type ErasureScope,
@@ -888,19 +887,12 @@ function DerivedCounts({ status }: { status: ErasureStatus }) {
   );
 }
 
-const OUTCOME_WORDS: Record<AddedOutcome["outcome"], string> = {
-  erased: "erased with every version",
-  units_removed: "their units removed",
-  head_kept: "current text kept, versions below it purged",
-  held: "on legal hold: erased when the hold is released",
-  already_removed: "already removed",
-};
-
 /** A speaker erasure's rows added from the identifier search: how many it kept, those
- *  erased by kind, each one you read with its outcome, the source that holds a synced one
- *  upstream and a repository document's follow-up, and the namespaces reached only for
- *  them. `onAgain` previews the erasure's namespaces again, carrying its added rows and
- *  their leave-outs. Nothing from a server a release behind, or an erasure with none. */
+ *  erased by kind, each one you read with its outcome's words (the server's, as the CLI
+ *  prints them), the source that holds a synced one upstream and a repository document's
+ *  follow-up, and the namespaces reached only for them. `onAgain` previews the erasure's
+ *  namespaces again, carrying its added rows and their leave-outs. Nothing from a server a
+ *  release behind, or an erasure with none. */
 function AddedCounts({ status, onAgain }: { status: ErasureStatus; onAgain?: () => void }) {
   const total = status.added_rows_total ?? 0;
   if (total === 0) return null;
@@ -927,7 +919,7 @@ function AddedCounts({ status, onAgain }: { status: ErasureStatus; onAgain?: () 
                 <span className="font-mono text-xs">
                   {r.namespace}/{r.key}
                 </span>{" "}
-                · {OUTCOME_WORDS[r.outcome] ?? r.outcome}
+                · {r.words}
                 {r.source && ` · held upstream by ${r.source}`}
                 {r.follow_up && <p className="text-xs text-text-muted">{r.follow_up}</p>}
               </li>

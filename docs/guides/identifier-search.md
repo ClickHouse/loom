@@ -29,9 +29,13 @@ Save the script as `search.sh` and run it with `sh search.sh`. For the email
 #!/bin/sh
 # The identifier search: every answer is appended to rows.json, the file
 # `loom erasure speaker preview --add-rows rows.json` and the dashboard read.
-# A form and a cursor go to `loom call` as JSON (name:=...): a text sent as
-# name=TEXT that starts with @ would be read as a file name.
-set -eu
+# A form, a namespace and a cursor go to `loom call` as JSON (name:=...): a
+# text sent as name=TEXT that starts with @ would be read as a file name.
+# The namespaces are held one JSON string a line, split on lines alone and
+# never expanded as file names, so a name with a space or a * stays one name.
+set -euf
+IFS='
+'
 out=rows.json
 namespaces=''
 cursor=null
@@ -42,10 +46,11 @@ while :; do
     # Listing the org takes an org admin: search the namespaces you hold a role in.
     echo 'Searching the namespaces you hold a role in.' >&2
     page=$(loom call namespace.list_mine)
-    namespaces=$(printf '%s' "$page" | jq -r '.rows[] | select(.status == "active") | .namespace')
+    namespaces=$(printf '%s' "$page" | jq -c '.rows[] | select(.status == "active") | .namespace')
     break
   fi
-  namespaces="$namespaces $(printf '%s' "$page" | jq -r '.rows[].namespace')"
+  namespaces="$namespaces
+$(printf '%s' "$page" | jq -c '.rows[].namespace')"
   cursor=$(printf '%s' "$page" | jq -c '.next_cursor')
   [ "$cursor" != null ] || break
 done
@@ -56,10 +61,10 @@ search() {
     cursor=null
     while :; do
       if [ "$cursor" != null ]; then
-        page=$(loom call knowledge.grep pattern:="$form" namespace="$ns" \
+        page=$(loom call knowledge.grep pattern:="$form" namespace:="$ns" \
           ignore_case:=true limit:=1000 cursor:="$cursor")
       else
-        page=$(loom call knowledge.grep pattern:="$form" namespace="$ns" \
+        page=$(loom call knowledge.grep pattern:="$form" namespace:="$ns" \
           ignore_case:=true limit:=1000)
       fi
       printf '%s\n' "$page" >> "$out"
@@ -68,7 +73,7 @@ search() {
     done
     offset=0
     while :; do
-      page=$(loom call memory.list namespace="$ns" agent='*' user_id='*' session_id='*' \
+      page=$(loom call memory.list namespace:="$ns" agent='*' user_id='*' session_id='*' \
         contains:="$form" offset:="$offset")
       printf '%s\n' "$page" >> "$out"
       [ "$(printf '%s' "$page" | jq -r '.truncated')" = true ] || break
@@ -95,9 +100,12 @@ instead. Then, for each form and each namespace:
 Each answer is appended to `rows.json` unchanged. A form is quoted as one shell word, so
 a name with a quote or a space is searched as written, and it goes to `loom call` as a
 JSON string (`pattern:=`, `contains:=`): a mention such as `@Ana Ruiz` sent as
-`pattern=@Ana Ruiz` would be read as the file `Ana Ruiz`. A form that holds a control or
-format character, which a chat display name may, is left out of the script, so the
-script prints as it runs.
+`pattern=@Ana Ruiz` would be read as the file `Ana Ruiz`. A namespace goes as a JSON
+string too (`namespace:=`): the script keeps the namespaces one a line and splits them on
+lines alone, with file name expansion off (`set -f`), so a namespace whose name holds a
+space or a `*` is searched as one name. A form that holds a control or format character,
+which a chat display name may, is left out of the script, so the script prints as it
+runs.
 
 ## Add the rows
 

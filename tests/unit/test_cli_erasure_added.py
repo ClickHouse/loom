@@ -256,11 +256,18 @@ def test_the_receipt_lists_the_added_rows_and_their_namespaces() -> None:
         "added_rows_total": 2,
         "added_erased": {"document": 1, "memory": 0},
         "added_rows": [
-            {"namespace": "eng", "key": "drive://d/0", "outcome": "erased", "source": "drive"},
+            {
+                "namespace": "eng",
+                "key": "drive://d/0",
+                "outcome": "erased",
+                "words": "erased with every version",
+                "source": "drive",
+            },
             {
                 "namespace": "ops",
                 "key": "repo-doc:r1:A.md",
                 "outcome": "head_kept",
+                "words": "current text kept, versions below it purged",
                 "follow_up": "F",
             },
         ],
@@ -269,8 +276,10 @@ def test_the_receipt_lists_the_added_rows_and_their_namespaces() -> None:
     }
     lines = cli_erasure_saga._added_lines(status)
     assert lines[0].startswith("Rows added from the identifier search: 2")
-    assert lines[1] == "  erased · eng/drive://d/0 · held upstream by drive"
-    assert "  head_kept" in lines[2] and lines[3] == "    F"
+    # The server's words for each outcome, as the dashboard shows them.
+    assert lines[1] == "  erased with every version · eng/drive://d/0 · held upstream by drive"
+    assert lines[2].startswith("  current text kept, versions below it purged · ops/")
+    assert lines[3] == "    F"
     assert lines[-1] == (
         "Namespaces reached for added rows: ops (reached only for the rows added here)"
     )

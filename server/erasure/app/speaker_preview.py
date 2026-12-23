@@ -652,7 +652,8 @@ async def _person_and_added(
 ) -> dict[str, Any]:
     """The record's person row, then the rows this call adds with those a completed
     erasure carries, which close the record; answers the answer's search forms and added
-    fields."""
+    fields. A carried row is answered only as the listing shows it: one the caller does
+    not read, or gone since, is never named."""
     org, given = input.org, input.identifiers
     preview_id, record = writing
     identifiers = _identifiers(input, ids.logins, answered)
@@ -670,7 +671,7 @@ async def _person_and_added(
     resolver = speaker_added.Resolver(
         org, preview_id, person_row, record, _may_erase(org, caller, person_row.parts)
     )
-    await resolver.add([*input.added_rows, *(carried.pages if carried else [])])
+    await resolver.add(input.added_rows, carried.pages if carried else ())
     forms = {"search_forms": list(keep_out.forms_of(identifiers, given.speaker_names))}
     if not resolver.recorded:
         return {**forms, **_no_added(person_row, resolver.unrecorded)}

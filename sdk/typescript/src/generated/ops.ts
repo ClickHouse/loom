@@ -6211,7 +6211,7 @@ export interface SpeakerAddedRow {
   namespace: string;
   key: string;
   kind: "document" | "memory";
-  label: "covered_by_selection" | "matched_item" | "matched_name_only" | "not_erased_outside" | "head_kept" | "head_clear" | "erased_whole";
+  label: "covered_by_selection" | "matched_item" | "matched_name_only" | "not_erased_outside" | "head_kept" | "erased_whole";
   words: string;
   synced?: boolean;
   held?: boolean;
@@ -6286,6 +6286,7 @@ export interface AddedOutcome {
   kind: string;
   label: string;
   outcome: string;
+  words: string;
   repo_file?: boolean;
   follow_up?: string;
   source?: string;

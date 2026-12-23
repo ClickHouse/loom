@@ -1121,13 +1121,14 @@ describe("ErasuresPanel", () => {
       expect(screen.getByLabelText("Email addresses")).toHaveValue("");
     });
 
-    // Fails when the receipt hides a row added from the search, the source holding a synced
-    // one upstream, a repository file's follow-up or the namespaces reached for them, or its
-    // Preview again carries nothing.
+    // Fails when the receipt hides a row added from the search, words a row otherwise than
+    // the server does, hides the source holding a synced one upstream, a repository file's
+    // follow-up or the namespaces reached for them, or its Preview again carries nothing.
     it("details a speaker erasure's added rows and previews them again, carrying the erasure", async () => {
       signIn(["writer"], "admin");
       const label = "reached only to erase rows added from the identifier search";
       const follow = "Follow up from this erasure's Preview again within 89 days of its request.";
+      const clear = "current text no longer holds the person's identifiers or names: versions below it purged";
       const dialog = await openDetails(SPEAKER_ROW, {
         ...userStatus(),
         erasure_id: "e-7",
@@ -1141,6 +1142,7 @@ describe("ErasuresPanel", () => {
             kind: "document",
             label: "erased_whole",
             outcome: "erased",
+            words: "erased with every version",
             repo_file: false,
             follow_up: "",
             source: "wiki-sync",
@@ -1151,8 +1153,20 @@ describe("ErasuresPanel", () => {
             kind: "document",
             label: "head_kept",
             outcome: "head_kept",
+            words: "current text kept, versions below it purged",
             repo_file: true,
             follow_up: follow,
+            source: "",
+          },
+          {
+            namespace: "code",
+            key: "NOTES.md",
+            kind: "document",
+            label: "head_clear",
+            outcome: "erased",
+            words: clear,
+            repo_file: true,
+            follow_up: "",
             source: "",
           },
         ],
@@ -1164,6 +1178,8 @@ describe("ErasuresPanel", () => {
       expect(within(dialog).getByText("wiki/notes/a.md")).toBeInTheDocument();
       expect(within(dialog).getByText(/held upstream by wiki-sync/)).toBeInTheDocument();
       expect(within(dialog).getByText(/current text kept, versions below it purged/)).toBeInTheDocument();
+      // A head found clear is worded by its label, never as a document erased whole.
+      expect(within(dialog).getByText(new RegExp(clear))).toBeInTheDocument();
       expect(within(dialog).getByText(follow)).toBeInTheDocument();
       expect(within(dialog).getByText("wiki, code")).toBeInTheDocument();
       expect(within(dialog).getByText(label)).toBeInTheDocument();

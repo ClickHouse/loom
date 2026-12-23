@@ -1441,15 +1441,18 @@ answer, is refused with the same words in the CLI and the dashboard. Leave a row
 admin's erasure also erases added rows in namespaces the preview did not search that the
 admin administers; the receipt names them, and a confirmation by a caller who may not
 erase one of those namespaces is refused. The list of added rows shows only those in
-namespaces the caller reads. A row changed since the preview refuses the
+namespaces the caller reads, each line as `knowledge.get` serves it: a line inside a
+passage the original file hid is erased with the row but not shown, and a copy withheld
+from every read is answered as not found. A row changed since the preview refuses the
 erasure `preview_stale`, naming it, and a namespace it needs a keep-out entry in counts
 toward `erasure_keep_out_max_entries`.
 
-The receipt lists each added row you can read with its outcome and the source that holds
-a synced one upstream, counts those erased by kind, and names the repository documents to
-follow up. A completed person erasure's
-**Details** offers **Preview again** beside its added rows, within 89 days of its request:
-the preview carries the erasure's added rows and the rows it left out. How the rows are
+The receipt lists each added row you can read with its outcome, in the same words in the
+CLI and the dashboard, and the source that holds a synced one upstream, counts those
+erased by kind, and names the repository documents to follow up. A completed person
+erasure's **Details** offers **Preview again** beside its added rows, within 89 days of its
+request: the preview carries the erasure's added rows and the rows it left out, and names
+none in a namespace you do not read. How the rows are
 recorded and erased:
 [rows added from the identifier search](../../architecture/speaker-erasure.md#rows-added-from-the-identifier-search).
 

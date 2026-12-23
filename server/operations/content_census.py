@@ -327,6 +327,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.core.read_envelope:VectorLeg.skipped": "enum",
     "server.erasure.api.erasure:AddedOutcome.follow_up": "server_text",
     "server.erasure.api.erasure:AddedOutcome.source": "own_name",
+    "server.erasure.api.erasure:AddedOutcome.words": "server_text",
     "server.erasure.api.erasure:ErasureExportOutput.counts": "count",
     "server.erasure.api.erasure:ErasureExportOutput.requester": "id",
     "server.erasure.api.erasure:ErasureExportOutput.scope_value": "id",

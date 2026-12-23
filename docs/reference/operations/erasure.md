@@ -120,7 +120,7 @@ Preview one person's words and items across the sources of one or more namespace
 | `preview_id` | `str \| None` | `None` | An earlier answer's preview_id: add the added_rows pages to that preview's record, or list its added rows from added_cursor, without previewing again; send the same identifiers. |
 | `added_rows` | `list[AddedRowsPage]` | *(computed)* | Pages of the documents and memories the identifier search found, at most 20: each is read again and listed with the lines that name the person, or answered missing. |
 | `added_cursor` | `str \| None` | `None` | added_next's cursor: the next page of the added rows listed. |
-| `from_erasure` | `str \| None` | `None` | A completed person erasure's id, requested less than 89 days ago: preview its namespaces again, carrying its added rows, their leave-outs and the documents it left out. |
+| `from_erasure` | `str \| None` | `None` | A completed person erasure's id, requested less than 89 days ago, whose namespaces you administer: this preview of the namespaces sent carries its added rows and their leave-outs. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -197,7 +197,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `derived_scrubbed` | `dict[str, int] \| None` |  |
 | `derived_outside_scope` | `int \| None` |  |
 | `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
-| `added_rows` | `list[AddedOutcome] \| None` | A `speaker` erasure's rows its requester added from the identifier search (None for other scopes): each one in a namespace you read (500 at most), how many it kept, those erased by kind (a held document once its hold is released), and the… |
+| `added_rows` | `list[AddedOutcome] \| None` | A `speaker` erasure's rows its requester added from the identifier search (None for other scopes): each one in a namespace you read (500 at most), how many it kept, those erased by kind (`document`, `memory`; a held document once its hold… |
 | `added_rows_total` | `int \| None` |  |
 | `added_erased` | `dict[str, int] \| None` |  |
 | `added_namespaces` | `list[str] \| None` |  |

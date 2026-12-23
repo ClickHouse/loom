@@ -38727,8 +38727,6 @@ pub enum SpeakerAddedRowLabel {
     NotErasedOutside,
     #[serde(rename = "head_kept")]
     HeadKept,
-    #[serde(rename = "head_clear")]
-    HeadClear,
     #[serde(rename = "erased_whole")]
     ErasedWhole,
 }
@@ -39185,6 +39183,7 @@ pub struct AddedOutcome {
     pub kind: String,
     pub label: String,
     pub outcome: String,
+    pub words: String,
     #[serde(default = "default_added_outcome_repo_file")]
     pub repo_file: bool,
     #[serde(default = "default_added_outcome_follow_up")]

@@ -5,11 +5,12 @@ Preview again of a completed erasure (`carried`), which carries its added rows a
 with its leave-outs to the caller who administers its every namespace.
 
 A defect these fail on: a runner hold_waits does not find, a document still held erased,
-a kept repository head purged, a purge left reported done, a released row shown held or
-its erasure left uncounted, a row of an unread namespace shown, a namespace the
-reader's view hides named, or Preview again
-carrying an erasure of another org, a running or an old one, or one whose namespaces the
-caller does not administer in full, each answered otherwise than as a missing id."""
+a kept repository head purged, a clear one erased whole, a purge left reported done, a
+released row shown held or its erasure left uncounted, a row worded otherwise than its
+outcome (a clear head's by its label), a row of an unread namespace shown, a namespace
+the reader's view hides named, or Preview again carrying an erasure of another org, a
+running or an old one, or one whose namespaces the caller does not administer in full,
+each answered otherwise than as a missing id."""
 
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ from tests.unit import speaker_world as sw
 
 ORG, NS, ERASURE = sw.ORG, sw.NS, sw.ERASURE_ID
 HELD, WIKI, README = "drive://acme/held", "wiki://acme/ana", "repo-doc:r1:README.md"
+NOTES = "repo-doc:r1:NOTES.md"
 
 
 class _Release:
@@ -48,6 +50,8 @@ class _Release:
             HELD: {"label": "erased_whole", "synced": True, "released": "erased"},
             WIKI: {"label": "erased_whole", "released": "erased"},
             README: {"label": "head_kept", "repo_file": True, "released": "head_kept"},
+            # Its head was found clear, then a hold placed before the step's writes.
+            NOTES: {"label": "head_clear", "repo_file": True, "released": "erased"},
         }
 
         async def held_set(org: str, ns: str) -> HeldSet:
@@ -96,10 +100,10 @@ async def test_a_released_document_goes_and_one_still_held_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stores = _Release(monkeypatch, still_held={HELD})
-    assert await _left(HELD, WIKI, README) == [HELD]
+    assert await _left(HELD, WIKI, README, NOTES) == [HELD]
     assert stores.erased == [WIKI]
-    # A repository's document keeps its head: only the versions below it go.
-    assert stores.purged_below == [README]
+    # A repository's document keeps its head, a clear one too: only the versions below go.
+    assert stores.purged_below == [NOTES, README]
 
 
 async def test_a_purge_that_leaves_rows_keeps_them_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -127,6 +131,7 @@ async def test_the_receipt_shows_a_released_row_with_what_its_release_applied(
         (NS, HELD, held("erased", label="erased_whole", source="drive")),
         (NS, README, held("head_kept", label="head_kept", repo_file=True)),
         (NS, WIKI, held("erased", label="erased_whole")),
+        (NS, NOTES, {"kind": "document", "label": "head_clear", "outcome": "erased"}),
         (
             "hr",
             "drive://hr/plan",
@@ -150,15 +155,18 @@ async def test_the_receipt_shows_a_released_row_with_what_its_release_applied(
     monkeypatch.setattr(waits_store, "stored_rows", stored_rows)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     fields = await speaker_added.status_fields(ORG, ERASURE, {"added_erased_document": 1})
-    assert [(r["key"], r["outcome"]) for r in fields.rows] == [
-        (HELD, "erased"),
-        (README, "head_kept"),
-        (WIKI, "held"),
+    assert [(r["key"], r["outcome"], r["words"]) for r in fields.rows] == [
+        (HELD, "erased", "erased with every version"),
+        (README, "head_kept", "current text kept, versions below it purged"),
+        (WIKI, "held", "on legal hold: left until the hold is released"),
+        # Recorded erased while its current text stays: worded by its label.
+        (NOTES, "erased", ar.LABEL_WORDS["head_clear"]),
     ]
     assert fields.rows[0]["source"] == "drive"
     assert fields.rows[1]["follow_up"] == ar.FOLLOW_UP_LINE
-    # The one the step erased, unread or not, and the one a release erased.
-    assert fields.erased["document"] == 2 and fields.total == 4
+    # The one the step erased, unread or not, and the one a release erased; the clear
+    # head's count is the step's.
+    assert fields.erased["document"] == 2 and fields.total == 5
 
 
 async def test_the_receipt_names_the_added_namespaces_only_as_the_readers_view_shows_them(

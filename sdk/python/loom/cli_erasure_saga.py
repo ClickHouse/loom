@@ -280,9 +280,10 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
 
 def _added_lines(s: Mapping[str, Any]) -> list[str]:
     """The rows added from the identifier search: how many the erasure kept, those erased
-    by kind, each one you read with its outcome and the source that holds a synced one
-    upstream, a repository document's follow-up, and the namespaces reached only for them
-    under their label. Nothing from a server a release behind."""
+    by kind, each one you read with its outcome's words (the dashboard's) and the source
+    that holds a synced one upstream, a repository document's follow-up, and the
+    namespaces reached only for them under their label. Nothing from a server a release
+    behind."""
     total = int(s.get("added_rows_total") or 0)
     if not total:
         return []
@@ -291,7 +292,7 @@ def _added_lines(s: Mapping[str, Any]) -> list[str]:
     for r in s.get("added_rows") or []:
         token = _escaped(f"{r.get('namespace')}/{r.get('key')}")
         upstream = f"{_DOT}held upstream by {_line(src)}" if (src := r.get("source")) else ""
-        lines.append(f"  {_line(r.get('outcome'))}{_DOT}{token}{upstream}")
+        lines.append(f"  {_line(r.get('words'))}{_DOT}{token}{upstream}")
         if follow := r.get("follow_up"):
             lines.append(f"    {follow}")
     if namespaces := s.get("added_namespaces") or []:

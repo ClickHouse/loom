@@ -13027,7 +13027,12 @@ in ClickHouse as before.
      `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
      seconds, erasing nothing, until `machines.fleet_at` says every live process runs
      migration 365 (checked in `prepare`, `speaker_added.require_rollout`); the preview
-     is served meanwhile, and a preview with no added row is confirmed at once. N-1
+     is served meanwhile, and on N a preview with no kept added row is confirmed at once.
+     A confirmation routed to an N-1 replica is refused there instead: N-1 hashes the
+     record without its `+added` part, so for any preview whose record holds an added
+     row, even one whose rows are all `covered_by_selection` or `not_erased_outside`, it
+     answers 422 `preview_mismatch` and erases nothing; the same request succeeds on N
+     once the rollout ends, and a preview with no added row is confirmed on either. N-1
      ignores `added_rows`, `preview_id` and `from_erasure` and names them in
      `ignored_args`: N's dashboard and CLI read a call whose `added_rows` came back in
      `ignored_args`, or a continuation that came back as a fresh preview, as refused,

@@ -6,11 +6,13 @@ deleted, left to its hold with the outcome its release applies, the person's ite
 namespace the preview did not search rewritten without their units, a repository's
 document purged below its head and kept, or `erased` once its head names the person no
 more. A left-out row or one labelled to stay is never touched; a resume keeps each
-recorded outcome and finishes its writes; the census counts what an outcome left.
+recorded outcome and finishes its writes, unless a hold covers the document now, which
+it then leaves to the hold; the census counts what an outcome left.
 
 A defect these fail on: a write before its record, an upload's removal naming no
 source, a held document erased or recorded as erased, a held item given a second wait
-row, a whole item erased where only the person's units go, a kept head purged, a memory
+row, a whole item erased where only the person's units go, a kept head purged, a
+document a hold placed before a resume covers removed or purged below its head, a memory
 left live because ClickHouse holds no unredacted version of it yet, a resume that
 records an erased document as already removed, or a census that counts a clear head's
 rows as an erased document's or a held one's at all, or skips a memory found already
@@ -277,6 +279,63 @@ async def test_a_resume_keeps_each_recorded_outcome_and_finishes_its_writes(
     # The writes are done again from the record: the removal of both erased documents.
     assert f"erase:{SYNCED},{UPLOAD}" in writes
     assert run.counts["added_erased_document"] == 3
+
+
+async def test_a_hold_placed_before_a_resume_holds_each_recorded_document(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each outcome was recorded and the step stopped before its writes; a hold placed
+    since covers them at the resume. None is removed, rewritten or purged below its head:
+    each is recorded `held` again with its recorded outcome as what its release applies,
+    and waits, the person's item through the rewrite's own wait row."""
+    recorded = [
+        (SYNCED, "erased_whole", "erased"),
+        (ITEM, "matched_item", "units_removed"),
+        (REPO, "head_kept", "head_kept"),
+        (CLEAR, "head_clear", "erased"),
+    ]
+    for uri, label, outcome in recorded:
+        value = speaker_items.dumps({"kind": "document", "label": label, "outcome": outcome})
+        world.item_store[(ERASURE_ID, speaker_added.ITEM, "ops", uri)] = value
+    world.on_hold = {HELD, SYNCED, ITEM, REPO, CLEAR}  # type: ignore[attr-defined]
+    run = _run()
+    await speaker_added.step(run)
+    assert _released(world) == {
+        HELD: "erased",
+        SYNCED: "erased",
+        ITEM: "units_removed",
+        REPO: "head_kept",
+        CLEAR: "erased",
+    }
+    # Each record again supersedes the one it replaces.
+    assert {u: v["rev"] for u, v in _values(world).items() if u != HELD and "rev" in v} == {
+        SYNCED: 1,
+        ITEM: 1,
+        REPO: 1,
+        CLEAR: 1,
+    }
+    assert world.writes == [  # type: ignore[attr-defined]
+        f"waits:{','.join(sorted([HELD, SYNCED, REPO, CLEAR]))}",
+        f"erase:{UPLOAD}",
+        f"rewrite:{ITEM}",
+        "tombstone:fact",
+        "redact:1",
+    ]
+    assert [w["docs"] for w in world.waits] == [{HELD: (7,), SYNCED: (7,), REPO: (7,), CLEAR: (7,)}]
+    # The census leaves every held document to its hold, the clear head's versions too.
+    asked: list[str] = []
+
+    async def residue_of(org: str, ns: str, docs_: Any) -> dict[str, int]:
+        asked.extend(sorted(docs_))
+        return {}
+
+    async def memory_left_by_keys(org: str, keys: Sequence[Any]) -> Any:
+        return {}
+
+    monkeypatch.setattr(docs, "deleted_residue", residue_of)
+    monkeypatch.setattr(docs, "version_residue", residue_of)
+    monkeypatch.setattr(derived_rows, "memory_left_by_keys", memory_left_by_keys)
+    assert await speaker_added.residue(run) == {} and asked == [UPLOAD]
 
 
 async def test_a_memory_is_tombstoned_from_its_authority_whatever_clickhouse_holds(

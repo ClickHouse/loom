@@ -29,24 +29,29 @@ LINE_CHARS: Final = 500  # not a setting: the characters of a listed line, as a 
 ADDED_PART: Final = "+added"
 
 AddedKind = Literal["document", "memory"]
+# The labels a preview gives an added row (`label_for`).
 Label = Literal[
     "covered_by_selection",
     "matched_item",
     "matched_name_only",
     "not_erased_outside",
     "head_kept",
-    "head_clear",
     "erased_whole",
 ]
+# A receipt's label: a preview's, or `head_clear`, which the step gives a repository's
+# document once it purged below a head that no longer names the person.
+ReceiptLabel = Label | Literal["head_clear"]
+# What the erasure did with a kept row: erased with every version, the person's units
+# removed, a repository's head kept with the versions below it purged, left to a legal
+# hold until its release, or found removed already.
+Outcome = Literal["erased", "units_removed", "head_kept", "held", "already_removed"]
 # What a key the preview did not record answers: one it cannot read or that does not
 # exist (one answer for both), or one whose current text holds none of the forms.
 Unrecorded = Literal["missing", "no_match"]
 # The labels whose rows `speaker.added` changes.
-ERASING: Final[frozenset[Label]] = frozenset(
-    {"matched_item", "erased_whole", "head_kept", "head_clear"}
-)
+ERASING: Final[frozenset[Label]] = frozenset({"matched_item", "erased_whole", "head_kept"})
 
-LABEL_WORDS: Final[Mapping[Label, str]] = {
+LABEL_WORDS: Final[Mapping[ReceiptLabel, str]] = {
     "covered_by_selection": "covered by this preview's selection",
     "matched_item": "the person's item: only their units removed",
     "matched_name_only": "matched by name only: left; a fresh preview reaches it",
@@ -75,6 +80,13 @@ FOLLOW_UP_LINE: Final = (
     "without a follow-up, the revision the edit replaces leaves by the retired-version "
     "purge (`knowledge_retired_version_purge_seconds`), never while it is 0."
 )
+OUTCOME_WORDS: Final[Mapping[Outcome, str]] = {
+    "erased": ROW_ERASED_WORDS,
+    "units_removed": "the person's units removed",
+    "head_kept": "current text kept, versions below it purged",
+    "held": "on legal hold: left until the hold is released",
+    "already_removed": "already removed",
+}
 UNRECORDED_WORDS: Final[Mapping[Unrecorded, str]] = {
     "missing": "not found, or not readable by you",
     "no_match": "no line of its current text holds the person's identifiers or names",
@@ -89,6 +101,15 @@ def words_of(label: Label, kind: AddedKind, *, synced: bool) -> str:
     if kind != "document":
         return ROW_ERASED_WORDS
     return f"{LABEL_WORDS[label]}, {SYNCED_CLAUSE}" if synced else LABEL_WORDS[label]
+
+
+def outcome_words(outcome: Outcome, label: str) -> str:
+    """The fixed words of a receipt's row, the same on the dashboard and the CLI: by its
+    outcome, except a repository's document whose head the step found clear of the person
+    (`head_clear`), recorded `erased` while its current text stays, by its label."""
+    if outcome == "erased" and label == "head_clear":
+        return LABEL_WORDS["head_clear"]
+    return OUTCOME_WORDS[outcome]
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +217,7 @@ __all__ = [
     "MAX_LINES",
     "NOT_SEARCHED_LINE",
     "NO_LINE_LEFT",
+    "OUTCOME_WORDS",
     "ROW_ERASED_WORDS",
     "SYNCED_CLAUSE",
     "UNRECORDED_WORDS",
@@ -203,12 +225,15 @@ __all__ = [
     "AddedKind",
     "Label",
     "MatchedLine",
+    "Outcome",
+    "ReceiptLabel",
     "Unrecorded",
     "label_for",
     "line_hashes",
     "line_sha256",
     "matched_lines",
     "needs_entry",
+    "outcome_words",
     "parse_token",
     "token",
     "words_of",

@@ -139,9 +139,13 @@ function quoted(text: string): string {
 const SEARCH_SCRIPT = `#!/bin/sh
 # The identifier search: every answer is appended to rows.json, the file
 # \`loom erasure speaker preview --add-rows rows.json\` and the dashboard read.
-# A form and a cursor go to \`loom call\` as JSON (name:=...): a text sent as
-# name=TEXT that starts with @ would be read as a file name.
-set -eu
+# A form, a namespace and a cursor go to \`loom call\` as JSON (name:=...): a
+# text sent as name=TEXT that starts with @ would be read as a file name.
+# The namespaces are held one JSON string a line, split on lines alone and
+# never expanded as file names, so a name with a space or a * stays one name.
+set -euf
+IFS='
+'
 out=rows.json
 namespaces=''
 cursor=null
@@ -152,10 +156,11 @@ while :; do
     # Listing the org takes an org admin: search the namespaces you hold a role in.
     echo 'Searching the namespaces you hold a role in.' >&2
     page=$(loom call namespace.list_mine)
-    namespaces=$(printf '%s' "$page" | jq -r '.rows[] | select(.status == "active") | .namespace')
+    namespaces=$(printf '%s' "$page" | jq -c '.rows[] | select(.status == "active") | .namespace')
     break
   fi
-  namespaces="$namespaces $(printf '%s' "$page" | jq -r '.rows[].namespace')"
+  namespaces="$namespaces
+$(printf '%s' "$page" | jq -c '.rows[].namespace')"
   cursor=$(printf '%s' "$page" | jq -c '.next_cursor')
   [ "$cursor" != null ] || break
 done
@@ -166,10 +171,10 @@ search() {
     cursor=null
     while :; do
       if [ "$cursor" != null ]; then
-        page=$(loom call knowledge.grep pattern:="$form" namespace="$ns" \\
+        page=$(loom call knowledge.grep pattern:="$form" namespace:="$ns" \\
           ignore_case:=true limit:=1000 cursor:="$cursor")
       else
-        page=$(loom call knowledge.grep pattern:="$form" namespace="$ns" \\
+        page=$(loom call knowledge.grep pattern:="$form" namespace:="$ns" \\
           ignore_case:=true limit:=1000)
       fi
       printf '%s\\n' "$page" >> "$out"
@@ -178,7 +183,7 @@ search() {
     done
     offset=0
     while :; do
-      page=$(loom call memory.list namespace="$ns" agent='*' user_id='*' session_id='*' \\
+      page=$(loom call memory.list namespace:="$ns" agent='*' user_id='*' session_id='*' \\
         contains:="$form" offset:="$offset")
       printf '%s\\n' "$page" >> "$out"
       [ "$(printf '%s' "$page" | jq -r '.truncated')" = true ] || break
@@ -198,8 +203,9 @@ const UNPRINTABLE = /[\p{Cc}\p{Cf}]/u;
  *  the org the namespaces it holds a role in), every page of `knowledge.grep` (any case,
  *  1,000 lines a call, following `next_cursor`) and of `memory.list` over every agent, user
  *  and session (`offset` advanced by `rows_read` until `truncated` is false), each answer
- *  appended to rows.json. A form and a cursor are sent as JSON; a form that holds a control
- *  or format character is left out. */
+ *  appended to rows.json. A form, a namespace and a cursor are sent as JSON, and the
+ *  namespaces are split on lines alone with no file name expansion; a form that holds a
+ *  control or format character is left out. */
 export function searchCommands(forms: string[]): string {
   return (
     SEARCH_SCRIPT +

@@ -202,14 +202,13 @@ export interface SpeakerOutsideRow {
   basis: "quotes" | "names";
 }
 
-/** What an erasure does with a row added from the identifier search. */
+/** What an erasure does with a row added from the identifier search, as a preview labels it. */
 export type AddedLabel =
   | "covered_by_selection"
   | "matched_item"
   | "matched_name_only"
   | "not_erased_outside"
   | "head_kept"
-  | "head_clear"
   | "erased_whole";
 
 /** How a line writes the person: an identifier (an email, a login or a raw mention), a

@@ -3,17 +3,21 @@ reads each added key's current text again and records it with a label, never tru
 the line the search's file showed; a key the caller cannot read and one that does not
 exist answer the same `missing`; a row whose text names the person on no line answers
 `no_match`; the record's added rows are listed a page at a time with the lines that
-match now, each one in a namespace the current caller reads, and the preview's hash
-covers them.
+match now, as a read serves the text to the caller, each one in a namespace the current
+caller reads, and the preview's hash covers them. Preview again answers only for the
+keys its caller sent: a carried row the caller does not read is never named.
 
-A defect these fail on: a forged or stale line listed, an unreadable key told apart from
-a missing one, a memory id of a mirror or code store left unanswered, a continuation
-with other identifiers or namespaces accepted, a row listed to a caller who no longer
-reads its namespace, an added row the hash does not cover, or a page that cannot be
-followed."""
+A defect these fail on: a forged or stale line listed, a line of a passage the original
+hid listed or numbered otherwise than knowledge.get numbers it, a withheld copy read or
+listed, an unreadable key told apart from a missing one, a carried key of a namespace the
+caller does not read named, a memory id of a mirror or code store left unanswered, a
+continuation with other identifiers or namespaces accepted, a row listed to a caller who
+no longer reads its namespace, an added row the hash does not cover, or a page that
+cannot be followed."""
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Sequence
 from types import SimpleNamespace
@@ -33,9 +37,11 @@ from server.erasure.app import speaker_added, speaker_preview
 from server.erasure.domain import added_rows as ar
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
+from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import speaker_items
-from server.knowledge.app import legal_holds
+from server.knowledge.app import copy_freshness, legal_holds
 from server.knowledge.app import speaker_documents as docs
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.legal_holds import HeldSet
 from server.memory.app import id_namespace
 from tests.unit import speaker_world as sw
@@ -52,6 +58,30 @@ TEXTS = {
     (NS, "drive://eng/plain"): "nothing about anyone",
     ("hr", "drive://hr/review"): f"owner: {EMAIL}",
 }
+# A document whose original hid a passage naming the person: knowledge.get serves it
+# without that passage (and the separator before it).
+SECRET = f"secret: {EMAIL}"
+HIDDEN_TEXT = f"budget\n\n{SECRET}\n\nowner: {EMAIL}"
+HIDDEN = {
+    (NS, "drive://eng/hidden"): hidden_text.spans_json(
+        [
+            hidden_text.HiddenSpan(
+                hidden_text.passage_sha256(SECRET),
+                "vanish",
+                "",
+                HIDDEN_TEXT.index(SECRET),
+                HIDDEN_TEXT.index(SECRET) + len(SECRET),
+            )
+        ],
+        checked=True,
+    )
+}
+TEXTS[(NS, "drive://eng/hidden")] = HIDDEN_TEXT
+# A copy of an assigned source, withheld from every read while its source's connection
+# is unverified.
+COPY = "source-doc:0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e21/plan"
+TEXTS[(NS, COPY)] = f"owner: {EMAIL}"
+WITHHELD: set[str] = set()
 
 
 @pytest.fixture
@@ -67,10 +97,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
         return {
-            u: SimpleNamespace(content=TEXTS[(ns, u)], revision=3, tags=["source:drive"])
+            u: SimpleNamespace(
+                content=TEXTS[(ns, u)],
+                revision=3,
+                tags=["source:drive"],
+                hidden_json=HIDDEN.get((ns, u), ""),
+                hidden_visible=[],
+            )
             for u in uris
             if (ns, u) in TEXTS
         }
+
+    async def served(org: str, ns: str, uris: Sequence[str], **kw: Any) -> list[str]:
+        return [u for u in uris if u not in WITHHELD]
 
     async def held_set(org: str, ns: str) -> HeldSet:
         return HeldSet({}, {})
@@ -104,6 +143,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(speaker_items, "write_preview", write_preview)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    monkeypatch.setattr(copy_freshness, "served", served)
     monkeypatch.setattr(docs, "load_current", load_current)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
@@ -200,6 +240,37 @@ async def test_a_listed_line_is_the_current_text_never_the_files(world: World) -
     assert (sheet.lines, sheet.lines_gone) == ([], 1)
 
 
+async def test_a_line_of_a_passage_the_original_hid_is_recorded_but_never_listed(
+    world: World,
+) -> None:
+    """The record keeps both lines that name the person, so the erasure judges the stored
+    text; the listing shows the one a read serves, numbered as knowledge.get numbers it,
+    and counts no line gone."""
+    page = AddedRowsPage(namespace=NS, documents=["drive://eng/hidden"])
+    out = await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
+    [row] = out.added_rows
+    assert [(x.line, x.text) for x in row.lines] == [(3, f"owner: {EMAIL}")]
+    assert row.lines_gone == 0
+    recorded = world.item_store[(PREVIEW_ID, speaker_items.PREVIEW_ADDED, NS, "drive://eng/hidden")]
+    assert len(json.loads(recorded)["line_sha256"]) == 2
+
+
+async def test_a_copy_every_read_withholds_is_answered_missing_and_never_listed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = AddedRowsPage(namespace=NS, documents=[COPY])
+    monkeypatch.setattr(sys.modules[__name__], "WITHHELD", {COPY})
+    out = await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
+    assert out.added_rows == []
+    assert [(u.key, u.reason) for u in out.added_unrecorded] == [(COPY, "missing")]
+    # Recorded while its source was verified, then withheld: listed with none of its text.
+    monkeypatch.setattr(sys.modules[__name__], "WITHHELD", set())
+    await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
+    monkeypatch.setattr(sys.modules[__name__], "WITHHELD", {COPY})
+    [row] = (await speaker_preview.speaker_preview(_input(), caller=None)).added_rows
+    assert (row.key, row.lines) == (COPY, [])
+
+
 async def test_the_added_rows_are_listed_a_page_at_a_time(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -238,3 +309,54 @@ def test_a_continuation_names_the_preview_it_adds_to() -> None:
             added_cursor="c",
         )
     assert sw.PREVIEW_ID == PREVIEW_ID
+
+
+async def test_preview_again_names_no_carried_row_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed erasure of `eng` also erased rows in `vault`. A namespace admin of `eng`
+    who does not read `vault` previews it again: the carried rows of `vault`, and one of
+    `eng` gone since, are neither recorded nor named anywhere in the answer."""
+    from tests.unit import test_speaker_preview as full
+
+    full.install_world(monkeypatch)
+    vault_doc, vault_memory, gone = "drive://vault/plan", MIRRORED, "drive://eng/gone"
+    scope = json.loads(sw.stored(sw.request(preview_id=PREVIEW_ID), org=full.ORG))
+    scope["added_left_out"] = [f"vault/{vault_doc}"]
+    row = {
+        "org": full.ORG,
+        "scope_type": "speaker",
+        "status": "completed",
+        "requested_at": naive_utc_now(),
+        "scope_value": json.dumps(scope),
+    }
+    copied = [
+        (speaker_items.PREVIEW_ADDED, "eng", gone, json.dumps({"kind": "document"})),
+        (speaker_items.PREVIEW_ADDED, "vault", vault_doc, json.dumps({"kind": "document"})),
+        (speaker_items.PREVIEW_ADDED, "vault", vault_memory, json.dumps({"kind": "memory"})),
+    ]
+
+    async def fetch(erasure_id: str) -> dict[str, Any] | None:
+        return row if erasure_id == sw.ERASURE_ID else None
+
+    async def items_page(org: str, record_id: str, kind: str, after: Any, limit: int) -> Any:
+        found = record_id == sw.ERASURE_ID and kind == speaker_items.PREVIEW_ADDED
+        return copied if found and after is None else []
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool:
+        return ns == "eng"
+
+    async def served_heads(org: str, ns: str, uris: Sequence[str], **kw: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(erasure_ledger, "fetch_request_status", fetch)
+    monkeypatch.setattr(speaker_items, "items_page", items_page)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(docs, "served_heads", served_heads)
+    out = await speaker_preview.speaker_preview(
+        full._input(from_erasure=sw.ERASURE_ID), caller=full.NS_ADMIN
+    )
+    answer = out.model_dump_json()
+    assert out.added_unrecorded == [] and out.added_rows == []
+    for named in ("vault", vault_doc, vault_memory, gone):
+        assert named not in answer
