@@ -37,9 +37,9 @@ TYPE_READ_S = 10
 # not a setting: the keys one `type_rows_by_key` statement binds, CALLER_COUNT_IDS_MAX's
 # size for the same reason
 TYPE_ROW_KEYS_MAX = 800
-# not settings: the definitions one `ids_at_paths` statement asks for, and the ids one page
-# of it returns
+# not a setting: the definitions one `ids_at_paths` statement asks for
 IDS_PLACES = 500
+# not a setting: the ids one page of that statement returns
 IDS_PAGE = 5_000
 
 # The callers note names three marked paths; a bounded read returns one more, so the

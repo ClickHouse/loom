@@ -16671,6 +16671,7 @@ in ClickHouse as before.
      `tests/unit/test_speaker_saga_steps.py`,
      `tests/unit/test_purge_keeps_held_originals.py` and
      `tests/integration/test_legal_hold_heads_pg.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 722. **The copy back-fill and the whole-copy reads start once every process erases what
      it copies and empties no copy a search still reads**
@@ -16701,7 +16702,7 @@ in ClickHouse as before.
      `tests/unit/test_vector_index_read.py` check N's gate, and the mixed-version gate
      does not check this rule.
 
-722. **Search filters by links** (no migration; wire change; `search_pages.store_page`).
+723. **Search filters by links** (no migration; wire change; `search_pages.store_page`).
      N's `search.query` and `knowledge.search` take `linked_to` and `not_linked`. N-1
      names both in `ignored_args` and searches unfiltered, and the SDKs raise their
      not-applied error on such an answer (`APPLIED_FIELDS`). A cursor's digest gains the

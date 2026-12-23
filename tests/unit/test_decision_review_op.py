@@ -459,7 +459,7 @@ async def test_a_withdraw_after_a_newer_confirm_brings_back_an_out_of_date_mark(
 
     def attested() -> bool:
         head = op.head.model_dump()
-        return event_refs._attested_since({**head, "content_sha256": SHA}, closed)
+        return event_refs._confirmed_since({**head, "content_sha256": SHA}, closed)
 
     assert attested()
     await _review(BEN, "withdraw")
