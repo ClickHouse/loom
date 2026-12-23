@@ -37,8 +37,8 @@ fi
 ORG_ARG=${3:-}
 NS_ARG=${4:-}
 SCIP_PYTHON=${SCIP_PYTHON:-scip-python}
-# The node heap scip-python runs under (MB): the worker passes code_scip_py_heap_mb, held
-# inside the sandbox under its data limit.
+# The node heap scip-python runs under (MB): the worker passes code_scip_py_heap_mb,
+# capped inside the sandbox on Linux to fit its data limit.
 SCIP_PYTHON_HEAP_MB=${SCIP_PYTHON_HEAP_MB:-16384}
 if [[ -n "${DELTA_OUT:-}" ]]; then
   BASE=${2:?base sha or --full}
