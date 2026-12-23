@@ -309,7 +309,7 @@ def test_a_follow_change_that_cannot_apply_is_refused(
 def test_removing_every_channel_and_the_follow_item_is_refused(world: _World) -> None:
     _following(world)
     detail = _refusal(app.handle_knowledge_source_update(_update(remove_items=[FOLLOW])))
-    assert "removes every channel and the follow item" in detail["message"]
+    assert "removes every channel and the follow and propose items" in detail["message"]
 
 
 # ---- the turn ---------------------------------------------------------------------------

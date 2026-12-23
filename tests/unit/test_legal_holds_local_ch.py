@@ -636,7 +636,8 @@ def test_a_name_rewrite_keeps_a_document_held_through_an_unpublished_head_that_s
     async def owed_heads(org: str, namespaces: Any, tags: Any, *_a: Any, **_k: Any) -> Any:
         assert (org, list(namespaces), list(tags)) == (ORG, ["team"], ["source:plans"])
         head = {"namespace": "team", "source_uri": "docs://owed", "tags": ["source:plans"]}
-        return [{**head, "blob_path": "", "artifact_sha256": "", "mine": True}]
+        named = {"mine": True, "theirs": False}  # bo's head names the user
+        return [{**head, "blob_path": "", "artifact_sha256": "", **named}]
 
     async def no_upload_record(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
         return []
@@ -859,3 +860,377 @@ def test_a_namespace_erasure_keeps_the_records_of_an_original_a_held_head_names(
     page = [_o(letter) for letter in "fhkortu"]
     kept = asyncio.run(steps_held.held_originals_among(ORG, "team", page, holds, ch=ch))  # type: ignore[arg-type]
     assert kept == {_o("h"), _o("k")}
+
+
+# In team, where H-1 holds the source plans. ana wrote the only version ClickHouse stores
+# at docs://owed-own and at docs://owed-theirs, each under no source tag: the head that
+# brings each under the source is committed in Postgres and not yet published, hers at
+# the first and bo's, which names nobody, at the second. docs://listed holds her first
+# version, a row of an older month, and bo's second under the source's tag. docs://free
+# is under no hold. An original's letter: m and t the versions stored at the two owed
+# addresses, n and z the heads owed there, l and k the two versions of docs://listed, f
+# docs://free's.
+_OWED_COLUMNS = (
+    "(org, namespace, source_uri, title, tags, version, superseded_at, ingested_at, user_id, "
+    "blob_path)"
+)
+_OWED_DOCUMENTS = f"""
+INSERT INTO loom.documents {_OWED_COLUMNS} SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://owed-own', 'Own', [], 1, NULL, '2026-12-01 10:00:00', 'ana',
+   '{_o("m")}'),
+  ('acme', 'team', 'docs://owed-theirs', 'Theirs', [], 1, NULL, '2026-12-01 10:00:00', 'ana',
+   '{_o("t")}'),
+  ('acme', 'team', 'docs://listed', 'Old', [], 1, '2026-12-01 10:00:00', '2026-10-01 10:00:00',
+   'ana', '{_o("l")}'),
+  ('acme', 'team', 'docs://listed', 'New', ['source:plans'], 2, NULL, '2026-12-01 10:00:00',
+   'bo', '{_o("k")}'),
+  ('acme', 'team', 'docs://free', 'Free', [], 1, NULL, '2026-12-01 10:00:00', 'ana',
+   '{_o("f")}')
+"""
+# The two heads as the rows their deliveries publish.
+_OWED_PUBLISHED = f"""
+INSERT INTO loom.documents {_OWED_COLUMNS} SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://owed-own', 'Own', ['source:plans'], 2, NULL, '2026-12-02 10:00:00',
+   'ana', '{_o("n")}'),
+  ('acme', 'team', 'docs://owed-theirs', 'Theirs', ['source:plans'], 2, NULL,
+   '2026-12-02 10:00:00', 'bo', '{_o("z")}')
+"""
+# ana's version at docs://owed-later, whose head the read answers as none of her scope's
+# and no other writer's: what a replay's bound makes of a head its erasure did not cover.
+_OWED_LATER = f"""
+INSERT INTO loom.documents {_OWED_COLUMNS} SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://owed-later', 'Later', [], 1, NULL, '2026-12-01 10:00:00', 'ana',
+   '{_o("v")}')
+"""
+# ana's upload records, which under the Postgres authority are Postgres rows too.
+_OWED_UPLOADED = [("team", _o(letter)) for letter in "mtlf"]
+_OWED_UPLOADS = "INSERT INTO loom.blob_uploads (org, namespace, sha256, user_id) VALUES " + (
+    ", ".join(f"('acme', 'team', '{sha}', 'ana')" for _, sha in _OWED_UPLOADED)
+)
+_OWED_ADDRESSES = [("team", f"docs://{name}") for name in ("listed", "owed-own", "owed-theirs")]
+
+
+def _owed_world(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[clickhouse_local.KeptCH, dict[str, Any]]:
+    """The rows above in a local ClickHouse, under a Postgres authority whose heads and
+    upload records are stand-ins: the client, and what the stand-in of the owed heads
+    answers by, `published` (no head is owed) and `later` (the head at
+    docs://owed-later is owed too, under a bound)."""
+    from server.core import pg
+    from server.erasure.store import hold_waits, steps_held, steps_pg
+
+    tables = [t.removeprefix("loom.") for t in steps_held.ADDRESS_TABLES]
+    kept_tables = ("legal_holds", "knowledge_mirrors", "blob_uploads", "erasure_hold_waits")
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        *map(clickhouse_local.ddl, (*tables, *kept_tables)),
+    )
+    for rows in (_OWED_DOCUMENTS, _OWED_UPLOADS, _SOURCE_HOLD):
+        asyncio.run(ch.execute(rows))
+    state: dict[str, Any] = {"published": False, "later": False}
+
+    async def no_mirror(_sql: str, *_args: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def owed_heads(
+        org: str, namespaces: Any, tags: Any, *_a: Any, spellings: Any = (), before: Any = None
+    ) -> list[dict[str, Any]]:
+        assert (org, list(namespaces), list(tags)) == (ORG, ["team"], ["source:plans"])
+        if state["published"]:
+            return []
+        head = {"namespace": "team", "tags": ["source:plans"], "artifact_sha256": ""}
+        own = {**head, "source_uri": "docs://owed-own", "blob_path": _o("n")}
+        other = {**head, "source_uri": "docs://owed-theirs", "blob_path": _o("z")}
+        user = bool(spellings)
+        heads = [
+            {**own, "mine": True, "theirs": False},
+            {**other, "mine": not user, "theirs": user, "users_delivery": False},
+        ]
+        if state["later"]:
+            assert before is not None
+            later = {**head, "source_uri": "docs://owed-later", "blob_path": _o("w")}
+            heads.append({**later, "mine": False, "theirs": False})
+        return heads
+
+    async def uploaded_by(org: str, user_id: str, **_k: Any) -> list[tuple[str, str]]:
+        return list(_OWED_UPLOADED) if (org, user_id) == (ORG, "ana") else []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", no_mirror)
+    monkeypatch.setattr(steps_pg, "held_unpublished_heads", owed_heads)
+    monkeypatch.setattr(steps_pg, "uploaded_by", uploaded_by)
+    for module in (steps_held, hold_waits, store):
+        monkeypatch.setattr(module, "_default_client", lambda: ch)
+    return ch, state
+
+
+def _team(*letters: str) -> tuple[tuple[str, str], ...]:
+    return tuple(("team", _o(letter)) for letter in letters)
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_users_erasure_keeps_what_the_address_of_an_unpublished_held_head_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Beside a hold on a source, two documents of the namespace are held only through a
+    head committed in Postgres and not yet published: one the user wrote, one another
+    writer wrote that names nobody. ClickHouse stores the user's version at each address.
+    Both are held documents of the user's scope beside the one ClickHouse lists. The
+    originals those stored versions name are kept: the user's upload records of them are
+    among the held uploads, the only erasable original is the one of the document no hold
+    covers, the step's filter leaves the user's rows at both addresses out and its own
+    read of the user's originals answers that one alone, the census's held addresses
+    answer the three documents and the same held uploads, and the list a count of the
+    user's upload records binds holds the originals of the stored versions with those of
+    the two heads. Once both heads are published rows and none is owed, every value
+    reads the same and that list is empty."""
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_held, steps_memory
+
+    ch, state = _owed_world(tmp_path, monkeypatch)
+
+    def observe() -> dict[str, Any]:
+        held = asyncio.run(
+            steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
+        )
+        exclude = steps_held.exclusion(held)
+        assert exclude is not None
+        of_documents, bound = exclude.predicate("doc")
+        reached = asyncio.run(
+            ch.query_all(
+                "SELECT source_uri FROM loom.documents WHERE org = {org:String} "
+                f"AND user_id = {{uid:String}}{of_documents} ORDER BY source_uri",
+                {"org": ORG, "uid": "ana", **bound},
+            )
+        )
+        with erasure_mutations.doc_filter_scope(exclude):
+            own, bound = steps_memory._users_own_originals(list(_OWED_UPLOADED))
+        erased = asyncio.run(ch.query_all(own, {"org": ORG, "uid": "ana", **bound}))
+        addresses = asyncio.run(
+            steps_held.held_addresses(ORG, "user_id", "ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
+        )
+        counted: dict[str, Any] = {}
+        asyncio.run(steps_held.bind_held(counted, ORG, "user_id", "ana", uploads=True, ch=ch))  # type: ignore[arg-type]
+        return {
+            "docs": sorted(held.docs),
+            "erasable_blobs": held.erasable_blobs,
+            "held_uploads": held.held_uploads,
+            "reached": [r["source_uri"] for r in reached],
+            "erased": sorted((r["namespace"], r["sha"]) for r in erased),
+            "held_addresses": addresses,
+            "bound": tuple(map(tuple, counted["held_unpublished"])),
+        }
+
+    kept = {
+        "docs": [(ns, uri, "plans") for ns, uri in _OWED_ADDRESSES],
+        "erasable_blobs": _team("f"),
+        "held_uploads": _team("l", "m", "t"),
+        "reached": ["docs://free"],
+        "erased": list(_team("f")),
+        "held_addresses": (["team"], _OWED_ADDRESSES, list(_team("l", "m", "t"))),
+    }
+    assert observe() == {**kept, "bound": _team("m", "n", "t", "z")}
+    asyncio.run(ch.execute(_OWED_PUBLISHED))
+    state["published"] = True
+    assert observe() == {**kept, "bound": ()}
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_namespace_erasure_keeps_the_original_of_the_head_stored_at_an_unpublished_held_heads_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Beside a hold on a source, a namespace's erasure keeps the originals the heads
+    ClickHouse stores name at the addresses of the two documents held only through a
+    head committed in Postgres and not yet published: its only erasable original is the
+    one of the document no hold covers, the upload record of that one is the only record
+    its filter reaches, and the bucket objects of the two stay. Once both heads are
+    published rows and none is owed, every value reads the same."""
+    from server.erasure.store import steps_held
+
+    ch, state = _owed_world(tmp_path, monkeypatch)
+
+    def observe() -> dict[str, Any]:
+        held = asyncio.run(steps_held.held_scope(ORG, "namespace", "team", ch=ch))  # type: ignore[arg-type]
+        exclude = steps_held.exclusion(held)
+        assert exclude is not None
+        of_originals, bound = exclude.predicate("blob")
+        records = asyncio.run(
+            ch.query_all(
+                "SELECT toString(sha256) AS sha FROM loom.blob_uploads WHERE org = {org:String} "
+                f"AND namespace = 'team'{of_originals} ORDER BY sha",
+                {"org": ORG, **bound},
+            )
+        )
+        return {
+            "docs": sorted(held.docs),
+            "erasable_blobs": held.erasable_blobs,
+            "records": [r["sha"] for r in records],
+            "kept_objects": [held.keeps_object("team", _o(letter)) for letter in "mt"],
+        }
+
+    kept = {
+        "docs": [(ns, uri, "plans") for ns, uri in _OWED_ADDRESSES],
+        "erasable_blobs": _team("f"),
+        "records": [_o("f")],
+        "kept_objects": [True, True],
+    }
+    assert observe() == kept
+    asyncio.run(ch.execute(_OWED_PUBLISHED))
+    state["published"] = True
+    assert observe() == kept
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_head_at_their_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record of the held documents of a user's erasure writes a `waiting` row, with
+    the source's name, for each document held only through a head committed in Postgres
+    and not yet published at whose address ClickHouse stores a row of the user's: the
+    one the user wrote and the one another writer wrote that names nobody. With a
+    replay's bound it writes the same rows. A third such head, which the bounded read
+    answers as none of the scope's and no other writer's, gets no row, and the original
+    the version stored at its address names is not erasable."""
+    from datetime import datetime
+
+    from server.erasure.app import saga_steps
+    from server.erasure.store import steps_held
+
+    ch, state = _owed_world(tmp_path, monkeypatch)
+
+    async def spellings(_org: str, user: str) -> list[str]:
+        return [user]
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+
+    def recorded(erasure_id: str) -> set[tuple[str, str, str]]:
+        rows = asyncio.run(
+            ch.query_all(
+                "SELECT source_uri, source_name, state FROM loom.erasure_hold_waits FINAL "
+                "WHERE org = {org:String} AND erasure_id = {eid:UUID}",
+                {"org": ORG, "eid": erasure_id},
+            )
+        )
+        return {(r["source_uri"], r["source_name"], r["state"]) for r in rows}
+
+    waiting = {(uri, "plans", "waiting") for _, uri in _OWED_ADDRESSES}
+    written = asyncio.run(saga_steps.record_held_waits(ORG, "user_id", "ana", erasure_id=ERASURE))
+    assert written == 3 and recorded(ERASURE) == waiting
+
+    asyncio.run(ch.execute(_OWED_LATER))
+    state["later"] = True
+    replayed, bound = ERASURE[:-1] + "2", datetime(2026, 12, 3)
+    written = asyncio.run(
+        saga_steps.record_held_waits(ORG, "user_id", "ana", erasure_id=replayed, before=bound)
+    )
+    assert written == 3 and recorded(replayed) == waiting
+    held = asyncio.run(
+        steps_held.held_scope(
+            ORG,
+            "user_id",
+            "ana",
+            user_id="ana",
+            spellings=["ana"],
+            before=bound,
+            ch=ch,  # type: ignore[arg-type]
+        )
+    )
+    assert sorted((ns, uri) for ns, uri, _ in held.docs) == _OWED_ADDRESSES
+    assert held.erasable_blobs == _team("f")
+
+
+class _CensusCounts:
+    """The client of a census whose reads of the holds run on the local ClickHouse and
+    whose counts are kept as sent, each answering zero."""
+
+    def __init__(self, ch: clickhouse_local.KeptCH) -> None:
+        self.ch = ch
+        self.counts: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        return await self.ch.query_all(sql, params)
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        self.counts.append((sql, dict(params or {})))
+        return {"n": 0}
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_census_counts_a_users_rows_at_the_address_of_an_unpublished_held_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The census count of a user's document rows leaves out the documents ClickHouse
+    lists as held. While a head committed in Postgres and not yet published is what
+    holds a document, the count reads the user's rows at its address with the one of
+    the document no hold covers; once the heads are published rows it reads that one
+    alone. The count is the statement the census sends for `loom.documents`, with what
+    it binds, read here as the rows it counts."""
+    from server.erasure.store import census
+
+    ch, state = _owed_world(tmp_path, monkeypatch)
+    counts_documents = "SELECT count() AS n FROM loom.documents WHERE "
+
+    def counted() -> list[str]:
+        sent = _CensusCounts(ch)
+        asyncio.run(census.table_residue(ORG, "user_id", "ana", spellings=["ana"], ch=sent))  # type: ignore[arg-type]
+        [(count, bound)] = [c for c in sent.counts if c[0].startswith(counts_documents)]
+        rows = count.replace("SELECT count() AS n", "SELECT source_uri", 1)
+        listed = asyncio.run(ch.query_all(rows + " ORDER BY source_uri", bound))
+        return [str(r["source_uri"]) for r in listed]
+
+    assert counted() == ["docs://free", "docs://owed-own", "docs://owed-theirs"]
+    asyncio.run(ch.execute(_OWED_PUBLISHED))
+    state["published"] = True
+    assert counted() == ["docs://free"]
+
+
+# In the same namespace, a document no hold covers whose head names the bytes that the
+# version stored at docs://owed-own names.
+_OWED_SHARED = f"""
+INSERT INTO loom.documents {_OWED_COLUMNS} SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://free-copy', 'Copy', [], 1, NULL, '2026-12-01 10:00:00', 'ana',
+   '{_o("m")}')
+"""
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_namespace_erasure_keeps_a_stored_heads_original_that_an_erasable_head_also_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document no hold covers names, at its head, the bytes that the head ClickHouse
+    stores at the address of a document held only through a head committed in Postgres
+    and not yet published names. While that head is not published a namespace's erasure
+    keeps the original: it is not among the erasable originals, the filter reaches no
+    upload record of it, and its bucket object stays."""
+    from server.erasure.store import steps_held
+
+    ch, _ = _owed_world(tmp_path, monkeypatch)
+    asyncio.run(ch.execute(_OWED_SHARED))
+    # The heads of the documents ClickHouse does not list as held that name those bytes:
+    # the one stored at the held address, and the one of the document no hold covers.
+    naming = asyncio.run(
+        ch.query_all(
+            "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String} "
+            "AND namespace IN {held_ns:Array(String)} AND blob_path = {sha:String} "
+            f"AND (namespace, source_uri) NOT IN ({d.HELD_DOCUMENTS_SQL}) ORDER BY source_uri",
+            {**d.held_params(ORG, ["team"], owners={}), "sha": _o("m")},
+        )
+    )
+    assert [r["source_uri"] for r in naming] == ["docs://free-copy", "docs://owed-own"]
+
+    held = asyncio.run(steps_held.held_scope(ORG, "namespace", "team", ch=ch))  # type: ignore[arg-type]
+    assert held.erasable_blobs == _team("f")
+    assert held.keeps_object("team", _o("m"))
+    exclude = steps_held.exclusion(held)
+    assert exclude is not None
+    of_originals, bound = exclude.predicate("blob")
+    records = asyncio.run(
+        ch.query_all(
+            "SELECT toString(sha256) AS sha FROM loom.blob_uploads WHERE org = {org:String} "
+            f"AND namespace = 'team'{of_originals} ORDER BY sha",
+            {"org": ORG, **bound},
+        )
+    )
+    assert [r["sha"] for r in records] == [_o("f")]

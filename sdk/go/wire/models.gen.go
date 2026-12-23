@@ -12480,6 +12480,9 @@ type KnowledgeSourceChannel struct {
 	FollowedSince   *string         `json:"followed_since,omitempty"`
 	PendingSince    *string         `json:"pending_since,omitempty"`
 	ConfirmedAt     *string         `json:"confirmed_at,omitempty"`
+	Origin          *string         `json:"origin,omitempty"`
+	ProposedSince   *string         `json:"proposed_since,omitempty"`
+	Hint            *string         `json:"hint,omitempty"`
 	Documents       Optional[int64] `json:"documents,omitempty"`
 	ListingState    *string         `json:"listing_state,omitempty"`
 	ACLState        *string         `json:"acl_state,omitempty"`
@@ -12601,6 +12604,7 @@ type KnowledgeSourceEntry struct {
 	ReadFloorDays           Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice                  *string                              `json:"notice,omitempty"`
 	Follow                  Optional[KnowledgeSourceFollow]      `json:"follow,omitempty"`
+	Propose                 Optional[KnowledgeSourcePropose]     `json:"propose,omitempty"`
 	OnHold                  Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds                 Optional[[]string]                   `json:"hold_ids,omitempty"`
 	DocumentsOnHold         Optional[int64]                      `json:"documents_on_hold,omitempty"`
@@ -12789,6 +12793,7 @@ type KnowledgeSourceInspectOutput struct {
 	ReadFloorDays           Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice                  *string                              `json:"notice,omitempty"`
 	Follow                  Optional[KnowledgeSourceFollow]      `json:"follow,omitempty"`
+	Propose                 Optional[KnowledgeSourcePropose]     `json:"propose,omitempty"`
 	OnHold                  Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds                 Optional[[]string]                   `json:"hold_ids,omitempty"`
 	DocumentsOnHold         Optional[int64]                      `json:"documents_on_hold,omitempty"`
@@ -12953,6 +12958,18 @@ type KnowledgeSourceProbe struct {
 	MissingScope *string                      `json:"missing_scope,omitempty"`
 	Users        Optional[int64]              `json:"users,omitempty"`
 	Repositories *[]KnowledgeSourceRepository `json:"repositories,omitempty"`
+}
+
+// KnowledgeSourcePropose is a model used by Loom operations.
+type KnowledgeSourcePropose struct {
+	Include       *[]string `json:"include,omitempty"`
+	Exclude       *[]string `json:"exclude,omitempty"`
+	ListedAt      *string   `json:"listed_at,omitempty"`
+	Read          *string   `json:"read,omitempty"`
+	Proposed      *int64    `json:"proposed,omitempty"`
+	Awaiting      *int64    `json:"awaiting,omitempty"`
+	AwaitingPlace *int64    `json:"awaiting_place,omitempty"`
+	SkippedCount  *int64    `json:"skipped_count,omitempty"`
 }
 
 // KnowledgeSourcePushConfigureInput is the request to knowledge.source.push_configure.
@@ -13328,6 +13345,7 @@ type KnowledgeSourceUpdateOutput struct {
 	Added            *[]map[string]json.RawMessage        `json:"added,omitempty"`
 	Removed          *[]map[string]json.RawMessage        `json:"removed,omitempty"`
 	Confirmed        *[]string                            `json:"confirmed,omitempty"`
+	ProposedChannels *[]string                            `json:"proposed_channels,omitempty"`
 	Repo             *string                              `json:"repo,omitempty"`
 	KindOptions      Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
 	AuthorTagTypes   Optional[[]string]                   `json:"author_tag_types,omitempty"`

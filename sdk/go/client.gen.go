@@ -2915,6 +2915,9 @@ type KnowledgeSourcePrivateAccess = wire.KnowledgeSourcePrivateAccess
 // KnowledgeSourceProbe is a model used by Loom operations.
 type KnowledgeSourceProbe = wire.KnowledgeSourceProbe
 
+// KnowledgeSourcePropose is a model used by Loom operations.
+type KnowledgeSourcePropose = wire.KnowledgeSourcePropose
+
 // KnowledgeSourcePushConfigureInput is the request to knowledge.source.push_configure.
 type KnowledgeSourcePushConfigureInput = wire.KnowledgeSourcePushConfigureInput
 

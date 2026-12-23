@@ -521,6 +521,7 @@ def _registration(
     )
     if not items:
         raise BadConfigError(f"{' and '.join(sent)}: {domain.item_bounds(kind)}")
+    domain.require_propose_patterns(items, "items")
     _require_count(kind, items, sent)
     domain.check_tracker_items(items, credential_mode=input.credential_mode)
     return _stored_options(kind, items, include or list(domain.GDRIVE_DEFAULT_INCLUDE)), items
@@ -1600,6 +1601,7 @@ async def handle_knowledge_source_list(
         input.namespace,
         found,
         admin=lambda s: _channel_admin(s, viewer),
+        admin_role=viewer.admin,
         op="knowledge.source.list",
     )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
@@ -1878,6 +1880,7 @@ async def handle_knowledge_source_inspect(
             src.namespace,
             [src] if details else [],
             admin=lambda s: _channel_admin(s, viewer),
+            admin_role=viewer.admin,
             plan=plan,
             op="knowledge.source.inspect",
         )
@@ -5394,6 +5397,9 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
     if confirmed := response.get("confirmed"):
         # The channels a person confirmed the notice of: ids only, never a name.
         attested["confirmed_channels"] = confirmed
+    if proposed := response.get("proposed_channels"):
+        # The ones of them a propose item offered, read once a person adds the app.
+        attested["proposed_channels"] = proposed
     if input.backfill_days is not None:
         attested["backfill_days"] = response.get("backfill_days")  # the window in force after it
     if (optout := response.get("optout_reaction")) is not None:
