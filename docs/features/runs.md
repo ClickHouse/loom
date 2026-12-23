@@ -1172,8 +1172,8 @@ cannot, `degraded` says which of two things happened:
 - `private_notes_unread`: your notes could not be read or credited in time, and were left out
   of the report. Send it again.
 - `private_labels_pending`: the events are recorded but not stored yet. The server holds them
-  in memory and sends them again itself. Do not send the report again: one that arrives before
-  they are stored counts a note twice.
+  in memory and sends them again itself. Do not send the report again, also when `degraded`
+  names both: one that arrives before they are stored counts a note twice.
 
 A run counts a key once in each list, however many calls name it, and a key that one call
 puts in several lists goes to the first of misled, used and likely used. A key used in one

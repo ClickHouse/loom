@@ -18,6 +18,7 @@ from server.core.ch import get_client
 from server.memory.app import private_notes, read_batch
 from server.memory.store import private_notes as store
 from server.memory.store import usage, usage_credit
+from server.tasks.app import run as run_ops
 from tests.integration import _in_process
 from tests.integration.test_private_notes import HOME, TEAM, _Team
 from tests.integration.test_private_notes import team as team  # the fixture
@@ -185,6 +186,33 @@ async def test_labels_the_store_refused_are_told_and_land_later(
         assert [(s["memory_key"], s["signal"]) for s in run["private_signals"]] == [
             (NOTE_KEY, "used")
         ]
+    assert "private_used" not in await _complete(team)
+
+
+async def test_a_report_cut_with_labels_unsent_is_not_to_be_sent_again(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound passes while the store takes a label it then refuses: the process holds the
+    label, so the answer says that it is pending beside what was cut."""
+    await _noted(team, memory_key=NOTE_KEY)
+    await _begin(team)
+    ch = get_client()
+    insert = ch.insert
+
+    async def refused_late(table: str, *args: Any, **more: Any) -> Any:
+        if table == "loom.memory_usage_events":
+            await asyncio.sleep(2.5)
+            raise ConnectionError("no answer")
+        return await insert(table, *args, **more)
+
+    with monkeypatch.context() as down:
+        down.setattr(ch, "insert", refused_late)
+        down.setattr(usage, "_USAGE_BUFFER_MAX", 1)
+        down.setattr(run_ops, "_PRIVATE_WRITE_S", 2.0)
+        out = await _complete(team)
+    assert "run.complete: private_labels_pending" in out["degraded"]
+    assert any("private_notes_unread" in told for told in out["degraded"])
+    await usage.drain()
     assert "private_used" not in await _complete(team)
 
 
