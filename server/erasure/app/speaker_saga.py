@@ -1300,10 +1300,11 @@ async def step_rewrite(run: SpeakerRun) -> int:
     mirror the request includes; each listed document whose head no longer holds the
     person recorded as `erased` or `already_removed` (`_record_gone`) from the head the
     page loaded, and in a mirror each document a stored version of which names them
-    (`_rewrite_mirror`); then each recorded document whose head a source wrote over the
-    revision recorded with nothing left to change recorded with no turn removed
-    (`_record_kept`). Page by page: each page's documents are recorded before its
-    writes."""
+    (`_rewrite_mirror`). After the live pages, before the deleted pages and the retitled
+    notes (in an included mirror, after its pages), each recorded document whose head a
+    source wrote over the revision recorded with nothing left to change is recorded with
+    no turn removed (`_record_kept`). Page by page: each page's documents are recorded
+    before its writes."""
     written = names = 0
     for ns in run.namespaces:
         held = await legal_holds.held_set(run.org, ns)
@@ -1520,7 +1521,8 @@ async def _rewrite_retrying(
     the fresh head go as below any recorded document, and `_count_documents` counts the
     document as one whose head moved past the record, with no turn removed. A step that
     stops between the two records, or whose second rewrite meets a source's write that
-    leaves nothing to change, leaves a record `_record_kept` replaces after the pages."""
+    leaves nothing to change, leaves a record `_record_kept` replaces after the live
+    pages, before the notes are retitled (in an included mirror, after its pages)."""
     r = await speaker_documents.rewrite_document(
         run.org, ns, d, p.m, p.retitle_at, erasure_id=run.erasure_id, actor=run.actor
     )

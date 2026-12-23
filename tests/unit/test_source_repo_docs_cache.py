@@ -138,6 +138,7 @@ async def test_permission_expiry_during_timeout_cleanup_returns_the_complete_ord
         "source_uri": "ordinary:page",
         "title": "Ordinary title",
         "description": "Ordinary description",
+        "source_class": "",
         "tags": [],
         "ingested_at": clock.at,
         "superseded_at": None,

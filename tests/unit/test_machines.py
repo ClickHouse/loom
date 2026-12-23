@@ -243,7 +243,7 @@ def test_an_assertion_is_spent_once(bots) -> None:
         # kept, not made for one request
         (
             lambda: {"exp": int(time.time()) + 3600},
-            "the assertion may live at most 5 minutes",
+            "the client assertion may live at most 5 minutes",
         ),
         (lambda: {"sub": "admin"}, "the assertion's sub must be the client"),
         # a bot with no key

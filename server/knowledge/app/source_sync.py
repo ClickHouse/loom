@@ -633,8 +633,10 @@ class TurnResult:
             # A request's stamp: only an admin's act after the answer releases the
             # source, and a request the turn read is before it.
             at = source_ops._request_stamp()
+            # Ahead of `disabled`, since `fail` changes no status once it is set; a status
+            # other than `failed` replaces whatever the turn ended before.
+            self.fail(UPSTREAM_DISABLED, disabled_error(reason))
             self.disabled = {"reason": reason, "action": DISABLED_ACTION, "at": at}
-            self.status, self.error = UPSTREAM_DISABLED, disabled_error(reason)
 
     def answered(self) -> None:
         """An item was fetched and written: the dependencies its write exercised

@@ -446,6 +446,7 @@ _DOCUMENT = {
     "hit": 1,
     "hidden_json": "",
     "hidden_visible": [],
+    "source_class": "asserted",
     "content": "a document",
 }
 _OFFERS = [

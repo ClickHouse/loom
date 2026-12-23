@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
-from server.core import ch_params, label_scope, leg_work
+from server.core import ch_params, label_scope, leg_work, ttl_cache
 from server.core.ch import set_query_tag, stops_when_cut
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
@@ -896,9 +896,9 @@ def _link_terms(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
 
 
 # Every statement of a request binds the same lists, of up to
-# `knowledge_links_traverse_max_nodes` addresses each: rendered once and kept for the
-# last few requests.
-@functools.lru_cache(maxsize=4)
+# `knowledge_links_traverse_max_nodes` addresses each: rendered once and kept for the last
+# few requests, none answering past an erasure's bound on process caches (`ttl_cache.memo`).
+@ttl_cache.memo(maxsize=4)
 def _document_terms(
     linked: tuple[tuple[str, str], ...] | None, unlinked: tuple[tuple[str, str], ...]
 ) -> tuple[tuple[str, ...], Mapping[str, Any]]:

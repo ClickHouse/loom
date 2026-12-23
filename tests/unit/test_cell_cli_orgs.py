@@ -1189,6 +1189,7 @@ def test_a_code_command_for_an_unconfigured_entry_records_nothing(
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: configured)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda *_a: None)
     monkeypatch.setattr("server.code.domain.index.repos.page_namespaces", lambda: set())
+    monkeypatch.setattr("server.code.domain.index.repos.config_errors_for", lambda _ns: [])
     args = argparse.Namespace(org="acmee", namespace="code-x", phase="index")
     run = code_scip._scip_full if command == "scip_full" else code_backfill._backfill
     with pytest.raises(SystemExit, match=refusal):
@@ -1218,6 +1219,7 @@ def test_an_org_with_no_entry_at_its_default_namespace_is_told_its_own_entries(
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: configured)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda *_a: None)
     monkeypatch.setattr("server.code.domain.index.repos.page_namespaces", lambda: set())
+    monkeypatch.setattr("server.code.domain.index.repos.config_errors_for", lambda _ns: [])
     with pytest.raises(SystemExit, match=remedy):
         code_run._repo_cfg(argparse.Namespace(org="acme", namespace=None))
 
