@@ -718,8 +718,8 @@ The `entity_redecide` worker runs once over every namespace, after every replica
 
 1. **Keys.** Every stored name gets its blocking keys, so the resolver finds it as a candidate. A map row can hold a
    name longer than writes allow; one longer than 258 characters (the 256 a new name can have and the two more its
-   window keys read) gets no keys: no new name or spelling variant joins it, and neither an `entity.history` prefix nor
-   a `did_you_mean` lists it.
+   window keys read) gets no keys: no new name or spelling variant joins it or reaches its head through it, and neither
+   an `entity.history` prefix nor a `did_you_mean` lists it.
 2. **Repair.** A graph link whose endpoint a join gave it is written again under the name its own memory's text names.
    The names a namespace's stored joins connect, older versions included, form a group; an endpoint whose text does not
    name it and names exactly one other name of its group is re-derived to that name, with its aggregate and type rows,

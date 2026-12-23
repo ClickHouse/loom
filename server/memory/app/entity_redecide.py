@@ -709,7 +709,8 @@ class _Pass:
             if not page:
                 return
             rows = page[: fitting(self.cursor, [(r.mention,) for r in page])]
-            # A head longer than MAX_FILED_CHARS has no key, so it joins no variant.
+            # A head longer than MAX_FILED_CHARS has no key, so it joins no variant, and its
+            # compact form could be wider than one bound parameter.
             keys = sorted(
                 {
                     compact_canonical(r.mention)

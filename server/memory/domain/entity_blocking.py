@@ -54,12 +54,12 @@ WINDOW_MIN_LEN: Final = 10
 WINDOW_SPAN: Final = 2
 # Hyphen first: the same text is a character class in Python and in ClickHouse's RE2.
 TOKEN_SPLIT: Final = re.compile(r"[-/._ ]+")
-# A longer stored name is filed under no key. A new name is at most MAX_ENTITY_CHARS long,
-# its window keys read lengths at most WINDOW_SPAN past its own, and the gate takes no
-# candidate longer than MAX_ENTITY_CHARS: such a name loses its place in a prefix listing
-# and the join of a new spelling of it with fewer separators. A map row can predate the
-# write bound, and every `x` and `t` row copies the whole name, so a longer name's keys grow
-# as its length squared.
+# A longer stored name is filed under no key. A map row can predate the write bound
+# (MAX_ENTITY_CHARS), and every `x` and `t` row copies the whole name, so a longer name's
+# keys grow as its length squared. With no key, such a name is in no prefix listing or
+# `did_you_mean`, no new spelling of it with fewer separators joins it, and no new name
+# reaches its head through it. A new name's window keys read up to WINDOW_SPAN lengths past
+# MAX_ENTITY_CHARS, so names of those lengths stay filed to keep that last path.
 # not a setting: the longest new name and the lengths past it a window key reads
 MAX_FILED_CHARS: Final = MAX_ENTITY_CHARS + WINDOW_SPAN
 # The lengths a key that is no window matches: every value of the UInt16 `clen` column.

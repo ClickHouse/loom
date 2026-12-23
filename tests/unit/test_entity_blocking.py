@@ -159,8 +159,8 @@ def test_a_name_longer_than_any_new_name_reads_is_filed_under_no_key(name: str, 
 
 
 def test_the_key_rows_of_the_longest_filed_name_stay_small() -> None:
-    # A path of one-character segments: about as many `x` and `t` rows as a name this long
-    # can have, each holding the name. Such a path of 40,000 characters has 1.2 GB of them.
+    # A path of one-character segments: an `x` row for each `/` but the last, each holding a
+    # suffix and the whole name. Such a path of 40,000 characters files 1.2 GB of rows.
     name = "/".join(random.Random(7).choices(_ALNUM, k=MAX_FILED_CHARS // 2)) + "x"
     assert len(name) == MAX_FILED_CHARS and identifier_kind(name) == "file"
     rows = entity_store.key_rows("acme", "home", [name])
