@@ -37,6 +37,7 @@ from typing import Any
 
 from server.core.ch_errors import ILLEGAL_TYPE_OF_ARGUMENT_CODE, error_code
 from server.core.ch_names import SCHEMA, TELEMETRY, NamedClient
+from server.core.datetimes import as_utc_instant
 from server.core.schema.staging_tables import codec_settings, staging_ddl
 from server.core.schema.table_rebuild import PRE_SUFFIX, TWIN_SUFFIX
 
@@ -121,10 +122,22 @@ class Endpoint:
     schema: str = ""
 
 
+class _MoveClient(NamedClient):
+    """A `NamedClient` whose `insert` marks every naive datetime UTC: a move inserts rows
+    it read back, which the driver answers naive, and inserts a naive datetime as the
+    host's local time."""
+
+    __slots__ = ()
+
+    def insert(self, table: str, data: Iterable[Iterable[Any]], **kwargs: Any) -> Any:
+        marked = [[as_utc_instant(v) for v in row] for row in data]
+        return NamedClient.__getattr__(self, "insert")(table, marked, **kwargs)
+
+
 def connect(endpoint: Endpoint) -> Any:
     """A client on `endpoint`, a deployment's store this process's settings may not name:
     a statement that names the `loom` alias names the endpoint's schema."""
-    return NamedClient(endpoint.driver(), schema=endpoint.schema or endpoint.database)
+    return _MoveClient(endpoint.driver(), schema=endpoint.schema or endpoint.database)
 
 
 def lite_endpoint(path: str, database: str = "loom") -> Endpoint:

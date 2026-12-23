@@ -282,7 +282,9 @@ def test_every_client_on_loom_clickhouse_is_wrapped() -> None:
     }
     assert builders == _CLIENT_MODULES | _UNWRAPPED | _WRAPPED_BY_CALLERS
     for module in _CLIENT_MODULES:
-        assert "NamedClient(" in (ROOT / module).read_text("utf-8"), module
+        # A module wraps its clients in `NamedClient`, or in a subclass of it it defines.
+        text = (ROOT / module).read_text("utf-8")
+        assert re.search(r"NamedClient\(|class \w+\(NamedClient\)", text), module
     # Each module that opens the embedded engine wraps what it opens.
     for path in (ROOT / "server").rglob("*.py"):
         text = path.read_text("utf-8")

@@ -11,11 +11,16 @@ import base64
 import itertools
 import re
 import shlex
+import struct
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.datatypes.registry import get_from_name
+from clickhouse_connect.driver.insert import InsertContext
 
 from scripts.gates import deployment_scenario
 from server import boot
@@ -235,6 +240,36 @@ def test_a_move_client_names_its_endpoint_s_database_for_the_alias(
         "SELECT count() FROM other.memory",
         "SELECT count() FROM `other`.`memory`",
     ]
+
+
+def test_a_move_client_inserts_a_read_back_time_as_its_utc_instant_on_any_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A move inserts rows it read back, whose times the driver answers naive (UTC by
+    Loom's convention), and the driver encodes a naive time as the host's local time: on a
+    host east of UTC a move's record, its suspended orgs and its staging rows would land
+    hours early."""
+    inserted: list[list[Any]] = []
+
+    class Driver:
+        def insert(self, table: str, data: list[list[Any]], **_: Any) -> None:
+            inserted.extend(data)
+
+    read_back = datetime(2026, 1, 1, 12, 0, 0, 250000)
+    client = move_ch.connect(move_ch.Endpoint("a", "loom", Driver, "server"))
+    monkeypatch.setenv("TZ", "Asia/Kolkata")
+    time.tzset()
+    try:
+        client.insert("loom.deployment_moves", [["m", read_back, [read_back], [0.5, 0.25]]])
+        ch_type = get_from_name("DateTime64(3)")
+        out = bytearray()
+        at = inserted[0][1]
+        ch_type.write_column([at], out, InsertContext("t", ["c"], [ch_type], [[at]]))
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert struct.unpack("<q", bytes(out[-8:]))[0] == 1767268800250
+    assert inserted[0][2:] == [[read_back.replace(tzinfo=UTC)], [0.5, 0.25]]
 
 
 # The migration runner's own tables, which the schema dump leaves out.

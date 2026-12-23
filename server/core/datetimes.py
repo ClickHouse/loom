@@ -167,3 +167,22 @@ def as_aware_utc(value: Any) -> datetime | None:
     if not isinstance(value, datetime):
         return None
     return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+# What a list or tuple must hold before it is rebuilt: a datetime, or a container
+# that may hold one. A vector (a long list of floats) is passed through as it is.
+_NESTED = (datetime, list, tuple, dict)
+
+
+def as_utc_instant(value: Any) -> Any:
+    """`value` with every naive datetime in it (also inside a list, tuple or dict) marked
+    UTC, the instant Loom's convention means: clickhouse-connect inserts a naive datetime
+    as the host's local time."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if isinstance(value, list | tuple) and any(isinstance(v, _NESTED) for v in value):
+        marked = [as_utc_instant(v) for v in value]
+        return marked if isinstance(value, list) else tuple(marked)
+    if isinstance(value, dict):
+        return {as_utc_instant(k): as_utc_instant(v) for k, v in value.items()}
+    return value

@@ -458,16 +458,22 @@ merge`.
   (`instance_absorb._released_since`); a source this absorb fenced whole, or released
   since, is left as it stands. The source's row is keyed by the absorb's key, which
   every deployment gives an absorb of that source alike, so the row's target and start
-  tell whose it is (`instance_absorb._same_absorb`). Another deployment's row written
-  after this absorb landed is that deployment's own: it stays, and the run names it. One
-  written before is fenced over when it reads `released` or `copied`; one that reads
-  `moved` is that deployment's fence, written while this absorb copied, and refuses, as
-  both deployments then hold the orgs. The two times are stamped by two deployments'
-  hosts, so their order holds while the clocks agree to within the time between the two
-  writes. Last passes of two deployments over one stopped source both copy, so a last
-  pass checks the source's rows again before its identity tables and Postgres copy and
-  just before the record that lands it (`instance_absorb._Landing.refuse_taken_meanwhile`):
-  a pass that checks after the other deployment's fence is refused before it lands.
+  tell whose it is (`instance_absorb._same_absorb`). Another deployment's row that reads
+  `moved` is that deployment's fence, whenever it was written, and refuses: both
+  deployments then serve the orgs, and the refusal says to keep them on one and delete
+  them on the other with `org.delete`. One that reads `released` or `copied` is fenced
+  over when it was written before this absorb landed; one written after is that
+  deployment's own: it stays, and the run names it. The two times are stamped by two
+  deployments' hosts, so their order holds while the clocks agree to within the time
+  between the two writes. Last passes of two deployments over one stopped source both
+  copy, so a last pass checks the source's rows again before its identity tables and
+  Postgres copy and just before the record that lands it
+  (`instance_absorb._Landing.refuse_taken_meanwhile`): a pass that checks after the other
+  deployment's fence is refused before it lands. That refusal names the absorb's abandon
+  until a last pass committed its Postgres copy here; from then the orgs are served here,
+  which no abandon undoes, and it says that both deployments serve them. A run of an
+  absorb that landed here, whose key another deployment's fence names, is refused the
+  same way.
 - **Under the Postgres authority** (`server/cli/consolidate_pg.py`), both sides run it,
   the source's orgs are read from its Postgres `loom.namespaces` (its ClickHouse holds a
   mirror a delivery behind), and the last pass also copies the orgs' Postgres rows, after

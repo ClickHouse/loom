@@ -50,10 +50,11 @@ URL = "https://loom@ch.team-a:8443/loom"
 
 @pytest.fixture(autouse=True)
 def _first_checks(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each pass here runs with no abandon of it begun and no org of the source taken by an
-    absorb into another deployment; the cases of those two set them, and
-    `test_absorb_tables` runs both on real rows."""
+    """Each pass here runs with no abandon of it begun, and with the source not moved away
+    and no org of it taken by an absorb into another deployment; the cases of those set
+    them, and `test_absorb_tables` runs them on real rows."""
     monkeypatch.setattr(cc, "abandon_begun", lambda client, database, absorb_id: False)
+    monkeypatch.setattr(ia, "_refuse_moved_away", lambda src, database, dst, here: None)
     monkeypatch.setattr(ia, "_refuse_absorbed_elsewhere", lambda checked, orgs: None)
 
 
@@ -152,8 +153,9 @@ def test_a_pass_refuses_under_an_abandon_begun_or_orgs_an_absorb_elsewhere_took(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Before it reads its record, `absorb` refuses while an abandon of the absorb began here
-    and did not end, whose units may be gone before what they copied, and refuses orgs an
-    absorb into another deployment took from the source."""
+    and did not end, whose units may be gone before what they copied, and refuses a source
+    moved away or orgs an absorb into another deployment took from it, naming the abandon
+    of an absorb of them begun here."""
     monkeypatch.setattr(ia, "_checked", lambda request, say: _checked())
     monkeypatch.setattr(ia, "_absorb_key", lambda checked, orgs: "absorb:d:acme")
     monkeypatch.setattr(cc, "recorded", lambda *args: pytest.fail("the record was read"))
@@ -199,6 +201,20 @@ def test_a_pass_refuses_under_an_abandon_begun_or_orgs_an_absorb_elsewhere_took(
     with pytest.raises(ia.AbsorbRefused, match="^taken elsewhere$"):
         ia.absorb(request)
     assert asked == [["acme"], ["acme"], ["acme"]]
+    # A source moved away, or taken whole, is refused at the same step with the same hint,
+    # which a rerun of a pass `_Landing.refuse_taken_meanwhile` refused reads again.
+    landed.clear()
+    monkeypatch.setattr(ia, "_refuse_absorbed_elsewhere", lambda checked, orgs: None)
+
+    def moved_away(*_: Any) -> None:
+        raise ia.AbsorbRefused("moved away")
+
+    monkeypatch.setattr(ia, "_refuse_moved_away", moved_away)
+    with pytest.raises(
+        ia.AbsorbRefused,
+        match=re.escape("moved away; the claim of the absorb absorb:d:acme begun here is let go"),
+    ):
+        ia.absorb(request)
 
 
 def _departed(
