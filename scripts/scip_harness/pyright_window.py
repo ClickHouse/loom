@@ -11,13 +11,13 @@ even a full one, to that window, and removes its own when it ends.
     pyright_window.py write <checkout> <changed.txt>
 
 <changed.txt> is the window's NUL-separated list (lib.sh `window_files`). The window config
-also sets `exclude` to an entry that matches no source: with only files in `include`, an
-`exclude` entry could only drop a changed file, which would keep its old rows. So the window
-indexes a changed file the checkout excludes, which a whole-tree pass does only when a file
-it indexes imports it. `write` writes nothing, and the pass indexes the whole tree, when the
-checkout has a scip-pyrightconfig.json of its own, or a pyrightconfig.json that names an
-`include` or that the harness cannot read as one plain JSON object of the checkout: a list
-of changed files cannot stand in for what that config selects.
+keeps the checkout's `exclude`, so a window leaves out what a whole-tree pass leaves out: a
+changed file under it is indexed only when a window file imports it. One that only unchanged
+files import keeps its old rows, which a whole-tree pass would replace, until a pass indexes
+it again. `write` writes nothing, and the pass indexes the whole tree, when the checkout has
+a scip-pyrightconfig.json of its own, or a pyrightconfig.json that names an `include` or
+that the harness cannot read as one plain JSON object of the checkout: a list of changed
+files cannot stand in for what that config selects.
 """
 
 from __future__ import annotations
@@ -71,9 +71,9 @@ def write(checkout: Path, changed: list[str]) -> str:
         return ">> pyrightconfig.json is not a plain JSON object: indexing the whole tree"
     if config.get("include"):
         return ">> pyrightconfig.json names an include: indexing the whole tree"
+    # `exclude` stays as the checkout has it, so pyright reads it, or its defaults when there
+    # is none, as it does for a whole-tree pass
     config["include"] = changed
-    # an empty list would bring pyright's defaults back, and this file is no source
-    config["exclude"] = [CONFIG]
     # "x" fails on anything already at the name, a link to a file yet to exist included
     with path.open("x", encoding="utf-8") as f:
         f.write(f"{MARK}\n{json.dumps(config, indent=1)}\n")

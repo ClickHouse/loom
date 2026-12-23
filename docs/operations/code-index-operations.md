@@ -913,16 +913,18 @@ that says why. The record's fix is to raise `LOOM_CODE_SCIP_PY_HEAP_MB`, and ins
 sandbox `LOOM_CODE_SANDBOX_MEMORY_MB` with it.
 
 **Python deltas.** The harness narrows a Python delta to its window. It writes a temporary
-`scip-pyrightconfig.json`, which scip-python reads before `pyrightconfig.json`: the
-checkout's `pyrightconfig.json` with `include` set to the window's changed `.py` files.
-scip-python indexes those and the files they import, directly or through other files, so a
-pass's memory and time follow that import closure rather than the size of the tree, and a
-window with a file whose imports reach most of the tree costs about as much as a whole-tree
-pass. The window config's `exclude` matches no source: an entry there could only leave a
-changed file out, which would keep its old rows. So a changed file under the checkout's
-`exclude` is indexed too, which a whole-tree pass does only when a file it indexes imports
-it. The file is removed when the pass ends, and a pass removes one a killed pass left behind
-before it indexes. A first run indexes the whole tree, and so does a delta when the checkout
+window config, `scip-pyrightconfig.json`, which scip-python reads before
+`pyrightconfig.json`: the checkout's `pyrightconfig.json` with `include` set to the window's
+changed `.py` files. The window config is removed when the pass ends, and a pass removes one
+a killed pass left behind before it indexes. scip-python indexes the changed files and the
+files they import, directly or through other files, so a pass's memory and time follow that
+import closure rather than the size of the tree, and a window with a file whose imports
+reach most of the tree costs about as much as a whole-tree pass. The window config keeps the
+checkout's `exclude`, or pyright's defaults when it names none, so a window leaves out what
+a whole-tree pass leaves out: a changed file under it is indexed only when a window file
+imports it. One that only unchanged files import keeps its old rows, which a whole-tree pass
+would replace, until a first run, or a window that changes it and a file that imports it,
+indexes it again. A first run indexes the whole tree, and so does a delta when the checkout
 has its own `scip-pyrightconfig.json`, when its `pyrightconfig.json` names an `include`, or
 when the harness cannot read that file as one plain JSON object of the checkout, as with a
 link to a shared config; the pass's output names which. A list of changed files cannot stand
