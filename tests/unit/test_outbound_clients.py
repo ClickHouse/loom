@@ -12,7 +12,8 @@ commands under server/cli/ run on an operator's machine, not in a server process
   base URL built on that pin's address, and no class extends the target class; the other
   target builders pass their own pin on; and each function that builds a target took the
   pin, once, from `registrations.pin` or `checklist.reach`, which vet its host
-  (`vet_host_addresses`), and returns on a refused pin before building it.
+  (`vet_host_addresses`), and returns on a refused pin before building it. No other module
+  reaches the engine's private names.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -25,6 +26,7 @@ import ast
 import functools
 from collections.abc import Iterator
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -35,14 +37,22 @@ _HELPERS = {"get", "post", "put", "patch", "delete", "head", "options", "stream"
 _SENDERS = _CLIENTS | _HELPERS
 _PINNED = {"server/auth/issuer_keys.py", "server/memory/app/classify.py", "server/core/webhooks.py"}
 _VETTERS = {"pinned_target", "vet_host"}
-# A live engine's module: its target class, the one function that makes a target (the
-# base URL on the pinned address, and the pin), and the functions a caller builds a target
-# with. Its sends go to the address of a pin a live vetter returned.
+
+
+class _LiveRule(NamedTuple):
+    """A live engine's target class, the one function that makes a target (the base URL on
+    the pinned address, and the pin), and the functions a caller builds a target with."""
+
+    target_class: str
+    target_maker: str
+    builders: frozenset[str]
+
+
+# Each live engine's module and its rule: its sends go to the address of a pin a live
+# vetter returned.
 _LIVE_PINNED = {
-    "server/live/app/engines/promql.py": (
-        "_Target",
-        "_target",
-        frozenset({"_target", "_row_target"}),
+    "server/live/app/engines/promql.py": _LiveRule(
+        "_Target", "_target", frozenset({"_target", "_row_target"})
     )
 }
 # Each live vetter, (module, function), and the test that refuses its pin: the pin's
@@ -204,8 +214,11 @@ def _live_sni_faults(tree: ast.Module, target_class: str) -> list[str]:
         if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         targets = {n for n in _params(fn, target_class) if _bindings(fn, n) == 1}
-        calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call)] if targets else []
-        for call in calls:
+        if not targets:
+            continue
+        for call in ast.walk(fn):
+            if not isinstance(call, ast.Call):
+                continue
             for kw in call.keywords:
                 if kw.arg != "extensions" or not isinstance(kw.value, ast.Dict):
                     continue
@@ -233,7 +246,7 @@ def test_a_pinned_send_is_made_only_where_its_host_was_vetted() -> None:
         if _sets_sni(tree) and name not in pinning:
             pinning[name] = ["<module>"]
         if name in _LIVE_PINNED:
-            assert _live_sni_faults(tree, _LIVE_PINNED[name][0]) == [], name
+            assert _live_sni_faults(tree, _LIVE_PINNED[name].target_class) == [], name
     assert set(pinning) == _PINNED | set(_LIVE_PINNED), pinning
 
 
@@ -466,6 +479,75 @@ def test_a_live_engine_builds_a_pinned_target_only_where_it_vetted_the_pin() -> 
             for c in ast.walk(fn)
             if isinstance(c, ast.Call)
         ), f"{name}: no function builds a pinned target"
+        dotted = name.removesuffix(".py").replace("/", ".")
+        reach = [
+            f for other, t in _modules() if other != name for f in _private_reach(other, t, dotted)
+        ]
+        assert reach == [], reach
+
+
+def _imported_from(name: str, node: ast.ImportFrom) -> str:
+    """The absolute module `node` imports from, in the module file `name`."""
+    if not node.level:
+        return node.module or ""
+    package = name.removesuffix(".py").split("/")[: -node.level]
+    return ".".join([*package, *([node.module] if node.module else [])])
+
+
+def _is_private(attr: str) -> bool:
+    return attr.startswith("_") and not (attr.startswith("__") and attr.endswith("__"))
+
+
+def _private_reach(name: str, tree: ast.Module, module: str) -> list[str]:
+    """Each line of the module file `name` that reaches a private name of `module`: imports
+    it from `module`, or reads it through `module` imported whole."""
+    parent, _, leaf = module.rpartition(".")
+    whole = set()
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            source = _imported_from(name, node)
+            for alias in node.names:
+                if source == module and _is_private(alias.name):
+                    found.append((node.lineno, f"{name}:{node.lineno} imports {alias.name}"))
+                elif source == parent and alias.name == leaf:
+                    whole.add(alias.asname or leaf)
+        elif isinstance(node, ast.Import):
+            whole |= {alias.asname or module for alias in node.names if alias.name == module}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and _is_private(node.attr)
+            and ast.unparse(node.value) in whole
+        ):
+            found.append((node.lineno, f"{name}:{node.lineno} reads {node.attr}"))
+    return [f for _line, f in sorted(found)]
+
+
+# Each way another module could reach a live engine's private names: imported by name, or
+# read through the module imported by name, by dotted path or relatively.
+_PLANTED_IMPORTER = """
+from server.live.app.engines.promql import _Target, check
+from server.live.app.engines import promql as p
+import server.live.app.engines.promql
+from . import promql
+
+def send(row, ctx, pin):
+    p._send(row, ctx, _Target("", {}, pin))
+    server.live.app.engines.promql._target
+    promql._row_target
+    p.__name__
+"""
+
+
+def test_the_private_reach_check_finds_a_planted_importer() -> None:
+    name = "server/live/app/engines/other.py"
+    assert _private_reach(name, ast.parse(_PLANTED_IMPORTER), "server.live.app.engines.promql") == [
+        f"{name}:2 imports _Target",
+        f"{name}:8 reads _send",
+        f"{name}:9 reads _target",
+        f"{name}:10 reads _row_target",
+    ]
 
 
 # Each fault the live rule must find: a send pinned to another host, sent to the name
@@ -541,7 +623,7 @@ class _Sub(_Target):
 def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
     planted = ast.parse(_PLANTED_ENGINE)
     rule = _LIVE_PINNED["server/live/app/engines/promql.py"]
-    assert _live_sni_faults(planted, rule[0]) == [
+    assert _live_sni_faults(planted, rule.target_class) == [
         f"line {n} pins a send other than to the pinned address of a _Target parameter"
         for n in (3, 6, 56)
     ]
