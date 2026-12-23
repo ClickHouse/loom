@@ -15493,14 +15493,14 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-676. **Receipt seals, removal markers and signed checkpoints**
-     (`352_audit_chain_receipts.sql`, five columns with defaults on
+678. **Receipt seals, removal markers and signed checkpoints**
+     (`353_audit_chain_receipts.sql`, five columns with defaults on
      `loom.audit_checkpoints` and a new table; `audit_chain.AUDIT_CHAIN_MIGRATION`): N
      writes a removal marker into `loom.audit_removal_markers` before every read receipt
      it deletes, `erased` for an erasure or an org's deletion and `revoked` for a
      revocation purge, and N-1 deletes receipts without one. So N seals a window's read
      receipts (`receipt_count`, `receipts_digest`) only once `machines.fleet_at` says
-     every live process runs migration 352, and only for windows that start at or after
+     every live process runs migration 353, and only for windows that start at or after
      the time the migration was applied; with the gate closed, or the fleet read failing,
      it seals the audit rows alone, as N-1 does. N signs a checkpoint's note with the
      audit key under the same gate. `checkpoint_hash` is unchanged, so N-1's recount
