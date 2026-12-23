@@ -1559,13 +1559,16 @@ async def test_a_postgres_batch_catches_up_to_the_generation_after_its_lookups(
     async def verdicts(*a: Any, **kw: Any) -> dict[int, Any]:
         return {}
 
+    async def settled(*a: Any) -> None:
+        return None
+
     monkeypatch.setattr(settings, "pg_admission_gap_rows", 5)
     monkeypatch.setattr(bulk_set.pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "generation", generation)
     monkeypatch.setattr(pg_memory, "capture", capture)
     monkeypatch.setattr(pg_admission, "wait_searchable", wait_searchable)
     monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", verdicts)
-    monkeypatch.setattr(bulk_set, "_apply_verdicts", lambda *a: None)
+    monkeypatch.setattr(bulk_set, "_apply_verdicts", settled)
 
     state = _BulkWriteState()
     state.generations = {("o", "*"): 3, ("o", "n"): 8}

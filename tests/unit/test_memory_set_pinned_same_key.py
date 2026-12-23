@@ -75,7 +75,7 @@ async def test_a_changed_value_over_a_pinned_row_is_a_409() -> None:
     assert e.value.status_code == 409
     assert e.value.detail["code"] == "PINNED_CONFLICT"
     assert e.value.detail["pinned_blocker_id"] == _ID
-    assert "memory.update" in e.value.detail["message"]
+    assert f"`{_KEY}` is pinned and was not changed" in e.value.detail["message"]
 
 
 @pytest.mark.asyncio

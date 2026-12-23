@@ -6605,7 +6605,7 @@
             }
           ],
           "default": null,
-          "description": "Recall-equivalents one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged."
+          "description": "What one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged."
         },
         "memory_instructions_locate_max_rows_to_read": {
           "default": 10000000,
@@ -7135,7 +7135,7 @@
         "memory_search_reinforcement_weight": {
           "default": 0.15,
           "type": "number",
-          "description": "Weight of the decayed-reinforcement rank term (recalls and positive memory.outcome signals, fading with time since last reinforcement). 0 disables; the term is capped below relevance."
+          "description": "Weight of the decayed-reinforcement rank term (reported use, citations and positive memory.outcome signals, fading with time since the last one), in every search mode but semantic. 0 disables; the term is capped below relevance."
         },
         "memory_search_rerank_timeout_s": {
           "default": 8.0,
@@ -7305,12 +7305,12 @@
             }
           ],
           "default": null,
-          "description": "Recall-equivalents one `used_cited` event (memory.ask crediting the keys its answer cited) adds; `used` stays for labels an agent wrote. None = the `used` weight; 0 = recorded, not ranking."
+          "description": "What one `used_cited` event (memory.ask crediting the keys its answer cited) adds; `used` stays for labels an agent wrote. None = the `used` weight; 0 = recorded, not ranking."
         },
         "memory_used_reinforcement_weight": {
           "default": 2,
           "type": "integer",
-          "description": "Recall-equivalents one `used` event (run.complete memories_used, memory.outcome \"used\") adds to search-side reinforcement; the boost follows use, not exposure. 0 = recorded, not reinforcing."
+          "description": "What one `used` event (run.complete memories_used, memory.outcome \"used\") adds to a memory's reinforcement count, where a positive memory.outcome adds 1 and being returned adds nothing. 0 = recorded, not reinforcing."
         },
         "memory_user_corrections_enabled": {
           "default": true,

@@ -13,7 +13,7 @@ from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.operations.base import GrantRoleStr
+from server.operations.base import LEDGER_HIDDEN, GrantRoleStr
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
 
@@ -104,10 +104,11 @@ class GrantsResolveInput(BaseModel):
     org: str
     namespace: str
     # The people to look up, each a login handle, an email or a service-account `sub`; 1 to
-    # 500, each answered in the order sent.
-    subjects: list[Annotated[str, Field(min_length=1, max_length=320)]] = Field(
-        min_length=1, max_length=RESOLVE_MAX_SUBJECTS
-    )
+    # 500, each answered in the order sent. The audit row keeps each only as a keyed hash,
+    # and the ledger row nothing of them.
+    subjects: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=320)]], LEDGER_HIDDEN
+    ] = Field(min_length=1, max_length=RESOLVE_MAX_SUBJECTS)
 
 
 class _ResolvedGrant(BaseModel):

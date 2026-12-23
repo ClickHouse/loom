@@ -281,8 +281,8 @@ async def decisions_for_paths(
     if trunk_ns not in await readable_namespaces(org, {trunk_ns}):
         return DecisionRows([], [], refused=True)
     unique = list(dict.fromkeys(paths))
-    # One pre-edit read per path. The read follows code links only into the trunk an
-    # extra namespace names, so the trunk is named there too (it is not read twice).
+    # One pre-edit read per path: with no other repository named, it follows the trunk's
+    # own code links.
     per_path = await asyncio.gather(
         *(
             listing_rows(
@@ -291,7 +291,6 @@ async def decisions_for_paths(
                     namespace=trunk_ns,
                     path=p,
                     top_k=PER_PATH_ROWS,
-                    extra_namespaces=[trunk_ns],
                 ),
                 whole_only=True,
             )

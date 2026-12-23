@@ -384,11 +384,13 @@ statement form is revised rather than restated by the same fields, whether they 
 `decision.outcome`, which rebuilds the statement too. A row whose value is locked refuses either with 423 `LOCKED`
 until the lock ends or is released; an attested row takes the write, and its attestation reads stale until
 `memory.verify` binds it again; a pinned row refuses `decision.record` until it is unpinned, and the pin is set again
-only through a pinned write (`memory.set` with `pinned: true`, or `memory.pin`), while `decision.outcome` keeps the pin. When the writer of a pinned decision decides it
-otherwise, the call is refused with 409 `PINNED_CONFLICT` and nothing is written; an admin unpins it with
-`memory.unpin` first. The pin guards only its writer's row: another identity's decision on the same scenario still
-supersedes the record. The new record holds only what the new decision states: fields it leaves out, and an earlier
-`realized_outcome` or `success`, are not carried over, whether it is written by `decision.record` or
+only through a pinned write (`memory.set` with `pinned: true`, or `memory.pin`), while `decision.outcome` keeps the
+pin. An outcome for a decision that is not pinned itself, but whose key is pinned in another agent's or session's row,
+or in a shared one, is refused with 409 `PINNED_CONFLICT`. When a pinned decision is decided otherwise, by its writer,
+under another agent or session of the same user, or by anyone when the pinned decision is shared, the call is refused
+with 409 `PINNED_CONFLICT` and nothing is written; an admin unpins it with `memory.unpin` first. A user's own pinned
+decision refuses no other user's. The new record holds only what the new decision states: fields it leaves out, and an
+earlier `realized_outcome` or `success`, are not carried over, whether it is written by `decision.record` or
 `memory.record.write`. A `decision.outcome` without `success` keeps the record's verdict.
 
 The record holds the text of its last writer, the agent, user and session that recorded it, so a delete of that

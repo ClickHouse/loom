@@ -293,13 +293,6 @@ def _decision_tags(
 # ------------------------------------------------------------------ handlers
 
 
-def _pin_refusal(e: HTTPException) -> dict[str, Any] | None:
-    """The refusal's detail when memory.set refused because the writer's row is pinned. A
-    decision's conflict check never refuses for a pinned peer, so it is always that row."""
-    detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
-    return detail if detail.get("code") == "PINNED_CONFLICT" else None
-
-
 class WrittenDecision(NamedTuple):
     """The record and the memory row a decision write left."""
 
@@ -731,40 +724,24 @@ async def _record(
     tags: list[str],
     entities: Sequence[str],
 ) -> WrittenDecision:
-    """The decision's row, with `entities`, and record, written; their ids. A pinned row
-    refuses with the advice to unpin it."""
-    try:
-        return await _write_decision(
-            org=input.org,
-            namespace=input.namespace,
-            agent=input.agent,
-            user_id=input.user_id,
-            session_id=input.session_id,
-            run_id=input.run_id,
-            key=key,
-            payload=payload,
-            tags=tags,
-            valid_at=input.valid_at,
-            # Unset: the files the decision's text names, never its realized outcome's.
-            files=input.files if input.files is not None else svc.decision_files(payload),
-            source_class=input.source_class,
-            source_resource_id=input.source_resource_id,
-            entities=entities,
-        )
-    except HTTPException as e:
-        refusal = _pin_refusal(e)
-        if refusal is None:
-            raise
-        # memory.set's advice (memory.update, a pinned memory.set) would change the row,
-        # not the record.
-        raise HTTPException(
-            status_code=409,
-            detail={
-                **refusal,
-                "message": f"decision {key!r} is pinned; an admin unpins it with memory.unpin "
-                "before it can be recorded again",
-            },
-        ) from None
+    """The decision's row, with `entities`, and record, written; their ids."""
+    return await _write_decision(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+        run_id=input.run_id,
+        key=key,
+        payload=payload,
+        tags=tags,
+        valid_at=input.valid_at,
+        # Unset: the files the decision's text names, never its realized outcome's.
+        files=input.files if input.files is not None else svc.decision_files(payload),
+        source_class=input.source_class,
+        source_resource_id=input.source_resource_id,
+        entities=entities,
+    )
 
 
 async def handle_decision_precedents(input: DecisionPrecedentsInput) -> DecisionPrecedentsOutput:
@@ -1031,10 +1008,15 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
         )
     except HTTPException as e:
         # memory.set's hash mismatch, its write fence finding the key deleted since the
-        # check, a pin since the read, or a row found deleted once its record was written;
-        # the lease's busy PreconditionFailedError passes.
-        mismatch = isinstance(e.detail, dict) and e.detail.get("code") == "PRECONDITION_FAILED"
-        if not mismatch and _pin_refusal(e) is None:
+        # check, a pin of the row since the read, or a row found deleted once its record was
+        # written; the lease's busy PreconditionFailedError passes, and so does the refusal
+        # another identity's pin gives.
+        detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
+        repinned = (
+            detail.get("code") == "PINNED_CONFLICT"
+            and detail.get("pinned_blocker_id") == row.memory_id
+        )
+        if not repinned and detail.get("code") != "PRECONDITION_FAILED":
             raise
         if await read_row() is None:
             raise _no_active_decision(input.org, input.namespace, input.memory_key) from None

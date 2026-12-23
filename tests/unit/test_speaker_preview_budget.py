@@ -90,7 +90,7 @@ async def test_a_token_draws_on_a_source_not_paused_when_one_holds_it(
 ) -> None:
     """Fails when a paused source's budget is drawn on while a source not paused holds the
     same token, or when the paused source's namespace loses its finds."""
-    paused = (replace(SOURCES[0]), replace(SOURCES[1], paused=True))
+    paused = (SOURCES[0], replace(SOURCES[1], paused=True))
     out = await docs.resolve_slack_org(_srcs(paused), EMAILS, deadline=math.inf)
     assert {k.credential_id for k in drawn} == {"source:s-b"}
     for ns in ("eng", "ops"):

@@ -1045,6 +1045,8 @@ type BulkSetEntry struct {
 	EvidenceClass      *string                       `json:"evidence_class,omitempty"`
 	TTLSeconds         Optional[int64]               `json:"ttl_seconds,omitempty"`
 	Tags               *[]string                     `json:"tags,omitempty"`
+	Stage              *string                       `json:"stage,omitempty"`
+	OnlyFor            *string                       `json:"only_for,omitempty"`
 	Entities           *[]string                     `json:"entities,omitempty"`
 	Relations          *[][3]string                  `json:"relations,omitempty"`
 	Derived            *[]map[string]json.RawMessage `json:"derived,omitempty"`
@@ -16673,6 +16675,8 @@ type MemoryGetByIDOutput struct {
 	Origin              Optional[string]            `json:"origin,omitempty"`
 	Confirmation        Optional[Confirmation]      `json:"confirmation,omitempty"`
 	CheckFlags          Optional[[]CheckFlagOut]    `json:"check_flags,omitempty"`
+	CodeState           json.RawMessage             `json:"code_state,omitempty"`
+	ChangedSince        *string                     `json:"changed_since,omitempty"`
 	Verdict             Optional[string]            `json:"verdict,omitempty"`
 	RecordedAt          Optional[string]            `json:"recorded_at,omitempty"`
 	ValidFrom           Optional[string]            `json:"valid_from,omitempty"`
@@ -16767,6 +16771,8 @@ type MemoryGetOutput struct {
 	Origin              Optional[string]            `json:"origin,omitempty"`
 	Confirmation        Optional[Confirmation]      `json:"confirmation,omitempty"`
 	CheckFlags          Optional[[]CheckFlagOut]    `json:"check_flags,omitempty"`
+	CodeState           json.RawMessage             `json:"code_state,omitempty"`
+	ChangedSince        *string                     `json:"changed_since,omitempty"`
 	Verdict             Optional[string]            `json:"verdict,omitempty"`
 	RecordedAt          Optional[string]            `json:"recorded_at,omitempty"`
 	ValidFrom           Optional[string]            `json:"valid_from,omitempty"`
@@ -17314,6 +17320,8 @@ type MemoryListEntry struct {
 	Origin          Optional[string]         `json:"origin,omitempty"`
 	Confirmation    Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags      Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
+	CodeState       json.RawMessage          `json:"code_state,omitempty"`
+	ChangedSince    *string                  `json:"changed_since,omitempty"`
 	Verdict         Optional[string]         `json:"verdict,omitempty"`
 	RecordedAt      Optional[string]         `json:"recorded_at,omitempty"`
 	ValidFrom       Optional[string]         `json:"valid_from,omitempty"`
@@ -18715,6 +18723,8 @@ type MemorySetInput struct {
 	MemoryType       *string            `json:"memory_type,omitempty"`
 	Value            json.RawMessage    `json:"value"`
 	Tags             *[]string          `json:"tags,omitempty"`
+	Stage            *string            `json:"stage,omitempty"`
+	OnlyFor          *string            `json:"only_for,omitempty"`
 	Entities         *[]string          `json:"entities,omitempty"`
 	Relations        *[][3]string       `json:"relations,omitempty"`
 	Files            Optional[[]string] `json:"files,omitempty"`
@@ -19355,6 +19365,8 @@ type ModelMemoryGetOutput struct {
 	Origin              Optional[string]            `json:"origin,omitempty"`
 	Confirmation        Optional[Confirmation]      `json:"confirmation,omitempty"`
 	CheckFlags          Optional[[]CheckFlagOut]    `json:"check_flags,omitempty"`
+	CodeState           json.RawMessage             `json:"code_state,omitempty"`
+	ChangedSince        *string                     `json:"changed_since,omitempty"`
 	Verdict             Optional[string]            `json:"verdict,omitempty"`
 	RecordedAt          Optional[string]            `json:"recorded_at,omitempty"`
 	ValidFrom           Optional[string]            `json:"valid_from,omitempty"`

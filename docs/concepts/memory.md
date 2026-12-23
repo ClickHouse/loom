@@ -450,7 +450,8 @@ Five operations cover the memory lifecycle:
 A searchable `memory.set` runs these checks in order:
 
 1. **Lock and pin guards** on the row under the key. `memory.lock` (`read_only` or
-   `no_delete`) answers 423 `LOCKED`. A changed value under a pinned key is 409
+   `no_delete`) answers 423 `LOCKED`. A changed value under a key that a pinned row holds,
+   the writer's own or another agent's or session's of the same user and scope, is 409
    `PINNED_CONFLICT`. A byte-identical restatement passes every guard.
 2. **Blacklist.** A value matching a registered pattern is 422 `BLACKLISTED`; in a bulk
    write the entry is skipped. Replicas cache patterns and learn of a change from a
@@ -516,10 +517,11 @@ carries `conflict_verdict`, up to five `peers`, and a `next` hint.
 details, the policies, the Review queue and `conflicts.resolve` are in
 [conflicts and refusal](../features/memory/conflicts-and-refusal.md).
 
-**Pins protect what the user said.** A pinned row is never replaced by a write that does
-not itself pin, by key or by a close value under another key. To change it, use
-`memory.update` (keeps the pin) or `memory.set` with `pinned=true` (re-pins). `memory.for_file` lists
-pinned rows first; no other read orders by the pin.
+**Pins protect what the user said.** A write that does not itself pin never replaces a
+pinned row nor puts another text beside it, whatever agent writes it: by key, or by a close
+value under another key. An agent that is refused keeps following the pinned memory and
+tells its user what it would change. `memory.for_file` lists pinned rows first; no other
+read orders by the pin.
 
 **Consolidation keeps lineage.** `memory.consolidate` (and the consolidation worker, when
 a namespace opts in) merges fragments about one subject into canonical rows with
@@ -1018,6 +1020,10 @@ The links are read where the code is:
   where the deployment's default scope is `all_mine` and the call carries a `repo:`
   tag, also the rows the caller wrote in their other namespaces
   ([reading several namespaces](identities-and-namespaces.md#reading-several-namespaces)).
+  It reads the links of the repository an `extra_namespaces` entry names, else of the
+  one the first `repo:` tag names, else of the addressed namespace when that is a code
+  namespace. A call that names no repository, or one that is not indexed, shows no link
+  state.
   A line whose code changed, was not found again or went says so and
   names the first indexed commit at which it read so, and a line whose code is now at
   another path or symbol says where (each hit lists those links as `code_moved`);
@@ -1029,8 +1035,8 @@ The links are read where the code is:
   written against, or of one that names no code. A row of a review brief's `rationale`
   carries the `memory.for_file` line, so its `line` shows no state for a `fresh` link
   either; its `code_state` field holds the state of every row.
-- `memory.get` returns the links as `code` (each with its lines, any `suggestion`, and
-  `was_path` and `was_symbol` when the code moved); `memory.search` hits
+- `memory.get` and `memory.bulk_get` return the links as `code` (each with its lines, any
+  `suggestion`, and `was_path` and `was_symbol` when the code moved); `memory.search` hits
   read from a memory's own row carry its worst link as `code_state` and, when that is
   `changed`, `unresolved` or `missing`, the commit that put it there, when one is known,
   as `code_changed_since`, and the links now at another path or symbol as `code_moved`
@@ -1072,6 +1078,16 @@ The links are read where the code is:
   `memory.for_file` block and a `context.pack` memory block whose lines show no state
   print no sentence. A review brief's `note` explains the `code_state` field of its
   rows, so a section whose rows are all `fresh` keeps it.
+- `memory.get`, `memory.bulk_get`, `memory.get_by_id` and each entry of `memory.list` carry
+  the worst state of the memory's links as `code_state` and, when that is `changed`,
+  `unresolved` or `missing`, the commit that put it there, when one is known, as
+  `changed_since`, with no `rev` and no day. A memory with no link the caller may see
+  carries neither field, and nothing says that a link was left out. One statement reads the
+  links of a whole page, and none runs when no row names an indexed repository. All but
+  `memory.get` read them only when a ClickHouse pool slot is free and wait at most 250 ms:
+  with no free slot, past that wait, or when the read fails, the rows are served without a
+  state and `degraded` names `code_links_dropped`. A read at another time, a `count_only`
+  list, an `unchanged` answer and `procedure.list` read no link.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a

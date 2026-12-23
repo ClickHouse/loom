@@ -409,6 +409,12 @@ in ClickHouse as before.
     entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with the `valid_to`
     ends it. Both builds write the column as `memory.set` does, so a rollback leaves
     nothing N-1 cannot read.
+    The `stage` and `only_for` of `memory.set` and `memory.pin` do not hold on an N-1
+    replica, which stores the memory decided and everywhere and names both fields in
+    `ignored_args`: `APPLIED_FIELDS` names them, so the SDKs raise `NotAppliedError`. The
+    same save sent again to N narrows or reopens the stored row. On a `memory.bulk_set`
+    entry N-1 drops both without naming them, so send them there once every server is on N.
+    N stores them as tags N-1 already reads, so a rollback leaves nothing it cannot serve.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -2889,23 +2895,24 @@ in ClickHouse as before.
      into its `loom.memory` row, which sets that floor again. While an N-1 replica leads,
      its writes only raise counts N already serves, and both builds read the same cursor in
      `worker_status`. N-1's first passes after N led, or after a rollback, find rows below
-     their totals and raise them again. N's fold also copies the totals it folds into the
-     memory's `memory_reinforcement` row (migration `164_reinforcement_usage_counters.sql`),
-     which N's `memory.list` by score and stack read for their order; a row N-1's fold
-     writes there names no memory, so N orders that memory by its `loom.memory` row, which
-     N-1's fold raised. The same migration stamps the totals' `bumped_at` with the time an
-     event arrived: N-1's fold takes that as a memory's last activity, seconds after the
-     event's own time and later for an event that lands late, where N's takes the event's
-     time. The authority mover still lets N-1's counter `UPDATE` through without passing
-     its scope back; the exemption and `tests/fixtures/previous_usage_fold.py` go once N-1
-     has no such fold. N no longer reads `memory_usage_fold_max_pending_mutations`, and a
-     settings file that still sets it is logged as an unknown key. An N-1 erasure leaves the
-     scope's counter rows, which hold no content. N's sweep of their ids' deletion evidence
-     removes them; once N-1 has swept that evidence, they stay until N erases the namespace,
-     and a snapshot restore that brings one of those ids back serves its old counts until
-     then. `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_usage_fold_worker.py`
-     and `tests/integration/test_pg_authority.py` check N's side, and the mixed-version gate
-     does not check this rule.
+     their totals and raise them again. N's fold also writes the memory's id and the totals
+     it folds into the memory's `memory_reinforcement` row (migration
+     `164_reinforcement_usage_counters.sql`), and N's `memory.list` by score and stack join
+     that row by the id for their order; a row N-1's fold writes there names no memory, so N
+     orders that memory by its `loom.memory` row. The same migration stamps the totals'
+     `bumped_at` with the time an event arrived: N-1's fold takes that as a memory's last
+     activity, seconds after the event's own time and later for an event that lands late,
+     where N's takes the event's time. The authority mover still lets N-1's counter `UPDATE`
+     through without passing its scope back; the exemption and
+     `tests/fixtures/previous_usage_fold.py` go once N-1 has no such fold. N no longer reads
+     `memory_usage_fold_max_pending_mutations`, and a settings file that still sets it is
+     logged as an unknown key. An N-1 erasure leaves the scope's counter rows, which hold no
+     content. N's sweep of their ids' deletion evidence removes them; once N-1 has swept that
+     evidence, they stay until N erases the namespace, and a snapshot restore that brings one
+     of those ids back serves its old counts until then.
+     `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_usage_fold_worker.py` and
+     `tests/integration/test_pg_authority.py` check N's side, and the mixed-version gate does
+     not check this rule.
 
 143. **The roles a token wields on `/v1/whoami`** (`wielded_roles`, no migration): N's
      whoami lists, beside `roles` as minted, the flat roles the checks count, where a
@@ -16345,21 +16352,68 @@ in ClickHouse as before.
      TTL. `tests/unit/test_tracker_source_add.py` checks N's side; the mixed-version
      gate does not check this rule.
 
-711. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+711. **The count that ranks a memory leaves recalls out, and every count is folded once
+     more when no replica folds the earlier one** (`366_usage_formula_gate.sql`, a comment;
+     no new column): N's usage fold writes a memory's write-time count plus its reported
+     use, citations and evidence, less harm, into `memory_reinforcement`; N-1's adds its
+     recalls too, and takes the last recall as the time the boost decays from. While both
+     builds serve, either may lead the fold, and each writes its own count for the memories
+     whose usage moved, which both builds rank by. The first pass on N that finds every live
+     replica on the migration folds the totals from the start. It writes a memory that was
+     only ever recalled back to its write-time count, also where the row names no memory, as
+     rows older than rule 142's migration do. From then on the cursor N saves in
+     `worker_status` holds a fifth element, the count's name, so no later leader starts
+     over. An org whose work this cell does not take during that pass keeps its earlier
+     counts, and each of its memories is folded by N's count when its usage next moves.
+     N-1 reads such a cursor as none: after a rollback its first pass folds the totals
+     from the start by its own count and saves four elements, and N starts over after the
+     next upgrade. N-1's `memory.list` by score and stack order by the totals on the row,
+     which N keeps writing for each memory it folds. N writes no row for a memory that was
+     only recalled and has none, so until N-1 folds that memory its stack leaves it out and
+     its list ranks it by the counts of its `loom.memory` row.
+     `tests/unit/test_usage_fold_worker.py` and `tests/integration/test_rank_by_use.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+712. **The ledger's digest of a call leaves out a value its op holds only as a keyed
+     hash** (no migration, no statement; the stored form is `args['_sha256']` of a
+     `loom.agent_events` row): N builds the `args` map of a call and its digest without
+     every input field its op marks `LEDGER_HIDDEN` (the `subjects` of `grants.resolve`,
+     the `cases` of `knowledge.suites.publish`, the `case` of
+     `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
+     `knowledge.source.update`) and without every argument such an op does not declare
+     (`event_args.read_args`); the row of a `policy.check` call reads the call it judges
+     the same way. N-1 digests them, so its digest of a call that sends such a field, or
+     an argument such an op does not declare, is another value; for every other call both
+     builds store the same digest. A `grants.resolve` call that sends no other argument
+     has no `_sha256` on N. Each build writes its own rows and no build rewrites one, so a
+     row N-1 wrote keeps its digest, which a reader can test a guessed value against, for
+     as long as the ledger keeps the row: the days of its namespace's `retention_days`,
+     else of its org's default (`org.set_retention`), else of
+     `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with none of the three. One reader
+     compares these digests: a history rule whose leaf names `_sha256` in `args_equal`, on
+     the gate and in `policy.check`. On N two calls that differ only in such a field are
+     one call to such a leaf, and for a call left with no `_sha256` the leaf does not hold
+     (`skipped: args reference unresolved`), as for any call whose map keeps no argument.
+     For a call that sends such a field, such a leaf matches only the rows of the build
+     that judges the call, until every replica runs N and the leaf's window has passed.
+     Rolled back, N-1 reads the rows N wrote for such a call as rows of another call, and
+     digests the field again in the rows it writes. `tests/unit/test_ledger_keyed_args.py`
+     checks N's side; the mixed-version gate does not check this rule.
+713. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `366_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `367_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `154_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
      `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 366, or
+     replica, in every deployment sharing the database, has a schema version below 367, or
      no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 366 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 367 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
      N-1's `org.create`, sign-up and import worker do not read an absorb's claim of the

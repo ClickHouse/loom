@@ -13,8 +13,8 @@ RECALL_MODES: Final = ("first", "topic", "on", "off")
 RECALL_ARMS: Final = ("on", "holdout")
 _VERSION = re.compile(r"[0-9A-Za-z.+-]{1,32}")
 _REASON = re.compile(r"[a-z_]{1,32}")
-_MAX_REASONS = 16
-_MAX_COUNT = 100_000
+_MAX_REASONS = 16  # not a setting: the wire contract
+_MAX_COUNT = 100_000  # not a setting: the wire contract
 
 
 def mode_word(value: Any) -> str:

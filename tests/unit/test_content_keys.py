@@ -19,7 +19,7 @@ from cryptography.exceptions import InvalidTag
 
 from server.core import key_rewrite
 from server.core.seal import SEALED
-from server.erasure.domain.scopes import PERSON_COLUMNS
+from server.erasure.domain.scopes import MEMORY_ACTS, MEMORY_PRINCIPALS, PERSON_COLUMNS
 from server.erasure.store import consent, steps_pg
 from server.knowledge.domain import sealed_documents
 from server.memory.domain import sealed_memory
@@ -136,6 +136,10 @@ _GENERATED_READ = re.compile(r"(?:\brow'?|\)|\})\s*(?:->>?|#>>?)\s*'\{([^}']+)\}
 # plain fields only: the column constants they iterate are checked below. A new read changes
 # a count; a reformat or a moved line does not.
 _PLAIN_GENERATED_READS = {
+    ("server/erasure/store/steps_pg.py", "MEMORY_ACTS[column]"): 1,
+    ("server/erasure/store/steps_pg.py", "RESOLVER"): 1,
+    ("server/erasure/store/steps_pg.py", "c"): 1,
+    ("server/erasure/store/steps_pg.py", "column"): 1,
     ("server/erasure/store/steps_pg.py", "k"): 1,
     ("server/erasure/store/steps_pg.py", "key"): 1,
     ("server/erasure/store/steps_pg.py", "set_at"): 1,
@@ -206,6 +210,7 @@ def test_no_statement_reads_a_sealed_field() -> None:
     assert generated == _PLAIN_GENERATED_READS, generated
     for columns in (
         (*PERSON_COLUMNS, *PERSON_COLUMNS.values()),
+        (*MEMORY_PRINCIPALS, *MEMORY_ACTS.values()),
         source_access._METADATA,
         source_documents._TITLE_COLUMNS,
         pg_memory._HEAD_FIELDS,
