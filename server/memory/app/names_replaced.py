@@ -86,6 +86,8 @@ log = logging.getLogger(__name__)
 # not a setting: how long a list answers before it is refreshed, and before every row of it
 # is judged again
 REFRESH_S: Final = 60.0
+# not a setting: the hour within which the provenance page says a refresh sees a new text of
+# a successor that is no decision itself
 REJUDGE_S: Final = 3600.0
 # not a setting: the life of a list nobody refreshes, and of what `_read_uses` read of a name
 KEEP_S: Final = 600.0
@@ -99,6 +101,8 @@ STATEMENT_S: Final = 2.0
 # name a list holds
 ROWS_READ: Final = 4_000
 BUILD_SLICE: Final = 300
+# not a setting: the newest replaced decisions a list keeps, as the history page states; the
+# list is held per process and namespace
 REPLACEMENTS_MAX: Final = 2_000
 # not a setting: the newest replaced texts of one row, and the pairs of texts one thread
 # hop compares
@@ -109,8 +113,12 @@ GENERAL_OVER: Final = 20
 # not a setting: the names of a page asked for that, the rows of a page confirmed, the
 # candidates of one row confirmed, and the marks shown on it
 NAMING_MAX: Final = 8
+# not a setting: the rows of a page one confirmation reads, so it fits the slice `SLICE_S` gives
 ROWS_MAX: Final = 20
+# not a setting: the newest candidates of one row a confirmation checks, as the provenance
+# page states
 CANDIDATES_MAX: Final = 20
+# not a setting: the marks `names_replaced` carries, at most 3 as the op reference states
 SHOWN_MAX: Final = 3
 
 # The `degraded` effect of marks that could not be read.
