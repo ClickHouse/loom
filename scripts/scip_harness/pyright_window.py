@@ -1,30 +1,29 @@
 """The scip-pyrightconfig.json that narrows a run_python_delta.sh delta to its window.
 
-scip-python reads scip-pyrightconfig.json before pyrightconfig.json. For a delta with a
-base the harness writes one: the checkout's pyrightconfig.json with `include` set to the
-window's changed files, so scip-python indexes those and the files they import, directly
-or through other files, and no other. Its first line marks it as the harness's. Each pass
-removes a marked file before it indexes, since one a killed pass left behind would narrow
-the pass, even a full one, to that window, and removes its own when it ends.
+scip-python reads scip-pyrightconfig.json before pyrightconfig.json. For a delta with a base
+the harness writes one: the checkout's pyrightconfig.json with `include` set to the window's
+changed files, so scip-python indexes those and the files they import, directly or through
+other files, and no other. Its first line marks it as the harness's. Each pass removes a
+marked file before it indexes, since one a killed pass left behind would narrow the pass,
+even a full one, to that window, and removes its own when it ends.
 
     pyright_window.py clear <checkout>
     pyright_window.py write <checkout> <changed.txt>
 
-<changed.txt> is the window's NUL-separated list (lib.sh `window_files`). `write` writes
-nothing, and the pass indexes the whole tree, when the checkout has a
-scip-pyrightconfig.json of its own, when its pyrightconfig.json names its own `include`
-or is not plain JSON, or when a changed file lies under an `exclude` entry: a list of
-changed files cannot stand in for what that config selects. scip-python drops an
-excluded file from `include`, while a whole-tree pass indexes it when a file it indexes
-imports it.
+<changed.txt> is the window's NUL-separated list (lib.sh `window_files`). The window config
+also sets `exclude` to an entry that matches no source: with only files in `include`, an
+`exclude` entry could only drop a changed file, which would keep its old rows. So the window
+indexes a changed file the checkout excludes, which a whole-tree pass does only when a file
+it indexes imports it. `write` writes nothing, and the pass indexes the whole tree, when the
+checkout has a scip-pyrightconfig.json of its own, or a pyrightconfig.json that names an
+`include` or that the harness cannot read as one plain JSON object of the checkout: a list
+of changed files cannot stand in for what that config selects.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import posixpath
-import re
 import sys
 from pathlib import Path
 
@@ -33,8 +32,6 @@ CONFIG = "scip-pyrightconfig.json"
 MARK = "// written by run_python_delta.sh for one window and removed when the pass ends"
 # more than any config holds
 _READ_LIMIT = 1 << 20
-# what pyright excludes when a config names no exclude
-_DEFAULT_EXCLUDES = ["**/node_modules", "**/__pycache__", "**/.*"]
 USAGE = "usage: pyright_window.py clear <checkout> | write <checkout> <changed.txt>"
 
 
@@ -48,39 +45,6 @@ def _read(path: Path, size: int) -> str | None:
             return f.read(size)
     except (OSError, ValueError):
         return None
-
-
-def _exclude_pattern(entry: str) -> re.Pattern[str]:
-    """pyright's pattern for an `exclude` entry, matched against "/" followed by a path
-    of the checkout: the entry's path and everything below it, with `**` for any
-    directories and `*` and `?` for characters of one name."""
-    # pyright turns a backslash into a slash
-    names = posixpath.normpath(entry.replace("\\", "/")).split("/")
-    pattern = ""
-    for name in names:
-        if name in ("", "."):
-            continue
-        if name == "**":
-            pattern += "(/[^/]+)*?"
-        else:
-            pattern += "/" + "".join(
-                "[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in name
-            )
-    # case-blind, as pyright is on a case-insensitive file system: a match too many only
-    # costs a whole-tree pass
-    return re.compile(f"{pattern}($|/)", re.IGNORECASE)
-
-
-def _excludes(config: dict[str, object]) -> list[re.Pattern[str]]:
-    """The exclude entries scip-python applies: the config's relative paths, or pyright's
-    defaults when it names none."""
-    entries = config.get("exclude")
-    own = [
-        entry
-        for entry in (entries if isinstance(entries, list) else [])
-        if isinstance(entry, str) and not posixpath.isabs(entry)
-    ]
-    return [_exclude_pattern(entry) for entry in own or _DEFAULT_EXCLUDES]
 
 
 def clear(checkout: Path) -> None:
@@ -107,11 +71,9 @@ def write(checkout: Path, changed: list[str]) -> str:
         return ">> pyrightconfig.json is not a plain JSON object: indexing the whole tree"
     if config.get("include"):
         return ">> pyrightconfig.json names an include: indexing the whole tree"
-    excludes = _excludes(config)
-    for name in changed:
-        if any(exclude.match("/" + name) for exclude in excludes):
-            return f">> {name} lies under an exclude entry: indexing the whole tree"
     config["include"] = changed
+    # an empty list would bring pyright's defaults back, and this file is no source
+    config["exclude"] = [CONFIG]
     # "x" fails on anything already at the name, a link to a file yet to exist included
     with path.open("x", encoding="utf-8") as f:
         f.write(f"{MARK}\n{json.dumps(config, indent=1)}\n")

@@ -1,9 +1,9 @@
 """run_python_delta.sh narrows a delta with a base to its window: scip-python reads a
-scip-pyrightconfig.json that is the checkout's pyrightconfig.json with `include` set to
-the window's changed .py files, and the file is gone when the pass ends, failed or not. A
-first run reads the whole tree, as does a delta whose checkout has a config that selects
-the files itself or excludes a changed file. A window config a killed pass left behind is
-removed before the next pass indexes."""
+scip-pyrightconfig.json that is the checkout's pyrightconfig.json with `include` set to the
+window's changed .py files, and the file is gone when the pass ends, failed or not. A first
+run reads the whole tree, as does a delta whose checkout has a config that selects the files
+itself. A changed file the checkout excludes is indexed too. A window config a killed pass
+left behind is removed before the next pass indexes."""
 
 from __future__ import annotations
 
@@ -109,10 +109,14 @@ def test_a_delta_reads_the_windows_changed_files_and_removes_the_config(
     done = t.run(t.base, _commit(t.repo, "edit a, add d, delete c"))
     assert done.returncode == 0, done.stdout + done.stderr
     assert t.indexed and t.seen.exists()
-    # every setting of the config scip-python would read, `include` the window's .py files
+    # every setting of the config scip-python would read but `include` and `exclude`
     pyright = json.loads((t.repo / "pyrightconfig.json").read_text())
     assert "include" not in pyright
-    assert _window_config(t.seen.read_text()) == {**pyright, "include": ["src/a.py", "src/d.py"]}
+    assert _window_config(t.seen.read_text()) == {
+        **pyright,
+        "include": ["src/a.py", "src/d.py"],
+        "exclude": [_WINDOW_CONFIG],
+    }
     assert not t.left_behind
     delta = json.loads(t.delta.read_text())
     assert delta["base"] == t.base and delta["deleted_files"] == ["src/c.py"]
@@ -187,22 +191,22 @@ def test_a_delta_whose_checkout_selects_its_files_reads_the_whole_tree(
 
 
 @pytest.mark.parametrize(
-    ("config", "changed", "excluded"),
+    ("config", "changed"),
     [
-        (None, "build_tools/helpers.py", True),
-        ('{"exclude": ["vendor"]}', "vendor/pkg/mod.py", True),
-        ('{"exclude": ["./src/**/gen?"]}', "src/deep/er/gen1/mod.py", True),
-        ('{"extraPaths": ["lib"]}', ".github/scripts/release.py", True),
-        ('{"exclude": ["vendor"]}', "vendored/mod.py", False),
+        (None, "build_tools/helpers.py"),
+        ('{"exclude": ["vendor"]}', "vendor/pkg/mod.py"),
+        ('{"extraPaths": ["lib"]}', ".github/scripts/release.py"),
+        ('{"exclude": ["/abs"]}', ".github/scripts/release.py"),
     ],
-    ids=["harness's exclude", "own exclude", "wildcards", "pyright's default", "beside one"],
+    ids=["harness's exclude", "own exclude", "pyright's default", "absolute entry"],
 )
-def test_a_delta_that_changes_an_excluded_file_reads_the_whole_tree(
-    tmp_path: Path, config: str | None, changed: str, excluded: bool
+def test_a_delta_that_changes_an_excluded_file_indexes_it_in_the_window(
+    tmp_path: Path, config: str | None, changed: str
 ) -> None:
-    """scip-python leaves an excluded file out of `include`, while a whole-tree pass
-    indexes it when a file it indexes imports it: the window would keep the file's old
-    rows. A config that names no exclude gets pyright's defaults."""
+    """With only files in `include`, an `exclude` entry could only drop a changed file,
+    which would keep its old rows. The window's entry matches no source, and is there
+    because an empty list, like a config that names no exclude or only absolute ones, gets
+    pyright's defaults, which drop `.github/`."""
     t = _Tree(tmp_path, {"pyrightconfig.json": config} if config else None)
     path = t.repo / changed
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -211,11 +215,12 @@ def test_a_delta_that_changes_an_excluded_file_reads_the_whole_tree(
     done = t.run(t.base, _commit(t.repo, f"edit a and {changed}"))
     assert done.returncode == 0, done.stdout + done.stderr
     assert t.indexed and not t.left_behind
-    if excluded:
-        assert f"{changed} lies under an exclude entry: indexing the whole tree" in done.stdout
-        assert not t.seen.exists()
-    else:
-        assert _window_config(t.seen.read_text())["include"] == ["src/a.py", changed]
+    pyright = json.loads((t.repo / "pyrightconfig.json").read_text())
+    assert _window_config(t.seen.read_text()) == {
+        **pyright,
+        "include": sorted(["src/a.py", changed]),
+        "exclude": [_WINDOW_CONFIG],
+    }
 
 
 def test_a_linked_pyrightconfig_reads_the_whole_tree_and_says_why(tmp_path: Path) -> None:

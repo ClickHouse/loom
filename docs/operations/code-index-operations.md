@@ -917,15 +917,16 @@ sandbox `LOOM_CODE_SANDBOX_MEMORY_MB` with it.
 checkout's `pyrightconfig.json` with `include` set to the window's changed `.py` files.
 scip-python indexes those and the files they import, directly or through other files, so a
 pass's memory and time follow that import closure rather than the size of the tree, and a
-window with a file whose imports reach most of the tree costs about as much as a
-whole-tree pass. The file is removed when the pass ends, and a pass removes one a killed
-pass left behind before it indexes. A first run indexes the whole tree, and so does a
-delta when the checkout has its own `scip-pyrightconfig.json`, when its
-`pyrightconfig.json` names an `include` or is not plain JSON, or when a changed file lies
-under an `exclude` entry of that config (pyright's defaults when it names none). A list of
-changed files cannot stand in for what that config selects: scip-python leaves an excluded
-file out of `include`, while a whole-tree pass indexes it when a file it indexes imports
-it.
+window with a file whose imports reach most of the tree costs about as much as a whole-tree
+pass. The window config's `exclude` matches no source: an entry there could only leave a
+changed file out, which would keep its old rows. So a changed file under the checkout's
+`exclude` is indexed too, which a whole-tree pass does only when a file it indexes imports
+it. The file is removed when the pass ends, and a pass removes one a killed pass left behind
+before it indexes. A first run indexes the whole tree, and so does a delta when the checkout
+has its own `scip-pyrightconfig.json`, when its `pyrightconfig.json` names an `include`, or
+when the harness cannot read that file as one plain JSON object of the checkout, as with a
+link to a shared config; the pass's output names which. A list of changed files cannot stand
+in for what such a config selects.
 
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left
