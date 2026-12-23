@@ -10,10 +10,11 @@ import {
   type LinkAuditSample,
 } from "../../api/linkAudits";
 import { listKnowledgeSources } from "../../api/knowledgeSources";
-import { toastError } from "../../components/Toast";
+import { toast, toastError } from "../../components/Toast";
 import { Panel, SectionHeading, LoadingSkeleton } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { Skeleton } from "../../components/Skeleton";
+import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { pct, toPromote } from "../../lib/linkAudit";
@@ -30,7 +31,9 @@ import { useUrlParam } from "../../lib/useUrlParam";
  * a source's Audit links set. Each card shows the text that matched, its item, the relation
  * and both ends, with Correct, Incorrect and Skip in Tab order (Skip alone on a card whose
  * item changed since, which shows no text); a label moves the focus to the next card's
- * first button.
+ * first button. A label the server refuses because the item changed since the card was
+ * drawn, or because the sample is gone, takes the card off without skipping it, so a later
+ * draw brings a changed one back cut from the item's text now.
  */
 
 /** Samples asked for at a time. */
@@ -71,6 +74,10 @@ export function emptyWords(a: Pick<LinkAudit, "labels" | "unlabelled">, skipped:
   if (a.labels > 0 && a.unlabelled === 0) return "Every sample of this version is labelled.";
   return "No link of this version can be sampled right now.";
 }
+
+/** Why a label the server refused took its card off. */
+const LABEL_STALE = "The item changed since this sample was drawn. A later draw shows it as it is now.";
+const LABEL_GONE = "This sample can no longer be labelled.";
 
 /** An end's state in words; a state a later server answers shows as its own word. */
 const END_STATE: Record<string, string> = {
@@ -268,7 +275,12 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
       setAudit(await auditLinks(identity, source, extractor, request));
       leave(sample);
     } catch (e) {
-      toastError("Couldn't save the label", e);
+      const gone = e instanceof ApiError && e.status === 404;
+      if (gone || (e instanceof ApiError && e.detail.reason === "audit_sample_stale")) {
+        // Not skipped: the next draw answers a changed sample again, cut from its text now.
+        toast(gone ? LABEL_GONE : LABEL_STALE, "info");
+        leave(sample);
+      } else toastError("Couldn't save the label", e);
     } finally {
       setSending(sample.sample_id, false);
     }

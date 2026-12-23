@@ -324,20 +324,24 @@ _COUNTS: Final = (
 
 async def org_label_counts(org: str, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """The labels of every extractor version of the org that has any, by (namespace,
-    source, extractor, version)."""
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT namespace, source_name, extractor_id, extractor_version, {_COUNTS} "
-        "WHERE org = {org:String} AND removed = 0 "
-        "GROUP BY namespace, source_name, extractor_id, extractor_version",
-        params={"org": org},
-    )
+    source, extractor, version): read on every replica's writes, so the serving index a
+    label drops is read again with that label."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT namespace, source_name, extractor_id, extractor_version, {_COUNTS} "
+            "WHERE org = {org:String} AND removed = 0 "
+            "GROUP BY namespace, source_name, extractor_id, extractor_version",
+            params={"org": org},
+        )
     return [dict(r) for r in rows]
 
 
 async def labelled_orgs(*, ch: _CHClient | None = None) -> list[str]:
-    """The orgs that hold a label of any extractor version, sorted."""
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT org FROM {AUDIT_TABLE} FINAL "
-        "WHERE removed = 0 AND label != 'unlabelled' ORDER BY org"
-    )
+    """The orgs that hold a label of any extractor version, sorted, read on every
+    replica's writes."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT org FROM {AUDIT_TABLE} FINAL "
+            "WHERE removed = 0 AND label != 'unlabelled' ORDER BY org"
+        )
     return [str(r["org"]) for r in rows]

@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.core.content_tag import CONTENT
+from server.knowledge.domain.reference_rules import RULE_ID
 
 AuditAction = Literal["status", "sample", "label"]
 AuditLabel = Literal["correct", "incorrect"]
@@ -28,11 +29,7 @@ class KnowledgeLinksAuditInput(BaseModel):
     )
     source: str = Field(..., min_length=1, max_length=128, description="The source's name.")
     extractor: str = Field(
-        ...,
-        min_length=1,
-        max_length=64,
-        pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$",
-        description="The extractor's id in the source's profile.",
+        ..., pattern=RULE_ID, description="The extractor's id in the source's profile."
     )
     version: int | None = Field(
         None, ge=1, description="The extractor's version. Default: the one the profile runs now."

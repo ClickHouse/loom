@@ -421,8 +421,9 @@ shows the text that matched, with the item it was found in, the relation and bot
 **Skip** leaves a sample for later. The header shows the counts, the interval and how
 many more correct labels would pass the version. A sample whose item has changed since
 it was drawn shows no text and offers only **Skip**, and the server refuses a label for
-it (409 `audit_sample_stale`); a later draw cuts it again from the item's text when the
-match is still there. Only items you can read are sampled.
+it (409 `audit_sample_stale`): a card whose label is refused so, or whose sample is gone,
+leaves without a skip, and a later draw cuts a changed one again from the item's text
+when the match is still there. Only items you can read are sampled.
 
 Fix an extractor below the floor by narrowing its pattern or adding a validator, check
 the change with a dry run and apply it with a new `version`. The admins' worklist lists

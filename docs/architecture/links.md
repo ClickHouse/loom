@@ -1085,18 +1085,20 @@ with `strong` leaves it out, and `all` answers it as `lead`. An earlier version 
 the profile no longer runs serves leads until the backfill derives its owners again.
 
 **Serving index.** `serving_index` reads every current extractor version of an org's
-active sources with its labels in three statements, whatever the number of sources: the
-sources (their addresses, kinds and access, no secret, config or item), their profiles
-(`source_profile.read_org`) and the label counts, and a fourth for the namespaces' live
+active sources with its labels in three statements: the sources (their addresses, kinds
+and access, no secret, config or item), their profiles (`source_profile.read_org`, one
+statement for each 69 sources) and the label counts, and a fourth for the namespaces' live
 mirrors when a source is mirrored, whose versions are listed under the mirror that holds
 their copies. It is kept 30 s per replica, the reads that miss an org's entry at once
-share one read, and a label drops the labelling replica's entry. A source whose links are
+share one read, and a label drops the labelling replica's entry: the label counts are read
+on every replica's writes, so the next read holds the label. A source whose links are
 off, a worker's source and a mirrored source in a namespace with no mirror list nothing.
 `item_links_read.scope_for` binds the pairs of owner namespace and asserter that serve
-strong, within the reader's namespaces, as `StrongOnly`; past 4,096 pairs, or when the
-index cannot be read, it binds `EVERY_EXTRACTOR`, so every extractor row reads as a lead,
-and the answer's `degraded` says so (`knowledge: extractor_links_lead`, with
-`serving_over_bound` or `serving_unread`).
+strong, within the reader's namespaces, as `StrongOnly`, in one parameter. Past what one
+form field carries (64 KiB as the driver renders the pairs: about 700 to 1,500 pairs, by
+the length of their names), or when the index cannot be read, it binds `EVERY_EXTRACTOR`, so
+every extractor row reads as a lead, and the answer's `degraded` says so
+(`knowledge: extractor_links_lead`, with `serving_over_bound` or `serving_unread`).
 
 **Samples.** A sample is a row of `link_audit_labels` keyed by the source's registration
 namespace and name, the extractor id and version, and the link's key hashed (16 hex
@@ -1116,10 +1118,12 @@ threads, and the asserter's bloom filter skips the granules that hold none
 keeps those whose newest version is live, as the write path reads them.
 
 A link is kept only when the caller may read its owner and both ends, and when the
-extractor's match that asserts it is found in the owner's live text: the extractor runs
-on the title and body joined by a blank line, and a match's output is compared with the
-stored row as the write path stores it, its addresses in their stored form, its relation
-under its registered name and its ends swapped for an inverse spelling. Each link an arm
+extractor's match that asserts it is found in the owner's live text: the extractor runs on
+the title and on the body as the derive runs it, the span counts characters in the two
+joined by a blank line, and a match's output is compared with the stored row as the write
+path stores it, its addresses in their stored form, its relation under its registered name
+and its ends swapped for an inverse spelling. The matching of a round's owners runs in one
+worker thread once their text passes 16,384 characters, as the derive's does. Each link an arm
 examines moves it past that link, kept or left out (an owner or end the caller cannot
 read, an end Loom does not store, a match no longer in the text), so a draw reads on for
 up to three rounds until it has the samples wanted, and the next draw reads on from
@@ -1135,12 +1139,14 @@ version 1 and every label a later one, so a draw repeated by a concurrent call n
 undoes a label. Unlabelled samples are answered again before new ones are drawn. One whose
 owner changed since is cut again from the owner's text now when the match is still there,
 stored as a later version that a label still outranks; one whose match is gone answers
-`stale` and no text, after the fresh samples, so stale samples never fill an answer. An
-answer that serves a span records a read receipt for the owner, and only the samples
-answered are built, so no receipt names an owner whose text the answer leaves out. Only
-the reads of `link_audit_labels` read every replica's writes, so a call sees the samples
-and labels an earlier one wrote; the draw's reads of the links and items do not wait on
-them.
+`stale` and no text, after the fresh samples, so stale samples never fill an answer. The
+unlabelled samples are read 50 at a time, in sample-id order, until the call holds as many
+with text as it answers, so a call reads what it answers rather than every sample
+waiting. An answer that serves a span records a read receipt for the owner, and only the
+samples answered are built, so no receipt names an owner whose text the answer leaves out.
+The reads of `link_audit_labels` read every replica's writes, so a call sees the samples
+and labels an earlier one wrote, and so does the liveness check of the found links, as the
+write path reads them; the draw's arms and its reads of the items do not wait on them.
 
 **Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
 admin, each current version of the namespace's sources that serves leads, with the labels

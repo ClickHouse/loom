@@ -7,10 +7,11 @@ read, a span cut from text of another revision or counted from the body alone, a
 receipt for an owner the answer does not show, a label of a sample the caller may not
 read answered otherwise than a missing one, a label of a sample whose text changed, a
 sample or label of a version the profile no longer runs, a mirrored source left out of
-its audit, draw positions kept past the hour from the first draw or moved by a draw whose
-samples were not stored, a serving index read per source, an index that cannot be read
-serving extractor rows strong or saying nothing of it, a downgrade bound past what one
-parameter holds, and a source list or worklist that names a version's audit wrongly."""
+its audit, waiting samples read past those a call answers, draw positions kept past the
+hour from the first draw or moved by a draw whose samples were not stored, a serving index
+read per source, an index that cannot be read serving extractor rows strong or saying
+nothing of it, a downgrade bound past what one parameter holds as it is rendered, and a
+source list or worklist that names a version's audit wrongly."""
 
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ import pytest
 
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
+from server.core import ch_params
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     LoomServerError,
@@ -152,6 +154,8 @@ class World:
         self.candidate_calls: list[dict[str, Any]] = []
         self.scopes = 0
         self.text_reads = 0
+        # the owners each text read took
+        self.read_owners: list[list[str]] = []
         self.rows: dict[str, dict[str, Any]] = {}
         self.inserted: list[dict[str, Any]] = []
         self.noted: list[tuple[str, str, int]] = []
@@ -270,6 +274,7 @@ class World:
 
         async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[DocumentRow]:
             w.text_reads += 1
+            w.read_owners.append(list(uris))
             return [w.docs[u] for u in uris if u in w.docs]
 
         monkeypatch.setattr(sources_store, "get_source", get_source)
@@ -606,6 +611,32 @@ async def test_receipts_name_only_the_samples_answered(world: World) -> None:
     assert world.candidate_calls == []
 
 
+async def test_waiting_samples_are_read_until_the_count_is_held(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The samples waiting unlabelled are read a batch at a time, in sample-id order, until
+    a call holds as many as it answers: a call for one reads the first batch alone, so its
+    cost follows the count rather than the samples waiting."""
+    monkeypatch.setattr(link_audits, "_TEXT_BATCH", 2)
+    world.docs = {u: _doc(u, f"Ticket {u[-1]}", "Blocked by OPS-7.") for u in (A, B, C)}
+    world.docs[TARGET] = _doc(TARGET, "Root", "x")
+    span = (len("Ticket 1\n\nBlocked by "), len("Ticket 1\n\nBlocked by OPS-7"))
+    for n, u in (("a1", A), ("b1", B), ("c1", C)):
+        drawn = _link(u, sample_id=f"00000000000000{n}")
+        world.rows[drawn["sample_id"]] = _stored(drawn, 4, span)
+
+    one = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+
+    assert [s.sample_id for s in one.samples] == ["00000000000000a1"]
+    assert world.read_owners == [[A, B]]
+    world.read_owners.clear()
+    every = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=3))
+    assert [s.sample_id for s in every.samples] == [
+        f"00000000000000{n}" for n in ("a1", "b1", "c1")
+    ]
+    assert world.read_owners == [[A, B], [C]] and world.candidate_calls == []
+
+
 async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
     """A mirrored source's links live in its namespace's mirror, under its id: the draw
     starts from the mirror's copies, reads its asserter there, and shows each owner by
@@ -636,9 +667,12 @@ async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
     assert empty.samples == [] and world.starts_reads == []
 
 
-async def test_the_arms_keep_the_hour_of_the_first_draw(world: World) -> None:
+async def test_the_arms_keep_the_hour_of_the_first_draw(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A draw that moves the arms again keeps the time the first one stored them at, so
-    they expire an hour after it however often admins draw."""
+    they expire an hour after it however often admins draw: past that hour a draw starts
+    from the starts again."""
     owners = [f"https://tracker.example.com/OPS/{100 + i}" for i in range(12)]
     world.docs = {u: _doc(u, "Ticket", "Blocked by OPS-7.") for u in owners}
     world.docs[TARGET] = _doc(TARGET, "Root", "x")
@@ -646,17 +680,23 @@ async def test_the_arms_keep_the_hour_of_the_first_draw(world: World) -> None:
     world.hidden = set(owners)
     world.candidates = [_link(u, sample_id=f"{i:016x}") for i, u in enumerate(owners)]
     world.starts = [owners[0]]
-    arms_key = (ORG, NS, ASSERTER)
+    now = [time.monotonic()]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
-    await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
-    first = link_audits._arms.get(arms_key)
-    await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
-    again = link_audits._arms.get(arms_key)
+    async def draw() -> None:
+        await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
 
-    assert first is not None and again is not None
-    assert again.at == {owners[0]: None} != first.at and again.started == first.started
-    expires = link_audits._arms._items[arms_key].expires
-    assert expires == pytest.approx(first.started + 3_600, abs=1e-3)
+    await draw()  # moves the arm past every link, one round of four at a time
+    now[0] += 1_800
+    await draw()  # finds no link past it: the arm is at the end
+    calls = len(world.candidate_calls)
+    now[0] += 1_799
+    await draw()
+    # Still the hour of the first draw: the arm at the end reads nothing.
+    assert len(world.candidate_calls) == calls
+    now[0] += 2
+    await draw()
+    assert world.candidate_calls[calls]["arms"] == [Position(owners[0])]
 
 
 async def test_a_failed_insert_leaves_the_arms_where_they_were(world: World) -> None:
@@ -874,25 +914,50 @@ async def test_serving_index_unreadable_fails_closed(
     assert degradations.current() == ["knowledge: extractor_links_lead (serving_unread)"]
 
 
-async def test_downgrade_binds_the_strong_pairs_in_reach_up_to_the_bound(
+async def test_downgrade_binds_the_strong_pairs_in_reach(
     monkeypatch: pytest.MonkeyPatch, fresh: None
 ) -> None:
-    degradations.begin()
     IndexReads(monkeypatch, [_counts(NS, "tickets", "ticket_refs", 2, 73, 0)])
     assert await link_audits.downgrade_for(ORG, [NS]) == StrongOnly(frozenset({(NS, ASSERTER)}))
     # A fresh inline extractor serves leads: no pair of its namespace is bound.
     link_audits._serving.clear()
     IndexReads(monkeypatch, [])
     assert await link_audits.downgrade_for(ORG, [NS]) == StrongOnly(frozenset())
-    many = frozenset(
-        (NS, f"extractor:s{i}/x@1") for i in range(link_audits.DOWNGRADED_PAIRS_MAX + 1)
-    )
-    link_audits._serving.put(ORG, link_audits.ServingIndex((), many))
+
+
+def _mirrored_pair(i: int) -> tuple[str, str]:
+    """A strong pair as a mirrored source's shipped extractor names it, by the source's id."""
+    return ("platform-eng", f"extractor:11111111-2222-4333-8444-{i:012x}/closing_references@1")
+
+
+async def test_downgrade_binds_what_one_parameter_carries(fresh: None) -> None:
+    """The strong pairs in reach are bound while the links read's one parameter carries
+    them as the driver renders them; one pair more and every extractor link of the read
+    is a lead, which its answer says."""
+    degradations.begin()
+    pairs: list[tuple[str, str]] = []
+    size = 2
+    while size + ch_params.rendered_width(_mirrored_pair(len(pairs))) <= ch_params.FIELD_BYTES:
+        size += ch_params.rendered_width(_mirrored_pair(len(pairs)))
+        pairs.append(_mirrored_pair(len(pairs)))
+    link_audits._serving.put(ORG, link_audits.ServingIndex((), frozenset(pairs)))
+
+    down = await link_audits.downgrade_for(ORG, ["platform-eng"])
+
+    assert isinstance(down, StrongOnly) and len(down.pairs) == len(pairs)
+    terms = item_links_read.authority_terms(SimpleNamespace(downgraded=down), "strong")  # type: ignore[arg-type]
+    bound = terms.params["strong"]
+    assert ch_params.fits(bound)
+    assert not ch_params.fits([*bound, _mirrored_pair(len(pairs))])
     assert degradations.current() == []
-    assert await link_audits.downgrade_for(ORG, [NS]) is EVERY_EXTRACTOR
-    # Past the bound every extractor link of the read is a lead, which its answer says.
+    # Strong pairs of a namespace the reader does not read are not bound.
+    assert await link_audits.downgrade_for(ORG, [NS]) == StrongOnly(frozenset())
+
+    link_audits._serving.put(
+        ORG, link_audits.ServingIndex((), frozenset([*pairs, _mirrored_pair(len(pairs))]))
+    )
+    assert await link_audits.downgrade_for(ORG, ["platform-eng"]) is EVERY_EXTRACTOR
     assert degradations.current() == ["knowledge: extractor_links_lead (serving_over_bound)"]
-    assert await link_audits.downgrade_for(ORG, ["ops"]) == StrongOnly(frozenset())
 
 
 async def test_a_below_floor_default_is_due_and_counted(

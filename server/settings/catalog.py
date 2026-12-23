@@ -9918,7 +9918,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # up to 100 key-range arms of item_links (about two granules of each part each, read
     # without FINAL), the found owners' newest links, heads and text and the visibility
     # checks, and one insert. The first sample of a source each hour also reads its item
-    # addresses in hash order (about 70 ms over 1,000,000 items on clickhouse-local).
+    # addresses in hash order (20 to 35 ms over 1,000,000 items on clickhouse-local).
     "knowledge.links.audit": 500,
     "knowledge.list": 150,
     "knowledge.outline": 80,

@@ -207,12 +207,15 @@ class Consistency:
 
 
 async def test_the_audit_table_is_read_on_every_replica_s_writes() -> None:
-    """A call sees the samples and labels an earlier one wrote on another replica; the
-    draw's arms over the links wait on no replica."""
+    """A call sees the samples and labels an earlier one wrote on another replica, and so
+    does the serving index read again after a label; the draw's arms over the links wait
+    on no replica."""
     reads = Consistency()
     audit = (ORG, NS, "tickets", "ticket_refs", 2)
     await store.samples(*audit, ch=reads)  # type: ignore[arg-type]
     await store.sample(*audit, "0" * 16, ch=reads)  # type: ignore[arg-type]
     await store.label_counts(*audit, ch=reads)  # type: ignore[arg-type]
+    await store.org_label_counts(ORG, ch=reads)  # type: ignore[arg-type]
+    await store.labelled_orgs(ch=reads)  # type: ignore[arg-type]
     await store.candidates(ORG, NS, X, [store.Position(OWNERS[0])], [], per=4, ch=reads)  # type: ignore[arg-type]
-    assert reads.sequential == [True, True, True, False]
+    assert reads.sequential == [True, True, True, True, True, False]

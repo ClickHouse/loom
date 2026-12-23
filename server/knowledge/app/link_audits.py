@@ -7,12 +7,12 @@ links are read: every link read binds the versions that serve strong
 as a lead.
 
 The serving index (`serving_index`) is every current extractor version of an org's active
-sources with its audit, read in three statements whatever the number of sources (four when
-one is mirrored) and kept 30 s per replica: a label drops this replica's entry, and the
-others follow within that time. Namespace admins are listed the lead-serving versions in
-their worklist (`due_versions`) and in the source list (`fill_serving`), and the
-governance worker counts the versions below the floor across the deployment
-(`below_floor_count`).
+sources with its audit, read in three statements (four when one is mirrored), the profiles
+in one statement for each batch of sources `source_profile.read_org` takes, and kept 30 s
+per replica: a label drops this replica's entry, and the others follow within that time.
+Namespace admins are listed the lead-serving versions in their worklist (`due_versions`)
+and in the source list (`fill_serving`), and the governance worker counts the versions
+below the floor across the deployment (`below_floor_count`).
 """
 
 from __future__ import annotations
@@ -20,12 +20,14 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import cached_property
 from itertools import batched
 from typing import Any, Final
 
 from server.auth.context import current_auth
+from server.core import ch_params
 from server.core.ch import query_tag
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.single_flight import SingleFlight
@@ -40,7 +42,13 @@ from server.knowledge.api.models_link_audits import (
     LinkAuditSpan,
 )
 from server.knowledge.api.models_sources import KnowledgeSourceEntry
-from server.knowledge.app import item_links_read, item_links_write, mirrors, source_profile
+from server.knowledge.app import (
+    anchoring,
+    item_links_read,
+    item_links_write,
+    mirrors,
+    source_profile,
+)
 from server.knowledge.app.item_links_read import (
     EVERY_EXTRACTOR,
     Downgraded,
@@ -74,9 +82,6 @@ from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.link_audits")
 
-# not a setting: the strong pairs one link read binds as a parameter; past it every
-# extractor row reads as a lead for that reader
-DOWNGRADED_PAIRS_MAX: Final = 4_096
 # not a setting: the item addresses a source's draws start from, spread over its items
 STARTS: Final = 100
 # not a setting: the links one arm of a draw reads at a time, for each sample asked, so
@@ -85,7 +90,8 @@ PER_START: Final = 4
 # not a setting: the reads one draw makes, each on past what the one before examined,
 # before it answers the samples it kept
 DRAW_ROUNDS: Final = 3
-# not a setting: the owners whose heads and text one read takes
+# not a setting: the owners whose heads and text one read takes, and the waiting samples
+# a call reads at a time
 _TEXT_BATCH: Final = 50
 # A title and a body joined as the one text a sample's span counts characters in.
 _TITLE_GAP: Final = "\n\n"
@@ -155,6 +161,12 @@ class ServingIndex:
     # (owner namespace, asserter) of the versions that serve strong links.
     strong: frozenset[tuple[str, str]]
 
+    @cached_property
+    def widths(self) -> Mapping[tuple[str, str], int]:
+        """Each strong pair with the bytes it adds to the parameter a links read binds
+        it in (`ch_params.rendered_width`), worked out once per index."""
+        return {p: ch_params.rendered_width(p) for p in self.strong}
+
 
 def _audits(
     sources: Iterable[KnowledgeSource],
@@ -205,28 +217,12 @@ async def read_index(org: str) -> ServingIndex:
     return await _serving_reads.run(org, lambda: _read_index(org))
 
 
-async def _homed(org: str, sources: Sequence[KnowledgeSource]) -> list[KnowledgeSource]:
-    """`sources` that have a home (`domain.has_home`), each mirrored one naming its
-    namespace's live mirror (`mirrors.homed`), read in one statement for them all, and
-    none when no source is mirrored."""
-    unhomed = sorted(
-        {s.namespace for s in sources if s.access == domain.MIRRORED_ACCESS and not s.mirror}
-    )
-    found = await mirrors.live_mirrors(org, unhomed) if unhomed else {}
-    homed = (
-        replace(s, mirror=found.get(s.namespace, ""))
-        if s.access == domain.MIRRORED_ACCESS and not s.mirror
-        else s
-        for s in sources
-    )
-    return [s for s in homed if domain.has_home(s)]
-
-
 async def _read_index(org: str) -> ServingIndex:
     generation = _serving.generation
     with query_tag("knowledge.extractor_serving"):
         found = await sources_store.active_sources_of(org)
-        sources = await _homed(org, [s for s in found if not domain.is_worker_source(s)])
+        homed = await mirrors.homed_all(org, [s for s in found if not domain.is_worker_source(s)])
+        sources = [s for s in homed if domain.has_home(s)]
         stored = await source_profile.read_org(org, sources)
         labels = {
             (
@@ -244,9 +240,10 @@ async def _read_index(org: str) -> ServingIndex:
 
 async def serving_index(org: str) -> ServingIndex | None:
     """Every current extractor version of the org's active sources and its audit: three
-    statements whatever the number of sources (the sources, their profiles, the labels),
-    and one more for the mirrors when a source is mirrored. None when it cannot be read,
-    which a link read takes as every extractor row a lead."""
+    statements (the sources, their profiles, the labels), the profiles one statement for
+    each batch of sources `source_profile.read_org` takes, and one more for the mirrors
+    when a source is mirrored. None when it cannot be read, which a link read takes as
+    every extractor row a lead."""
     try:
         return await read_index(org)
     except Exception as e:  # noqa: BLE001 — an unread index serves every extractor as a lead
@@ -259,18 +256,20 @@ async def serving_index(org: str) -> ServingIndex | None:
 async def downgrade_for(org: str, namespaces: Collection[str]) -> Downgraded:
     """What a links read over `namespaces`, the namespaces its rows may be asserted in,
     binds as the extractors' serving state: the strong-serving versions stored there,
-    when they fit DOWNGRADED_PAIRS_MAX, and every extractor row a lead past it or when
-    the index cannot be read, which the answer notes."""
+    when one parameter carries them (`ch_params.FIELD_BYTES` as the driver renders them),
+    and every extractor row a lead past it or when the index cannot be read, which the
+    answer notes."""
     index = await serving_index(org)
     if index is None:
         degradations.partial("knowledge", "extractor_links_lead", "serving_unread")
         return EVERY_EXTRACTOR
     wanted = set(namespaces)
-    pairs = frozenset(p for p in index.strong if p[0] in wanted)
-    if len(pairs) > DOWNGRADED_PAIRS_MAX:
+    pairs = {p: width for p, width in index.widths.items() if p[0] in wanted}
+    # The brackets, and each pair with the `, ` that follows it.
+    if 2 + sum(pairs.values()) > ch_params.FIELD_BYTES:
         degradations.partial("knowledge", "extractor_links_lead", "serving_over_bound")
         return EVERY_EXTRACTOR
-    return StrongOnly(pairs)
+    return StrongOnly(frozenset(pairs))
 
 
 def _due_word(s: Serving) -> str:
@@ -570,32 +569,37 @@ async def _pending(
     """Up to `count` samples of `rows`, drawn and unlabelled, the caller may read, with
     their text: the owner still at the revision a sample was cut at, or changed and its
     match found again in the text now, which is stored as the sample's new cut; and apart,
-    up to `count` of those whose match is no longer there, with no text. Only the samples
-    answered are built, so no receipt names an owner whose text the answer leaves out."""
-    if not rows:
-        return [], []
-    read = await _read(cut, rows)
-    moved = [
-        r
-        for r in rows
-        if read.shows(r)
-        and (doc := read.texts.get(str(r["owner_uri"]))) is not None
-        and doc.revision != int(r["owner_revision"])
-    ]
-    recut: dict[str, dict[str, Any]] = {}
-    if moved:
-        known = await _known(cut, [str(r["owner_uri"]) for r in moved])
-        for r in moved:
-            doc = read.texts[str(r["owner_uri"])]
-            if (span := _span_of(cut, doc, r, known)) is not None:
-                recut[str(r["sample_id"])] = store.recut_row(r, doc.revision, span)
-    await store.insert_samples(list(recut.values()))
-    shown = [recut.get(str(r["sample_id"]), r) for r in rows if read.shows(r)]
-    current = [r for r in shown if read.cut_now(r)][:count]
-    stale = [r for r in shown if not read.cut_now(r)][:count]
+    up to `count` of those whose match is no longer there, with no text. `rows` are read
+    `_TEXT_BATCH` at a time, in their order, until `count` samples with text are held, so
+    a call reads what it answers rather than every sample waiting, and the samples with
+    no text come from the batches read. Only the samples answered are built, so no
+    receipt names an owner whose text the answer leaves out."""
+    current: list[tuple[Mapping[str, Any], _Read]] = []
+    stale: list[tuple[Mapping[str, Any], _Read]] = []
+    recut: list[dict[str, Any]] = []
+    for part in batched(rows, _TEXT_BATCH):
+        if len(current) >= count:
+            break
+        read = await _read(cut, part)
+        shown = [r for r in part if read.shows(r)]
+        # The owners that changed since a sample of theirs was cut, with their text now.
+        moved = {
+            doc.source_uri: doc
+            for r in shown
+            if not read.cut_now(r) and (doc := read.texts.get(str(r["owner_uri"]))) is not None
+        }
+        spans = await _spans(cut, list(moved.values()))
+        for r in shown:
+            doc = moved.get(str(r["owner_uri"]))
+            if doc is not None and not read.cut_now(r):
+                if (span := spans[doc.source_uri].get(_link_of(r))) is not None:
+                    r = store.recut_row(r, doc.revision, span)
+                    recut.append(r)
+            (current if read.cut_now(r) else stale).append((r, read))
+    await store.insert_samples(recut)
     return (
-        [_sample_of(cut, r, read, context_chars) for r in current],
-        [_sample_of(cut, r, read, context_chars) for r in stale],
+        [_sample_of(cut, r, read, context_chars) for r, read in current[:count]],
+        [_sample_of(cut, r, read, context_chars) for r, read in stale[:count]],
     )
 
 
@@ -637,7 +641,7 @@ async def _draw(
         uris = {str(r["owner_uri"]) for r in found}
         live = await store.live_samples(org, owner_namespace, asserter, sorted(uris))
         read = await _read(cut, [r for r in found if str(r["sample_id"]) in live])
-        known = await _known(cut, list(read.texts))
+        spans = await _spans(cut, list(read.texts.values()))
         by_arm: dict[int, list[dict[str, Any]]] = {}
         for r in found:
             by_arm.setdefault(int(r["arm"]), []).append(r)
@@ -659,7 +663,7 @@ async def _draw(
                 doc = read.texts.get(str(link["owner_uri"]))
                 if sample_id not in live or doc is None or not read.shows(link):
                     continue
-                if (span := _span_of(cut, doc, link, known)) is None:
+                if (span := spans[doc.source_uri].get(_link_of(link))) is None:
                     continue
                 row = store.sample_row(
                     org=org,
@@ -697,23 +701,52 @@ async def _draw_starts(src: KnowledgeSource, owner_namespace: str, tag: str) -> 
     return starts
 
 
-def _span_of(
+def _link_of(row: Mapping[str, Any]) -> tuple[str, str, str]:
+    """A link or sample's relation and ends, as `item_links` stores them."""
+    return str(row["relation"]), str(row["from_address"]), str(row["to_address"])
+
+
+async def _spans(
+    cut: _Cut, docs: Sequence[documents_store.DocumentRow]
+) -> dict[str, dict[tuple[str, str, str], tuple[int, int]]]:
+    """The links the extractor asserts in each of `docs`, by its address (`_asserted`):
+    the numbers a range check reads, read for them all, then one pure step over their
+    text, in a worker thread past `anchoring.PARSE_IN_THREAD_CHARS`."""
+    if not docs:
+        return {}
+    known = await source_profile.known_numbers(
+        cut.src.org,
+        cut.owner_namespace,
+        cut.stored.profile,
+        sorted({item_links_write.owner_address(d.source_uri) for d in docs}),
+    )
+    container = source_profile.container_spec(cut.stored.profile)
+    limit = settings.knowledge_extractor_matches_per_item_max
+    return await anchoring.off_loop(
+        sum(len(d.title) + len(d.content) for d in docs),
+        lambda: {d.source_uri: _asserted(cut, d, known, container, limit) for d in docs},
+    )
+
+
+def _asserted(
     cut: _Cut,
     doc: documents_store.DocumentRow,
-    link: Mapping[str, Any],
     known: Mapping[str, int],
-) -> tuple[int, int] | None:
-    """The characters, in the owner's title and body joined (`_TITLE_GAP`), of the first
-    match of the extractor that asserts the link as the write path stores it: its ends in
-    their stored form, its relation under its registered name and the ends swapped for an
-    inverse spelling; None when no match does, or when the owner's address has no stored
-    form, so no link of the extractor starts from it."""
+    container: extraction.ContainerSpec,
+    limit: int,
+) -> dict[tuple[str, str, str], tuple[int, int]]:
+    """Each link the extractor asserts in `doc` as the write path stores it (`_link_of`:
+    its relation under its registered name, its ends in their stored form, swapped for an
+    inverse spelling), with the characters of its first match. The extractor runs on the
+    title and on the body as the derive runs it; the characters count in the two joined
+    (`_TITLE_GAP`). Empty when the owner's address has no stored form, so no link of the
+    extractor starts from it. Pure."""
     src = cut.src
     owner = item_links_write.owner_address(doc.source_uri)
     try:
         f, _ = stored_address(owner)
     except ValueError:
-        return None
+        return {}
     inp = DeriveInput(
         item=ItemRef(
             src.org,
@@ -732,22 +765,21 @@ def _span_of(
         writer_is_sync=True,
         known_numbers=known,
     )
-    facts = extraction.item_facts(inp, source_profile.container_spec(cut.stored.profile))
-    spans = extraction.asserted_spans(
-        facts, cut.ce, limit=settings.knowledge_extractor_matches_per_item_max
-    )
-    want = (str(link["relation"]), str(link["from_address"]), str(link["to_address"]))
-    for (relation, to), (fld, start, end) in spans.items():
+    facts = extraction.item_facts(inp, container)
+    out: dict[tuple[str, str, str], tuple[int, int]] = {}
+    for (relation, to), (fld, start, end) in extraction.asserted_spans(
+        facts, cut.ce, limit=limit
+    ).items():
         try:
             t, _ = stored_address(to)
         except ValueError:
             continue
         n = item_links_write.normalised(cut.relations, relation, f, t)
-        if isinstance(n, Refusal) or (n.relation, n.from_address, n.to_address) != want:
+        if isinstance(n, Refusal):
             continue
         offset = 0 if fld == "title" else len(doc.title) + len(_TITLE_GAP)
-        return start + offset, end + offset
-    return None
+        out.setdefault((n.relation, n.from_address, n.to_address), (start + offset, end + offset))
+    return out
 
 
 def _end_keys(org: str, rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
@@ -799,16 +831,6 @@ async def _read(cut: _Cut, rows: Sequence[Mapping[str, Any]]) -> _Read:
             )
         }
     return _Read(heads, ends, texts)
-
-
-async def _known(cut: _Cut, uris: Sequence[str]) -> Mapping[str, int]:
-    """The numbers a range check reads for the owners `uris`, as the derive reads them."""
-    return await source_profile.known_numbers(
-        cut.src.org,
-        cut.owner_namespace,
-        cut.stored.profile,
-        sorted({item_links_write.owner_address(uri) for uri in uris}),
-    )
 
 
 def _end(r: item_links_read.Resolved) -> LinkAuditEnd:

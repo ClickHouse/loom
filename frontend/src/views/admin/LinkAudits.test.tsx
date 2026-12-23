@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LinkAudit, LinkAuditSample } from "../../api/linkAudits";
+import { toast, toastError } from "../../components/Toast";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { emptyWords, intervalWords, LinkAuditsPanel, promoteWords } from "./LinkAudits";
@@ -10,6 +11,8 @@ import { emptyWords, intervalWords, LinkAuditsPanel, promoteWords } from "./Link
 // the label a button sends and what the header says after it, Skip, the next draw, and what
 // the tab shows with no extractor and on a server without the audit. The client is the real
 // one over a stubbed network, so each test reads the request as the server gets it.
+
+vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 
 const QUEUE = "/admin/review_queue?tab=link_audits";
 
@@ -105,6 +108,7 @@ describe("The Review queue's Link audits tab", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    vi.clearAllMocks();
   });
 
   // Fails if the tab audits an extractor other than the first whose links are leads, asks
@@ -217,6 +221,47 @@ describe("The Review queue's Link audits tab", () => {
     await waitFor(() => expect(auditCalls(fetchMock)).toHaveLength(3));
     expect(auditCalls(fetchMock)[2]).toMatchObject({ action: "sample", count: 13 });
     expect(await screen.findByText("Every sample drawn is labelled or skipped.")).toBeInTheDocument();
+  });
+
+  // Fails if a label refused because the item changed since the draw keeps a card whose
+  // every label fails, or skips it, so the next draw hides the sample it cuts again.
+  it("takes off a card whose item changed since the draw, and a later draw shows it again", async () => {
+    const changed = json(
+      { detail: { code: "PRECONDITION_FAILED", message: "the item changed", reason: "audit_sample_stale" } },
+      409,
+    );
+    const fetchMock = stubFetch([
+      json(audit({ samples: [sample(1)] })),
+      changed,
+      json(audit({ samples: [{ ...sample(1), owner_revision: 4 }] })),
+    ]);
+    seed();
+    render(<LinkAuditsPanel />);
+    await screen.findByRole("region", { name: "Sample from Ticket 1" });
+    await userEvent.click(within(card(1)).getByRole("button", { name: "Correct" }));
+    await waitFor(() => expect(auditCalls(fetchMock)).toHaveLength(3));
+    expect(toast).toHaveBeenCalledWith(expect.stringMatching(/changed since this sample was drawn/), "info");
+    expect(toastError).not.toHaveBeenCalled();
+    // Not skipped: the draw asks for no more than a fresh one, and shows the sample again.
+    expect(auditCalls(fetchMock)[2]).toMatchObject({ action: "sample", count: 10 });
+    expect(await screen.findByRole("region", { name: "Sample from Ticket 1" })).toBeInTheDocument();
+    expect(within(card(1)).getByRole("button", { name: "Correct" })).toBeEnabled();
+  });
+
+  // Fails if a label answered as a missing sample keeps the card, shows it as a failure,
+  // or loses the focus rather than moving it to the next card.
+  it("takes off a card whose sample is gone", async () => {
+    const missing = json({ detail: { code: "RESOURCE_NOT_FOUND", message: "no such audit sample" } }, 404);
+    const fetchMock = stubFetch([json(audit({ samples: [sample(1), sample(2)] })), missing]);
+    seed();
+    render(<LinkAuditsPanel />);
+    await screen.findByRole("region", { name: "Sample from Ticket 1" });
+    await userEvent.click(within(card(1)).getByRole("button", { name: "Incorrect" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Sample from Ticket 1" })).toBeNull());
+    expect(toast).toHaveBeenCalledWith("This sample can no longer be labelled.", "info");
+    expect(toastError).not.toHaveBeenCalled();
+    await waitFor(() => expect(within(card(2)).getByRole("button", { name: "Correct" })).toHaveFocus());
+    expect(auditCalls(fetchMock)).toHaveLength(2);
   });
 
   // Fails if the extractor the address names is not the one audited.
