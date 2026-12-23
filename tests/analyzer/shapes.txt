@@ -4865,6 +4865,7 @@ ccc5ea219f89	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.
 ccee06cc12d6	SELECT pattern_id, org, namespace, scope, pattern, pattern_type FROM loom.blacklist FINAL WHERE pattern_id = {pid:UUID} AND tombstoned_at IS NULL AND org = {org:String} LIMIT ?
 ccf3c5d20163	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 ccfaa5ea396c	SELECT namespace, run_id, name, last_ran_at, failures, last_fail, reqs, req_pass, if(empty(recent), ?, recent[?].?) AS latest_result, arrayFirstIndex(x -> x.? != latest_result, recent) AS first_other,
+cd06c0e41df6	SELECT ifNull(maxOrNull(chunk_index) + ?, ?) AS n FROM loom.memory_chunks WHERE org = {org:String} AND namespace = {ns:String} AND user_id IN (?, {u:String}) AND session_id = {s:String} AND parent_mem
 cd0f0f392add	SELECT count() AS n FROM loom.chunk_terms WHERE org = {org:String} AND user_id = {uid:String} AND NOT (version_id IN (SELECT DISTINCT version_id FROM loom.chunk_terms WHERE org = {org:String} AND name
 cd1a22c05233	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 cd2264958ed3	DELETE FROM loom.chunk_terms WHERE (org = {org:String} AND namespace = {ns:String} AND term != ? AND (version_id, chunk_idx) IN {pairs:Array(Tuple(UInt64, UInt32))} AND namespace NOT IN {f_ns:Array(St

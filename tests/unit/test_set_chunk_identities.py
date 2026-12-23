@@ -114,3 +114,27 @@ async def test_a_delete_of_one_version_plans_its_chunks_to_the_key_s_reach(
     monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 1)
     await handlers._retire_chunks(row, strict=strict, **cut)
     assert (reached, retired, put_back) == ([48], [0, 48], [0, 48])
+
+
+async def test_a_copy_s_heads_name_the_chunks_another_agent_s_rows_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another agent's head of the key serves the value whose rows, written under a cap
+    of 48 and stamped with that agent, the copy holds: `loom restore-carry` keeps every one
+    of them under a cap of 4, counting the key's rows whoever wrote them."""
+    import server.memory.store as memory_repo
+    from server.memory.app.set_chunks import copy_heads_chunks
+
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 48)
+    written = set_chunk_identities(_LONG, "semantic", "k")
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 4)
+
+    async def served(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [{"value": serialize_value(_LONG), "memory_type": "semantic"}]
+
+    async def reach(*_: Any, any_writer: bool = False, **__: Any) -> int:
+        return len(written) if any_writer else 0  # the rows are the other agent's
+
+    monkeypatch.setattr(memory_repo, "served_key_rows", served)
+    monkeypatch.setattr(memory_repo, "set_chunk_count", reach)
+    assert await copy_heads_chunks(("o", "n", "a", "u", "-", "k"), None) == written

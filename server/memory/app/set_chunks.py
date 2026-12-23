@@ -308,7 +308,9 @@ async def copy_heads_chunks(
     table after the memory tables holds a later write's chunks live, which no head of the
     copy wrote: `loom restore-carry` judges a memory.set chunk by the heads. A chunk only
     a head search does not serve writes is no live head's either, but a
-    memory.delete_version leaves it, as it leaves every row's but the one it removed."""
+    memory.delete_version leaves it, as it leaves every row's but the one it removed.
+    Each head is planned as far as the key's rows reach, any writer's: one value's rows
+    of the key collapse into whoever wrote it last."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
@@ -325,7 +327,9 @@ async def copy_heads_chunks(
         heads.append((head.value, head.memory_type))
     if not heads:
         return frozenset()
-    reach = await memory_repo.set_chunk_count(org, namespace, agent, user_id, memory_key)
+    reach = await memory_repo.set_chunk_count(
+        org, namespace, agent, user_id, memory_key, any_writer=True
+    )
     return frozenset(
         ident
         for value, kind in heads
