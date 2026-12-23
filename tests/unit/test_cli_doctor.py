@@ -1733,41 +1733,85 @@ def test_doctor_reports_a_reachable_bind_without_safeguards(
     assert "problem:public_base_url_missing" in capsys.readouterr().out
 
 
-def test_the_sealing_line_asks_the_key_manager_before_a_saved_configuration_is_opened(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.doctor_models_read
+def test_a_configuration_sealed_under_the_key_managers_root_is_graded_once_it_unwraps(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
     """A saved model configuration sealed under the key manager's root opens only once the
-    root is unwrapped: the `sealing_root` line, which asks the key manager, runs before the
-    session-search lines, the first to open the configuration (`_doctor_models_served`,
-    read once a run), and the problem list, which reads it too, runs after every live
-    line. Fails with the session-search lines moved ahead of the sealing line, or the
-    problem list ahead of the live lines."""
+    root is unwrapped. The `sealing_root` line asks the key manager before the
+    session-search lines and the problem list open the configuration
+    (`_doctor_models_served`, read once a run), so both grade the saved embedder, which
+    lacks its key, not an unread answer. Fails with the session-search lines moved ahead of
+    the sealing line, or the problem list ahead of the live lines."""
     import inspect
+    from collections import Counter
 
+    from server.auth import sealing
     from server.cli import doctor
+    from server.cli import secrets as secrets_cli
+    from server.core import secrets_at_rest
+    from server.embedding.embedder import KeysMissing, SavedEmbedder
+    from server.insights.api.models_provider_setup import ProviderSetupInput
+    from server.insights.app import ops
+    from server.insights.app.provider_credentials import seal_configuration
+    from server.settings import settings
 
-    order: list[str] = []
-    calls = set(re.findall(r"\b(_doctor_\w+)\(", inspect.getsource(doctor._doctor_ch_read_checks)))
-    own = {"_doctor_ch_read_checks", "_doctor_sealing_check", "_doctor_session_search_checks"}
-    for name in calls - own:
-        monkeypatch.setattr(doctor, name, lambda *_a, n=name: (n, doctor.PASS, ""))
+    root = "key-manager-root-for-this-test-only"
+    request.addfinalizer(secrets_at_rest._reset_for_tests)
+    request.addfinalizer(sealing._reset_for_tests)
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
+    monkeypatch.setattr(settings, "sealing_kms_command", json.dumps(["key-manager"]))
+    sealing._reset_for_tests()
+    secrets_at_rest.set_sealing_root(root)
+    setup = ProviderSetupInput.model_validate(
+        {
+            "llm": {"provider": "anthropic", "model": "claude-test"},
+            "embedding": {"provider": "openai", "model": "text-embedding-3-large"},
+            "keys": {},
+        }
+    )
+    row = {"state": "active", "envelope": seal_configuration(setup, {})}
+    secrets_at_rest._reset_for_tests()  # this process has not unwrapped the root yet
 
-    def sealing() -> tuple[str, str, str]:
-        order.append("sealing_root")
-        return ("sealing_root", doctor.PASS, "")
+    async def unwrapped() -> str:
+        return root
 
-    def session_search() -> list[tuple[str, str, str]]:
-        order.append("session_search")
+    async def stored_roots(_ch: Any) -> tuple[Counter[str], bool]:
+        return Counter({"sealing": 1}), False
+
+    graded: list[dict[str, Any]] = []
+
+    async def session_search(_ch: Any, **served: Any) -> list[Any]:
+        graded.append(served)
         return []
 
-    monkeypatch.setattr(doctor, "_doctor_sealing_check", sealing)
-    monkeypatch.setattr(doctor, "_doctor_session_search_checks", session_search)
-    doctor._doctor_ch_read_checks(object())
-    assert order == ["sealing_root", "session_search"]
-
-    order.clear()
-    monkeypatch.setattr(doctor, "_run_live_checks", lambda *_a: order.append("live") or [])
+    client = _ConfigurationCH([row])
+    _keyless_environment(monkeypatch, client)
+    monkeypatch.setattr(doctor, "_doctor_egress", lambda: ((), False))
+    monkeypatch.setattr(sealing, "_unwrapped", unwrapped)
+    monkeypatch.setattr(secrets_cli, "stored_roots", stored_roots)
+    monkeypatch.setattr(ops, "session_search_checks", session_search)
+    read_checks = inspect.getsource(doctor._doctor_ch_read_checks)
+    real = {
+        "_doctor_sealing_check",
+        "_doctor_sealing_config_check",
+        "_doctor_session_search_checks",
+    }
+    for name in (
+        set(re.findall(r"\b(_doctor_\w+)\(", read_checks)) - real - {"_doctor_ch_read_checks"}
+    ):
+        monkeypatch.setattr(doctor, name, lambda *_a, n=name: (n, doctor.PASS, ""))
+    monkeypatch.setattr(doctor, "_run_live_checks", lambda *_a: doctor._doctor_ch_read_checks({}))
     monkeypatch.setattr(doctor, "_code_mirror_checks", lambda: [])
-    monkeypatch.setattr(doctor, "_doctor_problems", lambda: order.append("problems") or [])
-    doctor._run_doctor_checks()
-    assert order == ["live", "problems"]
+
+    lines = {n: (g, d) for n, g, d in doctor._run_doctor_checks()}
+
+    assert lines["sealing_root"][0] == doctor.PASS
+    saved = SavedEmbedder("text-embedding-3-large", KeysMissing(("OPENAI_API_KEY",)))
+    [served] = graded
+    assert (served["saved_embedder"], served["models_unread"]) == (saved, "")
+    grade, detail = lines["problem:embedder_key_missing"]
+    assert grade == doctor.FAIL
+    assert "neither that configuration nor the environment holds one" in detail

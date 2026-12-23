@@ -204,8 +204,9 @@ def test_a_model_no_provider_serves_is_not_reported_fake(monkeypatch: pytest.Mon
 
 
 def test_local_override_shares_the_source_label_without_loading_a_model(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fastembed_installed: Callable[[bool], None]
 ) -> None:
+    fastembed_installed(True)
     built = []
 
     def build(name: str, provider: str):
