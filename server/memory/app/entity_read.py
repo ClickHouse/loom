@@ -316,6 +316,27 @@ async def _found(
     return found
 
 
+async def decisions_between(
+    org: str,
+    groups: Mapping[str, Sequence[tuple[str, Sequence[str]]]],
+    *,
+    sequential: bool = False,
+) -> list[list[PairRow]] | None:
+    """The unrevoked decisions between the ends of `groups`, kind -> its groups, each a
+    namespace and the addresses whose decisions there are asked: a list per kind in kind
+    order, one `decisions_among` read each, run side by side, with the row reads'
+    sequential consistency when `sequential`. None before every replica can hold a
+    decision."""
+    if not groups:
+        return []
+    if not await fleet_at_cached(ENTITY_PAIRS_MIGRATION):
+        return None
+    with sequential_reads() if sequential else nullcontext():
+        return await asyncio.gather(
+            *(entity_pairs.decisions_among(org, k, groups[k]) for k in sorted(groups))
+        )
+
+
 async def _decide(
     org: str,
     found: Mapping[str, _Found],
@@ -326,19 +347,16 @@ async def _decide(
     """Apply the decisions in force between the records an address reached in one
     namespace, with the assumed ones added or taken out: a `same` keeps its `keep` record
     alone of the two, naming the decision as the rule. Answers the `different` pairs by
-    (namespace, kind). Per kind, one read per form field's worth of the records each
-    address reached in a namespace, none before every replica can hold a decision."""
+    (namespace, kind). Per kind, one `decisions_between` read of the records each address
+    reached in a namespace, none before every replica can hold a decision."""
     wanted: dict[str, list[tuple[str, list[str]]]] = defaultdict(list)
     for f in found.values():
         for ns, targets in f.by_ns.items():
             if len(targets) > 1:
                 wanted[f.ref.kind].append((ns, sorted(targets)))
-    if not wanted or not await fleet_at_cached(ENTITY_PAIRS_MIGRATION):
+    read = await decisions_between(org, wanted, sequential=sequential)
+    if read is None:
         return {}
-    with sequential_reads() if sequential else nullcontext():
-        read = await asyncio.gather(
-            *(entity_pairs.decisions_among(org, k, groups) for k, groups in wanted.items())
-        )
     gone = {d.row.decision_id for d in assume}
     rows = [d for part in read for d in part if d.decision_id not in gone]
     rows += [d.row for d in assume if not d.revoked and d.row.kind in wanted]

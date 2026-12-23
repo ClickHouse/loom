@@ -17,11 +17,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import batched
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from server.auth import authz
 from server.auth.authz import Role
@@ -67,9 +67,11 @@ INCLUDE_TURNS_WITH_CHARS = (
 )
 TURNS_CURSOR_ALONE = "turns_cursor needs include_turns: true"
 # The budget shapes of a meeting or chat document's read (OP_SHAPE_BUDGETS_P99_MS): its
-# turn map's header read after the row's, and a page of turns.
+# turn map's header read after the row's, a page of turns, and either with the person
+# lookup of its keyed participants after the map's read.
 DISCUSSION_SHAPE = "discussion"
 TURNS_SHAPE = "turns"
+PERSONS_SHAPE = "persons"
 _LAST_TURN = 1_000_000  # not a setting: past any map's turn count; a cursor past the end reads none
 _RECORDING = "recording"
 
@@ -185,7 +187,9 @@ async def document_discussion(
     page of its turns from index `start` (`turns_start`) and where each turn a program
     wrote sits (`_machine_spans`), on the page or not. None for a document that is no
     meeting or chat; `section` with no turns for one whose revision has no map (`tm`
-    None). A failed person lookup does not raise (`_persons`)."""
+    None). A failed person lookup does not raise (`_persons`). One that looked up its
+    participants' persons is marked `_persons_read`, for its caller to price it as
+    PERSONS_SHAPE in the request's context."""
     kind = kind_of(row)
     if not kind:
         return None
@@ -201,8 +205,10 @@ async def document_discussion(
     page = tm.turns[start : start + discussion.TURNS_PAGE] if include_turns else ()
     after = start + len(page)
     admin = bool(tm.emails()) and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
-    reads: tuple[Coroutine[Any, Any, Any], ...] = (_row_link(org, row, tm), _persons(org, tm))
-    link, persons = await gather_or_cancel(*reads)
+    link, persons = cast(
+        tuple[str, list[str | None]],
+        await gather_or_cancel(_row_link(org, row, tm), _persons(org, tm)),
+    )
     answer = DiscussionDocument(
         kind=kind,
         title=row.title,
@@ -227,6 +233,7 @@ async def document_discussion(
         answer._machine_spans = tuple(
             (t.char_start, t.char_end) for t in tm.turns if tm.author_of(t)[1] is True
         )
+    answer._persons_read = any(p.person_keys for p in tm.participants)
     return answer
 
 
@@ -595,6 +602,7 @@ __all__ = [
     "INCLUDE_TURNS_WITH_CHARS",
     "INCLUDE_TURNS_WITH_LINES",
     "LOW_CONFIDENCE_LEAD",
+    "PERSONS_SHAPE",
     "TURNS_CURSOR_ALONE",
     "TURNS_SHAPE",
     "attach_discussion",

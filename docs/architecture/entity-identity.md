@@ -330,7 +330,9 @@ retires (`server/memory/app/person_identity.py`, `addresses`):
 2. Within one namespace and kind, several holders of one key count only when they are one
    identity (`verified_join`: distinct origins, at most 8, no `different` decision
    between two of them), so a reused address resolves nobody through that key.
-3. The kept end of a `same` decision between two candidates stands for its other end.
+3. The kept end of a `same` decision between two candidates stands for its other end. An
+   end that several `same` decisions keep another record over stands for none when any of
+   those records is a candidate, whatever order the decisions are read in.
 4. The address is the candidate first seen earliest, then by address. `first_seen`
    survives refreshes and takeovers, so the address holds while that record lives.
 5. With no candidate, no address is served and the quoted name stands. More than 64
@@ -339,22 +341,27 @@ retires (`server/memory/app/person_identity.py`, `addresses`):
 
 Keys are compared as stored, so the read needs neither the entity hash key nor the
 directory. A lookup reads the holders of its keys, then the holders of the keys one hop on
-that it has not read, then the decisions between every holder read: one decisions
-statement per person kind, its addresses bound in as many parameters as they need. A
-holders statement takes as many keys as one form field carries, up to four run at once,
-and it serves at most 5,000 rows, 65 a key. Keys whose holders reach that bound are read
-again in a second pass, 76 a statement, the most whose 65 rows each fit it, so the bound
-never cuts a key's holders. A decisions read that reaches its 1,000-row bound fails the
-lookup rather than choose an address without a decision it left unread. A `different`
-read after the hop can narrow it, but the narrowed hop keeps within the identity's own hop
-as first read, so it never takes a key that hop's bound left out. An identity's address
-therefore depends on its own holders alone, never on the other identities read in the
-same call.
+that it has not read, then the decisions between the holders that can count (none of a key
+more than 64 records hold): one decisions statement per person kind, its addresses bound
+in as many parameters as they need. A holders statement takes as many keys as one form
+field carries, up to four run at once, and it serves at most 5,000 rows, 65 a key. Keys
+whose holders reach that bound are read again in a second pass, 76 a statement, the most
+whose 65 rows each fit it, so the bound never cuts a key's holders. A decisions read that
+reaches its 1,000-row bound fails the lookup rather than choose an address without a
+decision it left unread. A `different` read after the hop can narrow it, but the narrowed
+hop keeps within the identity's own hop as first read, so it never takes a key that hop's
+bound left out. An identity's address therefore depends on its own holders alone, never on
+the other identities read in the same call, unless the decisions read, which covers the
+holders of every identity of the call, reaches its bound: the lookup then fails, and every
+identity of the call is served none.
 
 Two readers may get two addresses for one participant: each gets the oldest record it can
 read. `keys_of_address` goes the other way, from a served address to the keys a filter by
-it matches: the keys of the readable records at the address and of the records that count
-as their holders.
+it matches: the keys whose identities count the record at the address among their
+candidates. Those are the keys of the readable records at the address for which a record
+there counts as a holder, and the keys that the records counted beside it count as
+holders of. A key more than 64 records hold, or one a reused address shares, is left out,
+since no identity is served the address through it.
 
 An identity holds its own email's keys or its linked record's, which are hashed and cannot
 be expanded through the directory. Two emails of one person meet only where a person

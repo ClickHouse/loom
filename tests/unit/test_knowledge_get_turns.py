@@ -249,9 +249,13 @@ def test_lines_alone_serve_their_slice_beside_the_discussion(
 
 
 async def test_a_discussion_read_is_priced_as_its_own_shape(
-    stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    stored: dict[str, Any], looked_up: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    shapes = (discussion_hits.DISCUSSION_SHAPE, discussion_hits.TURNS_SHAPE)
+    shapes = (
+        discussion_hits.DISCUSSION_SHAPE,
+        discussion_hits.TURNS_SHAPE,
+        discussion_hits.PERSONS_SHAPE,
+    )
     priced = {
         *shapes,
         fetch_items.ITEMS_SHAPE,
@@ -263,19 +267,26 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
     assert set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]) == priced
     plan = SimpleNamespace(marked=False)
     monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=plan))
-    plain = _row(metadata="{}")
-    for row, over, shape, turns in (
-        (plain, {}, "", None),
-        (plain, {"include_turns": True}, "", None),  # no map to read: the op's budget
-        (_row(), {}, discussion_hits.DISCUSSION_SHAPE, 0),
-        (_row(), {"include_turns": True}, discussion_hits.TURNS_SHAPE, 200),
-    ):
+
+    async def priced(row: DocumentRow, **over: Any) -> tuple[str, int | None]:
+        """The shape a get of `row` is priced as, and how many turns it served."""
         monkeypatch.setattr(documents, "get_one", AsyncMock(return_value=row))
         note_budget_shape("")
         body = KnowledgeGetInput(org="acme", namespace="team", source_uri="zoom://m/1", **over)
         out = await document_reads.handle_knowledge_get(body)
-        served = out.discussion and len(out.discussion.turns)
-        assert (current_budget_shape(), served) == (shape, turns)
+        return current_budget_shape(), len(out.discussion.turns) if out.discussion else None
+
+    plain = _row(metadata="{}")
+    assert await priced(plain) == ("", None)
+    assert await priced(plain, include_turns=True) == ("", None)  # no map: the op's budget
+    assert await priced(_row()) == (discussion_hits.DISCUSSION_SHAPE, 0)
+    assert await priced(_row(), include_turns=True) == (discussion_hits.TURNS_SHAPE, 200)
+    assert looked_up["calls"] == []
+    # participants that hold person keys add their lookup, which outweighs a page of turns
+    _people(stored, ADA, BEN)
+    assert await priced(_row()) == (discussion_hits.PERSONS_SHAPE, 0)
+    assert await priced(_row(), include_turns=True) == (discussion_hits.PERSONS_SHAPE, 200)
+    assert len(looked_up["calls"]) == 2
 
 
 def _plain_get(monkeypatch: pytest.MonkeyPatch, row: DocumentRow) -> None:
@@ -389,6 +400,36 @@ def test_a_failed_lookup_serves_every_person_null_and_keeps_the_discussion(
     assert [p.person for p in without.discussion.participants] == [None, None]
     assert any(n.startswith("knowledge.get: person_unread") for n in degradations.current())
     assert not any("discussion_unread" in n for n in degradations.current())
+
+
+def test_a_failed_link_check_cancels_the_lookup_beside_it(
+    stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _people(stored, ADA, BEN)
+    started = asyncio.Event()
+    cancelled: list[bool] = []
+
+    async def addresses(org: str, identities: Any) -> list[str | None]:
+        started.set()
+        try:
+            await asyncio.Event().wait()  # nothing sets it: only a cancel ends the lookup
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+        raise AssertionError("the lookup ended without a cancel")
+
+    async def row_link(org: str, row: DocumentRow, tm: TurnMap) -> str:
+        await started.wait()
+        raise RuntimeError("the source controls are unreadable")
+
+    monkeypatch.setattr(discussion_hits.person_identity, "addresses", addresses)
+    monkeypatch.setattr(discussion_hits, "_row_link", row_link)
+    degradations.begin()
+    with pytest.raises(RuntimeError, match="source controls"):
+        _discussion(_row())
+    # the link check's error escapes once the lookup has stopped, which notes no failure
+    assert cancelled == [True]
+    assert not any("person_unread" in n for n in degradations.current())
 
 
 def test_keyed_participants_are_looked_up_in_chunks_of_one_call(

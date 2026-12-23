@@ -37,7 +37,7 @@ from server.knowledge.app.document_reads import handle_knowledge_get
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.domain.transcripts import Entry, recording_turn_map
 from server.knowledge.store import discussion_turns, documents
-from server.memory.app import entity_records, person_identity
+from server.memory.app import entity_read, entity_records, person_identity
 from server.memory.domain.entity_kinds import EntitySpec, MatchKeySpec, record_input
 from server.memory.domain.person_identity import PersonIdentity, email_keys
 from server.memory.domain.provenance import cli_actor
@@ -77,6 +77,7 @@ def writable(monkeypatch: pytest.MonkeyPatch) -> None:
         return True
 
     monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(entity_read, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)

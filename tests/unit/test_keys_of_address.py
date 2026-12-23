@@ -1,6 +1,9 @@
 """`person_identity.keys_of_address`: a person address the caller can read gives the keys
-its records hold and those of the records that count as their holders (one hop), what a
-filter by that address matches; an address of no readable person record gives none."""
+whose identities count its record among their candidates, what a filter by that address
+matches: the keys it counts as a holder of and those the records counted beside it count
+as holders of (one hop). A key it holds but no identity reaches it by, one too many
+records hold or one a reused address shares, is left out; an address of no readable
+person record gives none."""
 
 from __future__ import annotations
 
@@ -9,7 +12,7 @@ from collections.abc import Iterator
 import pytest
 
 from server.memory.app import person_identity
-from server.memory.domain.person_identity import PersonIdentity
+from server.memory.domain.person_identity import HOLDERS_MAX, PersonIdentity
 from tests.unit.person_records import HOLDERS, ORG, People, Rec, install
 from tests.unit.principals import acting_as, principal
 
@@ -20,16 +23,29 @@ def people(monkeypatch: pytest.MonkeyPatch) -> Iterator[People]:
         yield install(monkeypatch)
 
 
-async def test_a_readable_record_gives_its_keys_and_the_hop(people: People) -> None:
-    ana = Rec("people", "ana", "stream:chat", 0, ("k-work",))
-    both = Rec("people-hr", "e7", "stream:directory", 3, ("k-work", "k-home"))
+async def test_a_readable_record_gives_the_keys_it_counts_for_and_the_hop(
+    people: People,
+) -> None:
+    ana = Rec("people", "ana", "stream:chat", 0, ("k-ana", "k-work"))
+    both = Rec("people-hr", "e7", "stream:directory", 3, ("k-ana", "k-home"))
     reused = [Rec("people", f"x{n}", "stream:mail", n, ("k-work", "k-desk")) for n in (1, 2)]
     people.records += [ana, both, *reused]
     got = await person_identity.keys_of_address(ORG, ana.address)
-    # the records of one origin that share k-work in one namespace hold no hop for it
-    assert got == PersonIdentity(("k-home", "k-work"))
-    (read,) = people.holders_reads()
-    assert read["keys"] == ["k-work"]
+    # two records of one origin share k-work with ana in `people`, so no holder of it
+    # counts and no identity reaches ana by it, nor by k-desk beyond it
+    assert got == PersonIdentity(("k-ana", "k-home"))
+    assert [r["keys"] for r in people.holders_reads()] == [["k-ana", "k-work"], ["k-home"]]
+    assert await person_identity.addresses(ORG, [PersonIdentity(("k-work",))]) == [None]
+
+
+async def test_a_key_too_many_records_hold_is_left_out(people: People) -> None:
+    ana = Rec("people", "ana", "stream:chat", 0, ("k-ana", "k-desk"))
+    desk = [Rec("people-hr", f"d{n}", f"stream:s{n}", n, ("k-desk",)) for n in range(HOLDERS_MAX)]
+    people.records += [ana, *desk]
+    got = await person_identity.keys_of_address(ORG, ana.address)
+    assert got == PersonIdentity(("k-ana",))
+    # nor is a decision read between the shared key's holders, which never count
+    assert len(people.holders_reads()) == 1 and people.decisions_reads() == []
 
 
 async def test_a_record_with_no_key_gives_no_keys(people: People) -> None:

@@ -199,6 +199,9 @@ class DiscussionDocument(_DiscussionFields):
     # (`TurnMap.author_of`), sits in the document's text. Not served: the answer's
     # `machine_authored` reads them.
     _machine_spans: tuple[tuple[int, int], ...] = PrivateAttr(default=())
+    # Whether the read looked up its participants' person addresses, which prices it as its
+    # own budget shape; never served.
+    _persons_read: bool = PrivateAttr(default=False)
 
 
 __all__ = [

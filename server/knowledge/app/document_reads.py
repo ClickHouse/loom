@@ -1209,6 +1209,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             )
             _without_machine_text(input, output, row, turn_map)
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
+        _price_person_read(output.discussion)
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(input.org, output, row, reads)
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
@@ -1570,6 +1571,14 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
         note_budget_shape(
             discussion_hits.TURNS_SHAPE if input.include_turns else discussion_hits.DISCUSSION_SHAPE
         )
+
+
+def _price_person_read(found: DiscussionDocument | None) -> None:
+    """Note `persons` for a discussion read that looked up its participants' person
+    addresses, with or without turns: the lookup's statements outweigh a page of turns.
+    Noted here, after the gathered read, for `_price_turn_read`'s reason."""
+    if found is not None and found._persons_read:
+        note_budget_shape(discussion_hits.PERSONS_SHAPE)
 
 
 async def _items_answer(

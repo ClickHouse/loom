@@ -10974,6 +10974,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # served beside the text. Fifteen such runs measured p99 30-39 ms, the map read's own
     # p99 6-8 ms; a replicated store adds the same round trip. Any other document's read
     # keeps the op's budget, `include_turns` or not.
+    # "persons": either read of a map whose participants hold person keys, which adds their
+    # person lookup (`person_identity.addresses`) after the map's read: the holders of their
+    # keys, then the holders of the keys one hop on, then the decisions between those
+    # holders, one statement after another for each 500 participants. Priced at one
+    # lookup's 500. Three runs of 300 warm calls in process, on a loaded shared machine, of
+    # a 600-turn meeting in an org of 1,000,000 person records in five namespaces (64-hex
+    # keys, 5,000 `different` decisions) measured p99 471-649 ms for 500 keyed
+    # participants (statements' p99 in system.query_log: 144, 150 and 17 ms) and 180-252
+    # ms for 8 (41, 60 and 10 ms), against 56-85 ms for the same 8 without keys.
     # "items": a call of several documents (`items`) without `fresh`: a viewer check of
     # each item's namespace past the call's, then the documents, each read as a read of
     # one is, both 8 at a time. At the setting's highest 200 items that is 25 rounds of
@@ -11003,6 +11012,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.get": {
         "discussion": 50,
         "turns": 60,
+        "persons": 700,
         "items": 1600,
         "fresh": 5100,
         "links": 300,

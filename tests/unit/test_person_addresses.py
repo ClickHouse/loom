@@ -124,6 +124,24 @@ async def test_a_same_decision_serves_its_kept_end(people: People) -> None:
     assert await _addresses(("k-ana",)) == [kept.address]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_an_end_two_sames_keep_another_over_stands_for_none(
+    people: People, reverse: bool
+) -> None:
+    # y is the other end of two `same` decisions: one keeps x, which holds y's key, the
+    # other keeps z, which holds another identity's key alone
+    x = Rec("people", "x", "stream:chat", 1, ("k-x",))
+    y = Rec("people", "y", "stream:tracker", 0, ("k-x",))
+    z = Rec("people", "z", "stream:mail", 2, ("k-z",))
+    people.records += [x, y, z]
+    people.decide(x, y, "same", keep=x)
+    people.decide(y, z, "same", keep=z)
+    if reverse:
+        people.decisions.reverse()
+    # whichever decision is read last, y yields to x, though it was first seen earliest
+    assert await _addresses(("k-x",), ("k-z",)) == [x.address, z.address]
+
+
 async def test_two_emails_of_one_person_meet_through_a_record_holding_both(
     people: People,
 ) -> None:
