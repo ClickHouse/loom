@@ -76,6 +76,8 @@ SlotKind = Literal[
     "generation",
     "copy",
     "fallback",
+    "maintenance",
+    "recentre",
     "reset",
     "purge",
     "purge_due",

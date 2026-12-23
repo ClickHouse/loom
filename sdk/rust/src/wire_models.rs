@@ -80153,6 +80153,8 @@ pub struct VectorIvfStatus {
     pub codes_multiplier: Integer,
     #[serde(default = "default_vector_ivf_status_fresh_rows")]
     pub fresh_rows: Integer,
+    #[serde(default = "default_vector_ivf_status_recentre_due")]
+    pub recentre_due: bool,
     #[serde(default = "default_vector_ivf_status_checked_recall")]
     pub checked_recall: Option<f64>,
     #[serde(default = "default_vector_ivf_status_checked_recall_strict")]
@@ -157192,6 +157194,9 @@ fn default_vector_ivf_status_codes_multiplier() -> Integer {
 }
 fn default_vector_ivf_status_fresh_rows() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_ivf_status_recentre_due() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_vector_ivf_status_checked_recall() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")

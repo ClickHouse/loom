@@ -66,6 +66,10 @@ from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 S = index_state.sql(DOCUMENT_INDEX)
+# The deployment-wide read of the slots the clusters' upkeep reads each pass: its
+# `maintenance` rows, with the `generation` and copy rows when no earlier pass read them.
+_UPKEEP_SLOTS = index_state.read_slots_sql(DOCUMENT_INDEX.state_table).replace("<of>", "")
+_UPKEEP_SLOT_NAMES = {"generation", "copy/documents", "maintenance"}
 ROOT = Path(__file__).resolve().parents[2]
 MODEL, WIDTH = "fake-ngram-4", 4
 ORG, NS = "o", "docs"
@@ -267,6 +271,9 @@ class _CH:
             return [self._neighbour(scope, k) for k in [k for k in kept if k != own][: p["k"]]]
         if sql in (budget.CACHE_BYTES, budget.CACHE_BYTES_ALL_REPLICAS):
             return [{"replica": "ch-1", "bytes": self.cache_used}]
+        if sql == _UPKEEP_SLOTS and "maintenance" in p["slots"]:
+            assert set(p["slots"]) <= _UPKEEP_SLOT_NAMES
+            return []  # the clusters' upkeep: an `hnsw` build holds none of its slots
         if sql == repo.LOAD_PROBE:
             own = (p["of_uri"], p["of_idx"], p["of_v"])
             assert own in self.index.get(scope, []), "the reference vector is a stored one"

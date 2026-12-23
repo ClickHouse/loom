@@ -1290,7 +1290,9 @@ sagas verified since then instead of the failed ones: the erasures a previous bu
 during an upgrade, and any erasure whose census a read receipt landed after. With
 `--resume` it deletes only their orphan row links, the read receipts that landed after
 their census and the rows of the history of shared copies stamped before it
-([maintenance](../../operations/maintenance.md#erasure)). See
+([maintenance](../../operations/maintenance.md#erasure)), and re-centres the clustered
+document copies a previous build's erasure left
+([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 At each pass the `erasure_recovery` worker reads the erasures of the last 89 days that are

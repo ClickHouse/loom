@@ -24,7 +24,12 @@ the build:
   The moved rows of consecutive batches are deleted together, by deletes ClickHouse
   applies after it answers, each as full as one statement holds; no batch begins while
   `REWRITE_DELETES_AHEAD` of them are unapplied. A row a stopped turn moved before its
-  delete was sent or applied is read again, and not inserted again.
+  delete was sent or applied is read again, and not inserted again. Then each centroid
+  moves to the mean of a sample of the copy rows its id holds, as a new generation with
+  the same ids (`of_members`): a training's last mean step took each sample row by the
+  centroids before it, and a copy row takes its nearest final one, so a training's
+  centroid may hold a vector its id does not. A generation serves only once each of its
+  centroids is a mean of rows its id holds, which an erasure's re-centre relies on.
 - `verify` begins once every one is applied, then checks recall@10 of the clustered
   read (the one a search reads, `ivf.probe_ids`) against an exact scan of the copy,
   raising the codes multiplier, then the probes, until it reaches
@@ -47,13 +52,14 @@ the build:
 Each batch that writes copy rows, a training before its sample and again before its
 writes, the serve and the failure of a build, and each write of the copy fill's state
 row that follows no batch first stamp their start on the build row and read the state
-again, and stop at a reset newer than their build's: an erasure writes one, then waits
-out every start inside the fill limit before it deletes copy rows, centroids and state
-rows, so none writes back a row it deleted. A user erasure deletes every generation of
-each namespace it touched, since a centroid can be one erased row's vector, and leaves
-the `generation` row naming none but keeping its cluster ids: reads scan the copy as
-one cluster until the build, begun again by the erasure's reset, serves a generation
-trained on the rows left.
+again, and stop at a reset newer than their build's: an erasure that resets the
+namespace writes one, then waits out every start inside the fill limit before it
+deletes copy rows or state rows, so none writes back a row it deleted. The training,
+the rewrite and the serve run under the namespace's clusters lease, which an erasure's
+re-centre holds while it deletes copy rows (`vector_ivf_maintenance`), so no batch
+writes back a row it deleted. The re-centre deletes the generation of a build under
+way, which may have sampled an erased vector, and the build trains again
+(`GenerationGone`).
 
 Nothing runs while a process below the centroids' migration is live, or with every
 index turned off for the deployment (the memory budget at 0).
@@ -83,7 +89,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.embedding import get_embedder
-from server.knowledge.app import ivf_routers, vector_copy_fill
+from server.knowledge.app import ivf_routers, vector_copy_fill, vector_ivf_maintenance
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
@@ -157,8 +163,10 @@ class Pass:
 
     @property
     def deadline(self) -> float:
-        """When the pass's budget is used up (`time.monotonic()`)."""
-        return self.started + build.PASS_BUDGET_SECONDS
+        """When the pass's budget is used up (`time.monotonic()`), but for the end the
+        upkeep of the clustered copies takes after it
+        (`vector_ivf_maintenance.UPKEEP_SECONDS`)."""
+        return self.started + build.PASS_BUDGET_SECONDS - vector_ivf_maintenance.UPKEEP_SECONDS
 
     def spent(self) -> bool:
         """Whether the pass's budget is used up; raises when the pass was stopped."""
@@ -169,6 +177,12 @@ class Pass:
         """The value and detail of one of the namespace's rows; ('', {}) with none."""
         row = self.slots.get((org, namespace, slot)) or {}
         return str(row.get("value") or ""), dict(row.get("detail") or {})
+
+
+class GenerationGone(LookupError):
+    """The build's generation was deleted: an erasure's re-centre deletes every
+    generation but the serving one, since a training before it may have sampled the
+    vectors it erases."""
 
 
 class _Turn:
@@ -235,8 +249,15 @@ class _Turn:
                 self.org, self.namespace, _CLASS, "", model=self.env.model, generation=g
             )
         if held is None:
-            raise LookupError(f"generation {g} of the build is gone")
+            raise GenerationGone(f"generation {g} of the build is gone")
         return ivf_routers.centroids_of(held, g, {**self.detail, "fresh_rows": fresh_rows})
+
+    async def still_stored(self) -> None:
+        """GenerationGone when an erasure deleted the build's generation since the turn
+        read it; under the clusters lease none can until it is released."""
+        g = int(self.detail["generation"])
+        if not await vector_centroids.has_generation(self.org, self.namespace, _CLASS, "", g):
+            raise GenerationGone(f"generation {g} of the build is gone")
 
     def log(self, what: str, **facts: Any) -> None:
         log.info(
@@ -295,7 +316,33 @@ async def _begin(t: _Turn) -> str:
 
 
 async def _advance(t: _Turn) -> str:
-    """Run the build's phases in order until one waits for a later pass."""
+    """Run the build's phases in order until one waits for a later pass. A build whose
+    generation was deleted trains again."""
+    try:
+        return await _phases(t)
+    except GenerationGone:
+        await _again(t)
+        return await _phases(t)
+
+
+async def _again(t: _Turn) -> None:
+    """Begin the build's phases again in this turn, in the slot it holds, numbered above
+    every generation it used."""
+    numbered = max(int(t.detail.get(k) or 0) for k in ("generation", _NUMBERED))
+    rows = await copy_repo.chunk_rows(t.org, t.namespace, model=t.env.model)
+    t.detail = {
+        "method": vi.IVF,
+        "reset": t.state.reset,
+        "model": t.env.model,
+        "rows": rows,
+        "phase": vi.PHASE_TRAIN,
+        **({_NUMBERED: numbered} if numbered else {}),
+    }
+    t.log("begins again: its generation was deleted", rows=rows)
+    await t.write(vi.CLUSTERING, vi.STARTED_AT)
+
+
+async def _phases(t: _Turn) -> str:
     while True:
         match t.detail.get("phase"):
             case vi.PHASE_TRAIN:
@@ -383,6 +430,37 @@ async def train_sample(
     )
 
 
+async def of_members(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    dim: int,
+    ids: np.ndarray,
+    capped: str,
+    seed: int,
+) -> Trained:
+    """Centroids for the clusters `ids` (ascending) at the unit mean of up to
+    `ivf.SAMPLE_PER_CLUSTER` live copy rows each holds, picked under `seed`
+    (`ivf.recentre`), with each one's rows: each centroid a mean of rows its id holds, so
+    re-centring every cluster that holds an erased row leaves none computed from it. An
+    id that holds no row is emptied; `sample_rows` is 0 when none holds one."""
+    sample, cids = await copy_repo.sample_clusters(
+        org,
+        namespace,
+        model=model,
+        dim=dim,
+        ids=(int(ids[0]), int(ids[-1])),
+        per=ivf.SAMPLE_PER_CLUSTER,
+        seed=seed,
+    )
+    if not len(sample):
+        return Trained(ids, np.zeros((len(ids), dim), dtype=np.float32), [0] * len(ids), capped, 0)
+    matrix = await asyncio.to_thread(ivf.recentre, sample, cids, ids)
+    sizes = await copy_repo.cluster_sizes(org, namespace, model=model)
+    return Trained(ids, matrix, [sizes.get(int(c), 0) for c in ids], capped, len(sample))
+
+
 async def write_trained(
     org: str, namespace: str, *, model: str, generation: int, trained: Trained
 ) -> int:
@@ -404,23 +482,39 @@ async def write_trained(
 
 async def _train(t: _Turn) -> str | None:
     """Write the build's generation of centroids and the namespace's band, and go on
-    to `fill`; `waiting` when a reset stopped it. A clustered copy keeps the ids its
-    rows are filed under (`_Turn.filed`), each centroid moved to the mean of a sample
-    of the rows left in it, so it needs no generation still stored. A sample with no
-    row leaves the namespace one cluster: a clustered one is read as one cluster again.
-    The generation is numbered above every one the namespace's builds used
-    (`_NUMBERED`), and its sample is drawn under its number, so a build begun again
-    after a failure trains on a new sample.
+    to `fill`; `waiting` when a reset stopped it, and `clustering`, with nothing
+    written, while another holder keeps the namespace's clusters lease or a split there
+    has not ended. A clustered copy keeps the ids its rows are filed under
+    (`_Turn.filed`), each centroid moved to the mean of a sample of the rows left in it
+    (`of_members`), so it needs no generation still stored. A sample with no row leaves
+    the namespace one cluster: a clustered one is read as one cluster again. The
+    generation is numbered above every one the namespace's builds used (`_NUMBERED`),
+    and its sample is drawn under its number, so a build begun again after a failure
+    trains on a new sample.
 
     It stamps its start and reads the state before its sample (`stamp_start`), and
     again before its first write: the sample and the training end inside the fill limit
     of the first stamp, the writes inside the limit of the second, and a reset since
     the first drops what it trained. An erasure that resets the namespace waits both
     out, so no centroid, band or state row of the namespace outlives it."""
+    async with vector_ivf_maintenance.clusters_lease(t.org, t.namespace) as mine:
+        if not mine or await vector_ivf_maintenance.split_pending(t.org, t.namespace):
+            return vi.CLUSTERING
+        return await _train_held(t)
+
+
+async def _train_held(t: _Turn) -> str | None:
+    """`_train` under the lease, from the `generation` row read now: an erasure's
+    re-centre or a split may have moved it since the pass read the state."""
     env, d = t.env, t.detail
     org, namespace, model = t.org, t.namespace, env.model
     if not await t.stamp_start():
         return "waiting"
+    serving, served = await vector_ivf_maintenance.generation_row(org, namespace)
+    env.slots[(org, namespace, methods.GENERATION_SLOT)] = {
+        "value": str(serving) if serving else "",
+        "detail": served,
+    }
     # Short of the fill limit by the store's margin, which the first step, the exact
     # step and the second stamp take.
     deadline = min(env.deadline, time.monotonic() + copy_repo.FILL_SECONDS)
@@ -429,27 +523,16 @@ async def _train(t: _Turn) -> str | None:
     began = time.monotonic()
     trained: Trained | None = None
     if filed is not None:
-        ids = np.arange(filed[0], filed[1] + 1, dtype=np.uint32)
-        sample, cids = await copy_repo.sample_clusters(
+        members = await of_members(
             org,
             namespace,
             model=model,
             dim=env.dim,
-            ids=filed,
-            per=ivf.SAMPLE_PER_CLUSTER,
+            ids=np.arange(filed[0], filed[1] + 1, dtype=np.uint32),
+            capped=str(served.get(methods.CLUSTERS_CAPPED_BY) or ""),
             seed=g,
         )
-        if len(sample):
-            matrix = await asyncio.to_thread(ivf.recentre, sample, cids, ids)
-            sizes = await copy_repo.cluster_sizes(org, namespace, model=model)
-            served = env.slot(org, namespace, methods.GENERATION_SLOT)[1]
-            trained = Trained(
-                ids,
-                matrix,
-                [sizes.get(int(c), 0) for c in ids],
-                str(served.get(methods.CLUSTERS_CAPPED_BY) or ""),
-                len(sample),
-            )
+        trained = members if members.sample_rows else None
     else:
         trained = await train_sample(
             org,
@@ -484,6 +567,10 @@ async def _train(t: _Turn) -> str | None:
         band=band,
         band_held_by=held_by,
     )
+    if filed is None:
+        d.pop(vector_ivf_maintenance.OF_MEMBERS, None)
+    else:  # each centroid is the mean of rows its id holds already
+        d[vector_ivf_maintenance.OF_MEMBERS] = g
     t.log(
         "trained",
         generation=g,
@@ -581,7 +668,24 @@ async def _rewrite(t: _Turn) -> str | None:
     A turn stopped between a batch's insert and its delete, or before ClickHouse applied
     the delete, leaves the saved cursor behind rows it moved, and the next turn reads
     them again: a row whose key a cluster of the generation already holds is not
-    inserted again (`copy_repo.rewritten_keys`), only its former row deleted."""
+    inserted again (`copy_repo.rewritten_keys`), only its former row deleted. A former
+    row a delete outside the clusters lease took while its batch was in flight has the
+    row inserted again deleted (`vector_ivf_maintenance.drop_unheld`). Once no row is
+    left, a generation k-means trained moves to the means of its clusters' rows
+    (`_to_members`); a retrain's is one already (`of_members`).
+
+    The whole loop holds the namespace's clusters lease, so an erasure's delete never
+    lands between the read of a batch and its insert, nor its re-centre between two
+    batches; and it never runs beside a split, whose copies it would move back."""
+    async with vector_ivf_maintenance.clusters_lease(t.org, t.namespace) as mine:
+        if not mine or await vector_ivf_maintenance.split_pending(t.org, t.namespace):
+            return vi.CLUSTERING
+        await t.still_stored()
+        return await _rewrite_held(t)
+
+
+async def _rewrite_held(t: _Turn) -> str | None:
+    """`_rewrite` under the lease."""
     env, d = t.env, t.detail
     cents = await t.generation()
     lo, hi = (int(i) for i in d[methods.FILED_IDS])
@@ -604,32 +708,27 @@ async def _rewrite(t: _Turn) -> str | None:
         )
         if not rows:
             await _delete_moved(t, moved)
+            if int(d.get(vector_ivf_maintenance.OF_MEMBERS) or 0) != int(d["generation"]):
+                await _to_members(t, cents)
             d.pop(_CURSOR, None)
             d["phase"] = vi.PHASE_VERIFY
             await t.write(vi.VERIFYING)
             return None
-        keys = [
-            (
-                int(r["set_id"]),
-                int(r["cid"]),
-                str(r["source_uri"]),
-                int(r["chunk_idx"]),
-                int(r["doc_version"]),
-            )
-            for r in rows
-        ]
+        keys = [copy_repo.copy_key(r) for r in rows]
         cids, held = await asyncio.gather(
             asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in rows], cents),
             copy_repo.rewritten_keys(t.org, t.namespace, model=env.model, ids=(lo, hi), keys=keys),
         )
         if time.monotonic() - began > vector_copy_fill.INSERT_BY_SECONDS:
             break  # too late to commit inside the fill limit: read again
+        inserted = [
+            (r, key, cid) for r, cid, key in zip(rows, cids, keys, strict=True) if key not in held
+        ]
         await copy_repo.insert_copy_rows(
-            [
-                vector_copy.rewritten(r, cid, cents.band)
-                for r, cid, key in zip(rows, cids, keys, strict=True)
-                if key not in held
-            ]
+            [vector_copy.rewritten(r, cid, cents.band) for r, _key, cid in inserted]
+        )
+        await vector_ivf_maintenance.drop_unheld(
+            t.org, t.namespace, model=env.model, moved=[(key, cid) for _r, key, cid in inserted]
         )
         moved += keys
         after = keys[-1]
@@ -639,6 +738,33 @@ async def _rewrite(t: _Turn) -> str | None:
     await _delete_moved(t, moved)
     await t.write(vi.CLUSTERING)
     return vi.CLUSTERING
+
+
+async def _to_members(t: _Turn, cents: ivf.Centroids) -> None:
+    """Make the build's generation a new one with the same ids, each centroid at the mean
+    of the copy rows its id holds now that every row has one (`of_members`): the one
+    the build checks and serves. Under the clusters lease, so no erased row is read."""
+    d = t.detail
+    g = await next_generation(t.org, t.namespace, t.serving)
+    trained = await of_members(
+        t.org,
+        t.namespace,
+        model=t.env.model,
+        dim=t.env.dim,
+        ids=cents.ids,
+        capped=str(d.get(methods.CLUSTERS_CAPPED_BY) or ""),
+        seed=g,
+    )
+    clusters = await write_trained(
+        t.org, t.namespace, model=t.env.model, generation=g, trained=trained
+    )
+    d.update(
+        generation=g,
+        clusters=clusters,
+        sample_rows=trained.sample_rows,
+        **{vector_ivf_maintenance.OF_MEMBERS: g},
+    )
+    t.log("moved its centroids to the means of their rows", generation=g, clusters=clusters)
 
 
 async def _delete_moved(t: _Turn, keys: Sequence[copy_repo.RewriteKey]) -> None:
@@ -669,10 +795,11 @@ async def _waits(t: _Turn, unapplied: int, value: str) -> str:
 
 
 async def _verify(t: _Turn) -> str:
-    """Check the generation's recall (`check_recall`) and serve it, or fail the build.
-    It begins once ClickHouse has applied every delete of the rewrite, which until then
-    reads a moved row twice. A check the pass's budget cut keeps what it found in the
-    detail and goes on from there."""
+    """Check the generation's recall (`check_recall`) and serve it, or fail the build,
+    under the namespace's clusters lease, once a split under way has ended. It begins
+    once ClickHouse has applied every delete of the rewrite, which until then reads a
+    moved row twice. A check the pass's budget cut, or whose lease another holder keeps,
+    keeps what it found in the detail and goes on from there."""
     env, d = t.env, t.detail
     unapplied = await copy_repo.rewrites_unapplied(t.org, t.namespace)
     if unapplied:
@@ -692,11 +819,17 @@ async def _verify(t: _Turn) -> str:
     d.update(probes=checked.probes, codes_multiplier=checked.multiplier)
     if checked.recall is not None:
         d.update(recall=checked.recall, recall_strict=checked.strict)
-    if checked.verdict == PASSED:
-        return await _serve(t, sizes)
-    if checked.verdict == vi.FAILED:
+    if checked.verdict == SPENT:
+        return await t.write(vi.VERIFYING)
+    async with vector_ivf_maintenance.clusters_lease(
+        t.org, t.namespace, wait_s=vector_ivf_maintenance.SERVE_WAIT_SECONDS
+    ) as mine:
+        if not mine or await vector_ivf_maintenance.split_pending(t.org, t.namespace):
+            return await t.write(vi.VERIFYING)
+        await t.still_stored()
+        if checked.verdict == PASSED:
+            return await _serve(t, sizes)
         return await _fail(t, vi.RECALL_CHECK_FAILED, vi.VERIFYING)
-    return await t.write(vi.VERIFYING)
 
 
 @dataclass(frozen=True)
@@ -905,9 +1038,12 @@ async def read_candidates(
 
 # What a `generation` row records of the build that trained it, beside `fresh_rows`:
 # the cluster ids its rows are filed under and what capped them, which the next
-# training reads, and the facts of its training and its check.
+# training reads, the generation `_to_members` (or the back-fill's) moved to the means
+# of its clusters' rows (`vector_ivf_maintenance.OF_MEMBERS`), and the facts of its
+# training and its check.
 SERVED_FACTS: Final = (
     *methods.GENERATION_RETRAIN_KEYS,
+    vector_ivf_maintenance.OF_MEMBERS,
     "clusters",
     "sample_rows",
     "band",

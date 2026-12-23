@@ -28555,6 +28555,7 @@ type VectorIvfStatus struct {
 	Probes              *int64            `json:"probes,omitempty"`
 	CodesMultiplier     *int64            `json:"codes_multiplier,omitempty"`
 	FreshRows           *int64            `json:"fresh_rows,omitempty"`
+	RecentreDue         *bool             `json:"recentre_due,omitempty"`
 	CheckedRecall       Optional[float64] `json:"checked_recall,omitempty"`
 	CheckedRecallStrict Optional[float64] `json:"checked_recall_strict,omitempty"`
 	Phase               *string           `json:"phase,omitempty"`

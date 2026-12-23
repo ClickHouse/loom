@@ -927,14 +927,14 @@ _CENSUS: tuple[Substrate, ...] = (
     # The narrow coded copy of each chunk's vector under the chunk's identity, one row a
     # version. Deleted by row: by user through `user_bloom`, by namespace, by document
     # under legal holds.
-    Substrate("loom.chunk_ivf", UID, "chunk_ivf.delete", "chunk_ivf.delete"),
-    # Centroids are means of a scope's vectors, with no identity column. A namespace
-    # erasure deletes them; a user erasure's `chunk_ivf.delete` deletes every document
-    # generation of each namespace it touched, since a centroid can be one erased
-    # chunk's vector, and the clustered ones train again from the rows left; a copy the
-    # back-fill trained is read as one cluster from then on. A held namespace's build
-    # trains again from the documents its holds keep, so its rows are not counted
-    # (`steps_held.RETRAINED_TABLES`).
+    Substrate("loom.chunk_ivf", UID, "chunk_ivf.recentre", "chunk_ivf.recentre"),
+    # Centroids are means of a scope's vectors, with no identity column, so no count
+    # finds a user in them. A namespace erasure deletes them. The user and document
+    # steps `chunk_ivf.recentre` recompute each cluster that holds an erased row from the
+    # rows left before those rows are deleted, then delete every older generation, and
+    # delete and forget the clusters the copy back-fill trained that no read serves yet.
+    # A held namespace's are computed from the documents its holds keep, so its rows are
+    # not counted (`steps_held.RETRAINED_TABLES`).
     Substrate("loom.vector_centroids", None, "vector_centroids.delete", None),
     Substrate(
         "loom.documents",

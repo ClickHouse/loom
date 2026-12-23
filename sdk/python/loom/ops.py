@@ -29604,6 +29604,7 @@ class VectorIvfStatus(TypedDict, total=False):
     probes: NotRequired[int]
     codes_multiplier: NotRequired[int]
     fresh_rows: NotRequired[int]
+    recentre_due: NotRequired[bool]
     checked_recall: NotRequired[Optional[float]]
     checked_recall_strict: NotRequired[Optional[float]]
     phase: NotRequired[str]

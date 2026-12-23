@@ -15383,6 +15383,7 @@ export interface VectorIvfStatus {
   probes?: number;
   codes_multiplier?: number;
   fresh_rows?: number;
+  recentre_due?: boolean;
   checked_recall?: number | null;
   checked_recall_strict?: number | null;
   phase?: string;

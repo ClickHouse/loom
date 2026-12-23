@@ -67,10 +67,12 @@ from server.knowledge.app import (
     vector_copy_fill,
     vector_index_read,
     vector_ivf_build,
+    vector_ivf_maintenance,
 )
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_centroids, vector_recentre
 from server.knowledge.store import vector_index as repo
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.vector_index import INDEX_SPECS
@@ -278,14 +280,38 @@ async def _copy(
 
 async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatus:
     """The clusters of a namespace whose method is `ivf`: its serving generation, as its
-    `generation` row records it, and its build's phase, with a sentence on why it is
-    read as one cluster, why its build failed or what it waits for. A row of another
-    method's build is no phase of it."""
-    rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org, namespace=namespace
+    `generation` row records it, its build's phase, with a sentence on why it is read as
+    one cluster, why its build failed or what it waits for, and its upkeep, as its
+    `maintenance` and `recentre` rows record it. A row of another method's build is no
+    phase of it."""
+    rows = {
+        str(r["slot"]): r
+        for r in await index_state.read_slots(
+            DOCUMENT_INDEX,
+            [
+                methods.GENERATION_SLOT,
+                vector_ivf_maintenance.MAINTENANCE_SLOT,
+                vector_recentre.RECENTRE_SLOT,
+            ],
+            org=org,
+            namespace=namespace,
+        )
+    }
+    row = rows.get(methods.GENERATION_SLOT) or {}
+    generation = methods.generation_of(str(row.get("value") or ""))
+    served = row["detail"] if generation else {}
+    upkeep = rows.get(vector_ivf_maintenance.MAINTENANCE_SLOT) or {}
+    counted = (upkeep.get("detail") or {}) if generation else {}
+    fresh = served.get("fresh_rows")
+    if "fresh_rows" in counted and (vi.stamp_ms(counted.get("counted_at")) or 0) >= (
+        vi.stamp_ms(served.get("trained_at")) or 0
+    ):
+        fresh = counted["fresh_rows"]
+    oldest = (
+        (await vector_centroids.generation_span(org, namespace, "documents", ""))[0]
+        if generation
+        else 0
     )
-    generation = methods.generation_of(str(rows[0]["value"])) if rows else 0
-    served = rows[0]["detail"] if generation else {}
     built = index.detail if index.detail.get("method") == vi.IVF else {}
     phase = index.build if built and index.build != vi.OFF else ""
     detail = ""
@@ -313,7 +339,11 @@ async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatu
         codes_multiplier=max(
             settings.vector_ivf_codes_multiplier, int(served.get("codes_multiplier") or 0)
         ),
-        fresh_rows=int(served.get("fresh_rows") or 0),
+        fresh_rows=int(fresh or 0),
+        recentre_due=bool(upkeep.get("value"))
+        or int(counted.get("oversized") or 0) > 0
+        or bool(generation and (rows.get(vector_recentre.RECENTRE_SLOT) or {}).get("value"))
+        or 0 < oldest < generation,
         checked_recall=checked.get("recall"),
         checked_recall_strict=checked.get("recall_strict"),
         phase=phase,

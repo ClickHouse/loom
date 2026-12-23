@@ -22,6 +22,7 @@ from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from server.auth import (
@@ -59,7 +60,9 @@ from server.core import (
 )
 from server.core.ch_params import chunks
 from server.core.store import governance_outbox
-from server.erasure.app import org_delete, speaker_entries, speaker_saga
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
+from server.erasure.app import org_delete, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import HeldScope, include
 from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import (
@@ -89,6 +92,7 @@ from server.knowledge.app import (
     revocation_purge,
     source_access,
     source_search,
+    vector_ivf_maintenance,
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import Withheld
@@ -111,6 +115,9 @@ from server.knowledge.store import (
     source_retirements,
     speaker_matches,
     transcribed_audio,
+    vector_centroids,
+    vector_copy,
+    vector_recentre,
 )
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import rolling as rolling_store
@@ -655,6 +662,84 @@ async def _group_consents_covering(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("server.auth.sharing.groups_of", groups_of)
         await consent.covering("acme", "ada", ["ada"], bot="helpdesk")
+
+
+async def _erasure_recentre(client: _SettingsRecorder) -> None:
+    """An erasure's reads of the clustered copies, as far as the clusters of the serving
+    generation of `team` that hold a row of the user: the namespaces that hold one, the
+    clusters a purge recorded, the `generation` row, the generation and those clusters
+    (none, from the recording client)."""
+    row, generation = vector_ivf_maintenance.generation_row, vector_centroids.read_generation
+
+    @asynccontextmanager
+    async def lease(org: str, ns: str, *, wait_s: float = 0.0) -> AsyncIterator[bool]:
+        yield True
+
+    async def serving(org: str, ns: str) -> tuple[int, dict[str, Any]]:
+        await row(org, ns)
+        return 2, {vector_ivf_maintenance.OF_MEMBERS: 2}
+
+    async def held(*args: Any, **kw: Any) -> vector_centroids.Generation:
+        await generation(*args, **kw)
+        return vector_centroids.Generation(
+            np.array([1], dtype=np.uint32), np.ones((1, 2), dtype=np.float32), {1: 3}
+        )
+
+    async def deleted(ns: str, model: str) -> int:
+        return 0
+
+    erased = vector_ivf_maintenance.Erased("user_id = {uid:String}", {"uid": "ada"})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(vector_ivf_maintenance, "clusters_lease", lease)
+        patch.setattr(vector_ivf_maintenance, "generation_row", serving)
+        patch.setattr(vector_centroids, "read_generation", held)
+        patch.setattr(vector_centroids, "get_client", lambda: client)
+        await vector_ivf_maintenance.recentre_and_delete("acme", erased, deleted)
+        await vector_ivf_maintenance.recentre_and_delete(
+            "acme", erased, deleted, models={"team": ["m1"]}
+        )
+    assert "groupUniqArray(cid)" in client.sent[-2][0]
+
+
+async def _purge_record(client: _SettingsRecorder) -> None:
+    """The reads of the clusters that hold a copy row a purge deletes, before and after
+    the delete, which it records for their re-centre (none, from the recording client).
+    Each reads with sequential consistency: a copy committed on another replica just
+    before is seen."""
+    where, params = "source_uri = {uri:String}", {"uri": "doc://acme/a"}
+
+    async def delete() -> None:
+        pass
+
+    await vector_recentre.delete_recorded(
+        "acme",
+        "team",
+        delete,
+        where=where,
+        params=params,
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert [sent.get("select_sequential_consistency") for _sql, sent in client.sent] == [1, 1]
+
+
+async def _building_ivf(client: _SettingsRecorder) -> None:
+    """The `ivf` builds under way whose generation a user erasure deletes: the builds of
+    the org, of which `team` trains, and the namespaces where the user wrote a
+    document."""
+    states = index_state.org_build_states
+
+    async def building(*args: Any, **kw: Any) -> list[vi.IndexState]:
+        await states(*args, **kw)
+        return [
+            vi.index_state(
+                {"org": "acme", "namespace": "team", "method": vi.IVF, "build": vi.CLUSTERING}
+            )
+        ]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(index_state, "org_build_states", building)
+        assert await saga_steps._building_ivf("acme", "ada") == []
+    assert len(client.sent) == 2
 
 
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
@@ -1404,6 +1489,25 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "loom.service_accounts",
         [{"org": "acme", "name": "ci"}],
         ch=c,
+    ),
+    "clustered copies an erasure re-centres": _erasure_recentre,
+    "ivf builds whose generation a user erasure deletes": _building_ivf,
+    "clusters a purge records": _purge_record,
+    # A copy under the clusters lease deletes the copies of the rows these miss.
+    "copy rows a rewrite batch still finds": lambda c: vector_copy.held_keys(
+        "acme",
+        "team",
+        model="m1",
+        keys=[(1, 2, "doc://acme/a", 0, 1)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "split copies whose rows a purge took": lambda c: vector_copy.unheld_copies(
+        "acme",
+        "team",
+        model="m1",
+        cid=2,
+        to=5,
+        ch=c,  # type: ignore[arg-type]
     ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
