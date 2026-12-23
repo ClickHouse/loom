@@ -696,14 +696,14 @@ describe("the changes agents ask for", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Accept change 1 for deploy/freeze" }));
     await waitFor(() => expect(heading("deploy/freeze")).toHaveFocus());
     expect(vi.mocked(listChangeRequests).mock.lastCall?.[1]).toMatchObject({ fresh: true });
-    expect(useStore.getState().reviewDecisions).toBe(0);
+    expect(useStore.getState().reviewDecisions).toBe(1);
     await userEvent.click(screen.getByRole("button", { name: "Reject for deploy/freeze" }));
     await waitFor(() => expect(heading("deploy/hosts")).toHaveFocus());
-    expect(useStore.getState().reviewDecisions).toBe(1);
+    expect(useStore.getState().reviewDecisions).toBe(2);
     await userEvent.click(screen.getByRole("button", { name: "Accept for deploy/hosts" }));
     await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: HEADING })).toHaveFocus());
     expect(screen.queryByRole("heading", { name: CHANGES })).toBeNull();
-    expect(useStore.getState().reviewDecisions).toBe(2);
+    expect(useStore.getState().reviewDecisions).toBe(3);
   });
 
   it("after the last card of the tab the focus is on the empty line", async () => {
@@ -717,19 +717,28 @@ describe("the changes agents ask for", () => {
     await waitFor(() => expect(screen.getByText(EMPTY)).toHaveFocus());
   });
 
-  // Fails if a decided card stays, or takes the focus with it, when the list cannot be read
-  // again.
+  // Fails if a decided card stays, or takes the focus or the count with it, when the list
+  // cannot be read again, or if Retry says nothing waits before the server does.
   it("drops the decided change when the list cannot be read again", async () => {
+    let answer = (_page: ReturnType<typeof cards>) => {};
     vi.mocked(listChangeRequests)
       .mockResolvedValueOnce(cards([asked("deploy/freeze")]))
-      .mockRejectedValue(new ApiError({ status: 500, message: "boom" }));
+      .mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }))
+      .mockReturnValue(new Promise((resolve) => (answer = resolve)));
     vi.mocked(listSuggestions).mockResolvedValue(page([]));
     seed("writer");
     render(<SuggestionsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Accept for deploy/freeze" }));
     await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: CHANGES })).toHaveFocus());
     expect(screen.queryByRole("heading", { level: 3, name: "deploy/freeze" })).toBeNull();
+    expect(useStore.getState().reviewDecisions).toBe(1);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(CHANGES_LOADING)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: CHANGES })).toBeVisible();
     expect(screen.queryByText(EMPTY)).toBeNull();
+    act(() => answer(cards([])));
+    expect(await screen.findByText(EMPTY)).toBeVisible();
+    expect(screen.queryByRole("heading", { name: CHANGES })).toBeNull();
   });
 
   // Fails if the next page replaces the list, lists a card twice, or drops the focus when

@@ -122,6 +122,35 @@ describe("a change request card", () => {
     expect(onDecided).toHaveBeenCalledExactlyOnceWith("f-1");
   });
 
+  // Fails if a memory that changed after the agent read it does not say so before any press,
+  // or one that did not change does.
+  it("says who changed the memory after the change was suggested", () => {
+    const changed = { changed_by: "human:dana", changed_at: "2026-12-03T10:00:00" };
+    const { unmount } = render(<Harness card={request({ suggestions: [text(changed)] })} />);
+    expect(screen.getByText("Changed by dana on 3 Dec, after this was suggested")).toBeVisible();
+    unmount();
+    render(<Harness card={request()} />);
+    expect(screen.queryByText(/^Changed/)).toBeNull();
+  });
+
+  // Fails if a newer version of the same text, as a verify writes, names the last edit,
+  // which is older than the ask, as made after it.
+  it("a newer version with the same text names no change", async () => {
+    const current = {
+      ...request().current,
+      version_text: "1766000000000000002",
+      changed_by: "human:dana",
+      changed_at: "2026-12-01T10:00:00",
+    };
+    vi.mocked(post).mockRejectedValueOnce(
+      new ApiError({ status: 409, code: "MEMORY_MOVED", message: "`deploy/freeze` changed.", detail: { current } }),
+    );
+    render(<Harness card={request()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Accept for deploy/freeze" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(MOVED);
+    expect(screen.queryByText(/^Changed/)).toBeNull();
+  });
+
   // Fails if a change with no text can be accepted, or its sentence loses the reason.
   it("no Accept without a text", async () => {
     const card = request({
@@ -213,14 +242,15 @@ describe("a change request card", () => {
   });
 
   // Fails if a refusal over a pin elsewhere or a lock leaves the card with nothing said, or
-  // takes the card away.
-  it("another refusal stands on the card", async () => {
-    vi.mocked(post).mockRejectedValueOnce(
-      new ApiError({ status: 409, code: "PINNED_CONFLICT", message: "`deploy/freeze` is pinned under another agent" }),
-    );
+  // takes the card away, or if a deleted memory is told by an id the card never shows.
+  it.each([
+    [409, "PINNED_CONFLICT", "`deploy/freeze` is pinned under another agent", /is pinned under another agent\.$/],
+    [404, "RESOURCE_NOT_FOUND", "no live memory has that id in the namespace", GONE],
+  ])("another refusal stands on the card: %i %s", async (status, code, message, line) => {
+    vi.mocked(post).mockRejectedValueOnce(new ApiError({ status, code, message }));
     render(<Harness card={request()} />);
     await userEvent.click(screen.getByRole("button", { name: /^Accept/ }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("`deploy/freeze` is pinned under another agent.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(line);
     expect(onDecided).not.toHaveBeenCalled();
   });
 

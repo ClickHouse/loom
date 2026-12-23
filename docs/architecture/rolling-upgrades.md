@@ -9453,10 +9453,9 @@ in ClickHouse as before.
      (`decision_schema_across`).
 
 450. **The Review queue's badge and tab counts read `count_only` `namespace.worklist` calls**
-     (no migration): N's dashboard counts the rail's badge and each Review queue tab but
-     Suggestions from `count_only` `namespace.worklist` calls, each naming at most 20 kinds,
-     the bound on `kinds` that N-1 holds too, where N-1's read a count per tab. N takes a
-     new input, `fresh`, which reads the count with sequential consistency; the dashboard
+     (no migration): N's dashboard counts the rail's badge and each Review queue tab from
+     `count_only` `namespace.worklist` calls, each naming at most 20 kinds, the bound on
+     `kinds` that N-1 holds too, where N-1's read a count per tab. N takes a new input, `fresh`, which reads the count with sequential consistency; the dashboard
      sends it on the first count it reads after a decision taken in the Review queue, a
      draft review or a skill's page. Those calls leave out the kinds and links Loom
      suggested: the page counts them in another `count_only` `namespace.worklist` read, of

@@ -3345,16 +3345,17 @@ The To decide tabs, in order:
   and protected memories, one card a memory, the one asked about last first; it is left out
   while none waits. A card shows the memory's text now beside each suggested text with the
   changed words marked, how often it was asked ("asked 4 times by 2 agents"), the last
-  agent, when and why, and who changed the memory since. Two texts over 20,000 characters,
-  or that differ too much, show no marks. A person with the writer role decides: **Accept**
-  writes the suggested text as their own change and keeps the pin and the protection, and
-  **Reject**, which asks first, closes the request, so the agent that asks again is told. A
-  change with no new text reads as a sentence ("An agent asks to delete this memory: …")
-  with **Open memory** in place of **Accept**: the person makes the change there, which
-  closes the card. So does a new text for a memory labelled highly sensitive after the ask,
-  whose card withholds both texts and the reason. A decision is bound to the version shown:
-  when the memory changed since, nothing is written and the card shows the newer text. An
-  accept that a pin on another memory of the key or a lock refuses says so on the card.
+  agent, when and why, and who changed the memory since. No words are marked when either
+  text is over 20,000 characters or the two differ too much. A person with the writer role
+  decides: **Accept** writes the suggested text as their own change and keeps the pin and
+  the protection, and **Reject**, which asks first, closes the request, so the agent that
+  asks again is told. A change with no new text reads as a sentence ("An agent asks to
+  delete this memory: …") with **Open memory** in place of **Accept**: the person makes the
+  change there, which closes the card. A new text for a memory labelled highly sensitive
+  after the ask is shown the same way, as a sentence with **Open memory**, and its card
+  withholds both texts and the reason. A decision is bound to the version shown: when the
+  memory changed since, nothing is written and the card shows the newer text. An accept that
+  a pin on another memory of the key or a lock refuses says so on the card.
   The second, **Kinds and links Loom suggested**, is what Loom suggested from coding
   sessions ([link suggestions](memory/link-suggestions.md)), grouped by workstream, those of
   no workstream last, then by the memory each was suggested for. An item reads as the

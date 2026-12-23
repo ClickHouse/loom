@@ -8,7 +8,8 @@ import {
   decideChangeRequest,
   movedTo,
 } from "../api/changeRequests";
-import { isPublicationPending } from "../lib/errors";
+import { parseChTime } from "../lib/chTime";
+import { ApiError, isPublicationPending } from "../lib/errors";
 import { asSentence, refusalLine, toastCommitted } from "../lib/errorWords";
 import { formatValue } from "../lib/format";
 import { useMounted } from "../lib/hooks";
@@ -68,6 +69,8 @@ export function changedLine({ changed_by, changed_at }: Pick<CurrentMemory, "cha
   return `Changed${changed_by ? ` by ${writerName(changed_by)}` : ""} on ${dayOf(changed_at)}, after this was suggested`;
 }
 
+const millis = (time?: string | null) => parseChTime(time)?.getTime() ?? 0;
+
 /** The id of a card's heading, which takes the focus when the card before it is decided. */
 export const cardHeadingId = (memoryId: string) => `change-request-${memoryId}`;
 
@@ -80,11 +83,12 @@ interface Left {
 }
 
 /**
- * One memory and what agents ask a person to change on it, newest first: a new text beside
- * the text now, with the changed words marked, or a sentence for a change the person makes
- * on the memory itself, as each is on a sensitive memory, whose texts are withheld. A decision is bound to the version shown. One that finds a newer
- * version writes nothing, and the card shows that version. `busy` holds every button: the
- * list reads, or a decision runs.
+ * One memory and what agents ask a person to change on it, newest first. A new text stands
+ * beside the text now, with the changed words marked. A change with no new text, and every
+ * change of a sensitive memory, whose texts are withheld, is a sentence: the person makes it
+ * on the memory itself. A decision is bound to the version shown: one that finds a newer
+ * version writes nothing, and the card shows that version. `busy` holds every button while
+ * the list reads or a decision runs.
  */
 export function ChangeRequestCard({
   card,
@@ -133,7 +137,9 @@ export function ChangeRequestCard({
     } catch (e) {
       if (!isPublicationPending(e)) {
         const newer = movedTo(e);
-        setLeft({ card, line: newer ? MOVED : refusalLine(e), current: newer ?? left?.current });
+        const gone = e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND";
+        const line = newer ? MOVED : gone ? GONE : refusalLine(e);
+        setLeft({ card, line, current: newer ?? left?.current });
         return onBusy(false);
       }
       toastCommitted(e);
@@ -172,7 +178,9 @@ export function ChangeRequestCard({
         {card.suggestions.map((s, i) => {
           const isText = s.action === "text" && !current.withheld;
           const reason = current.withheld ? "" : (s.reason ?? "");
-          const changed = changedLine(left?.current ?? s);
+          // A newer version can hold the same text, last changed before the ask.
+          const newer = left?.current;
+          const changed = changedLine(newer && millis(newer.changed_at) > millis(s.asked_at) ? newer : s);
           const which = card.suggestions.length > 1 ? ` change ${i + 1}` : "";
           return (
             <li key={s.fingerprint} className="space-y-2 text-sm">

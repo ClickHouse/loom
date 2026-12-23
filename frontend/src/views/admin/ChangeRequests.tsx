@@ -72,9 +72,9 @@ export function ChangeRequests({ onEmpty, onLast }: { onEmpty: (empty: boolean) 
             ? (loaded?.cards ?? []).filter((c) => !cards.some((r) => r.memory_id === c.memory_id))
             : [];
           setLoaded({ cards: [...before, ...cards], next: page.next_cursor ?? "", total });
-          // A decision here or a change made in the drawer moved the count the tab and the
-          // sidebar's badge show.
-          if (loaded && loaded.total !== total) reviewDecided();
+          // A change made in the drawer moved the count the tab and the sidebar's badge show.
+          // After a decision here it is read again already.
+          if (loaded && !decided.current && loaded.total !== total) reviewDecided();
         })
         .catch((e: unknown) => {
           if (!live()) return;
@@ -98,7 +98,8 @@ export function ChangeRequests({ onEmpty, onLast }: { onEmpty: (empty: boolean) 
     [read],
   );
 
-  const empty = loaded?.cards.length === 0 && error === null;
+  // As the server said: a decided card leaves a list that could not be read again.
+  const empty = loaded?.total === 0 && error === null;
   useEffect(() => onEmpty(empty), [empty, onEmpty]);
 
   // After a decision's read: the card that held the change, else the one now in its place.
@@ -135,11 +136,14 @@ export function ChangeRequests({ onEmpty, onLast }: { onEmpty: (empty: boolean) 
           busy={busy}
           onBusy={setBusy}
           onDecided={(fingerprint) => {
+            // First: the person may leave the tab before the list is read again.
+            reviewDecided();
             decided.current = { card, fingerprint, index };
             read({ fresh: true });
           }}
         />
       ))}
+      {busy && loaded?.cards.length === 0 && <TableSkeleton label={LOADING} rows={2} />}
       {error !== null && <ListState kind="error" things={THINGS} error={error} onRetry={() => read({ ...asked })} />}
       {loaded?.next && (
         <BusyButton
