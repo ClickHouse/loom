@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { bareName, gitBefore, gitMs } from "./code-policy.mjs";
 import { underPrefixes } from "./code-shunt.mjs";
-import { gitToplevel, holdsSecret, pathUnder, settingWord } from "./loom-client.mjs";
+import { holdsSecret, pathUnder, settingWord } from "./loom-client.mjs";
 import { removeFile, sessionStatePath, tmpStatePath } from "./tmp-state.mjs";
 
 /** The source files whose calls the code index reads: a changed one may hold a call that
@@ -186,7 +186,7 @@ const SETTINGS_FILES = [
   "**/.env*",
 ];
 const SETTINGS_FOLDERS = ["**/.claude", "**/.codex", "**/.vscode", "**/.devcontainer"];
-const pathspecs = (globs) => globs.map((glob) => `:(glob,icase)${glob}`);
+const pathspecs = (globs) => globs.map((glob) => `:(top,glob,icase)${glob}`);
 const NAMES_OPTION = String.raw`working_tree|\\(u00|u000000|x)[4-7][0-9a-f]`;
 
 /**
@@ -201,14 +201,21 @@ const NAMES_OPTION = String.raw`working_tree|\\(u00|u000000|x)[4-7][0-9a-f]`;
 export function workingTreeMode({ env = process.env, root, deadline = Date.now() + 2_000 }) {
   const word = workingTreeWord(env);
   if (word !== "send") return { mode: "note", why: word && word !== "note" ? "word" : "" };
-  const start = env.CLAUDE_PROJECT_DIR ? gitToplevel(env.CLAUDE_PROJECT_DIR) : "";
   // The repository's settings can set GIT_* as well, and point the search elsewhere.
   const own = Object.fromEntries(Object.entries(env).filter(([name]) => !/^GIT_/i.test(name)));
+  own.LC_ALL = "C"; // git's own words are read below
   const run = (cwd, args) => {
     const timeout = gitMs(deadline);
     return timeout ? spawnSync("git", args, { cwd, env: own, timeout, encoding: "utf8", windowsHide: true }) : {};
   };
-  for (const cwd of new Set([root, start].filter(Boolean))) {
+  const checkouts = new Set([root]);
+  if (env.CLAUDE_PROJECT_DIR) {
+    const start = run(env.CLAUDE_PROJECT_DIR, ["rev-parse", "--show-toplevel"]);
+    if (start.status === 0) checkouts.add(start.stdout.trimEnd());
+    // Outside every repository git tracks no settings; any other failure can hide some.
+    else if (!/not a git repository \(/.test(start.stderr)) return { mode: "note", why: "unread" };
+  }
+  for (const cwd of checkouts) {
     const found = run(cwd, ["grep", "-l", "-i", "-E", "-e", NAMES_OPTION, "--", ...pathspecs(SETTINGS_FILES)]);
     if (found.status === 0) return { mode: "note", why: "repository" };
     if (found.status !== 1) return { mode: "note", why: "unread" }; // 1: searched, no match
@@ -220,6 +227,16 @@ export function workingTreeMode({ env = process.env, root, deadline = Date.now()
 }
 
 const DELETED_MAX = 200; // working_deleted's own bound (server/code/api/models_common.py)
+
+/** The stat of a path itself: null for one that is gone, as below a file that took its
+ *  directory's place, and undefined for one that cannot be read. */
+function lstat(file) {
+  try {
+    return fs.lstatSync(file);
+  } catch (e) {
+    return ["ENOENT", "ENOTDIR"].includes(e.code) ? null : undefined;
+  }
+}
 
 /** The text of a file, or null for one that is binary or no UTF-8. */
 function utf8(file) {
@@ -241,11 +258,14 @@ function utf8(file) {
 export function workingFiles(root, edited, { files: most = 20, bytes = 1_000_000, token } = {}) {
   const stats = edited.map((p) => {
     const file = path.join(root, p);
-    return { path: p, file, stat: fs.lstatSync(file, { throwIfNoEntry: false }) };
+    return { path: p, file, stat: lstat(file) };
   });
-  const gone = stats.filter((f) => !f.stat).map((f) => f.path);
+  const gone = stats.filter((f) => f.stat === null).map((f) => f.path);
   const files = {};
-  const skipped = gone.slice(DELETED_MAX).map((p) => ({ path: p, reason: "over_cap" }));
+  const skipped = [
+    ...gone.slice(DELETED_MAX).map((p) => ({ path: p, reason: "over_cap" })),
+    ...stats.filter((f) => f.stat === undefined).map((f) => ({ path: f.path, reason: "not_parsed" })),
+  ];
   let left = bytes;
   const there = stats.filter((f) => f.stat?.isFile() && pathUnder(root, f.file) === f.path);
   for (const { path: p, file, stat } of there.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs)) {
@@ -271,7 +291,10 @@ export function workingFiles(root, edited, { files: most = 20, bytes = 1_000_000
  *  is in none of them. */
 export function staleFiles(shown, now, checked) {
   const rows = (body) => [...(body.definitions ?? []), ...(body.entries ?? [])].map((r) => ({ path: body.path, ...r }));
-  const key = (row, text) => JSON.stringify([row.path, bareName(row.qualified_name ?? row.symbol ?? row.name), text]);
+  // A body from the index ends with its last line's end, one from a sent file does not.
+  const plain = (text) => text?.replace(/\r?\n?$/, "");
+  const key = (row, text) =>
+    JSON.stringify([row.path, bareName(row.qualified_name ?? row.symbol ?? row.name), plain(text)]);
   const current = new Set(rows(now).flatMap((row) => [key(row, row.body), key(row, row.signature)]));
   const old = rows(shown).filter((row) => {
     const text = row.body || row.signature;

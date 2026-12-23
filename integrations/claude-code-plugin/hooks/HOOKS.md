@@ -1676,9 +1676,10 @@ in.
   - The files are those the person changed, committed or not, in a language
     whose calls the index reads and under the indexed prefixes: newest change
     first, 20 files and 1 MB in all (`workingFiles`). A symlink is not
-    followed. A file that holds a secret (`holdsSecret`), is not UTF-8 or is
-    past a bound stays here and is named: `Not checked: config.py (holds a
-secret).` An outline is asked again with its own file alone.
+    followed. A file that holds a secret (`holdsSecret`), is not UTF-8, cannot
+    be read or is past a bound stays here and is named:
+    `Not checked: config.py (holds a secret).` An outline is asked again with
+    its own file alone.
   - At most 8 changes and 600 characters, then how many more there are and in
     which files. "No difference" is said only when the server compared the
     files and the answer shows the same text.

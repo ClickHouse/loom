@@ -514,6 +514,8 @@ test("status says whether edited files go to the server, where to, and why not",
       grade: "WARN",
       detail: "note only: a repository file sets working_tree, and only your own setting counts",
     });
+    fs.rmSync(path.join(root, ".git"), { recursive: true });
+    assert.equal(await line({}, option), undefined, "outside a checkout the hook asks nothing");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

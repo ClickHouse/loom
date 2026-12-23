@@ -448,15 +448,18 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
         },
         config,
       ),
-      workingTree: planeEnabled("code", { LOOM_MODE: mode })
-        ? workingTreeMode({
-            env: {
-              ...process.env,
-              CLAUDE_PLUGIN_OPTION_WORKING_TREE: process.env.CLAUDE_PLUGIN_OPTION_WORKING_TREE || installWorkingTree(),
-            },
-            root,
-          })
-        : undefined,
+      // Outside a checkout the hook compares nothing, and no settings file was searched.
+      workingTree:
+        root && planeEnabled("code", { LOOM_MODE: mode })
+          ? workingTreeMode({
+              env: {
+                ...process.env,
+                CLAUDE_PLUGIN_OPTION_WORKING_TREE:
+                  process.env.CLAUDE_PLUGIN_OPTION_WORKING_TREE || installWorkingTree(),
+              },
+              root,
+            })
+          : undefined,
       // The entry the hooks keyed by their server; the plugin option the last
       // SessionStart saved stands in for the one that reaches hooks alone.
       captureReview: memory

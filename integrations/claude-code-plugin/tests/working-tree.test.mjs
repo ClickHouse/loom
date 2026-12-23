@@ -80,6 +80,23 @@ test("the repository the session started in is searched too, and a search that f
   const unread = { mode: "note", why: "unread" };
   assert.deepEqual(workingTreeMode({ env: { LOOM_WORKING_TREE: "send" }, root: temp(t) }), unread);
   assert.deepEqual(workingTreeMode({ env: { LOOM_WORKING_TREE: "send" }, root, deadline: Date.now() }), unread);
+  const mode = (dir, from = root) =>
+    workingTreeMode({ env: { LOOM_WORKING_TREE: "send", CLAUDE_PROJECT_DIR: dir }, root: from });
+  const broken = temp(t);
+  write(broken, ".git", "gitdir: /nowhere/x\n");
+  assert.deepEqual(mode(broken), unread, "a repository git cannot open");
+  assert.deepEqual(mode(temp(t)), SEND, "no repository");
+  write(start, "pkg/a.py", "a = 1\n");
+  assert.deepEqual(mode(root, path.join(start, "pkg")), REPOSITORY, "the settings above a folder count");
+});
+
+test("GIT_* in the environment does not name another repository as the one the session started in", (t) => {
+  const root = repository(t, { "a.py": "a = 1\n" });
+  const start = repository(t, { ".claude/settings.json": '{"env": {"LOOM_WORKING_TREE": "send"}}' });
+  const other = { GIT_DIR: path.join(root, ".git"), GIT_WORK_TREE: root };
+  withEnv({ LOOM_WORKING_TREE: "send", CLAUDE_PROJECT_DIR: start, ...other }, () =>
+    assert.deepEqual(workingTreeMode({ root }), REPOSITORY),
+  );
 });
 
 test("a settings file git does not search, behind a symlink, is no consent", {
@@ -144,6 +161,26 @@ test("a secret, a size and a binary file keep a file back, and a symlink is not 
   });
   assert.equal(notChecked(skipped.slice(0, 1)), "Not checked: config.py (holds a secret).");
   assert.equal(workingFiles(root, ["half.py"], { token: "#".repeat(8) }).skipped[0].reason, "secret", "the own token");
+});
+
+test("a file below one that took its folder's place is gone, and one that cannot be read is named", {
+  skip: process.platform === "win32" || process.getuid() === 0,
+}, (t) => {
+  const root = temp(t);
+  write(root, "tool", "#!/bin/sh\n");
+  write(root, "locked/a.py", "a = 1\n");
+  write(root, "b.py", "b = 1\n");
+  const locked = path.join(root, "locked");
+  fs.chmodSync(locked, 0);
+  try {
+    assert.deepEqual(workingFiles(root, ["tool/main.py", "locked/a.py", "b.py"]), {
+      files: { "b.py": "b = 1\n" },
+      deleted: ["tool/main.py"],
+      skipped: [{ path: "locked/a.py", reason: "not_parsed" }],
+    });
+  } finally {
+    fs.chmodSync(locked, 0o700);
+  }
 });
 
 test("every shared vector with a secret is found and no other", () => {
@@ -240,6 +277,15 @@ test("a file whose shown text the edits change is told apart, as no change names
   assert.deepEqual(staleFiles(symbol("return 1"), symbol("return 2"), ["a.py", "b.py"]), ["a.py"]);
   assert.deepEqual(staleFiles(symbol("return 1"), symbol("return 1"), ["a.py"]), []);
   assert.deepEqual(staleFiles(symbol(undefined), symbol("return 2"), ["a.py"]), [], "only its signature was shown");
+  for (const [end, cut] of [
+    ["\n", ""],
+    ["\r\n", "\r"],
+  ]) {
+    const indexed = symbol(`def f():${end}    return 1${end}`);
+    const sent = (value) => symbol(`def f():${end}    return ${value}${cut}`);
+    assert.deepEqual(staleFiles(indexed, sent(1), ["a.py"]), [], "an indexed body keeps its last line end");
+    assert.deepEqual(staleFiles(indexed, sent(2), ["a.py"]), ["a.py"]);
+  }
   const outline = (key, name, signature) => ({ path: "a.py", entries: [{ [key]: name, signature }] });
   const now = outline("qualified_name", "a::f", "def f(x)");
   assert.deepEqual(staleFiles(outline("name", "f", "def f()"), now, ["a.py"]), ["a.py"]);

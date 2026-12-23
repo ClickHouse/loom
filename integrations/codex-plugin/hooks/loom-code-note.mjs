@@ -45,11 +45,11 @@ import {
   checkoutRemote,
   envSwitch,
   gitToplevel,
+  holdsSecret,
   okBody,
   planeEnabled,
   postBoundedResult,
   readStdinJson,
-  redactSecrets,
   repoHeader,
   repoIdentity,
   runHookMain,
@@ -131,12 +131,11 @@ async function checkEdits({ op, input, body, payload, root, entry, edited, deadl
   const checked = sent.filter((p) => !unused.some((f) => f.path === p));
   const stale = staleFiles(body, answer, checked);
   const line = checked.length ? changesLine(answer, { op, checked: checked.length, same: !stale.length }) : "";
-  return {
-    line: redactSecrets(line),
-    missed: notChecked([...skipped, ...unused]),
-    // A list the server does not call complete can lack a change in any of the files.
-    covered: answer.overlay_changes_known ? checked.filter((p) => !stale.includes(p)) : [],
-  };
+  const missed = notChecked([...skipped, ...unused]);
+  // Left out whole: redactSecrets reads the scope in `auth::token::refresh` as an assignment.
+  if (holdsSecret(line)) return { line: "", missed, covered: [] };
+  // A list the server does not call complete can lack a change in any of the files.
+  return { line, missed, covered: answer.overlay_changes_known ? checked.filter((p) => !stale.includes(p)) : [] };
 }
 
 /** The offer of `working_tree`, once on a machine: to the person, where the host shows one

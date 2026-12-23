@@ -342,6 +342,29 @@ test("a file the server did not read, one with a secret and one whose text moved
   assert.equal(await ask([], { body, env: SEND }), NEWER("a.py"));
 });
 
+test("a definition the edits leave alone has no difference, though only the indexed body ends its last line", async (t) => {
+  const f = (body) => ({ definitions: [{ path: "a.py", symbol: "f", body }] });
+  const answers = [f("def f():\n    return 1"), f("def f():\n    return 2")];
+  const { dir, ask } = await session(t, () => ({ ...UNCHANGED, ...answers.shift() }));
+  write(dir, "a.py", "a = 2\n");
+  const over = { body: f("def f():\n    return 1\n"), env: SEND };
+  assert.equal(await ask([], over), NO_DIFFERENCE("1 file"));
+  assert.equal(await ask([], over), NEWER("a.py"));
+});
+
+test("a citation is named whole, and a line that holds a secret is left out with the note kept", async (t) => {
+  const moved = (callee) => ({ overlay_changes: [{ change: "moved", path: "a.py", line: 4, was_line: 1, callee }] });
+  const answers = [moved("auth::token::refresh"), moved(`TOKEN="${["q7Rk2", "vXp9"].join("")}"`)];
+  const { dir, ask } = await session(t, () => ({ ...UNCHANGED, ...answers.shift() }));
+  write(dir, "a.py", "a = 2\n");
+  const over = { tool: "verify_citations", input: { citations: ["auth::token::refresh"] }, env: SEND };
+  assert.equal(
+    await ask(["a.py"], over),
+    "Loom checked this answer against the 1 file you changed. Moved: auth::token::refresh is now at a.py:4.",
+  );
+  assert.equal(await ask(["a.py"], over), NEWER("a.py"));
+});
+
 test("changes the server knows only in part are said, and every file keeps its note", async (t) => {
   const moved = { change: "moved", path: "a.py", line: 2, was_line: 1, callee: "f" };
   const { dir, ask } = await session(t, () => ({ overlay: true, overlay_changes: [moved] }));
