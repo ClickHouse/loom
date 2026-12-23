@@ -124,7 +124,11 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         pasts = payload.pop(SERVED_PAST, [])
         coverage = _answer_coverage(plan, cov, pasts)
         metrics.record_coverage("search.query", coverage)
-        applied = [a for a in (plan.order_applied, plan.live_applied) if a is not None]
+        applied = [
+            a
+            for a in (plan.order_applied, plan.live_applied, plan.recheck_applied)
+            if a is not None
+        ]
         applied += payload.pop(SERVED_APPLIED, [])
         out = SearchOutput.model_validate(
             {

@@ -249,6 +249,11 @@ Then it writes from each build and reads from the other, and checks:
   source two days unverified as for a missing document; N-1 answers both
   without an error, which prints whether it served the copy, and stays ready
   after N set an override of the withhold setting;
+- a chat source whose private channels' copies their members read answers
+  `knowledge.source.list` and `inspect` to a platform admin and to the namespace's admin on
+  N-1 within what N answers the same caller, channel by channel and field by field, while
+  N shows that admin the channel by name, and neither build shows a viewer the channel or
+  its id (skipped where N-1 reads no private channel);
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
@@ -308,6 +313,10 @@ Then it writes from each build and reads from the other, and checks:
   build that does not know them searches its default scope without the filters, names
   them in `ignored_args`, so makes the Python SDK raise `NotAppliedError`, and answers
   no count (a base build that knows them answers as N);
+- `search.query` and `knowledge.search` with `recheck_permissions`, over HTTP and MCP's
+  `loom_op`, are applied by N; a base build that does not know the field serves the hits
+  as last synced and names it in `ignored_args`, so makes the Python SDK raise
+  `NotAppliedError` (a base build that knows it answers as N);
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
@@ -356,7 +365,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -941,6 +950,7 @@ class Scenario:
         self.vector_methods_across()
         self.decision_schema_across()
         self.withheld_copy_across()
+        self.private_channels_across()
         self.assignment_preview_unknown_to_base()
         self.qualification_across()
         self.declared_contract_across()
@@ -955,6 +965,7 @@ class Scenario:
         self.literal_filters_across()
         self.search_filters_across()
         self.named_namespaces_across()
+        self.recheck_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -4640,6 +4651,100 @@ class Scenario:
             retired = dataclasses.replace(source, active=False)
             asyncio.run(sources_store.insert_source(retired, ch=rows))
 
+    def private_channels_across(self) -> None:
+        """A chat source whose private channels' copies their members read, with one
+        channel and no copy, as `knowledge.source.list` and `inspect` answer it. N-1's
+        answer to a platform admin and to the namespace's admin is within N's to the same
+        caller, channel by channel and field by field, and item by item; N shows the admin
+        the channel by name, so the comparison is not empty; and neither build shows a
+        viewer the channel or its id: a fleet mid-upgrade never shows a caller more of a
+        private channel than N does (skipped where N-1 reads no private channel)."""
+        from server.core.naming import new_mirror_name
+        from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+        from server.knowledge.store import mirrors as mirrors_store
+        from server.knowledge.store import sources as sources_store
+
+        base = self.builds["N-1"].tree / "server" / "knowledge" / "domain" / "sources.py"
+        if "def private_slack" not in base.read_text():
+            print("  skip  N-1 reads no private channel")
+            return
+        scope = {"org": self.org, "namespace": "mixed-private"}
+        channel, name = "C0MIXED01", "gate-private-chat"
+        now = datetime.now(UTC).replace(microsecond=0)
+        src = KnowledgeSource(
+            **scope,
+            name=name,
+            kind="slack",
+            source_id=str(uuid.uuid4()),
+            created_at=now,
+            items=[{"type": "channel", "id": channel}],
+            kind_options={"private_channels": {"access": "members"}},
+            access=MIRRORED_ACCESS,
+            active=True,
+        )
+        mirror, rows = new_mirror_name(), StoreRows(self.ch_port)
+        entry = {"name": "gate-plans", "status": "ok", "private": "1"}
+        tokens = {
+            "platform admin": mint(self.org, "*", role="platform_admin"),
+            "namespace admin": mint(self.org, scope["namespace"], subject="sa:mixed-admin"),
+            "viewer": mint(self.org, scope["namespace"], "viewer", "sa:mixed-viewer"),
+        }
+
+        def shown(label: str, who: str) -> list[dict[str, Any]]:
+            """The source's list entry and its inspect answer on `label` to `who`."""
+            listed = self.call(label, "knowledge.source.list", scope, tokens[who])
+            [found] = [s for s in listed.get("sources") or [] if s.get("name") == name]
+            body = {**scope, "name": name}
+            return [found, self.call(label, "knowledge.source.inspect", body, tokens[who])]
+
+        def within(old: dict[str, Any], new: dict[str, Any]) -> bool:
+            """Whether every channel and item `old` shows, `new` shows with the same fields."""
+            channels = new.get("channels") or []
+            return all(
+                any(all(c.get(k) == v for k, v in o.items()) for c in channels)
+                for o in old.get("channels") or []
+            ) and all(i in (new.get("items") or []) for i in old.get("items") or [])
+
+        try:
+            asyncio.run(sources_store.insert_source(src, ch=rows))
+            asyncio.run(mirrors_store.add_mirror(self.org, scope["namespace"], mirror, ch=rows))
+            asyncio.run(
+                mirrors_store.record_listing(self.org, mirror, src.source_id, name, now, ch=rows)
+            )
+            asyncio.run(
+                sources_store.write_state(
+                    self.org,
+                    mirror,
+                    src.source_id,
+                    source_id=src.source_id,
+                    state_value="",
+                    detail={"slack_channels": {channel: entry}},
+                    ch=rows,
+                )
+            )
+            for who in ("platform admin", "namespace admin"):
+                old, new = shown("N-1", who), shown("N", who)
+                self.check(
+                    all(within(o, n) for o, n in zip(old, new, strict=True)),
+                    f"N-1 shows the {who} no more of a private channel than N does",
+                )
+                self.check(
+                    all(channel in [c.get("id") for c in n.get("channels") or []] for n in new),
+                    f"N shows the {who} the private channel",
+                )
+            for label in self.builds:
+                self.check(
+                    channel not in json.dumps(shown(label, "viewer")),
+                    f"{label} shows a viewer no private channel and no id of one",
+                )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build answers list and inspect of a source of private channels")
+        finally:
+            # The later checks run with no source of private channels in the store.
+            retired = dataclasses.replace(src, active=False)
+            asyncio.run(sources_store.insert_source(retired, ch=rows))
+
     def assignment_preview_unknown_to_base(self) -> None:
         """A preview of an assignment sent to N-1. A base build that does not serve the
         operation answers 404 and writes nothing, so neither build then lists a source
@@ -5924,7 +6029,7 @@ class Scenario:
         if not base_knows:
             body = {"query": "x-ab-12 rollout notes", "contains": "x-ab-12"}
             self.check(
-                asyncio.run(self.not_applied(body, "contains")),
+                asyncio.run(self.not_applied("contains", lambda a: a.client.search.query(body))),
                 "the Python SDK raises NotAppliedError for the literal filter N-1 did not apply",
             )
         for label in self.builds:
@@ -5940,16 +6045,16 @@ class Scenario:
             else:
                 self.check(named, "N-1 names phrase, which it has no field for, in ignored_args")
 
-    async def not_applied(self, body: dict[str, Any], field: str) -> bool:
-        """Whether the Python SDK raises `NotAppliedError` naming `field` for the
-        `search.query` `body` sent to N-1."""
+    async def not_applied(self, field: str, send: Callable[[Any], Awaitable[object]]) -> bool:
+        """Whether the Python SDK raises `NotAppliedError` naming `field` for the request
+        `send` makes through an agent of N-1."""
         sys.path.insert(0, str(ROOT / "sdk" / "python"))
         from loom import Agent, NotAppliedError
 
         base = self.builds["N-1"].url
         async with Agent(**self.ident, base_url=base, api_key=self.token) as agent:
             try:
-                await agent.client.search.query(body)
+                await send(agent)
             except NotAppliedError as e:
                 return field in e.fields
         return False
@@ -5991,6 +6096,7 @@ class Scenario:
         self.check(served == newest, "N lists a search.query with an empty query newest first")
         sourced = {**scope, "query": "ferrule", "sections": ["knowledge"], "sources": ["absent"]}
         hybrid = {**scope, "query": "ferrule", "order": "recent", "search_mode": "hybrid"}
+        absent = {"query": "ferrule", "sources": ["absent"]}  # sent through the Python SDK
         for label in self.builds:
             if label == "N" or base_knows:
                 detail = self.refused(label, "search.query", sourced) or {}
@@ -6008,9 +6114,7 @@ class Scenario:
             ignored = self.call(label, "search.query", sourced).get("ignored_args") or []
             self.check("sources" in ignored, "N-1 names sources in ignored_args")
             self.check(
-                asyncio.run(
-                    self.not_applied({"query": "ferrule", "sources": ["absent"]}, "sources")
-                ),
+                asyncio.run(self.not_applied("sources", lambda a: a.client.search.query(absent))),
                 "the Python SDK raises NotAppliedError for the sources N-1 did not apply",
             )
             self.check(
@@ -6114,8 +6218,50 @@ class Scenario:
         if not base_knows:
             named = {"query": "rollout notes", "namespaces": [self.ident["namespace"]]}
             self.check(
-                asyncio.run(self.not_applied(named, "namespaces")),
+                asyncio.run(self.not_applied("namespaces", lambda a: a.client.search.query(named))),
                 "the Python SDK raises NotAppliedError for the named set N-1 did not apply",
+            )
+
+    def recheck_across(self) -> None:
+        """`search.query` and `knowledge.search` with `recheck_permissions`, over HTTP and
+        MCP's `loom_op`. N applies the field. A base build that does not know it serves
+        every hit as last synced and names it in `ignored_args`, which the Python SDK
+        raises as `NotAppliedError`, so no answer reads as a recheck that did not run. A
+        base build that knows the field answers as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_loom_search.py"
+        base_knows = "recheck_permissions" in models.read_text()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        searches = {
+            "search.query": {**self.ident, "query": "rollout notes", "namespace_scope": "this"},
+            "knowledge.search": {**scope, "query": "rollout notes"},
+        }
+        for label, build in self.builds.items():
+            for op, search in searches.items():
+                body = {**search, "recheck_permissions": 3}
+                call = {"name": "loom_op", "arguments": {"op": op, "arguments": body}}
+                tool = build.mcp(self.token, "tools/call", call)
+                self.check(tool.get("isError") is not True, f"{label} serves {op} via loom_op")
+                answers = {
+                    "HTTP": self.call(label, op, body),
+                    "loom_op": dict(tool.get("structuredContent") or {}),
+                }
+                for via, out in answers.items():
+                    named = "recheck_permissions" in (out.get("ignored_args") or [])
+                    if label == "N" or base_knows:
+                        self.check(not named, f"{label} applies recheck_permissions ({op}, {via})")
+                    else:
+                        self.check(
+                            named, f"N-1 names recheck_permissions in ignored_args ({op}, {via})"
+                        )
+        if not base_knows:
+            body = {"query": "rollout notes", "recheck_permissions": 3}
+            sends = (
+                lambda a: a.client.search.query(body),
+                lambda a: a.knowledge.search("rollout notes", recheck_permissions=3),
+            )
+            self.check(
+                all(asyncio.run(self.not_applied("recheck_permissions", send)) for send in sends),
+                "the Python SDK raises NotAppliedError for the recheck N-1 did not apply",
             )
 
     def agent_turn_prompts_across(self) -> None:

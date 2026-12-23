@@ -296,7 +296,7 @@ TABLES: tuple[Table, ...] = (
             _c("title", "String", "the document's title"),
             _c("version", "UInt64", "the version; higher is newer"),
             _c("revision", "UInt64", "the source's revision number"),
-            _c("ingested_at", "DateTime", "when this version was ingested"),
+            _c("ingested_at", "DateTime", "when this version's text was written"),
             # What a count of documents groups by. The text stays out: `metadata`,
             # `content_preview` and the chunks are not granted.
             _c("tags", "Array(LowCardinality(String))", "the tags; ARRAY JOIN to count per tag"),

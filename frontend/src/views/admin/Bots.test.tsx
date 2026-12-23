@@ -1,8 +1,9 @@
-import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminBotRow, AdminBotsPage } from "../../api";
 import type { DelegationPage, DelegationRow } from "../../api/delegation";
+import { docsUrl } from "../../lib/docsLinks";
 import { ApiError } from "../../lib/errors";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
@@ -173,9 +174,34 @@ describe("Bots rows", () => {
     expect(rowOf("b1").getAllByRole("cell")[3]).toHaveTextContent("–");
   });
 
+  it("labels a bot that answered unmapped people, with its tip and the docs section, and no other", async () => {
+    api.adminListBots.mockResolvedValue(
+      page([
+        bot({ answers_unmapped: true }),
+        bot({ name: "b2", answers_unmapped: false }),
+        bot({ name: "b3", answers_unmapped: null }),
+        bot({ name: "b4", answers_unmapped: undefined }),
+      ]),
+    );
+    render(<Bots />);
+    await screen.findByRole("table", { name: "Bots" });
+    expect(screen.getAllByText("Answers unmapped people")).toHaveLength(1);
+    const label = rowOf("b1").getByText("Answers unmapped people");
+    act(() => label.closest<HTMLElement>("[role='note']")?.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Answers people it could not match to a Loom account, under its own access.",
+    );
+    const link = rowOf("b1").getByRole("link", { name: /How the chat app answers unmapped people/ });
+    expect(link).toHaveAttribute("href", docsUrl("architecture/security.md", "chat-app-identity"));
+    expect(link.getAttribute("href")).toMatch(/\/architecture\/security#chat-app-identity$/);
+    for (const name of ["b2", "b3", "b4"]) {
+      expect(rowOf(name).queryByRole("link", { name: /unmapped/ })).toBeNull();
+    }
+  });
+
   it("has no accessibility violations with a detail open", async () => {
     signIn("platform_admin");
-    api.adminListBots.mockResolvedValue(page([bot(), bot({ name: "b2", active: false })]));
+    api.adminListBots.mockResolvedValue(page([bot({ answers_unmapped: true }), bot({ name: "b2", active: false })]));
     const { container } = render(<Bots />);
     const region = await openDetail();
     await within(region).findByText("No delegation of b1");

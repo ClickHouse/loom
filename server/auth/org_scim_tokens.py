@@ -117,8 +117,7 @@ async def revoke(org: str, token_id: str) -> tuple[int, bool]:
             if not token_id:
                 done = await pg.execute_in_transaction(_REVOKE_ALL, org)
                 return int(done.split()[-1]), False
-            async with pg.transaction() as conn:
-                row = await conn.fetchrow(_REVOKE_ONE, org, token_id)
+            row = await pg.fetchrow_in_transaction(_REVOKE_ONE, org, token_id)
             return int(row["revoked"]), bool(row["held"])
         finally:
             _INDEX.note_change()

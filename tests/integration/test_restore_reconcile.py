@@ -1542,8 +1542,7 @@ async def test_the_replays_read_takes_the_owed_held_heads_its_erasure_covered(st
     since before the bound, whenever its text was written; the name of who published a
     revision is as old as its text. It takes no text the user wrote from the bound on,
     whatever name of the user its head keeps from before or whoever first committed its
-    address, and a text of the user's stored again unchanged from the bound on reads as
-    one; no head that names the user only from the bound on, and no head of another
+    address; no head that names the user only from the bound on, and no head of another
     writer that names nobody. A namespace's scope
     takes a head first committed before the bound whose text is older than it,
     whenever it was last committed, and a head last committed before the bound whatever
@@ -1601,12 +1600,6 @@ async def test_the_replays_read_takes_the_owed_held_heads_its_erasure_covered(st
             False,
         ),
         "written-over": (_owed_head(org, ns, "written-over", user, **rewritten), False, False),
-        # A text the user wrote before the bound, stored again unchanged from it on,
-        # reads as `written-over` does: that write keeps the writer and takes its own
-        # time as the text's, which
-        # `test_an_unguarded_write_of_the_same_text_keeps_the_author_and_takes_the_writes_time`
-        # of `tests/unit/test_sharing.py` pins. The times of this head are set by hand.
-        "stored-again": (_owed_head(org, ns, "stored-again", user, **rewritten), False, False),
         # The name of who published a revision is set at its text's time.
         "published-edited": (
             _owed_head(org, ns, "published-edited", other, **edited, published_by=name),
@@ -1739,11 +1732,13 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
     """One reconcile after a ClickHouse restore, over a user's erasure in one org and a
     namespace's in another. In each a hold over a source is older than the restore point
     and the documents it keeps from the erasure are first written after the point, so the
-    restored ClickHouse lists none of them. An admin's metadata edit commits one kept
-    document again after the erasure completed: the head keeps its writer and the time
-    its text was written. The replay records that document with the one left as it was,
-    and in the user's org another writer's document the user protected, edited the same
-    way; it records no document first written after the erasure completed.
+    restored ClickHouse lists none of them. After the erasure completed an admin commits
+    three kept documents again, each by its own write: a metadata edit, a metadata edit
+    with `reindex`, and an unguarded `knowledge.upsert` of the document's own title, text
+    and tags. Each head keeps its writer and the time its text was written. The replay
+    records those documents with the one left as it was, and in the user's org another
+    writer's document the user protected, edited by its metadata; it records no document
+    first written after the erasure completed.
     `erasure.status` counts the recorded documents under the hold, the release's preview
     names the erasure with them, and the release leg erases the user's and the
     namespace's documents from both stores, stands `<erased>` in for the user's name on
@@ -1760,13 +1755,31 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
 
     tag = uuid.uuid4().hex[:6]
     user, tags = f"u-{tag}@acme.com", [f"source:{_MATTER}"]
-    before, kept, edited, named, after = (
-        f"doc://{n}-{tag}.md" for n in ("before", "kept", "edited", "named", "after")
+    before, kept, edited, named, after, reindexed, resaved = (
+        f"doc://{n}-{tag}.md"
+        for n in ("before", "kept", "edited", "named", "after", "reindexed", "resaved")
     )
 
+    def text_of(uri: str) -> str:
+        return f"Planning notes of {uri}.\n\nThey name the launch date and its owner."
+
     def write(api: Any, uri: str, *, held: bool = True) -> None:
-        text = f"Planning notes of {uri}.\n\nThey name the launch date and its owner."
-        api.ok("knowledge.add", source_uri=uri, title=uri, content=text, tags=tags if held else [])
+        api.ok(
+            "knowledge.add",
+            source_uri=uri,
+            title=uri,
+            content=text_of(uri),
+            tags=tags if held else [],
+        )
+
+    def commit_again(api: Any, uri: str) -> None:
+        """The admin's write of a kept document that stores no new text."""
+        if uri == reindexed:
+            api.ok("knowledge.update_metadata", source_uri=uri, reindex=True)
+        elif uri == resaved:
+            api.ok("knowledge.upsert", source_uri=uri, title=uri, content=text_of(uri), tags=tags)
+        else:
+            api.ok("knowledge.update_metadata", source_uri=uri, tags=[*tags, "team"])
 
     # Before the point: the hold, and one document it does not cover.
     drills: dict[str, tuple[Any, Any, dict[str, Any]]] = {}
@@ -1795,9 +1808,9 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
     erasures: dict[str, tuple[str, set[str]]] = {}
     for scope_type, (api, writer, _) in drills.items():
         org, ns = api.org, api.ns
-        held = {kept, edited}
-        write(writer, kept)
-        write(writer, edited)
+        held = {kept, edited, reindexed, resaved}
+        for uri in sorted(held):
+            write(writer, uri)
         if scope_type == "user_id":
             write(api, named)
             await _protect(org, ns, user, [named], monkeypatch)
@@ -1820,9 +1833,9 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
         org = api.org
         for uri in sorted(erasures[scope_type][1] - {kept}):
             written = await _head_times(org, uri)
-            api.ok("knowledge.update_metadata", source_uri=uri, tags=[*tags, "team"])
+            commit_again(api, uri)
             committed_again = await _head_times(org, uri)
-            # The edit wrote no text: the same writer and ingest time, a later commit.
+            # The write stored no new text: the same writer and ingest time, a later commit.
             assert committed_again[:2] == written[:2], uri
             assert committed_again[2] > written[2], uri
         write(writer, after)
@@ -1849,7 +1862,7 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
         org, ns = api.org, api.ns
         erasure_id, held = erasures[scope_type]
         assert _rows(ch_client, "loom.documents", org, ns, before) == 0
-        # The kept documents, the one committed again among them, and not the later one.
+        # The kept documents, those committed again among them, and not the later one.
         assert _waits(ch_client, org) == {(uri, "waiting") for uri in held}
         status = api.ok("erasure.status", erasure_id=erasure_id)
         assert status["held_skipped"] == len(held)
@@ -1866,7 +1879,7 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
         await stores.connect()  # `_leg` left this process's stores closed
         assert _waits(ch_client, org) == {(uri, "done") for uri in held}
         heads = await _protectors(org, "knowledge_heads")
-        for uri in (kept, edited):
+        for uri in (kept, edited, reindexed, resaved):
             assert _rows(ch_client, "loom.documents", org, ns, uri) == 0, uri
             assert uri not in heads, uri
         if scope_type == "user_id":

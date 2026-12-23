@@ -43,6 +43,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.clients import slack
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
+from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
     BadConfigError,
@@ -67,6 +68,7 @@ from server.knowledge.app import (
     mirrors,
     source_controls,
     source_gates,
+    source_items_view,
     source_notices,
     source_probes,
 )
@@ -97,6 +99,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import sources as store
 from server.memory.app.provenance import writer_actor
+from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -141,11 +144,10 @@ _STATUS_WORDS = {
     "channel_not_found": "deleted in Slack",
 }
 _NAMED = 10  # not a setting: channels one message names
-# The follow fields a followed channel's answer shows.
-_FOLLOW_FIELDS = ("follow", "followed_since", "pending_since", "confirmed_at")
-# The fields of a private source's channel a namespace admin who is not a platform admin
-# is shown: enough to confirm a waiting channel, and no reading position.
-_NAME_ONLY_FIELDS = ("id", "name", "status", "follow", "pending_since", "confirmed_at")
+# The follow fields of a channel the follow item did not find: none shows.
+_NOT_FOLLOWED: dict[str, str] = dict.fromkeys(
+    ("follow", "followed_since", "pending_since", "confirmed_at"), ""
+)
 CONFIRM_ALONE = "confirm_channels goes alone: send the other changes in their own call"
 NOTICE_CHANGED = "the source's notice changed; post the new notice, then confirm"
 # The sources whose lost config was logged by this process, by source id: once each.
@@ -740,11 +742,12 @@ def _channel(
     followed: bool = False,
 ) -> KnowledgeSourceChannel:
     """One channel as an answer shows it, from its entry; `current`: the entry is the
-    item's, so its status and walk show; `followed`: the follow item's, so its follow
-    state shows."""
+    item's, so its status, walk and members read show; `followed`: the follow item's, so
+    its follow state shows."""
     floor = slack_domain.channel_floor(read_from, backfill_days, cutoff) if read_from else None
     seen = slack_domain.parse_ts(entry["oldest_seen"]) if current else None
     beyond = entry["beyond_api_window"] if current else ""
+    shown = entry if followed else _NOT_FOLLOWED
     return KnowledgeSourceChannel(
         id=cid,
         name=entry["name"],
@@ -753,7 +756,11 @@ def _channel(
         read_floor=floor.isoformat() if floor is not None else "",
         oldest_seen=slack_domain.utc_day(seen).isoformat() if seen is not None else "",
         beyond_api_window=int(beyond) if beyond.isdecimal() else 0,
-        **{k: entry[k] if followed else "" for k in _FOLLOW_FIELDS},
+        follow=shown["follow"],
+        followed_since=shown["followed_since"],
+        pending_since=shown["pending_since"],
+        confirmed_at=shown["confirmed_at"],
+        acl_state=entry["acl_state"] if current else "",
     )
 
 
@@ -796,22 +803,31 @@ async def listed(
     state: dict[str, str] | None,
     titles: dict[str, str | None],
     view: GovernanceView | None,
+    seen: source_items_view.Seen,
     *,
     whole: bool = False,
 ) -> dict[str, Any]:
     """`items`, `channels`, `backfill_days`, `read_floor_days`, `notice` and `follow` of a
-    slack source as list and inspect answer them to a caller shown its details, its items
-    and channels as far as its viewer is shown them (`_channel_view`); {} for another
-    kind. `titles` keeps the namespace titles one answer read, so a page reads each once;
-    `view` is the source's governance as the answer read it (its retention and
+    slack source as list and inspect answer them to a caller shown its details, its items,
+    channels and follow block as far as `seen` shows them (`source_items_view`); {} for
+    another kind. `titles` keeps the namespace titles one answer read, so a page reads
+    each once; `view` is the source's governance as the answer read it (its retention and
     reaction): the notice is '' without it or when its controls did not decode, and the
     read floor is the window alone. `whole` (inspect): `channels` holds every followed
     channel and `follow` names the ones past the follow limit; else (list, whose page
-    holds many sources) only the followed channels read, and the rest are counted."""
+    holds many sources) only the followed channels read, and the rest are counted. A
+    mirrored source's state that cannot be read is answered as empty, so its channels show
+    as its items name them, with no followed channel, and `seen.op` names it."""
     if src.kind != "slack":
         return {}
     if domain.slack_mirrored(src):
-        state = await state_of(src)
+        try:
+            with private_work():
+                state = await state_of(src)
+        except Exception:  # noqa: BLE001 — a mirror state read must not fail the source answer
+            # No error text: it may name the mirror.
+            degradations.partial(seen.op, "container_state_unread")
+            state = {}
     detail = domain.json_object((state or {}).get("detail", ""))
     backfill = config_of(src, detail)["backfill_days"]
     if src.namespace not in titles:
@@ -845,60 +861,17 @@ async def listed(
         notice=notice,
         every_follow=whole,
     )
-    seen = await _channel_view(src)
+    shown = seen.view(src, channels)
     return {
-        "items": _shown_items(src.items, seen),
-        "channels": _shown(channels, seen),
+        "items": source_items_view.apply_items(src.items, shown),
+        "channels": source_items_view.apply_channels(channels, shown),
         "backfill_days": backfill,
         "read_floor_days": slack_domain.read_floor_days(backfill, retention),
         "notice": notice,
         "follow": follow_answer(
-            src, detail, notice=notice, skipped_names=whole, names=seen != "none"
+            src, detail, notice=notice, skipped_names=whole, names=shown.shows_follow_names
         ),
     }
-
-
-async def _channel_view(src: KnowledgeSource) -> source_controls.PrivateView:
-    """How much of `src`'s channels the caller is shown: `full` for a public source, else
-    `source_controls.private_view` (a namespace admin's `names` are enough to confirm a
-    waiting channel)."""
-    if not domain.private_slack(src):
-        return "full"
-    return await source_controls.private_view(src)
-
-
-def _shown(
-    channels: list[KnowledgeSourceChannel], view: source_controls.PrivateView
-) -> list[KnowledgeSourceChannel]:
-    """The channel entries a caller with `view` (`_channel_view`) is shown: every one in
-    full, each one's `_NAME_ONLY_FIELDS`, or none."""
-    if view == "full":
-        return channels
-    if view == "none":
-        return []
-    return [
-        KnowledgeSourceChannel(**{k: getattr(c, k) for k in _NAME_ONLY_FIELDS}) for c in channels
-    ]
-
-
-def _shown_items(
-    items: list[dict[str, Any]], view: source_controls.PrivateView
-) -> list[dict[str, Any]]:
-    """A slack source's items as a caller with `view` (`_channel_view`) is shown them:
-    every one in full; each channel item by its id alone, with no reading position, and
-    the follow item, whose patterns the follow block shows an admin; or none."""
-    if view == "full":
-        return items
-    if view == "none":
-        return []
-    return [{"type": "channel", "id": i["id"]} if i.get("type") == "channel" else i for i in items]
-
-
-async def shown_channels(
-    src: KnowledgeSource, channels: list[KnowledgeSourceChannel]
-) -> list[KnowledgeSourceChannel]:
-    """The channel entries the caller is shown of `src` (`_channel_view`)."""
-    return _shown(channels, await _channel_view(src))
 
 
 def follow_answer(
@@ -1408,20 +1381,19 @@ async def _confirm(
         keys |= request
     detail |= keys
     retention = controls.retention_days if controls is not None else 0
+    stored = channels_answer(
+        fresh, detail, backfill_days=backfill, retention_days=retention, notice=notice
+    )
+    view = await source_items_view.update_view(fresh, stored)
     return KnowledgeSourceUpdateOutput(
         name=fresh.name,
-        items=fresh.items,
+        items=source_items_view.apply_items(fresh.items, view),
         include=[],
         config={},
         repo=fresh.repo,
         **source_ops.options_shown(fresh),
         confirmed=ids,
-        channels=await shown_channels(
-            fresh,
-            channels_answer(
-                fresh, detail, backfill_days=backfill, retention_days=retention, notice=notice
-            ),
-        ),
+        channels=source_items_view.apply_channels(stored, view),
         backfill_days=backfill,
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
         notice=notice,
@@ -1534,22 +1506,23 @@ async def update(
         audience=audience_of(updated.kind_options),
     )
     retention = in_force.retention_days if in_force is not None else 0
+    channels = channels_answer(
+        updated, detail, backfill_days=backfill, retention_days=retention, notice=notice
+    )
+    # The channels the call removed are judged as their items were, by id.
+    judged = [*channels, *source_items_view.item_channels(change.removed)]
+    view = await source_items_view.update_view(updated, judged)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
-        items=updated.items,
+        items=source_items_view.apply_items(updated.items, view),
         include=[],
         config={},
-        added=shown,
-        removed=change.removed,
+        added=source_items_view.apply_items(shown, view),
+        removed=source_items_view.apply_items(change.removed, view),
         probe=change.probe,
         repo=updated.repo,
         **source_ops.options_shown(updated),
-        channels=await shown_channels(
-            updated,
-            channels_answer(
-                updated, detail, backfill_days=backfill, retention_days=retention, notice=notice
-            ),
-        ),
+        channels=source_items_view.apply_channels(channels, view),
         backfill_days=backfill,
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
         notice=notice,
@@ -1587,7 +1560,6 @@ __all__ = [
     "require_private_allowed",
     "require_private_unchanged",
     "require_rule_scopes",
-    "shown_channels",
     "stamp",
     "state_of",
     "update",

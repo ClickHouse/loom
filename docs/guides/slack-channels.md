@@ -551,13 +551,19 @@ confirmed, as for a public channel.
   copies admit nobody. A followed one stops after two syncs, its copies retired, and is
   read again if the app rejoins. To remove a deleted channel's copies, remove the channel
   from the source.
-- A platform admin sees each channel and item of a private source in full on
-  `knowledge.source.list` and `inspect`. A namespace admin sees each channel's id, name,
-  status, follow state and waiting and confirmation times, without a document count, so
-  they can confirm a waiting channel, and the items with each channel's id alone. Anyone
-  else sees the source without its channels or items, and its follow item's counts
-  without its patterns or the names of the channels past the follow limit or read by an
-  older source.
+- On `knowledge.source.list` and `inspect`, a member of a private channel sees that
+  channel and its item in full, with the copies they may read in `documents`, and a
+  platform admin sees every channel, with every copy counted. A namespace admin sees each
+  other channel's id, name, status, follow state, waiting and confirmation times and
+  access list state, without a document count, so they can confirm a waiting channel,
+  and the items with each channel's id alone. Anyone else sees neither the channel nor
+  its id, and the follow item's counts without its patterns or the names of the channels
+  past the follow limit or read by an older source. With namespace access every reader
+  of the namespace sees the channels it reads, and only an admin sees a followed channel
+  it does not read: one waiting for its notice, past the follow limit before it was read,
+  read by an older source, or stopped
+  ([channels per viewer](../features/knowledge.md#channels-per-viewer)). With sign-in
+  off every caller is that admin, as for confirming a waiting channel.
 - The work list names a private source's waiting channels to the namespace's admins, as
   for a public source.
 - The incident for a private channel waiting for its notice names the source and how long

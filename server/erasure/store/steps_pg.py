@@ -1021,11 +1021,12 @@ async def held_unpublished_heads(
     erasure covered: a head last committed before it; with `spellings` also a head the
     user wrote whose text was written before it, and another writer's head that names
     the user with a name set before it; with none also a head first committed in its
-    namespace before it whose text was written before it. A commit that stores no text
+    namespace before it whose text was written before it. A commit that stores no new
+    text, a save of the text the document holds with no new original among them,
     carries the writer and the times of the text and of each name it does not set from
-    the row it replaces, and no commit changes the time of the first commit. A text
-    stored again unchanged takes the time of that write, so a head the user wrote, or a
-    namespace's, whose text was stored again from the bound on is not among them. The
+    the row it replaces, and no commit changes the time of the first commit. A revision
+    published from a draft takes the time of its publish, so a head the user wrote, or a
+    namespace's, published from a draft from the bound on is not among them. The
     other heads are answered too, the other writers' and those the erasure did not
     cover: a hold keeps the originals they name whoever uploaded the same bytes,
     whenever.

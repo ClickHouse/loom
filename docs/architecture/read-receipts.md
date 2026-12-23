@@ -507,10 +507,11 @@ The header is honoured only from a caller in `trusted_callers` acting as itself,
 `X-Loom-On-Behalf-Of`. From any other caller it changes nothing, and the answer names it
 first in `ignored_args` and in `X-Loom-Ignored-Args`. A malformed value from a trusted
 caller is refused with 422 `VALIDATION_FAILED`, reason `unmapped_person_invalid`. The
-header grants nothing: the call keeps the caller's own reach. MCP does not read it. No
-token subject and no `X-Loom-On-Behalf-Of` may start with `unmapped:`, in any case
-(`subject_refusal` in `server/core/principals.py`), so such a value never names a Loom
-principal.
+header grants nothing: the call keeps the caller's own reach. MCP does not read it. The
+assistant's chat route files its answer's ledger row under `unmapped:<id>` too, and leaves
+a malformed value off rather than refuse the answer. No token subject and no
+`X-Loom-On-Behalf-Of` may start with `unmapped:`, in any case (`subject_refusal` in
+`server/core/principals.py`), so such a value never names a Loom principal.
 
 Over MCP, a read that names no session carries the id of its connection, which groups
 one client's reads; the exposure row of the same request has `-`.

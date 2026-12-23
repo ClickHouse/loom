@@ -480,16 +480,17 @@ written up to it. The three rules compare times two clocks stamp, a head's commi
 by Postgres and the erasure's completion and a row's text and name times by the servers,
 and assume the two agree within the second: with the Postgres clock behind, the step
 records a head committed after the erasure, and with it ahead, it leaves out a
-namespace's kept head. A commit that stores no text (a metadata edit without `reindex`, a
+namespace's kept head. A commit that stores no new text (a metadata edit with or without
+`reindex`, a write that sends the text the document holds with no new original,
+`loom rechunk`, a
 protection, a retag, a recheck, the restore of a deleted document) carries the writer,
 the text's time and the time of each name it does not set from the row it replaces, so
 a kept document the user wrote, or any of a namespace's, is recorded however often such
 a commit followed. A head whose text was written after that second gets no row, at an
 address the erasure kept too: a document first written after the erasure, a text the
 user wrote after it over their own document or another writer's, whatever name of the
-user the head carries from before, and a text stored again unchanged after it
-(`knowledge.update_metadata` with `reindex`, an unguarded write that sends the same
-text), which takes the time of that write. A head that names the user only since after
+user the head carries from before, and a revision published from a draft after it,
+which takes the time of its publish. A head that names the user only since after
 that second gets none, and for a namespace a document moved in after the erasure gets
 none: it keeps the time of its text and has a later first commit. Such a document stays
 after its hold is released, until an erasure requested after the release reaches it.

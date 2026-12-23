@@ -24,6 +24,7 @@ import {
 import { ApiError } from "../lib/errors";
 import { listTimeTitle, utcDay } from "../lib/format";
 import {
+  CONTAINER_STATE_WORDS,
   sourceAddBody,
   type AccessRule,
   type KnowledgeSource,
@@ -839,6 +840,43 @@ describe("a slack source's details", () => {
     expect(
       screen.getByText("Threads started up to 3,650 days before each channel was added; retention keeps 30 days"),
     ).toBeInTheDocument();
+  });
+
+  it("shows each channel's copies and members read, and the access lists' state once, in words, never the code", async () => {
+    const from = "2026-11-01T00:00:00+00:00";
+    const detail: KnowledgeSourceDetail = {
+      ...SOURCE,
+      channels: [
+        {
+          ...channel("G0123ABCD", "roadmap-private", "ok", from),
+          documents: 12,
+          listing_state: "stale",
+          acl_state: "members_over_limit",
+        },
+        // An admin shown the channel by name alone gets no count and no members read; the
+        // state is the source's.
+        { ...channel("G0456EFGH", "eng-private"), documents: null, listing_state: "stale" },
+      ],
+      documents: [],
+    };
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail);
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="eng"
+        name="eng-slack"
+        noun="namespace"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText("#roadmap-private (G0123ABCD)")).toBeInTheDocument();
+    expect(screen.getByText("12 copies in Loom")).toBeInTheDocument();
+    expect(screen.getAllByText(/copies in Loom$/)).toHaveLength(1);
+    expect(screen.getAllByText(CONTAINER_STATE_WORDS.stale)).toHaveLength(1);
+    expect(screen.getAllByText(CONTAINER_STATE_WORDS.members_over_limit)).toHaveLength(1);
+    expect(document.body.textContent ?? "").not.toMatch(/\bstale\b|members_over_limit/);
   });
 });
 

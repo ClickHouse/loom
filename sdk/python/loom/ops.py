@@ -8540,6 +8540,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lifecycle": "",
         "machine_authored": "",
         "page": "",
+        "recheck_permissions": "",
         "reply_chars": "",
         "sources": "",
         "audience": "audience",
@@ -8621,6 +8622,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "match": "",
         "namespaces": "",
         "order": "",
+        "recheck_permissions": "",
         "reply_chars": "",
         "session_ids": "",
         "since": "",
@@ -8738,6 +8740,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "help.get": {"reply_offset": ""},
     "help.search": {"reply_offset": ""},
     "hypothesis.record": {"audience": "audience"},
+    "identity.members_in": {"reply_offset": ""},
     "inbox.list": {"reply_offset": "", "audience": "audience"},
     "inbox.policy_list": {"reply_offset": ""},
     "inbox.register": {"audience": "audience"},
@@ -19612,6 +19615,10 @@ class HypothesisRecordOutput(TypedDict, total=False):
 class IdentityMembersInInput(TypedDict, total=False):
     "Whether every person in a list is a member of `group`, one of this bot's audience groups."
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     group: Required[str]
     persons: Required[list[str]]
@@ -19620,6 +19627,10 @@ class IdentityMembersInInput(TypedDict, total=False):
 class IdentityMembersInBody(TypedDict, total=False):
     "Whether every person in a list is a member of `group`, one of this bot's audience groups."
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     group: Required[str]
     persons: Required[list[str]]
@@ -24706,6 +24717,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    recheck_permissions: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
     format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -24769,6 +24781,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    recheck_permissions: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
     format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -25171,6 +25184,9 @@ class KnowledgeSourceChannel(TypedDict, total=False):
     followed_since: NotRequired[str]
     pending_since: NotRequired[str]
     confirmed_at: NotRequired[str]
+    documents: NotRequired[Optional[int]]
+    listing_state: NotRequired[str]
+    acl_state: NotRequired[str]
 
 
 class KnowledgeSourceRepository(TypedDict, total=False):
@@ -38118,6 +38134,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     audience: NotRequired[Literal["pending", "enforced"]]
     assistant_audience: NotRequired[Literal["unsupported", "enforced"]]
     write_labels: NotRequired[Literal["pending", "enforced"]]
+    audit_reads_required: NotRequired[Optional[Literal["off", "bots", "all"]]]
 
 
 class OpCapability(TypedDict, total=False):
@@ -41104,6 +41121,7 @@ class SearchQueryInput(TypedDict, total=False):
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    recheck_permissions: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
     format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -41174,6 +41192,7 @@ class SearchQueryBody(TypedDict, total=False):
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    recheck_permissions: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
     format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]

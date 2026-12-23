@@ -774,6 +774,10 @@ export interface AdminBotRow {
   quota?: BotQuota;
   /** Its requests and spend over `use_window_s`; null when the ledger could not be read. */
   use?: { requests: number; cost_usd: number } | null;
+  /** Whether it answered people it could not match to a Loom account in the last 30 days,
+   *  within the reader's view; null when the ledger could not be read and for a bot with a
+   *  role on `*`; absent from a server a release behind. */
+  answers_unmapped?: boolean | null;
 }
 
 /** The answer of `/v1/admin/bots.list`; the fields beside `bots` are absent from a server a
