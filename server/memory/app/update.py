@@ -13,7 +13,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
@@ -65,7 +65,7 @@ from server.memory.app.set_entities import (
 )
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write import nested_value_refusal
-from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain import fact_scope, memory_stage, protection, review_policy
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
@@ -76,11 +76,11 @@ from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import attests, row_content_sha256
-from server.memory.store import key_write_lock, pg_memory
+from server.memory.store import key_write_lock, pg_memory, protection_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
-from server.memory.store.rows import identity_key, serves_unread_text, version_over
+from server.memory.store.rows import identity_key, serves_unread_text, version_over, written_now
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -635,20 +635,18 @@ async def _revised_edges(
 
 
 async def update_sensitivity(
-    existing: MemoryRow, serialized_value: str, tags: list[str]
+    existing: MemoryRow, serialized_value: str, tags: list[str], *, held: bool = False
 ) -> tuple[str, list[str]]:
     """(the revised row's sensitivity, its tags with the `sensitivity:` tag): the
     level memory.set would give the new value (autodetected when the setting is on),
-    never below the row's own label."""
+    never below the row's own label, which a `held` row keeps as it is."""
     from server.memory.app.sensitivity_level import decoded_text, resolve_level
     from server.memory.domain.sensitivity import max_sensitivity, sensitivity_tags
 
-    level = max_sensitivity(
-        [
-            existing.sensitivity,
-            await resolve_level("", await decoded_text(serialized_value)),
-        ]
-    )
+    level = existing.sensitivity
+    if not held:
+        found = await resolve_level("", await decoded_text(serialized_value))
+        level = max_sensitivity([level, found])
     return level, [*tags, *sensitivity_tags(level, tags)]
 
 
@@ -958,7 +956,8 @@ async def _update_live_row(
         if replayed is not None:
             return replayed
     if not (input.if_match_sha256 or same_head):
-        return await _write_revision(input, existing, ch, op=op, pipeline=pipeline)
+        with review_policy.known():
+            return await _write_revision(input, existing, ch, op=op, pipeline=pipeline)
     import server.memory.store as memory_repo
 
     async with key_write_lock.key_write_locks.hold(
@@ -990,9 +989,10 @@ async def _update_live_row(
         if pipeline:
             _refuse_stood_behind(head)
             _refuse_refiled(head, if_match_files)
-        return await _write_revision(
-            input, head, ch, op=op, pipeline=pipeline, files=files, owed_ok=owed_ok
-        )
+        with review_policy.known():
+            return await _write_revision(
+                input, head, ch, op=op, pipeline=pipeline, files=files, owed_ok=owed_ok
+            )
 
 
 async def _replayed_revision(
@@ -1310,6 +1310,7 @@ async def _embed_and_check(
     probe: bool,
     tags: list[str],
     attested: bool,
+    held: bool,
 ) -> tuple[list[float], list[float], str, Any, list[float]]:
     """(the revised value's vector, its key's vector, the key text embedded, the conflict
     verdict, the replaced value's vector) for a searchable row; empty ones and None for a
@@ -1317,7 +1318,8 @@ async def _embed_and_check(
     person's attestation binds its new text) disputes nothing: its conflict lands clear,
     owing no judgement, and it probes no restatement; so does a distilled event's.
     `probe`: the replaced value of a decided revision, when live and searchable, is
-    embedded in the same request, for the restate probe (`restates`)."""
+    embedded in the same request, for the restate probe (`restates`). `held`: the revision
+    keeps the text of a row a person stands behind (`protection.undemoted`)."""
     if embedder is None:
         return [], [], "", None, []
     # Same embed text as memory.set (topic-keying aside). Recompute the
@@ -1357,7 +1359,35 @@ async def _embed_and_check(
         person_attested=attested,
         source_trace=existing.source_trace or "",
     )
+    if held:
+        conflict_result = protection.undemoted(conflict_result, existing)
     return embedding, key_embedding, key_text, conflict_result, retired_vec
+
+
+class _Standing(NamedTuple):
+    """Who stands behind a revision's text."""
+
+    # What a new text changes: the attestation a person's own edit writes over a text a person
+    # verified, and who made the pin the row keeps, which is no longer the person who pinned a
+    # row that expired (`provenance.carried_pin`).
+    columns: dict[str, Any]
+    # A person attested the text, by that edit or by the row's attestation, which the version
+    # carries and which still binds a value it keeps.
+    attested: bool
+    # An agent keeps the text of a row a person stands behind (`protection_gate.holds`).
+    held: bool
+
+
+async def _standing_behind(existing: MemoryRow, new_sha: str, *, pipeline: bool) -> _Standing:
+    """Who stands behind the text of the hash `new_sha` once it is written over `existing`."""
+    columns = {} if pipeline else app_provenance.vouched(existing, new_sha, at=written_now())
+    attested = bool(columns) or memory_stage.person_attested(
+        existing.verified_by, existing.verified_sha256, new_sha
+    )
+    if existing.pinned and new_sha != existing.content_sha256:
+        columns["pinned_by"] = await app_provenance.carried_pin(existing)
+    held = new_sha == row_content_sha256(existing) and protection_gate.holds(existing)
+    return _Standing(columns, attested, held)
 
 
 async def _write_revision(
@@ -1391,14 +1421,15 @@ async def _write_revision(
 
     # Refuse a blacklisted value as memory.set does, so an edit cannot smuggle one in.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
-    pin_asked = await pin_guard.refuse_new_text(existing, new_sha, new_tags, ch=ch)
+    behind = await _standing_behind(existing, new_sha, pipeline=pipeline)
+    pin_asked = await pin_guard.refuse_new_text(existing, new_sha, new_tags, behind.columns, ch=ch)
 
-    # The new value meets the conflict check a memory.set value does BEFORE the version is
-    # written, so a pinned contradiction never lands. check_on_commit excludes the row's own key,
-    # so its earlier versions are never its peers. Skipped for non-searchable types (no embedding
-    # to compare) and when the flag is off. The value is labelled as memory.set labels one, never
-    # below the row's own label: one that now holds a high shape is 'high' and is not embedded.
-    sensitivity, new_tags = await update_sensitivity(existing, serialized_value, new_tags)
+    # The new value meets memory.set's conflict check BEFORE the version is written, so a pinned
+    # contradiction never lands; a non-searchable type meets none. It is labelled as memory.set
+    # labels one: a value that now holds a high shape is 'high' and is not embedded.
+    sensitivity, new_tags = await update_sensitivity(
+        existing, serialized_value, new_tags, held=behind.held
+    )
     # The list the revision declares, or the row's entities its new value still names.
     declared = input.entities is not None
     entities = _revision_entities(
@@ -1411,8 +1442,6 @@ async def _write_revision(
         await codes_state.refuse_width("memory_embeddings", embedder.dim)
     # The namespace's write config in one round trip beside the embedding call, as memory.set's.
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
-    # The version carries the row's attestation, which still binds a value it keeps.
-    attested = memory_stage.person_attested(existing.verified_by, existing.verified_sha256, new_sha)
     embedding, key_embedding, key_text, conflict_result, retired_vec = await _embed_and_check(
         input,
         existing,
@@ -1422,10 +1451,10 @@ async def _write_revision(
         op=op,
         probe=not pipeline,
         tags=new_tags,
-        attested=attested,
+        attested=behind.attested,
+        held=behind.held,
     )
     duplicate_of_id, status_cols = _status_columns(conflict_result)
-    revision_run_id = _revision_run_id(input, existing)
     # value_json only for dict-shaped values (CH JSON rejects primitives).
     # memory_id is preserved (carried from `existing`) — usage events and
     # peers' conflict_with arrays key on it, so rotating it would dangle them.
@@ -1435,7 +1464,7 @@ async def _write_revision(
         value_json=(serialized_value if isinstance(new_value, dict) else "{}"),
         version=new_version,
         updated_at=memory_repo.written_now(),
-        run_id=revision_run_id,
+        run_id=_revision_run_id(input, existing),
         **await _writer_columns(existing, pipeline, getattr(input, "evidence_class", None)),
         **_revised_trace(existing, new_value),
         **_saved_support(input, existing, pipeline),
@@ -1461,6 +1490,7 @@ async def _write_revision(
             else {}
         ),
         **status_cols,
+        **behind.columns,
     )
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
@@ -1532,7 +1562,7 @@ async def _write_revision(
             ch,
             await cfg_task,
             follows,
-            person_attested=attested,
+            person_attested=behind.attested,
             pipeline=pipeline,
             retired_vec=retired_vec,
             landed=conflict_result,

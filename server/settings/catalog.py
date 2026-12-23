@@ -4045,6 +4045,14 @@ class KnowledgeSettings(BaseModel):
     knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
         default=50, ge=1, le=FETCH_ITEMS_CEILING
     )
+    # The reference extractors one source profile runs, Loom's defaults it names included,
+    # 1 to 512; a profile past it is refused with 422 `extractors_max`.
+    knowledge_extractors_per_source_max: Annotated[int, LIVE] = Field(default=64, ge=1, le=512)
+    # The distinct extractor matches one item keeps across its extractors, in profile
+    # order, 10 to 10,000; the rest are counted per item and extractor (`capped`).
+    knowledge_extractor_matches_per_item_max: Annotated[int, LIVE] = Field(
+        default=500, ge=10, le=10_000
+    )
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -10022,6 +10030,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # set-aside requirement, 16 statements) measured p50 250-275 ms and p99 279-412 ms
     # over 200 calls.
     "memory.chain": 500,
+    # Three grouped reads side by side (a namespace's heads against its usage events, 90
+    # days of its read receipts and its served days), each kept 10 minutes; a page of a
+    # kept group is one keyed read of its heads.
+    "memory.clean_up": 2000,
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,

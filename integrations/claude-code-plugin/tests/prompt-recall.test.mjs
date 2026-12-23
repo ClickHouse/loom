@@ -11,8 +11,10 @@ import {
   blockId,
   blockItems,
   clearStrayLinks,
+  cutRecord,
   DEFAULT_MAX_CHARS,
   heldCommits,
+  leadFor,
   leftToFileHook,
   loadRecallKey,
   MEMORY_SECTIONS,
@@ -940,6 +942,70 @@ test("the unverified PR author part stays only while a kept line carries the lab
   assert.deepEqual(recalled(renderRecall(pack, ["memory:app/retry"]).text), [legend(UNDECIDED_PART), vetted]);
 });
 
+// What the server says before the text of a record that names something a replaced decision was
+// about, and the part of the legend that explains it.
+const REPLACED = "names `REDIS_URL`; a decision about Redis was replaced on 3 December (acme/session-store). ";
+const REPLACED_PART =
+  "a decision about … was replaced: Loom's words, not the writer's, so read the key in the parentheses before " +
+  "you rely on the memory (they go when its text is corrected, or when the person says to keep it and you send " +
+  "memory.verify)";
+
+test("a marked record given whole is whole, and its part of the legend stays only with it", () => {
+  const said = JSON.stringify("Export REDIS_URL before the integration tests.");
+  const aside = "names `make up`; a decision about Docker Compose was set aside on 30 May 2025 (acme/stack: v2). ";
+  const marked = [
+    `- [memory:ns/env by=dana] ${REPLACED}${said} (#env)`,
+    `- [memory:ns/label by=dana] (undecided) ${aside}${said}`,
+  ];
+  // A text that only opens like the sentence is the record's own.
+  const own = `- [memory:ns/own by=dana] names \`REDIS_URL\`; it was replaced. ${said}`;
+  const pack = memories([
+    ["", legend(REPLACED_PART)],
+    ["memory:ns/env", marked[0]],
+    ["memory:ns/label", marked[1]],
+    ["memory:ns/own", own],
+  ]);
+  const { text, whole } = renderRecall(pack, []);
+  assert.deepEqual(recalled(text), [legend(REPLACED_PART), ...marked, own]);
+  assert.deepEqual(whole, ["memory:ns/env", "memory:ns/label"]);
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:ns/env", "memory:ns/label"]).text), [own]);
+});
+
+test("the words of the replaced-decision sentence in a record's own text keep no part of the legend", () => {
+  const lead = [legend(REPLACED_PART)];
+  const kept = (text) => leadFor(lead, [`- [memory:ns/env by=dana] ${text}`], new Set());
+  const own = "We met; a decision about Redis is still open.";
+  // Whatever the server says before it, the sentence counts only where the record's text would start.
+  for (const before of ["", "(undecided) ", "(its code changed since it was written: check before relying on it) "]) {
+    assert.deepEqual(kept(`${before}${REPLACED}${JSON.stringify(own)}`), lead, before);
+    for (const text of [own, JSON.stringify(own), JSON.stringify(`${REPLACED}${own}`)])
+      assert.deepEqual(kept(`${before}${text}`), [], `${before}${text}`);
+  }
+});
+
+test("a marked record cut to 300 characters keeps the lead and text of the note", () => {
+  const key = "memory:ns/env";
+  const labels = [
+    "",
+    "(contradicted by the user on 2026-12-05; confirm first) ",
+    "(its code changed since it was written: check before relying on it; `f` is now `g` at b.ts) ",
+  ];
+  // Without the lead too: a `;` in a label or in the note on the code ends no sentence of the note.
+  for (const before of labels.flatMap((label) => [REPLACED, ""].map((lead) => `- [${key} by=dana] ${label}${lead}`))) {
+    const cut = (value, max = 300) => cutRecord(`${before}${JSON.stringify(value)}`, max, key);
+    const line = cut(`Export REDIS_URL first. ${"Then run the integration tests ".repeat(20)}`);
+    assert.equal(line, `${before}"Export REDIS_URL first.${CUT_MARK(key)}`);
+    // No sentence of the note ends in the room: it is cut at a word, not behind the lead's sentence.
+    const words = cut("Export REDIS_URL before the integration tests ".repeat(20));
+    assert.ok(words.length <= 300 && words.startsWith(`${before}"Export REDIS_URL `), words);
+    // No room for text of the note: none at all, or only for what opens its JSON.
+    const least = before.length + CUT_MARK(key).length;
+    for (const room of [0, 1]) assert.equal(cut("Export it.", least + room), null);
+    assert.equal(cut({ run: "Export it." }, least + 2), null);
+    assert.equal(cut("Export it.", least + 7), `${before}"Export${CUT_MARK(key)}`);
+  }
+});
+
 test("the words upstream changed in a record's own text are no upstream label", () => {
   // The server's label opens with a parenthesis and ends its words with a colon; the
   // record's text follows it as a JSON string.
@@ -1821,6 +1887,21 @@ test("a label is never dropped", () => {
   // A memory's stands before the note.
   const moved = '- [memory:ns/k by=ann] (undecided) (code moved: `f` is now at app/(site)/a.ts:1-9) "Call f first."';
   assert.equal(pointerOf("memory:ns/k", moved), "- [memory:ns/k by=ann] (undecided) Call f first.");
+});
+
+test("a pointer keeps the lead of a replaced decision", () => {
+  const labels = "- [memory:ns/env by=ann] (undecided) ";
+  const [cite, said] = ["memory:ns/env", '"Export REDIS_URL first. Then run the tests."'];
+  assert.equal(pointerOf(cite, `${labels}${REPLACED}${said}`), `${labels}${REPLACED}Export REDIS_URL first.`);
+  // The note on the code goes, and the dispute that ends the line stands with the label.
+  const [moved, disputed] = ["(code moved: `f` is now at b.ts:1) ", "(disputed: see both)"];
+  assert.equal(
+    pointerOf(cite, `- [${cite} by=ann] ${REPLACED}${moved}"Use it." ${disputed}`),
+    `- [${cite} by=ann] ${disputed} ${REPLACED}Use it.`,
+  );
+  // One that leaves the text no room stands alone, whole.
+  const long = REPLACED.replace("acme/session-store", `acme/${"k".repeat(100)}`);
+  assert.equal(pointerOf(cite, `${labels}${long}${said}`), `${labels}${long}`.trimEnd());
 });
 
 test("a procedure's pointer names the key it is read by", () => {

@@ -229,7 +229,7 @@ def pin_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
         pin = PinnedHolder(scope_id, "pin-1", "u", "-", sha256_value("Run it once."), own=False)
 
         async def holders(
-            _ch: Any, _writer: Any, keys: Collection[str], scope_ids: Collection[str]
+            _ch: Any, _writer: Any, keys: Collection[str], scope_ids: Collection[str], **_: Any
         ) -> dict[tuple[str, str], PinnedHolder]:
             return {(KEY, scope_id): pin} if KEY in keys and scope_id in scope_ids else {}
 

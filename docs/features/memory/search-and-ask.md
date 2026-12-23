@@ -42,6 +42,10 @@ the worst of its links. When the code changed, was not found again or is gone,
 caller may not read, carries neither field. `changed`, `unresolved` and `missing` ask the
 reader to check the code before acting on the memory.
 
+`memory.get` also names code that the linked code calls or reads and that changed since the
+memory was written, in `dependencies_changed`, with a sentence for the reader in
+`dependencies_note`. The other three reads leave it out.
+
 `known_version` on `memory.list` compares the memories, not their code: an `unchanged`
 answer reads no link. When the links cannot be read in time, the rows come without a state
 and `degraded` holds `<op>: code_links_dropped`, for example

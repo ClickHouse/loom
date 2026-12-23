@@ -1776,6 +1776,10 @@
               "body",
               "options"
             ],
+            "clean_up": [
+              "body",
+              "options"
+            ],
             "clear": [
               "body",
               "options"

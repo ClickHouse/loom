@@ -48,7 +48,7 @@ from server.memory.api.models_trust import (
 )
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain import memory_stage
-from server.memory.domain.code_change import CodeState
+from server.memory.domain.code_change import CodeState, DependencyChange
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.expire_reasons import caller_reason
@@ -191,9 +191,26 @@ class CodeStateOptional(BaseModel):
     changed_since: str = ""
 
 
+class DependenciesOptional(BaseModel):
+    """The code a served memory's linked code relies on, where that changed. A model that
+    lists this base calls `without_unset_code_state` in its serializer."""
+
+    # The functions, methods and constants that the memory's linked code calls or reads and
+    # that changed since the memory was written: at most 5, the last recorded first. One
+    # hop, over the calls and reads the code index resolved, so an empty list does not say
+    # that nothing changed. Only memory.get answers it, and not while `code_state` is
+    # `changed`, `unresolved` or `missing`. Left out when empty.
+    dependencies_changed: list[DependencyChange] = Field(default_factory=list)
+    # How many more there are than `dependencies_changed` lists. Left out when 0.
+    dependencies_changed_more: int = 0
+    # The same as one sentence, with what to do about it. Left out when empty.
+    dependencies_note: Annotated[str, CONTENT] = ""
+
+
 def without_unset_code_state(data: dict[str, Any]) -> dict[str, Any]:
-    """`data` without the `CodeStateOptional` fields that are empty."""
-    for name in CodeStateOptional.model_fields:
+    """`data` without the `CodeStateOptional` and `DependenciesOptional` fields that are
+    empty."""
+    for name in (*CodeStateOptional.model_fields, *DependenciesOptional.model_fields):
         if not data.get(name):
             data.pop(name, None)
     return data
@@ -203,6 +220,7 @@ class MemoryGetOutput(
     ProjectedRow,
     PastTimeItem,
     CodeStateOptional,
+    DependenciesOptional,
     DecisionTrustOptional,
     KindStateOptional,
     AudienceEcho,
@@ -702,6 +720,10 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Not on the wire: the tags say in full where the row applies, as memory.move's do, so a
     # repeat of a scoped row's text that names no scope applies everywhere.
     _states_scope: bool = PrivateAttr(default=False)
+    # Not on the wire: `pinned` keeps the pin of a stored row, whose `pinned_by` this is
+    # (`provenance.carried_pin`), as a decision's rewrite and memory.move do. None: the
+    # caller asks for the pin.
+    _carried_pin: str | None = PrivateAttr(default=None)
 
     @field_validator("expire_reason")
     @classmethod
@@ -1990,8 +2012,9 @@ class MemoryVerifyOutput(BaseModel):
     namespace: str = ""
     # The attester now on the row; '' after a revoke. With `attestation_kept`, the person
     # who attested before this call. For a decision, the earliest person other than its
-    # writer whose confirmation stands at this content (else the writer); `verified_at` is
-    # the newest such confirmation, or your repeat of one.
+    # writer whose confirmation stands at this content (else the writer), from those people
+    # made themselves before those agents made for them; `verified_at` is the newest such
+    # confirmation, or your repeat of one.
     verified_by: str = ""
     # When the attestation was made; None after a revoke.
     verified_at: datetime | None = None
@@ -2001,11 +2024,11 @@ class MemoryVerifyOutput(BaseModel):
     version: int = 0
     # Canonical hash the attestation is bound to (== the row's live hash).
     content_sha256: str = ""
-    # The memory's code showed as changed, unresolved or missing before this call, and every
-    # read now shows it as fresh until that code changes again. False when it showed no such
-    # mark, when its code links could not be read, and for a revoke.
+    # The memory's code showed as changed, unresolved or missing before this call, or code it
+    # relies on as changed, and no read shows that now until the code changes again. False
+    # when it showed no such mark, when its code links could not be read, and for a revoke.
     marks_cleared: bool = False
     # This was not a person's own call and a person's attestation binds this content: the
-    # attestation stays as it was, its time included, and the marks are cleared. False for a
-    # decision, whose review records decide its attestation.
+    # attestation stays as it was, its time included, and the marks are cleared. For a
+    # decision, True when a person's own confirmation stands at this content.
     attestation_kept: bool = False

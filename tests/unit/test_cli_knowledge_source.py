@@ -1810,6 +1810,35 @@ def test_list_says_which_upstream_api_is_turned_off_and_what_an_admin_does(
         assert _list_lines(monkeypatch, capsys, quiet) == [""]
 
 
+def test_list_says_what_each_extractor_did_since_its_version_first_ran(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    extractors = [
+        {
+            "id": "ticket_refs",
+            "version": 2,
+            "origin": "deployment",
+            "matched": 7,
+            "linked": 6,
+            "dropped": {"capped": 1, "out_of_range": 2},
+            "read_in_part": 4,
+        },
+        {"id": "url_references", "version": 1, "origin": "default", "read_in_part": 1},
+        {"id": "commit_references", "version": 1, "origin": "default"},
+    ]
+    source = {"name": "tickets", "kind": "gdrive", "extractors": extractors}
+    assert _list_lines(monkeypatch, capsys, source) == [
+        "tickets: extractor deployment/ticket_refs@2: 7 matched, 6 linked, 3 dropped, "
+        "4 items read in part since this version first ran",
+        "tickets: extractor default/url_references@1: 0 matched, 0 linked, 0 dropped, "
+        "1 item read in part since this version first ran",
+        "tickets: extractor default/commit_references@1: 0 matched, 0 linked, 0 dropped "
+        "since this version first ran",
+    ]
+    # An older server's answer without the field: no line.
+    assert _list_lines(monkeypatch, capsys, {"name": "tickets", "kind": "gdrive"}) == [""]
+
+
 def test_list_says_when_a_revoked_token_s_copies_are_deleted_and_how_to_stop_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -3300,6 +3329,39 @@ def test_a_profile_file_is_previewed_unless_apply_is_given(
     previewed = {**call, "name": "handbook", "profile": PROFILE, "dry_run": True}
     assert sent == [previewed, previewed]
     assert sent_apply == [{**call, "name": "handbook", "profile": PROFILE}]
+
+
+def test_a_preview_prints_each_items_extractor_matches_on_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a match's text breaks its line, or when the matches past those listed
+    are not counted."""
+    match = {
+        "extractor": "deployment/ticket_refs@1",
+        "field": "body",
+        "span": [4, 10],
+        "text": "ENG-12",
+        "before": "See ",
+        "after": " now",
+        "address": "https://tracker.example.com/ENG/12",
+        "outcome": "accepted",
+    }
+    dropped = {**match, "span": [20, 26], "text": "OPS\n99", "address": "", "outcome": "invalid"}
+    item = {
+        "source_uri": "linear://acme/ENG-1",
+        "unchanged": 0,
+        "matches": [match, dropped],
+        "matches_total": 5,
+    }
+    preview = {"sampled": 1, "items": [item], "totals": {}, "rules": {}, "truncated": False}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": preview})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        '    * deployment/ticket_refs@1 4-10 "ENG-12" -> https://tracker.example.com/ENG/12 '
+        "accepted",
+        '    * deployment/ticket_refs@1 20-26 "OPS\\n99" -> - invalid',
+        "    3 more matches",
+    ]
 
 
 def test_a_profile_answer_prints_as_json_with_json(
