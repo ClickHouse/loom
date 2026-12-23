@@ -16351,7 +16351,7 @@ in ClickHouse as before.
      TTL. `tests/unit/test_tracker_source_add.py` checks N's side; the mixed-version
      gate does not check this rule.
 
-712. **The ledger's digest of a call leaves out a value its op holds only as a keyed
+711. **The ledger's digest of a call leaves out a value its op holds only as a keyed
      hash** (no migration, no statement; the stored form is `args['_sha256']` of a
      `loom.agent_events` row): N builds the `args` map of a call and its digest without
      every input field its op marks `LEDGER_HIDDEN` (the `subjects` of `grants.resolve`,
