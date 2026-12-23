@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth.answer_tokens import ANSWER_JTI_PREFIX
 from server.core import background, instances, request_work
 from server.core.diagnostics import private_work
 from server.core.read_envelope import ReplyBudget, bind_budget
@@ -222,7 +223,7 @@ def test_the_v2_constant_names_the_file_that_adds_the_private_store() -> None:
 
 
 def test_the_private_store_takes_reserved_names() -> None:
-    """It holds the receipts of mirrored and code store items, which the ordinary table's
+    """It holds the receipts of items under a reserved name, which the ordinary table's
     check refuses."""
     from server.core import naming
 
@@ -287,10 +288,33 @@ def test_an_item_with_version_0_and_no_note_is_kept() -> None:
 
 
 def test_the_table_refuses_the_names_the_check_before_the_queue_leaves_out() -> None:
+    """The dumped table's check is the reserved names `is_private_answer` sends to the
+    private store, as a ClickHouse term."""
     from server.core import naming
 
-    ddl = (ROOT / "schemas" / "migrations" / f"{store.MIGRATION}_read_receipts.sql").read_text()
-    assert f"CHECK {naming.not_reserved_sql()}\n" in ddl
+    assert f"CHECK {naming.not_reserved_sql()}\n" in ddl("read_receipts")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    "namespace", ["team-a", "~derived", MIRROR, STORE, "team-a~derived", "a\nb~derived"]
+)
+def test_the_table_refuses_a_row_exactly_under_a_reserved_name(namespace: str) -> None:
+    """Run against the dumped table: ClickHouse reads the reserved forms as
+    `is_reserved_name` does, a line break before `~derived` included."""
+    from server.core import naming
+    from tests.unit.clickhouse_local import run
+
+    insert = (
+        "INSERT INTO loom.read_receipts (org, namespace, kind, item_key, operation)"
+        f" SELECT 'o', {{ns:String}}, '{MEMORY}', 'k', 'memory.search'"
+    )
+    count = "SELECT count() AS n FROM loom.read_receipts"
+    if naming.is_reserved_name(namespace):
+        with pytest.raises(AssertionError, match="VIOLATED_CONSTRAINT"):
+            run([ddl("read_receipts"), insert], count, {"ns": namespace})
+    else:
+        assert run([ddl("read_receipts"), insert], count, {"ns": namespace}) == [{"n": 1}]
 
 
 def test_a_row_holds_the_tables_columns_and_no_content() -> None:
@@ -1323,6 +1347,23 @@ def test_an_answer_with_an_item_of_a_mirror_or_a_code_store_goes_whole_to_the_pr
             _receipt(MEMORY, STORE, "k", 1),
             _receipt(MEMORY, "n", "k", 3),
         ]
+    )
+
+
+def test_an_answer_with_an_item_of_a_derived_shadow_goes_whole_to_the_private_store(
+    written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
+) -> None:
+    """A derived shadow's name is reserved too, so its item takes the answer's ordinary
+    items with it, and the ordinary table never meets the name."""
+
+    def note() -> None:
+        rr.note_memory("team-a~derived", "k", version=1, sha256=SHA)
+        _note_k()
+
+    _run(_op(note))
+    assert written == []
+    assert sorted(_receipts(private_written)) == sorted(
+        [_receipt(MEMORY, "team-a~derived", "k", 1), _receipt(MEMORY, "n", "k", 3)]
     )
 
 
@@ -3063,20 +3104,79 @@ def test_the_card_reads_are_the_subjects_own_receipts_of_cards(
     cards = [("n", "source:chat"), ("n", "source:mail")]
     assert rr.card_reads_readable()
     assert asyncio.run(rr.card_reads("o", cards, days=30)) == {("n", "source:chat"): 2}
+    own = {"actor": "alice", "bot": "", "person": "alice", "audience": ()}
+    assert card_reads == [("o", cards, {"kind": CATALOG_CARD, **own, "days": 30})]
+    assert asyncio.run(rr.card_reads("o", [], days=30)) == {}
+    assert len(card_reads) == 1
+
+
+@pytest.mark.parametrize(
+    ("shape", "principal"),
+    [
+        # a delegation token: its subject is the person, the bot reads as them
+        ("delegation", {"actor": "u1@example.com", "bot": "helper", "person": "u1@example.com"}),
+        # a trusted bot acting for the person
+        ("acting_for", {"actor": "u1@example.com", "bot": "helper", "person": "u1@example.com"}),
+        # the bot's own token, reading for no person
+        ("own", {"actor": "sa:helper", "bot": "helper", "person": ""}),
+    ],
+)
+def test_the_card_reads_match_the_bot_and_person_a_receipt_of_the_call_names(
+    card_reads: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    principal: dict[str, str],
+) -> None:
+    """Fails when the card reads of a call a bot is behind match its subject alone: a bot
+    serving two persons would rank one person's cards by the other's reads."""
+    from server.auth import context as auth_context
+    from tests.unit.bot_auth_shapes import auth_shapes
+
+    token = auth_shapes("helper")[shape]
+    monkeypatch.setattr(auth_context, "current_auth", lambda: token)
+    cards = [("n", "source:chat")]
+    asyncio.run(rr.card_reads("o", cards, days=30))
+    reader = rr.receipt_reader(SimpleNamespace(org="o"))
+    assert (reader.actor, reader.bot, reader.person) == tuple(principal.values())
     assert card_reads == [
-        (
-            "o",
-            cards,
-            {"kind": CATALOG_CARD, "actor": "alice", "person": "alice", "bot": "", "days": 30},
-        )
+        ("o", cards, {"kind": CATALOG_CARD, **principal, "audience": (), "days": 30})
     ]
 
 
-# The token claims of a request another party makes for the subject, or one that reads as
-# an end user.
-_ACTING = [
+def test_the_card_reads_match_the_audience_and_person_of_the_bound_reach(
+    card_reads: list[tuple[Any, ...]],
+) -> None:
+    """Fails when a read for an audience counts the caller's reads for itself or for
+    another audience, or names the audience otherwise than its receipts do."""
+    from server.auth import reach
+
+    cards = [("n", "source:chat")]
+    support = reach.Reach(org="o", person="ana", audience=reach.parse_audience("Group:Support"))
+    with reach.bound(support):
+        asyncio.run(rr.card_reads("o", cards, days=30))
+        written = rr.receipt_reader(SimpleNamespace(org="o"))
+    [(_, _, asked)] = card_reads
+    assert (asked["person"], asked["audience"]) == ("ana", ("group:support",))
+    assert (written.person, written.audience) == ("ana", ("group:support",))
+
+
+# A token a bot holds by alice's delegation, as an answer token minted from it keeps it.
+_DELEGATED: dict[str, Any] = {"act": "sa:helper", "creator": "alice", "delegation_id": "d-1"}
+
+# The token claims of a request whose receipts do not name every party of its principal
+# set: a token another party minted for the subject, one a trusted bot holds for a person
+# but another party minted, a token minted from the caller's own that names no bot, the
+# assistant's per-answer token minted from a bot's delegation token and one delegated
+# from it, which name the caller's bot and person, a bearer that is not the bot a receipt
+# names, or one that reads for an end user.
+_ACTING: list[dict[str, Any]] = [
     {"creator": "root"},
+    {"creator": "root", "impersonated_by": "sa:helper"},
+    {"creator": "alice", "parents": ("t-caller", "sid")},
+    {**_DELEGATED, "token_id": f"{ANSWER_JTI_PREFIX}1", "parents": ("d-1", "sid")},
+    {**_DELEGATED, "parents": ("d-1", "sid", f"{ANSWER_JTI_PREFIX}1")},
     {"impersonated_by": "operator"},
+    {"subject": "sa:helper", "is_service_account": True, "impersonated_by": "sa:other"},
     {"agent_principal": "agent:planner"},
     {"read_user_id": "u1"},
     {"read_scope": "own_user"},
@@ -3084,11 +3184,12 @@ _ACTING = [
 
 
 @pytest.mark.parametrize("acting", _ACTING)
-def test_a_request_that_asks_for_another_cannot_read_card_reads(
-    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch, acting: dict[str, str]
+def test_a_request_its_receipts_do_not_tell_apart_reads_no_card_reads(
+    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch, acting: dict[str, Any]
 ) -> None:
-    """Fails when a request another party makes for the subject, or one that reads as an
-    end user, may read the subject's receipts: they can be another person's reads."""
+    """Fails when a request asks for the card reads although its receipts do not name a
+    party of its principal set. The receipts that match it can be another principal set's
+    reads."""
     from server.auth import context as auth_context
 
     monkeypatch.setattr(auth_context, "current_auth", lambda: _auth(**acting))
@@ -3097,29 +3198,52 @@ def test_a_request_that_asks_for_another_cannot_read_card_reads(
     assert card_reads == []
 
 
-def test_card_reads_cannot_be_read_for_a_named_person_or_with_receipts_off(
-    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+def _for_unmapped_person(
+    monkeypatch: pytest.MonkeyPatch, person: str | None, *, user: str | None = None
 ) -> None:
+    """A trusted caller names the unmapped `person` (none for None), and the transport
+    records the call under `user`, else under that person, as `ledger_identity` files a
+    call that names no user."""
     from server.auth import unmapped_person
+    from server.observability import genai
 
-    monkeypatch.setattr(unmapped_person, "person", lambda: "unmapped:U0ACME42")
+    traced = user or person
+    monkeypatch.setattr(unmapped_person, "person", lambda: person)
+    monkeypatch.setattr(genai, "admitted_identity", lambda: {"user_id": traced} if traced else {})
+
+
+# The user a call for an unmapped person names: none, which the transport records as the
+# person, or the caller's own subject, which its receipts file under no user.
+_UNMAPPED_CALL_USERS = [None, "alice"]
+
+
+@pytest.mark.parametrize("user", _UNMAPPED_CALL_USERS)
+def test_a_call_for_an_unmapped_person_or_with_receipts_off_reads_no_card_reads(
+    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch, user: str | None
+) -> None:
+    """Fails when a call for an unmapped person a trusted caller names reads the card
+    reads, whichever user it names: its receipts name the person, whose reads the prior
+    never counts as the caller's. With receipts off nothing is read."""
+    cards = [("n", "source:chat")]
+    _for_unmapped_person(monkeypatch, "unmapped:U0ACME42", user=user)
     assert not rr.card_reads_readable()
-    monkeypatch.setattr(unmapped_person, "person", lambda: None)
+    assert asyncio.run(rr.card_reads("o", cards, days=30)) == {}
+    _for_unmapped_person(monkeypatch, None)
     assert rr.card_reads_readable()
     monkeypatch.setattr(settings, "read_receipts_enabled", False)
     assert not rr.card_reads_readable()
-    assert asyncio.run(rr.card_reads("o", [("n", "source:chat")], days=30)) == {}
+    assert asyncio.run(rr.card_reads("o", cards, days=30)) == {}
     assert card_reads == []
 
 
 @pytest.mark.parametrize("acting", _ACTING)
 @pytest.mark.usefixtures("chat_card")
 def test_a_card_read_another_party_makes_under_the_subject_leaves_no_receipt(
-    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch, acting: dict[str, str]
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch, acting: dict[str, Any]
 ) -> None:
-    """Fails when a card read by a request another party makes for the subject, or by one
-    that reads as an end user, leaves a `catalog_card` receipt: it names the subject, whose
-    usage prior would count it."""
+    """Fails when a card read by a request whose receipts do not name every party of its
+    principal set leaves a `catalog_card` receipt: another principal set's usage prior
+    could count it."""
     from server.auth import context as auth_context
 
     monkeypatch.setattr(auth_context, "current_auth", lambda: _auth(**acting))
@@ -3127,21 +3251,29 @@ def test_a_card_read_another_party_makes_under_the_subject_leaves_no_receipt(
     assert written == []
 
 
+@pytest.mark.parametrize("user", _UNMAPPED_CALL_USERS)
 @pytest.mark.usefixtures("chat_card")
-def test_a_card_read_as_the_subject_alone_leaves_a_receipt_and_one_for_a_named_person_none(
-    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+def test_a_card_read_for_an_unmapped_person_leaves_no_card_receipt(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch, user: str | None
 ) -> None:
+    """Fails when a card read for an unmapped person a trusted caller names leaves a
+    `catalog_card` receipt, whichever user it names, which no usage prior reads; the same
+    caller's read as itself leaves one."""
     from server.auth import context as auth_context
-    from server.auth import unmapped_person
 
     monkeypatch.setattr(auth_context, "current_auth", lambda: _auth())
-    monkeypatch.setattr(unmapped_person, "person", lambda: "unmapped:U0ACME42")
+    _for_unmapped_person(monkeypatch, "unmapped:U0ACME42", user=user)
     _get_card("chat")
     assert written == []
-    monkeypatch.setattr(unmapped_person, "person", lambda: None)
+    _for_unmapped_person(monkeypatch, None)
     _get_card("chat")
     [[row]] = written
-    assert (row["kind"], row["item_key"], row["actor"]) == (CATALOG_CARD, "source:chat", "alice")
+    assert (row["kind"], row["item_key"], row["actor"], row["person"]) == (
+        CATALOG_CARD,
+        "source:chat",
+        "alice",
+        "alice",
+    )
 
 
 @pytest.mark.usefixtures("chat_card")
@@ -3168,21 +3300,29 @@ def test_a_request_that_names_an_end_user_reads_no_card_reads_and_leaves_no_card
     assert (row["kind"], row["actor"], row["user_id"]) == (CATALOG_CARD, "alice", "-")
 
 
+_PRINCIPAL: dict[str, Any] = {
+    "actor": "alice",
+    "bot": "helper",
+    "person": "ana",
+    "audience": ("group:support",),
+}
+
+
 def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> None:
-    """The statement reads the asked cards' receipts of one kind, actor, person, bot and
-    window, filed for no end user or audience, a prefix of the sort key each, one row per
-    card at most; none is sent for no card."""
+    """The statement reads the asked cards' receipts of one kind, principal set and
+    window, filed for no end user, a prefix of the sort key each, one row per card at
+    most; none is sent for no card."""
     ch = _Statements()
     cards = [("n", "source:chat"), ("m", "source:chat"), ("n", "source:chat")]
-    asked = {"kind": CATALOG_CARD, "actor": "alice", "person": "alice", "bot": "", "days": 30}
-    asyncio.run(store.card_reads("o", cards, **asked, ch=ch))
+    asyncio.run(store.card_reads("o", cards, kind=CATALOG_CARD, **_PRINCIPAL, days=30, ch=ch))
     [(sql, params)] = ch.sent
     for predicate in (
         "FROM loom.read_receipts WHERE",
         "org = {org:String} AND kind = {kind:String}",
         "(namespace, item_key) IN {cards:Array(Tuple(String, String))}",
         "actor = {actor:String} AND user_id = {no_user:String}",
-        "person = {person:String} AND bot = {bot:String} AND empty(audience)",
+        "bot = {bot:String} AND person = {person:String}",
+        "AND audience = {audience:Array(String)}",
         "ts >= now() - toIntervalDay({days:UInt16})",
         "GROUP BY namespace, item_key LIMIT {n:UInt32}",
     ):
@@ -3192,13 +3332,14 @@ def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> Non
         "kind": CATALOG_CARD,
         "cards": [("n", "source:chat"), ("m", "source:chat")],
         "actor": "alice",
-        "person": "alice",
-        "bot": "",
         "no_user": "-",
+        "bot": "helper",
+        "person": "ana",
+        "audience": ["group:support"],
         "days": 30,
         "n": 2,
     }
-    empty = store.card_reads("o", [], **asked, ch=ch)
+    empty = store.card_reads("o", [], kind=CATALOG_CARD, **_PRINCIPAL, days=30, ch=ch)
     assert asyncio.run(empty) == {}
     assert len(ch.sent) == 1
 
@@ -3206,8 +3347,8 @@ def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> Non
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
     """Run against the table: a card's reads are the receipts of the kind, org,
-    namespace, actor, person and bot asked for, from the window, filed for no end user or
-    audience; a card with none is left out."""
+    namespace and principal set asked for, from the window, filed for no end user; a
+    card with none is left out."""
 
     def receipt(key: str, **other: Any) -> str:
         row = {
@@ -3218,7 +3359,9 @@ def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
             "item_key": f"'{key}'",
             "operation": "'knowledge.get'",
             "actor": "'alice'",
-            "person": "'alice'",
+            "bot": "'helper'",
+            "person": "'ana'",
+            "audience": "['group:support']",
             **other,
         }
         return (
@@ -3231,22 +3374,20 @@ def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
         receipt("source:chat", request_id="'req-2'"),  # a second read
         receipt("source:mail"),
         receipt("source:mail", actor="'bob'"),
+        # the same bot's reads for another person, for no audience, or as itself
+        receipt("source:mail", person="'ben'"),
+        receipt("source:mail", audience="[]"),
+        receipt("source:mail", bot="''"),
+        # a read made as an end user under the same principal set
+        receipt("source:mail", user_id="'u-1'"),
         receipt("source:mail", org="'o2'"),
         receipt("source:mail", namespace="'n2'"),
         receipt("source:mail", kind=f"'{DOCUMENT}'"),
         receipt("source:mail", ts="now() - INTERVAL 31 DAY"),
-        # Reads made for another party under the actor: an end user, a person it named,
-        # an audience, a bot.
-        receipt("source:mail", user_id="'u-1'"),
-        receipt("source:mail", person="'unmapped:U0ACME42'"),
-        receipt("source:mail", audience="['group:acme']"),
-        receipt("source:mail", bot="'helper'"),
     )
     cards = [("n", "source:chat"), ("n", "source:mail"), ("n", "source:none")]
     found = asyncio.run(
-        store.card_reads(
-            "o", cards, kind=CATALOG_CARD, actor="alice", person="alice", bot="", days=30, ch=ch
-        )
+        store.card_reads("o", cards, kind=CATALOG_CARD, **_PRINCIPAL, days=30, ch=ch)
     )
     assert found == {("n", "source:chat"): 2, ("n", "source:mail"): 1}
 
@@ -3279,15 +3420,23 @@ def test_a_callers_own_card_read_counts_toward_its_card_reads(
     written: list[list[dict[str, Any]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a caller's own card read names a person, a bot or an audience its card
+    """Fails when a card read names a person, a bot or an audience the same caller's card
     reads do not ask for, so its usage prior would stop counting the read: a person's read
-    names the person, a service account's its bot."""
+    names the person, a service account's its bot, and a bot's read for a person, acting
+    for them (strict, with the person as creator, or not) or holding their delegation,
+    both."""
     from server.auth import context as auth_context
     from server.auth import reach
+    from tests.unit.bot_auth_shapes import auth_shapes
 
+    shapes = auth_shapes("helper")
+    strict = dataclasses.replace(shapes["acting_for"], creator="u1@example.com", ceiling_bound=True)
     for token, read_for, bot in [
         (_auth(), "alice", ""),
         (_auth(subject="sa:helper", is_service_account=True), "", "helper"),
+        (shapes["acting_for"], "u1@example.com", "helper"),
+        (strict, "u1@example.com", "helper"),
+        (shapes["delegation"], "u1@example.com", "helper"),
     ]:
         monkeypatch.setattr(auth_context, "current_auth", lambda token=token: token)
         written.clear()
@@ -3310,6 +3459,7 @@ def test_a_callers_own_card_read_counts_toward_its_card_reads(
             "actor": token.subject,
             "person": read_for,
             "bot": bot,
+            "audience": (),
             "days": 30,
         }
 

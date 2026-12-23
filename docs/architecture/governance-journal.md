@@ -8,10 +8,10 @@ same rows out again. A change of a governance table (a grant, a namespace's acce
 revocation, a legal hold and the other tables that decide who reads what and how long rows
 stay) writes a record of its effect the same way. This page covers the write rule, the
 outbox, the quorum writes, the three classes of delete path, governance field changes and
-the guard, the shape with no journal store, and what an erasure leaves in the outbox. The
-code is `server/core/governance_journal.py` and `server/core/governance_fields.py`; the
-tables of paths and governed fields are generated in the [governance journal
-reference](../reference/governance-journal.md).
+the guard, the evidence records, the shape with no journal store, and what an erasure
+leaves in the outbox. The code is `server/core/governance_journal.py` and
+`server/core/governance_fields.py`; the tables of paths and governed fields are generated
+in the [governance journal reference](../reference/governance-journal.md).
 
 ## The write rule
 
@@ -367,6 +367,37 @@ such as a code re-index or summary rebuild retiring a row it replaces, or a docu
 that closes or moves, and the row does not say which. Their removals record through
 `removal()` on their paths, and the guard sees their deletes by statement.
 
+## Evidence records
+
+Four record kinds change nothing and are kept as evidence
+(`governance_journal.EVIDENCE_KINDS`): the journal holds them beside the removals, so a
+copy of it can be checked against what the stores hold. Each is `restrictive`, since it
+widens nothing, and a restore never applies one. Each has an id derived from what it
+records (`stable_record_id`), so every attempt at it writes the same id, and the journal
+keeps the first record written under it; `evidence_change` builds each one.
+
+| Kind                 | Written by                                                                                                              | Filed on                      | Body                                                                                                                                                                                                                                                                                              | Order                                                                                                                                                                                        |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `audit.checkpoint`   | the audit verifier's checkpoint leg ([audit](../features/observability/audit.md#checkpoints-in-the-governance-journal)) | the deployment                | the window as epoch seconds and its checkpoint row: counts, digests, hashes, the signed note and its key id                                                                                                                                                                                       | after the checkpoint row; the next run hands a record the outbox refused                                                                                                                     |
+| `compliance.export`  | an evidence pack's stream ([evidence pack](../features/observability/evidence-pack.md#exporting))                       | the org                       | the export id, the window, the sections, the manifest's SHA-256 and the key id                                                                                                                                                                                                                    | before `manifest.json`, naming the manifest whether or not the pack then completes: the export row, `done` or `failed`, says which; a refused record stops the pack (`evidence_unavailable`) |
+| `erasure.receipt`    | an erasure saga that completes                                                                                          | where its request's record is | the erasure id, scope type, urgency, request and completion times, the steps completed, the residue, the mirror mark and the stores reached                                                                                                                                                       | before the completed ledger row; a refused record leaves the saga `in_progress`, its attempt given back, for the recovery worker                                                             |
+| `restore.reconciled` | an applied `loom reconcile`, at its end                                                                                 | the deployment                | a run id, the store restored with its point, how many erasures it listed to run again, open erasures it left to the recovery worker and redactions it listed (none when it stopped before listing them), how many of those and the index reset did not complete, and whether every step completed | last, however a run past its refusals ends: after a step that failed, stopped the run or raised too; a refused record fails the run                                                          |
+
+An erasure's receipt follows its request's record (`erasure:` + id) under the id
+`uuid5(OUTBOX_NS, "erasure.receipt:" + erasure_id)`, and names the actor of the
+completed row. It leaves out the requester and the reference, free text the ledger row
+keeps: the journal is append-only. Each store reached is `[store, rows, residue]`: the
+ledger row's `copies_reached` without its steps, notes and times, which keeps a namespace
+scope's every census table within a record body's bound. The stores and the residue are
+null when the census left a store uncounted. A run that writes the receipt and stops
+before its completed row leaves its own receipt: the run that completes the erasure later
+writes the same id, so the receipt keeps the first run's completion time, steps and
+counts, a time that can be earlier than the ledger row's and the `erasure.completed`
+audit row's. A replay after a restore completes an erasure without a second receipt.
+
+Only the outbox must take a record: with the journal store down, the checkpoint leg,
+the export and the saga go on, and their records wait in the outbox.
+
 ## No journal store
 
 `governance_journal_store` names the journal's store: `bucket` (needs
@@ -385,7 +416,8 @@ row is journalled and sealed. Nothing journals, seals or drops outbox rows yet, 
 org's deletion keeps them, so an erased person's ids stay in the outbox with no bound.
 Once rows are journalled, a row stays for at most the keep period (the longest backup
 interval plus 7 days) after it, when its day leaves the outbox. The erasure saga's own
-record goes to the outbox before the saga's first write.
+record goes to the outbox before the saga's first write, and its receipt before its
+completed row.
 `loom reconcile` writes an erasure's record before it runs the erasure again or requeues
 it (after a Postgres restore, once the erasure's refusal rows are copied back), and a
 redaction it runs again writes a `memory.redact` record before it scrubs a version,
@@ -401,6 +433,11 @@ ClickHouse tables with an `org` column and does not keep this one, so an org del
 runs deletes that org's outbox rows, the `org.delete` record N wrote among them. Nothing
 reads the outbox yet, and a reader counts on its records only from that fleet check on,
 when no N-1 runs: a record lost in the window is one more of the records N-1 never writes.
+
+N-1 writes no evidence record: an erasure it completes has no receipt and a pack it
+exports no record. Its audit verifier writes its progress row without
+`journalled_through` and `journalled_record`, so N's next checkpoint leg walks from the
+oldest checkpoint again, handing each record under the id it had.
 
 ## Related
 

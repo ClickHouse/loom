@@ -43,9 +43,10 @@ from server.erasure.domain.receipts import NONCURRENT_RESIDUE
 from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
 from server.erasure.store import hold_waits as wait_store
+from server.erasure.store import memory_names, speaker_suppressions
 from server.erasure.store import refusals as refusal_steps
-from server.erasure.store import speaker_suppressions
 from server.erasure.store import steps_archive_imports as archive_steps
+from server.erasure.store import steps_compliance_exports as compliance_export_steps
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
@@ -428,6 +429,12 @@ async def _step_delete_archive_imports_by_user(org: str, user_id: str) -> int:
     return await archive_steps.blank_by_user(org, await folded_spellings(org, user_id))
 
 
+async def _step_scrub_compliance_exports_by_user(org: str, user_id: str) -> int:
+    """The user's name on the evidence pack exports they made, blanked under any spelling
+    the directory ties to the user; the exports stay."""
+    return await compliance_export_steps.blank_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_delete_archive_imports_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's archive import jobs and decisions."""
     return await archive_steps.delete_by_namespace(org, namespace)
@@ -493,18 +500,20 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     )
 
 
-async def _step_scrub_pg_verifier_by_user(org: str, user_id: str) -> int:
-    """Under the Postgres authority, the user as the verifier of a memory head or journal
-    row of any writer, under every spelling the directory ties to them, then the wait for
-    the publishers that may still send one as it was."""
-    return await pg_steps.scrub_pg_verifier(org, await folded_spellings(org, user_id))
+async def _step_scrub_pg_principals_by_user(org: str, user_id: str) -> int:
+    """Under the Postgres authority, the user as the verifier, the lock holder, the resolver
+    or the writer of a memory head or journal row of any writer (`MEMORY_PRINCIPALS`),
+    under every spelling the directory ties to them, then the wait for the publishers that
+    may still send one as it was."""
+    return await pg_steps.scrub_pg_principals(org, await folded_spellings(org, user_id))
 
 
-async def _step_scrub_verifier_by_user(org: str, user_id: str) -> int:
-    """The user as the verifier of a memory of any writer, on every version of its rows and
-    its history, under every spelling the directory ties to them. The attestations stay,
-    by `<erased>`, as the review records do."""
-    return await memory_steps.scrub_verifier_by_user(org, await folded_spellings(org, user_id))
+async def _step_scrub_principals_by_user(org: str, user_id: str) -> int:
+    """The user as the verifier, the lock holder, the resolver or the writer of a memory of
+    any writer, on every version of its rows and its history, under every spelling the
+    directory ties to them (`MEMORY_PRINCIPALS`). The checks, the locks, the markers and
+    the versions stay, by `<erased>`, as the review records do."""
+    return await memory_steps.scrub_principals_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_blank_requester_by_user(org: str, user_id: str) -> int:
@@ -984,10 +993,11 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
     again, and rewrites again, until a read finds no name. StepClaimBusy, with no holder,
     when the read after `_PEOPLE_PASSES` rewrites still finds one: the saga runs the step
     again, and the server log names how many addresses and which namespaces. A run that
-    finds no name returns without a wait, a resumed one too. Recovery's stale threshold
-    counts from the saga's last checkpoint, not from the end of a rewrite, and
-    `loom erasure-re-verify --resume` and a legal hold's release leg run the step under
-    no threshold: a write the run before met less than a claim's TTL and the margin
+    finds no name waits out no write, a resumed one too; its Postgres rewrite still waits
+    out the publishers an earlier run left (`scrub_pg_document_people`). Recovery's
+    stale threshold counts from the saga's last checkpoint, not from the end of a rewrite,
+    and `loom erasure-re-verify --resume` and a legal hold's release leg run the step
+    under no threshold: a write the run before met less than a claim's TTL and the margin
     before the resume can store the name after this run ends, and a later
     `loom erasure-re-verify --completed-since` with `--resume` rewrites it. The versions
     rewritten."""
@@ -1402,6 +1412,7 @@ DOCUMENT_STEPS: frozenset[str] = frozenset(
         "pg_knowledge.delete",
         "chunks.supersede",
         "chunk_terms.erase",
+        "chunk_ivf.delete",
         "chunk_vectors.drop",
         DOCUMENTS_TOMBSTONE_STEP,
         DOCUMENT_PEOPLE_STEP,
@@ -1486,7 +1497,10 @@ async def record_held_waits(
     version, and a `done` row stays done. `before`: a replay's bound, the second after
     the one its erasure completed in; a held head a delivery still owes is recorded only
     when the erasure covered it, by its last commit or by its writer and the times of
-    its text, its names and its first commit (`held_scope`). The rows written."""
+    its text, its names and its first commit, or, for a user's scope, when another
+    writer wrote it, it does not name the user and a row of the user's is stored at its
+    address, in ClickHouse or as a delivery not yet settled in Postgres (`held_scope`).
+    The rows written."""
     from server.erasure.app import hold_waits
     from server.knowledge.app import legal_holds
 
@@ -1626,19 +1640,23 @@ async def forget_copy_by_user(org: str, user_id: str) -> int:
     """The user's namespaces out of a `loom authority migrate` pre-copy, if one exists:
     those holding a row of the user, a document head of any writer that names the user,
     whose name `document_people.scrub` rewrites in ClickHouse before this runs, or a
-    memory row of any writer that names the user as its verifier, which
-    `verified_by.scrub` rewrites there; counts those rows."""
+    memory head of any writer that names the user as a principal
+    `memory_principals.scrub` rewrites there (the writer by the user's own memories, the
+    same after that rewrite); counts those rows."""
     from server.core import authority_copy
 
     if (copy := await authority_copy.marker()) is None:
         return 0
+    spellings = await folded_spellings(org, user_id)
+    names = [s for s in spellings if not pg.unstorable(s)]
     return await authority_copy.forget_user(
         copy,
         org,
         user_id,
-        spellings=await folded_spellings(org, user_id),
-        named=pg_steps.pg_people("$3"),
+        spellings=spellings,
+        named=pg_steps.pg_people(),
         encoded=pg_steps.pg_encoded_people(),
+        bound=pg_steps.pg_people_args(names, await memory_names.named_memories(org, spellings)),
     )
 
 
@@ -1752,7 +1770,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_corrections.delete",
         "pg_person_aliases.delete",
         "content_keys.rewrite",
-        "pg_verified_by.scrub",
+        "pg_memory_principals.scrub",
         "pg_label_state.delete",
     }
 )
@@ -1873,6 +1891,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # loom.chunks, whose rows the step above deleted. The step first waits out a fill
     # statement of the postings worker that began before the step above ended.
     ("chunk_terms.erase", _step_erase_chunk_terms_by_user),
+    # The vector copies of the user's chunks, after the chunks they copy.
+    ("chunk_ivf.delete", memory_steps.delete_chunk_ivf_by_user),
     # The index table's partitions of every namespace that holds a row of the user,
     # after the chunks they are copies of.
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
@@ -1903,6 +1923,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("link_audits.delete", _step_delete_link_audits_by_user),
     # The user's name on the archive import decisions they made; the decisions stay.
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
+    # The user's name on the evidence pack exports they made; the exports stay.
+    ("compliance_exports.scrub", _step_scrub_compliance_exports_by_user),
     # The user's email aliases, found by the spellings the directory ties to them while it
     # still does, and their name on the aliases they entered for others: the head's rows
     # under Postgres, then the ClickHouse rows.
@@ -1924,13 +1946,14 @@ USER_STEPS: tuple[UserStep, ...] = (
     # A review written after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("decision_reviews.scrub", _step_scrub_decision_reviews_by_user),
-    # The attestations the reviews project, and those a person or a check made on any
-    # memory: the Postgres heads and rows first, whose publishers the step waits out, so
-    # the ClickHouse rewrite after it finds every copy. An attestation made after the
-    # steps can name the user again: the census counts that row, and a resumed saga runs
-    # the steps again.
-    ("pg_verified_by.scrub", _step_scrub_pg_verifier_by_user),
-    ("verified_by.scrub", _step_scrub_verifier_by_user),
+    # The attestations the reviews project and those a person or a check made on any
+    # memory, the locks the user placed, the conflicts they settled and the versions they
+    # wrote of memories not their own: the Postgres heads and rows first, whose publishers
+    # the step waits out, so the ClickHouse rewrite after it finds every copy.
+    # An act made after the steps can name the user again: the census counts that row, and
+    # a resumed saga runs the steps again.
+    ("pg_memory_principals.scrub", _step_scrub_pg_principals_by_user),
+    ("memory_principals.scrub", _step_scrub_principals_by_user),
     # A rule or change written after the step can name the user again: the step counts
     # again itself, and a resumed saga runs it again.
     ("source_rules.blank_requester", _step_blank_requester_by_user),
@@ -2059,6 +2082,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunks.supersede", memory_steps.delete_chunks_by_namespace),
     # The postings of the namespace's chunks: the words of the text the step above deleted.
     ("chunk_terms.erase", _step_erase_chunk_terms_by_ns),
+    ("chunk_ivf.delete", memory_steps.delete_chunk_ivf_by_namespace),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),

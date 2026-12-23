@@ -858,6 +858,23 @@ rows without the columns; no build writes a label yet, so nothing is lost.
 unknown `dry_run` or `preview_sha256` argument with 422 `UNKNOWN_ARGUMENT` and changes
 nothing, so a dry run sent to a replica that does not know it is never run for real.
 
+## Repository audience grants
+
+From this release a repository names, in `audience_grants`, the groups and `public`
+that read it under an audience
+([audience grants](../features/code-index/repositories.md#audience-grants)). Migration
+354 adds the table that holds them. A replica of the previous build names the field in
+`ignored_args` and stores nothing, and under an audience serves only the org-readable
+repositories, which is narrower: set the grants once every replica runs this release.
+
+An operator entry's `audience_grants` is applied from a newer configuration generation
+than the one stored (`LOOM_CONFIG_GENERATION`; the chart's `configGeneration`, or the
+release revision with `configGenerationFromRevision`, which restarts every web and
+workers pod at each `helm upgrade`). Raise it with every change to the entries: at an
+equal generation another value applies only what both values allow, and the
+`code_audience_config_unversioned` problem and `loom doctor` say so. A pod still on the
+older configuration during the rollout writes nothing over a newer one.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -865,9 +882,6 @@ release, never in the release that first carries this notice
 ([removing something](./supported-versions.md#removing-something)). Its other scopes stay as they
 are. In that release:
 
-- MCP refuses the `speaker` scope, naming the dashboard's Erasures tab and
-  `loom erasure speaker erase`; the `user_id`, `namespace`, `namespace_list` and `session`
-  scopes stay callable over MCP.
 - A request carries the preview's `preview_id`, a `selection` holding only the documents left out
   and the names deselected, `mirrors`, which includes or leaves each source line of mirrored items
   the preview lists, and `added_left_out`; `preview_turns` is ignored and named in `ignored_args`.
@@ -2126,6 +2140,11 @@ previous build serves. A fleet check can miss an older writer that starts after 
 check. That writer claims only its own namespace and could register the same branch
 twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
 
+Before rolling back to a build without the coded copy of document vectors, stop every
+process of the newer build and run `TRUNCATE TABLE loom.chunk_ivf`: an erasure the older
+build runs does not reach the copy's rows
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 694).
+
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
 their tables are empty: an erasure that build runs does not reach the index's rows. Set
@@ -2488,6 +2507,33 @@ of it there, ends the opt-out, and the member opts out again after the roll forw
 it is still live, a newer build refuses a new group consent or opt-out with 503
 `rollout_incomplete` and answers each person-assertion exchange 503 with `Retry-After`,
 and the bot retries ([rolling upgrades](../architecture/rolling-upgrades.md), rule 675).
+
+Before rolling back to a build older than the release that binds delegation tokens to an
+audience, set `auth_delegation_enabled` to false, and keep it off until the older build
+serves alone and an hour has passed. That build mints the tokens of a consent that names
+audiences with no audience, so they read as the person for any audience the bot names, and
+it approves a link the newer build signed with audiences as one that names none. An hour
+is the longest a consent link lives, whatever `auth_delegation_link_ttl_s` (at most 3600
+seconds) was when it was signed, and longer than the 15 minutes a delegation token lives.
+With the setting off, no build signs or approves a link or mints a token, so once the hour
+has passed no link that asks for audiences is left to approve. Revoking such consents
+before then is not enough: a person can still approve a link the newer build signed. Once
+the older build serves alone and the hour has passed, list the live consents that name an
+audience:
+
+```sql
+SELECT org, consent_id, bot_id, person_id, audiences FROM loom.delegation_consents FINAL
+WHERE NOT revoked AND notEmpty(audiences) AND expires_at > now64(3)
+```
+
+Revoke each consent it returns as an org admin of its org, or have its person revoke it:
+
+```bash
+loom call delegation.revoke org=<org> consent_id=<consent_id>
+```
+
+Then turn the setting on again, or keep it off while that build serves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 683).
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

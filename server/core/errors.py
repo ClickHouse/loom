@@ -95,9 +95,13 @@ class ValidationError(LoomServerError):
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`
     `nothing_to_approve` when the bot holds no namespace the person can read, or none of
-    those shown any more, and nothing was written; `delegation.consent_link` with `field`
-    `return_url` and `reason` `link_too_long` for a `platform_user_hint`, return URL and
-    client state that make a link longer than a sign-in carries.
+    those shown any more, and nothing was written; `delegation.consent_link` with `reason`
+    `link_too_long` for a `platform_user_hint`, return URL, client state and audiences
+    that make a link longer than a sign-in carries, with `field` `audiences` when the link
+    fits without them and `return_url` otherwise, and with `field` `audiences` and
+    `reason` `consent_audience_kind` for a person audience, which a consent never binds, or
+    `audience_unresolved` for an audience that is no group of the org, `everyone` or
+    `public`, or for a group with no member.
     `delegation.admin_consent.set` answers it with `field` `bot` and `reason`
     `not_delegation_bot` for a bot not registered to read as people or `no_ceiling` for
     one that reads no namespace, `field` `expires_at` and `reason` `expires_at` for an end
@@ -121,7 +125,13 @@ class ValidationError(LoomServerError):
     A source's declared rate sent beside another change answers `reason` `rate_alone`,
     and one the source does not take (a crawl source's, a method class its client never
     sends) `rate_budget`; `discover_org_wide` sent beside another change answers
-    `discovery_alone`.
+    `discovery_alone`; `reads_as` beside another change than its `dry_run` or
+    `preview_sha256` answers `reads_as_alone`, and `dry_run` or `preview_sha256` without
+    `reads_as` `nothing_to_preview`. `knowledge.source.update` answers it with `reason`
+    `reads_as_person` and `targets` for a `reads_as` mapping that adds a person, a
+    `user:` target the source did not map that is an account's verified email or login
+    handle or a verified alias of one: map a service identity, a shared identity or a
+    group, and read as a person through their consented delegation; nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -133,6 +143,9 @@ class ValidationError(LoomServerError):
     `reason` `bound_above_cap`, `setting` and `limit` for a `permission_lag_bound_s`
     above the deployment's cap: send a bound within `limit` seconds, or have a platform
     admin raise the setting.
+    `knowledge.get` with `links` answers it with `reason` `relation_unknown` and `field`
+    `links.relations` for a relation the namespace does not register, naming the ones it
+    does; nothing was read.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
     `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
     for one without the field its kind names its item by or with one its kind does not
@@ -140,13 +153,20 @@ class ValidationError(LoomServerError):
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
     `code.repo.set_access` answers it with `reason` `nothing_to_change` for a call that
-    sets no classification, join policy or `inherits_trunk_access`, `inherit_alone` for
-    `inherits_trunk_access` sent beside an access change, `nothing_to_preview` for a
-    `dry_run` that does not turn a restricted branch's `inherits_trunk_access` on,
-    `inherit_not_allowed` with `why` `trunk` (the namespace is a trunk, or its repository
-    has none), `classification` (the branch is classified otherwise than its trunk) or
-    `join_policy` (its join policy is stricter than the trunk's), and `preview_too_large`
-    for a trunk or branch with more live grants than a preview counts; nothing was written.
+    sets no classification, join policy, `inherits_trunk_access` or `audience_grants`,
+    `inherit_alone` for `inherits_trunk_access` sent beside an access change or
+    `audience_grants`, `audience_alone` for `audience_grants` sent beside an access change,
+    `nothing_to_preview` for a `dry_run` that neither turns a restricted branch's
+    `inherits_trunk_access` on nor sets `audience_grants`, `inherit_not_allowed` with `why`
+    `trunk` (the namespace is a trunk, or its repository has none), `classification` (the
+    branch is classified otherwise than its trunk) or `join_policy` (its join policy is
+    stricter than the trunk's), `preview_too_large` for a trunk or branch with more live
+    grants than a preview counts, `audience_grants_spelling` for an entry that is not
+    `group:<id>` or `public`, `audience_grants_everyone` for `everyone`, which is no
+    audience grant, `audience_grants_inherited` for a branch that reads its trunk's
+    audience grants, and `public_grant_restricted` for `public` on a restricted
+    repository; nothing was written. A list of more than 16 audience grants, or an entry
+    empty or past 140 characters, fails the input model and carries no reason.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -185,6 +205,15 @@ class ValidationError(LoomServerError):
     before or after its rounding up to a whole second), and with `page_expired` for a
     continuation sent later than the continuation lifetime after its page: start again
     from the first page.
+    `compliance.export` and its pack route answer it with `reason` `window_invalid` for a
+    window that ends at or before it starts once `until` is clamped to now,
+    `window_too_wide` with `days` and `max_days` for one longer than
+    `compliance_export_max_window_days`, and `pack_too_large` with `sections` and
+    `max_bytes` when the estimate passes `compliance_export_max_bytes`: narrow the window or
+    drop sections. A pack that grows past it while it streams stops there instead.
+    `audit.list` answers it with `reason` `term_kind_missing` and `field` `term_name` for a
+    `term_name` sent without `term_kind`, and with `term_beside_document` and `field`
+    `term_kind` for a term sent beside `document`, `document_source` or `document_day`.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
@@ -910,12 +939,17 @@ class PreconditionFailedError(LoomServerError):
     10,000, `audit_reads_required` other than `off`): set or reset it once the rollout
     ends.
     A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
-    `namespace`) answers it with `reason: "preview_required"` when sent without the
-    `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
-    no longer matches what the change does now: show the new dry run and confirm its hash.
+    `namespace`, `knowledge.source.update` with a `reads_as` mapping that adds a target)
+    answers it with `reason: "preview_required"` when sent without the `preview_sha256` of
+    its dry run, and with `reason: "preview_changed"` when that hash no longer matches what
+    the change does now: show the new dry run and confirm its hash.
     `code.repo.set_access` turning a restricted branch's `inherits_trunk_access` on, sent
     without a `preview_sha256`, answers its dry run instead, and with one that no longer
-    matches the trunk's grants answers it with `reason: "preview_changed"`.
+    matches the trunk's grants answers it with `reason: "preview_changed"`; so does one
+    that adds `public` to a repository's `audience_grants`, whose hash also covers the
+    grants the repository held. It answers `reason: "audience_grants_entry_owned"`, with
+    `entry`, for a repository whose deployment configuration entry sets its audience
+    grants: change them there.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -928,7 +962,8 @@ class PreconditionFailedError(LoomServerError):
     new link. `delegation.consent_link` answers it with `reason:
     "no_public_address"` on a server that names no address of its own
     (`public_base_url`, `oauth_issuer`), where a link would be a path no person can open:
-    an operator sets one.
+    an operator sets one. `compliance.export` and its pack route answer it with `reason:
+    "export_running"` while another export of the org streams: one runs per org at a time.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1559,6 +1594,15 @@ class ReadsLlmFreeError(LoomServerError):
     status_code = 409
 
 
+class LLMDisabledError(LoomServerError):
+    """409 — the op needs a server-side LLM, which `LOOM_LLM_PROVIDER=none` turns off.
+    Resending never succeeds; an operator who sets an LLM provider ends it. The LLM
+    client factories raise it, so no client exists under `none`."""
+
+    code = "LLM_DISABLED"
+    status_code = 409
+
+
 class GrantWouldDowngradeError(LoomServerError):
     """409 — `grants.create` asked for a role below the subject's current
     active grant on that namespace. The grants table is a
@@ -1706,7 +1750,9 @@ class OverloadedError(LoomServerError):
     whose start or part lease another upload holds (`retry_after_s` 1); a result a code
     op builds at one indexed head (a map, a drafted document, a bundle, a diagram, a rename
     plan) while a shipped index is half applied to an entry another Loom instance indexes
-    (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built).
+    (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built);
+    `compliance.export` and its pack route while a live replica lacks the export table
+    (`reason: "rollout_incomplete"`, `retry_after_s` 30).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1947,6 +1993,11 @@ class BackendUnavailableError(LoomServerError):
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
     A call of a bot with a daily cost quota answers it with `reason: "bot_spend_unread"` and
     a 5 s wait when the bot's spend could not be read: nothing ran.
+    `compliance.export` and its pack route answer it with `reason: "evidence_unavailable"`
+    and a 5 s wait when no audit key is active, a section's estimate or first read failed
+    (`section` names it), the export lease could not be read, or, on the route, the
+    export's audit row could not be written, the lease was lost or the steps before the
+    stream ran out of time: no pack was written; resend the call.
 
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be
@@ -1955,9 +2006,9 @@ class BackendUnavailableError(LoomServerError):
     them yet): nothing was served, so resend the read.
 
     A content read under an audience that narrows it answers it with `reason:
-    "audience_directory_unread"` and `retryable: true` when the namespace directory, which
-    decides the repositories the audience reads, could not be read: nothing was served,
-    so resend the read.
+    "audience_directory_unread"` and `retryable: true` when the namespace directory or the
+    repositories' audience grants, which decide the repositories the audience reads, could
+    not be read: nothing was served, so resend the read.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
@@ -2239,10 +2290,12 @@ class AssistantUnavailableError(LoomServerError):
     """The native assistant cannot answer: it is disabled, lacks a provider, model, price or
     credentials, has a zero answer ceiling, or uses a route Loom refuses while the inference
     gateway is required. Those routes are Bedrock, Vertex, and a local model at a host
-    LOOM_INFERENCE_GATEWAY_HOSTS does not list. With auth off the assistant also refuses while
-    the revocation list or signing keyring its answer tokens are checked against is not fresh,
-    retryable since each clears once the process next reads its own table, loom.revoked_tokens
-    or loom.signing_keys, from ClickHouse or, under the Postgres authority, from Postgres.
+    LOOM_INFERENCE_GATEWAY_HOSTS does not list. It also refuses a default
+    `assistant_reasoning_effort` on a provider that takes none (`effort_unsupported`). With
+    auth off the assistant also refuses while the revocation list or signing keyring its
+    answer tokens are checked against is not fresh, retryable since each clears once the
+    process next reads its own table, loom.revoked_tokens or loom.signing_keys, from
+    ClickHouse or, under the Postgres authority, from Postgres.
     `detail.reason` names the refusal; `/v1/health` reports a configured assistant that
     cannot answer."""
 
@@ -2400,6 +2453,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "EGRESS_REFUSED": ("configuration", False),
     "INTEGRATION_NOT_CONFIGURED": ("configuration", False),
     "MODEL_CALLS_DISABLED": ("configuration", False),
+    "LLM_DISABLED": ("configuration", False),
     "NO_SIGNING_KEY": ("configuration", False),
     # Nothing that must be sealed is stored until an operator sets a sealing root.
     "NO_ROOT_SECRET": ("configuration", False),

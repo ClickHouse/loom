@@ -52,7 +52,7 @@ def world(monkeypatch):
     plan.current = lambda item: plan.listing_current(item.document["namespace"], SID)
     plan.discoverable = lambda _item: True
 
-    async def check(batch, *, chunks):
+    async def check(batch, *, chunks, live=True):
         assert chunks
         sizes.append(len(batch))
         return [
@@ -65,7 +65,10 @@ def world(monkeypatch):
             if r["admitted"] and not plan.failed
         ]
 
-    plan.check = check
+    async def confirm(items):  # no source of the fixture sets a recheck age
+        return items
+
+    plan.check, plan.confirm = check, confirm
     monkeypatch.setattr(app.pg, "enabled", lambda: False)
     q = HybridSearchQuery("acme", ("docs",), "fake", [1.0], 2, tokens=["token"], keys=["key"])
 
@@ -163,7 +166,7 @@ async def test_late_candidate_failure_discards_earlier_batches_without_unread(wo
     plan, q, _sizes, _opened, closed, install = world
     check = plan.check
 
-    async def fail(batch, *, chunks):
+    async def fail(batch, *, chunks, live=True):
         if batch[0]["distance"] >= 0.0064:
             plan.failed = True
             return []
@@ -219,7 +222,7 @@ async def test_a_failed_literal_leg_drops_its_own_pool_alone(world):
 async def test_selected_discovery_streams_open_even_after_another_candidate_failure(world):
     plan, q, _sizes, opened, closed, install = world
 
-    async def fail(_batch, *, chunks):
+    async def fail(_batch, *, chunks, live=True):
         plan.failed = True
         return []
 
@@ -251,7 +254,7 @@ async def test_final_recheck_drops_a_retained_pool_after_permissions_expire(worl
     plan, q, sizes, _opened, _closed, install = world
     check = plan.check
 
-    async def checked(batch, *, chunks):
+    async def checked(batch, *, chunks, live=True):
         if sizes:
             return []
         return await check(batch, chunks=chunks)
@@ -271,7 +274,7 @@ async def test_final_candidate_failure_discards_every_discovery_pool(world):
     plan, q, sizes, _opened, _closed, install = world
     check = plan.check
 
-    async def checked(batch, *, chunks):
+    async def checked(batch, *, chunks, live=True):
         if len(sizes) >= 3:
             plan.failed = True
             return []
@@ -292,7 +295,7 @@ async def test_expiry_during_final_other_batch_also_evicts_earlier_rechecked_row
     check = plan.check
     expired = False
 
-    async def checked(batch, *, chunks):
+    async def checked(batch, *, chunks, live=True):
         nonlocal expired
         found = await check(batch, chunks=chunks)
         if len(sizes) == 4:
@@ -315,7 +318,7 @@ async def test_expiry_during_final_other_batch_also_evicts_earlier_rechecked_row
 async def test_later_discovery_still_opens_after_conditional_source_removal(world):
     plan, q, _sizes, opened, closed, install = world
 
-    async def check(_batch, *, chunks):
+    async def check(_batch, *, chunks, live=True):
         plan.sources = {}
         plan.reader = None
         plan.failed = True

@@ -18,6 +18,7 @@ from typing import Any
 from server.cli.knowledge_source import (
     _NO_NOTICE,
     CONFIRM_CHANNELS,
+    MINING_PENDING_NOTICE,
     _again,
     _call,
     _common,
@@ -34,6 +35,22 @@ SETTLE_UNREAD = (
     "Not to be read? Remove the app from the channel (it leaves this list after two syncs, "
     "nothing read), or add an exclude pattern."
 )
+SETTLE_UNOFFERED = (
+    "Not to be read? Add an exclude pattern to the propose item: the channel leaves this "
+    "list at once, nothing joined or read. Loom never joins a channel: after confirming "
+    "one, add the app to it."
+)
+SETTLE_UNMINED = (
+    "Not to be mined? Turn the source's mining off (update --no-mining): a channel waiting "
+    "for the mining notice is read either way, and none of its documents is mined until it "
+    "is confirmed."
+)
+# The states of a channel a confirmation takes: waiting for its notice, or offered by the
+# propose item. A read channel waiting for the mining notice is taken too, by its status.
+_CONFIRMABLE = ("pending_notice", "proposed")
+# The `origin` of a channel the propose item offered, in any state: one back to its notice
+# included, which no removal of the app settles.
+_PROPOSE_ORIGIN = "propose"
 # The most documents `knowledge.source.inspect` answers: `DOCUMENTS_LIMIT` of
 # `server.knowledge.store.sources`. A test holds the two equal: importing the store here
 # would load it at every start of `loom`.
@@ -47,6 +64,7 @@ DOCUMENTS_ANSWERED = 200
 INSPECT_BLOCKS = (
     "access_rule",
     "follow",
+    "propose",
     "sync",
     "effective_retention",
     "store_check",
@@ -296,36 +314,68 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def _waiting_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """A Slack follow item's channels waiting for their notice, a line each for the first
-    CONFIRM_CHANNELS (one confirm run's ids) and how many more, then the command that
-    confirms those once the notice is posted in each, with the SHA-256 of the notice the
-    answer holds, and how to settle a channel without reading it. A source with more
-    waiting channels is confirmed over several runs, each printed by the next inspect."""
-    waiting = [
-        c
-        for c in out.get("channels") or ()
-        if isinstance(c, dict) and c.get("follow") == "pending_notice"
+    """A Slack source's channels a confirmation takes: the follow item's waiting for their
+    notice, the propose item's offers and the read channels waiting for a notice that
+    names mining (counted first), a line each for the first CONFIRM_CHANNELS (one confirm
+    run's ids) and how many more, then the command that confirms those once the notice is
+    posted in each, with the SHA-256 of the notice the answer holds, and how to settle a
+    followed channel and an offered one without reading it, and a mining one without
+    mining it, each when one waits (by the channel's origin, not its state); then each
+    confirmed offer that waits for the app, with the step left. A source with more such
+    channels is confirmed over several runs, each printed by the next inspect."""
+    channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
+    unmined = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
+    waiting = [c for c in channels if c.get("follow") in _CONFIRMABLE] + unmined
+    awaiting = [c for c in channels if c.get("follow") == "awaiting_member"]
+    lines = []
+    if unmined:
+        n = len(unmined)
+        lines.append(f"Waiting for the mining notice: {n} channel{'' if n == 1 else 's'}")
+    if waiting:
+        shown = waiting[:CONFIRM_CHANNELS]
+        lines += [_waiting_line(c) for c in shown]
+        if len(waiting) > CONFIRM_CHANNELS:
+            lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more")
+        notice = str(out.get("notice") or "")
+        if notice:
+            ids = [word for c in shown for word in ("--confirm-channel", str(c.get("id") or ""))]
+            command = _again(
+                args,
+                "update",
+                ["--name", args.name],
+                [*ids, "--notice-sha256", sha256_text(notice)],
+            )
+            lines.append(f"Post the notice in each, then run: {command}")
+        else:
+            lines.append(_NO_NOTICE)
+        followed = [c for c in waiting if c.get("status") != MINING_PENDING_NOTICE]
+        offers = [c.get("origin") == _PROPOSE_ORIGIN for c in followed]
+        lines += [] if all(offers) else [SETTLE_UNREAD]
+        lines += [SETTLE_UNOFFERED] if any(offers) else []
+        lines += [SETTLE_UNMINED] if unmined else []
+    lines += [
+        f"#{_one_line(str(c.get('name') or ''))} ({_one_line(str(c.get('id') or ''))}) "
+        f"confirmed; {_one_line(str(c.get('hint') or ''))}"
+        for c in awaiting[:CONFIRM_CHANNELS]
     ]
-    if not waiting:
-        return []
-    shown = waiting[:CONFIRM_CHANNELS]
-    lines = [
-        f"#{_one_line(str(c.get('name') or ''))} ({_one_line(str(c.get('id') or ''))}) waits "
-        f"for its notice since {_one_line(str(c.get('pending_since') or ''))}"
-        for c in shown
-    ]
-    if len(waiting) > CONFIRM_CHANNELS:
-        lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more")
-    notice = str(out.get("notice") or "")
-    if notice:
-        ids = [word for c in shown for word in ("--confirm-channel", str(c.get("id") or ""))]
-        command = _again(
-            args, "update", ["--name", args.name], [*ids, "--notice-sha256", sha256_text(notice)]
-        )
-        lines.append(f"Post the notice in each, then run: {command}")
-    else:
-        lines.append(_NO_NOTICE)
-    return [*lines, SETTLE_UNREAD]
+    if len(awaiting) > CONFIRM_CHANNELS:
+        lines.append(f"and {len(awaiting) - CONFIRM_CHANNELS} more confirmed")
+    return lines
+
+
+def _waiting_line(channel: dict[str, Any]) -> str:
+    """One channel a confirmation takes, and since when it waits."""
+    label = (
+        f"#{_one_line(str(channel.get('name') or ''))} ({_one_line(str(channel.get('id') or ''))})"
+    )
+    if channel.get("follow") == "proposed":
+        return f"{label} proposed since {_one_line(str(channel.get('proposed_since') or ''))}"
+    if channel.get("status") == MINING_PENDING_NOTICE:
+        since = _one_line(str(channel.get("pending_since") or ""))
+        return f"{label} waits for the mining notice since {since}"
+    return (
+        f"{label} waits for its notice since {_one_line(str(channel.get('pending_since') or ''))}"
+    )
 
 
 def _deferred(out: dict[str, Any]) -> list[str]:

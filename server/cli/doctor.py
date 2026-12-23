@@ -57,7 +57,7 @@ def _doctor_llm_provider_check() -> tuple[str, str, str]:
     the provider is keyed but its key is not in the environment: an inferred
     `openai` from `LOOM_LLM_MODEL=gpt-6-luna` with no OPENAI_API_KEY runs
     extraction on the fake client and yields zero facts. An explicit `fake` is
-    a PASS: the operator chose it.
+    a PASS: the operator chose it, and so is `none`, which runs no server-side LLM job.
     """
     from server.core.llm_provider import KEY_ENV_BY_PROVIDER
     from server.llm.client import provider_key_missing
@@ -71,6 +71,21 @@ def _doctor_llm_provider_check() -> tuple[str, str, str]:
     )
     if provider == "vertex":
         how += ", uses Google Application Default Credentials"
+    if settings.llm_disabled():
+        # Ask AI runs on its own provider, which `none` leaves as it is.
+        assistant = (
+            f"; Ask AI still calls {settings.assistant_model or 'its model'} on "
+            f"LOOM_ASSISTANT_PROVIDER={settings.assistant_provider}"
+            if settings.assistant_provider
+            else ""
+        )
+        return (
+            "llm_provider",
+            PASS,
+            f"none ({how}): unless an LLM saved in Models & keys is in force, no "
+            "server-side LLM job runs; extraction, entity tagging, conflict resolution and "
+            f"answer synthesis are off, and the per-job model settings are unused{assistant}",
+        )
     if provider_key_missing(provider):
         key_env = KEY_ENV_BY_PROVIDER.get(provider, "its API key")
         return (
@@ -767,6 +782,98 @@ def _doctor_restore_backlog_check(settings: Any) -> tuple[str, str, str]:
     )
 
 
+def _doctor_repo_audience_check(settings: Any) -> tuple[str, str, str]:
+    """The `repo_audience_config` doctor line, graded on every stored row of the operator
+    entries that set `audience_grants` as the configuration step grades it
+    (`config_decision`): WARN naming the entries whose value differs from a row stored at
+    this deployment's configuration generation, a maintainer's included (only what both
+    values allow is served), those whose value differs from a row stored at a newer
+    generation (never applied), and those that serve less than their value from a row of
+    that value at this generation (a restriction, or another value at the generation,
+    dropped the rest, which only a newer generation stores again); or, at generation 0,
+    that a later change applies only its narrowing. PASS otherwise."""
+    from server.code.app.index.audience_config import local_value, owning_entries
+    from server.code.domain.audience import config_decision
+    from server.code.domain.index import repos
+    from server.code.store.index.code_repo_audience import stored
+
+    name = "repo_audience_config"
+    try:
+        if not owning_entries():
+            return (name, PASS, "no operator entry sets audience_grants")
+        _read_code_registry()  # the entries as a maintainer's restriction leaves them
+        keyed = owning_entries()
+        rows = _doctor_ch_query(
+            settings,
+            "SELECT org, namespace, audience_grants, source, config_generation, config_digest "
+            "FROM loom.code_repo_audience FINAL "
+            "WHERE org IN {orgs:Array(String)} AND namespace IN {ns:Array(String)} "
+            "FORMAT JSONEachRow",
+            {"orgs": sorted({e.org for e in keyed}), "ns": sorted({e.namespace for e in keyed})},
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return (name, WARN, f"could not read loom.code_repo_audience: {type(e).__name__}: {e}")
+    generation = int(settings.config_generation)
+    held = {(r["org"], r["namespace"]): stored(r) for r in rows}
+    configured = repos.configured_audience_grants()
+    # Until the registry is read, an entry a maintainer restricted still names `public`,
+    # which its stored row no longer holds: no row is graded narrower then.
+    restrictions_read = not repos.registry_unread()
+    drifted: list[str] = []
+    behind: list[str] = []
+    short: list[str] = []
+    newest = 0
+    for entry in keyed:
+        row = held.get((entry.org, entry.namespace))
+        if row is None:
+            continue
+        local = local_value(entry, generation, configured)
+        if config_decision(local, row).drift:
+            drifted.append(entry.label)
+        elif row.generation > generation and row.digest != local.digest:
+            behind.append(entry.label)
+            newest = max(newest, row.generation)
+        elif (
+            restrictions_read
+            and row.generation == generation
+            and not set(local.grants or ()) <= set(row.grants)
+        ):
+            short.append(entry.label)
+    found = []
+    if drifted:
+        found.append(
+            f"configuration changed without a new generation: {', '.join(drifted)} serve "
+            "only what both values allow; raise configGeneration (Helm) or "
+            "LOOM_CONFIG_GENERATION, then roll out"
+        )
+    if behind:
+        found.append(
+            f"configuration older than the stored one: {', '.join(behind)} keep the stored "
+            f"value; raise configGeneration (Helm) or LOOM_CONFIG_GENERATION above {newest}, "
+            "then roll out"
+        )
+    if short:
+        found.append(
+            f"stored narrower than the configuration: {', '.join(short)} serve only what "
+            "a restriction, or another value at this generation, left stored; raise "
+            "configGeneration (Helm) or LOOM_CONFIG_GENERATION, then roll out"
+        )
+    if found:
+        return (name, WARN, "; ".join(found))
+    if generation == 0:
+        return (
+            name,
+            WARN,
+            "config_generation is 0: a later change to audience_grants applies only its "
+            "narrowing; set configGeneration (Helm) or LOOM_CONFIG_GENERATION",
+        )
+    return (
+        name,
+        PASS,
+        f"the operator entries' audience grants are applied at generation {generation}",
+    )
+
+
 # An `ops.health` check's status as a doctor grade. A probe that cannot read the parts
 # (`fail`) is a WARN, as every other ClickHouse read of the doctor is: session search
 # still answers, and a FAIL makes the doctor's exit code fail a deployment.
@@ -956,6 +1063,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "replica_consistency",
                     "block_number_columns",
                     "restore_backlog",
+                    "repo_audience_config",
                     "session_search",
                     "sources_capped",
                     "settings_notices",
@@ -972,6 +1080,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_replica_consistency_check(settings),
         _doctor_block_columns_check(settings),
         _doctor_restore_backlog_check(settings),
+        _doctor_repo_audience_check(settings),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
         _doctor_settings_notices_check(),

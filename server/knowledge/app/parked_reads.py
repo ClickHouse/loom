@@ -301,7 +301,10 @@ async def _mirrored_chunks(
     # the document reads after them.
     with private_work(), query_tag(current_query_tag()):
         for start in range(0, len(candidates), _BATCH):
-            admitted += await plan.check(candidates[start : start + _BATCH], chunks=True)
+            # `hydrate` asks the sources of the copies shown (`ReadPlan.confirm`).
+            admitted += await plan.check(
+                candidates[start : start + _BATCH], chunks=True, live=False
+            )
         admitted = [
             item
             for item in admitted

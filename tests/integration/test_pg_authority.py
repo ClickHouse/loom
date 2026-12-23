@@ -750,6 +750,7 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
             org, ns, "a", "-", ["k"], scope=WHOLE_NAMESPACE
         )
         assert (across["head_status"], across["head_sensitivity"]) == ("active", "")
+        assert across["head_valid_to"] is None
         # A recall-only fold over the sparse head: the evidence keeps its default, not zero.
         await pg_memory.fold_usage([(org, ns, uuid.UUID(before["memory_id"]), 1, 3, None)])
         key = (org, ns, "a", "-", "-", "k")
@@ -761,6 +762,30 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
         assert (exported["source_trace"], exported["sensitivity"]) == ("", "")
     finally:
         await pg.close_pool()
+
+
+@pytest.mark.usefixtures("pg_authority")
+async def test_the_cross_session_heads_read_the_stored_end(call: Any, org: str) -> None:
+    """The heads memory.import decides from carry the end the authority's row stores, in
+    UTC to the second, and none for a row stored without one."""
+    from server.core import pg
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    ended = _set(ns, "ended", "the old office was in Leeds", valid_to="2024-06-01T12:00:00.5+02:00")
+    for body in (ended, _set(ns, "open", "the deploy window is tuesday")):
+        assert (await call("memory.set", body)).status_code == 200
+    try:
+        heads = await pg_memory.key_heads_across_sessions(
+            org, ns, "a", "-", ["ended", "open"], scope=WHOLE_NAMESPACE
+        )
+    finally:
+        await pg.close_pool()
+    assert {h["memory_key"]: h["head_valid_to"] for h in heads} == {
+        "ended": datetime(2024, 6, 1, 10, 0),
+        "open": None,
+    }
 
 
 @pytest.mark.usefixtures("pg_authority")
@@ -6326,7 +6351,7 @@ async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attesta
     call: Any, pg_conn: Any, org: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A delivery claimed before a user erasure rewrites the user as a verifier
-    (`pg_verified_by.scrub`) is fenced by the page that rewrites its commit: the step waits
+    (`pg_memory_principals.scrub`) is fenced by the page that rewrites its commit: the step waits
     out the holder's lease as it read it, the holder can no longer renew it, so it sends
     nothing past that lease, and the next claim publishes the row with `<erased>` as its
     verifier. In pages of one head and one commit, a run that stops at its first page's
@@ -6334,6 +6359,7 @@ async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attesta
     page's rows rewritten, reads the fenced lease before its own first page and waits it
     out with that page's leases."""
     from server.core import pg
+    from server.core.ch import get_client
     from server.erasure.store import steps_pg
     from server.memory.store import pg_memory
     from server.settings import settings
@@ -6402,9 +6428,12 @@ async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attesta
     )
     monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
     monkeypatch.setattr(pg, "wait_out", stopped)
+    # The rewrite reads the memories' history from ClickHouse too (`memory_names`).
+    ch = get_client()
+    await ch.connect()
     try:
         with pytest.raises(asyncio.CancelledError):
-            await steps_pg.scrub_pg_verifier(org, ["test-suite"])
+            await steps_pg.scrub_pg_principals(org, ["test-suite"])
         # The holder's lease as the first page read it, which its wait covers.
         assert len(waited) == 1 and max(waited[0]) > 30, waited
         fenced = await pg_conn.fetchval(
@@ -6422,11 +6451,12 @@ async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attesta
 
         waited.clear()
         monkeypatch.setattr(pg, "wait_out", wait_out)
-        assert await steps_pg.scrub_pg_verifier(org, ["test-suite"]) >= 4
+        assert await steps_pg.scrub_pg_principals(org, ["test-suite"]) >= 4
         # The fenced lease, read before the first page of this run, which finds that page's
         # rows rewritten; then a wait per page.
         assert len(waited) > 2 and max(waited[0], default=0) > 30, waited
     finally:
+        await ch.disconnect()
         await pg.close_pool()
     left = [r["by"] for r in await pg_conn.fetch(attested, org, ns)]
     assert left and set(left) == {"process:<erased>"}, left

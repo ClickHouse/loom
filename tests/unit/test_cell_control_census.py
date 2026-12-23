@@ -329,9 +329,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # retirement, with its retirement queue and exclusion lists, push setup delete and
     # mirror forget, each on its own table; the knowledge reports' and the corrections'
     # pages, a delete by namespace, a delete and a clear by user (`_REPORTS`,
-    # loom.knowledge_reports; `_CORRECTIONS`, loom.corrections); a user erasure's verifier
-    # rewrite of the memory heads and journal rows naming the user (`_VERIFIER_HEADS`,
-    # loom.memory_current; `_VERIFIER_JOURNAL`, loom.memory_journal).
+    # loom.knowledge_reports; `_CORRECTIONS`, loom.corrections); a user erasure's principal
+    # rewrite of the memory heads and journal rows naming the user (`_MEMORY_HEADS`,
+    # loom.memory_current; `_MEMORY_JOURNAL`, loom.memory_journal).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
@@ -379,6 +379,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
     },
+    # The audit chain's markers of the read receipts a delete removes (`MARKERS`,
+    # loom.audit_removal_markers), written before each receipt delete.
+    "server/erasure/store/removal_markers.py": {("_insert_sql", "INSERT INTO", "{MARKERS}"): 1},
     # A revocation purge's deletes of read receipts, over the two receipt tables (`TABLE`,
     # loom.read_receipts; `PRIVATE_TABLE`, loom.read_receipts_private).
     "server/memory/store/read_receipts.py": {
@@ -451,14 +454,14 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/insights/domain/provider_prepared_ddl.py": {
         ("prepared_ddl", "CREATE TABLE", "loom.{prepared}"): 1
     },
-    "server/insights/store/provider_cache.py": {
-        ("invalidate_staged_cache", "TRUNCATE TABLE", "loom.{names.target}"): 1
-    },
     # A provider rebuild's private copies, by journaled UUID after a publish and by the
     # job's id in name and comment when a failed change is discarded.
     "server/insights/store/provider_cleanup.py": {
         ("cleanup_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
         ("discard_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
+    },
+    "server/insights/store/provider_empty_twins.py": {
+        ("empty_staged_twin", "TRUNCATE TABLE", "loom.{names.target}"): 1
     },
     "server/insights/store/provider_participants.py": {("", "ALTER TABLE", "{TABLE}"): 1},
     "server/insights/store/provider_prefix.py": {

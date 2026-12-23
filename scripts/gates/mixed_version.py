@@ -62,6 +62,10 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
   it (beside an N-1 with the store, at once);
+- while N-1 serves without the evidence pack's export table, N answers `compliance.export`
+  and `POST /v1/compliance/pack` with a 503 `OVERLOADED` `rollout_incomplete` and a
+  30-second retry, and N-1 answers `compliance.export` as 404; once N-1 has stopped, N
+  plans and streams the pack (beside an N-1 with the table, at once);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -132,6 +136,13 @@ Then it writes from each build and reads from the other, and checks:
   and a 30-second retry; once N-1 stops, N sets the group consent and issues a member of
   the group a token that names the group (all of it skipped where N-1 carries the group
   consents migration);
+- while N-1 serves, N refuses a consented bot's `delegation.consent_link` that asks for
+  audiences with a 503 `rollout_incomplete` and a 30-second retry and serves one that asks
+  for none, whose approval through N-1 stores no audience; once N-1 stops, N serves the
+  audiences and binds the approved consent's token to its one audience, and N-1, started
+  again, refuses another audience on that token 403 `audience_bound` (rule 683; skipped
+  where N-1 carries the consent audience migration or serves no delegation, and the
+  refusal where N-1 reads no audience);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -151,6 +162,11 @@ Then it writes from each build and reads from the other, and checks:
   refused with a 422 and changes nothing; sent with a classification and a join policy,
   N-1 names it in `ignored_args` and keeps the stored value, and N sets it alone
   (skipped where N-1 declares the field);
+- a repository's `audience_grants` sent to `code.repo.set_access` on N-1 is named in
+  `ignored_args` and stores no audience row, and N stores it; N-1 then refuses a code
+  search of the repository under that group, which it serves the caller alone, so no
+  audience reads more than the org-readable code there, which is narrower (skipped
+  where N-1 declares the field; the search, where N-1 carries no audience gate);
 - a search's `lifecycle` option sent to a base build that does not know it is named in
   `ignored_args`, as a source's `archived_on` and `preferred_sources` are on a card write
   that build stores, and a base build without the card table refuses that write, which
@@ -334,6 +350,9 @@ Then it writes from each build and reads from the other, and checks:
 - each build answers `insights.query` on the analyst entities at N's version,
   and no logged statement text or error holds the scope key or its pads
   (both skipped where N-1 has no analysis plane);
+- while N-1, which has no erasure step for `loom.chunk_ivf`, serves, a document N adds
+  has no row in the table, and once N-1 stops one N adds has a row there for each chunk
+  that carries a vector (rule 694; skipped where N-1 carries the table's migration);
 - with every process on `LOOM_BACKGROUND_WORKERS=auto`, exactly one process
   runs the workers, and it is N+1: its tree carries one no-op migration more,
   so N hands the lease over to it.
@@ -376,6 +395,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
@@ -415,6 +435,9 @@ LINK_WAIT_S = 30.0
 # default `instance_heartbeat_seconds` is 10); the live window (three beats) bounds it
 # when that last beat is lost.
 REOPEN_WAIT_S = 60.0
+# A bot's PKCE pair for a consent link and its code (RFC 7636, appendix B).
+PKCE_VERIFIER = "dBjftJeZ4CVP-mJ92K1a2wJ0q3pcgwKIAImQe3ORmTo"
+PKCE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 # How long past the refresh the revoke answers a build may take to read a revocation:
 # one refresh's own time.
 REVOCATION_WAIT_S = 10.0
@@ -795,11 +818,13 @@ def mint(
     bot_flags: dict[str, Any] | None = None,
     session_id: str | None = None,
     parents: list[str] | None = None,
+    first_party: bool = False,
 ) -> str:
     """A token every build verifies; `person`: a person's, which the admin routes that
     make lasting credentials require; `bot_flags`: the flags a bot's row gives its token;
     `session_id`: the sign-in session it comes from, which a person's own ops require;
-    `parents`: the ids whose revocation ends it."""
+    `parents`: the ids whose revocation ends it; `first_party`: a sign-in at Loom's own
+    page, which a person's approval of a bot requires."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -816,6 +841,7 @@ def mint(
         bot_flags=bot_flags,
         session_id=session_id,
         parents=parents,
+        first_party=first_party,
     )
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
@@ -914,6 +940,7 @@ class Scenario:
         self.sealed_values_across()
         self.access_lists_wait_for_the_fleet()
         self.receipt_reads_wait_for_the_fleet()
+        self.evidence_pack_waits_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
@@ -926,10 +953,12 @@ class Scenario:
         self.audience_across()
         self.audience_required_bots_wait_for_the_fleet()
         self.group_consent_across()
+        self.consent_audiences_wait_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
         self.branch_access_across()
+        self.repo_audience_across()
         self.lifecycle_across()
         self.check_evidence_across()
         self.review_without_revision_across()
@@ -979,6 +1008,7 @@ class Scenario:
         self.sign_in_across()
         self.dashboard_loads_across()
         self.shared_history_across()
+        self.chunk_copy_waits_for_the_fleet()
         self.one_leader()
         return self.failures
 
@@ -1958,6 +1988,64 @@ class Scenario:
         finally:
             base.start()
 
+    def evidence_pack_waits_for_the_fleet(self) -> None:
+        """N writes no evidence pack while a replica of a base build without the export
+        table serves: that build neither reads nor erases the export rows. N answers the
+        plan and the stream route 503 `OVERLOADED` `rollout_incomplete` with a 30-second
+        retry before it reads anything, and a base build without the op answers it 404.
+        Once every process runs the table's migration, N plans and streams the pack: beside
+        a base build that carries it at once, and otherwise after the base build stops. A
+        fresh deployment may not have made its audit key yet: a 503 `evidence_unavailable`
+        then counts as served, being past the fleet gate."""
+        admin = mint(self.org, "*", role="org_admin")
+        until = datetime.now(UTC) + timedelta(hours=1)
+        probe = {
+            "org": self.org,
+            "since": (until - timedelta(days=1)).isoformat(),
+            "until": until.isoformat(),
+        }
+        paths = ("compliance.export", "compliance/pack")
+
+        def answers() -> list[tuple[int, Any, Any]]:
+            return [
+                (status, detail.get("retry_after_s"), detail.get("reason"))
+                for status, detail in (self.answer("N", p, probe, token=admin) for p in paths)
+            ]
+
+        def served() -> bool:
+            return all(
+                status == 200 or (status, reason) == (503, "evidence_unavailable")
+                for status, _, reason in answers()
+            )
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_compliance_exports.sql")):
+            self.check(
+                served(), "N plans and streams an evidence pack beside an N-1 with the table"
+            )
+            return
+        self.check(
+            answers() == [(503, 30, "rollout_incomplete")] * len(paths),
+            "N refuses compliance.export and its pack route with a 503 rollout_incomplete and "
+            "a 30-second retry while N-1 serves",
+        )
+        self.check(
+            self.answer("N-1", "compliance.export", probe, token=admin)[0] == 404,
+            "N-1 answers compliance.export, which it does not have, as 404",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while (
+                any(reason == "rollout_incomplete" for _, _, reason in answers())
+                and time.monotonic() < deadline
+            ):
+                time.sleep(2)
+            self.check(served(), "N plans and streams an evidence pack once N-1 has stopped")
+        finally:
+            base.start()
+
     def egress_enforce_waits_for_the_fleet(self) -> None:
         """N refuses `outbound_hosts_mode=enforce` at save (409 `fleet_not_ready`) while
         N-1, which runs no outbound host check, serves: it would keep sending to unlisted
@@ -2319,13 +2407,21 @@ class Scenario:
     def bot_token(self, build: str, name: str, key_pem: str) -> str:
         """The token `build` issues bot `name` for a client assertion signed with its
         key, as the Python SDK's bot login asks for it."""
+        return self._machine_login(build, name, key_pem).token()
+
+    def client_assertion(self, build: str, name: str, key_pem: str) -> str:
+        """A proof of bot `name`'s key for `build`'s token endpoint, as the Python SDK
+        signs it."""
+        return self._machine_login(build, name, key_pem).client_assertion()
+
+    def _machine_login(self, build: str, name: str, key_pem: str) -> Any:
+        """The Python SDK's bot login of `name` at `build`."""
         sdk = str(ROOT / "sdk" / "python")
         if sdk not in sys.path:  # this checkout's SDK, not an installed one
             sys.path.insert(0, sdk)
         from loom.machine import MachineLogin
 
-        login = MachineLogin(self.builds[build].url, name, key_source=("LOOM_CLIENT_KEY", key_pem))
-        return login.token()
+        return MachineLogin(self.builds[build].url, name, key_source=("LOOM_CLIENT_KEY", key_pem))
 
     def bot_quota_across(self) -> None:
         """A bot quota is a `ratelimit.subject` override, which a build that does not know
@@ -3192,6 +3288,180 @@ class Scenario:
         finally:
             self.call("N", "admin/settings.set", {"name": setting, "clear": True}, operator)
 
+    def consent_audiences_wait_for_the_fleet(self) -> None:
+        """While N-1 serves, N refuses a consented bot's consent link that asks for
+        audiences 503 `rollout_incomplete` with a 30-second retry, and serves one that
+        asks for none, which the person approves through N-1 with no audience stored: N-1
+        mints the tokens of a consent unbound, reading as the person for any audience.
+        Once N-1 stops, N serves the link with its audiences, and the person's approval
+        through N gives the bot a token bound to the audience, which N-1, started again
+        as in a rollback, refuses 403 `audience_bound` under another audience where it
+        carries the audience gate (rule 683 of `docs/architecture/rolling-upgrades.md`).
+        Delegation is turned on for the case and cleared after it. A base build that
+        carries the migration, or serves no delegation, is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_consent_audiences.sql")):
+            print("  skip  consent audiences: N-1 carries the migration")
+            return
+        if not any(migrations.glob("*_delegation_gate.sql")):
+            print("  skip  consent audiences: N-1 serves no delegation")
+            return
+        operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
+        ns = self.ident["namespace"]
+        name = f"gate-consent-{uuid.uuid4().hex[:6]}"
+        back = "https://bot.example.com/loom/return"
+        person = "ada@example.com"
+        bot = {
+            "name": name,
+            "org": self.org,
+            "namespace_roles": [f"{ns}=viewer"],
+            "generate_key": True,
+            "delegation": "consented",
+            "redirect_uris": [back],
+        }
+        key_pem = str(self.call("N", "admin/bots.create", bot, operator).get("private_key_pem"))
+        token = mint(self.org, ns, role="viewer", subject=f"sa:{name}")
+        session = mint(
+            self.org,
+            ns,
+            "viewer",
+            person,
+            person=True,
+            session_id="gate-audiences",
+            first_party=True,
+        )
+
+        def post(build: str, path: str, body: dict[str, Any], bearer: str) -> httpx.Response:
+            return httpx.post(
+                f"{self.builds[build].url}{path}",
+                json=body,
+                headers={"Authorization": f"Bearer {bearer}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+
+        def answer(r: httpx.Response, key: str) -> Any:
+            with contextlib.suppress(ValueError, AttributeError, KeyError):
+                return r.json()[key]
+            return None
+
+        def link(audiences: list[str]) -> tuple[int, str, str | None, str]:
+            """N's status, refusal reason, retry and, when served, the link's state."""
+            body = {
+                "platform_user_hint": person,
+                "return_url": back,
+                "code_challenge": PKCE_CHALLENGE,
+                **({"audiences": audiences} if audiences else {}),
+            }
+            r = post("N", "/v1/delegation.consent_link", body, token)
+            detail = answer(r, "detail")
+            reason = str(detail.get("reason", "")) if isinstance(detail, dict) else ""
+            url = str(answer(r, "url") or "")
+            state = parse_qs(urlsplit(url).query).get("state", [""])[0]
+            return r.status_code, reason, r.headers.get("Retry-After"), state
+
+        def approved(build: str, state: str) -> tuple[int, dict[str, Any]]:
+            """The person's approval of the link `state` through `build`."""
+            r = post(build, "/v1/delegation.grant", {"org": self.org, "state": state}, session)
+            body = answer(r, "consent_id")
+            return r.status_code, dict(r.json()) if body else {}
+
+        def stored(consent_id: str) -> Any:
+            """The audiences N lists for the person's consent `consent_id`."""
+            r = post("N", "/v1/delegation.list", {"org": self.org}, session)
+            rows = answer(r, "delegations") or []
+            return next(
+                (row.get("audiences") for row in rows if row.get("consent_id") == consent_id), None
+            )
+
+        setting = "auth_delegation_enabled"
+        self.call("N", "admin/settings.set", {"name": setting, "value": True}, operator)
+        base = self.builds["N-1"]
+        try:
+            time.sleep(OVERRIDE_WAIT_S)  # until every process reads the override
+            plain = link([])
+            self.check(
+                plain[0] == 200,
+                f"N serves a consent link that asks for no audience while N-1 serves {plain[:3]}",
+            )
+            status, grant = approved("N-1", plain[3])
+            got = stored(str(grant.get("consent_id", "")))
+            self.check(
+                status == 200 and got == [],
+                f"N-1 approves N's link that asks for no audience and stores none {status} {got}",
+            )
+            got = link(["everyone"])
+            self.check(
+                got[:3] == (503, "rollout_incomplete", "30"),
+                f"N refuses a consent link that asks for audiences while N-1 serves {got[:3]}",
+            )
+            base.stop()
+            try:
+                deadline = time.monotonic() + REOPEN_WAIT_S
+                got = link(["everyone"])
+                while got[0] == 503 and time.monotonic() < deadline:
+                    time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                    got = link(["everyone"])
+                self.check(
+                    got[0] == 200,
+                    f"N serves the consent link's audiences once N-1 stops {got[:3]}",
+                )
+                bound = (
+                    self._bound_token(name, key_pem, back, approved("N", got[3])[1])
+                    if got[0] == 200
+                    else ""
+                )
+            finally:
+                base.start()
+            if not bound:
+                return  # a check above failed: N bound no token
+            if not any(migrations.glob("*_audience_gate.sql")):
+                print("  skip  consent audiences: N-1 reads no audience to refuse")
+                return
+            body = {"org": self.org, "namespace": ns, "query": "mixed-version audience"}
+            r = httpx.post(
+                f"{base.url}/v1/knowledge.search",
+                json=body,
+                headers={"Authorization": f"Bearer {bound}", "X-Loom-Audience": "public"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            detail = answer(r, "detail")
+            reason = detail.get("reason") if isinstance(detail, dict) else None
+            self.check(
+                (r.status_code, reason) == (403, "audience_bound"),
+                f"N-1 refuses another audience on a token N bound {r.status_code} {reason}",
+            )
+        finally:
+            self.call("N", "admin/settings.set", {"name": setting, "clear": True}, operator)
+            with contextlib.suppress(AssertionError):
+                self.call("N", "admin/bots.disable", {"name": name}, operator)
+
+    def _bound_token(self, name: str, key_pem: str, back: str, grant: dict[str, Any]) -> str:
+        """The access token N issues bot `name` for the code of the approval `grant`
+        (`delegation.grant`'s answer), bound to the consent's one audience; '' when N
+        issues no bound token."""
+        from server.auth import machines
+
+        code = parse_qs(urlsplit(str(grant.get("redirect_url", ""))).query).get("code", [""])[0]
+        form = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": back,
+            "code_verifier": PKCE_VERIFIER,
+            "client_id": name,
+            "client_assertion_type": machines.ASSERTION_TYPE,
+            "client_assertion": self.client_assertion("N", name, key_pem),
+        }
+        r = httpx.post(f"{self.new.url}/oauth/token", data=form, timeout=CALL_TIMEOUT_S)
+        body: dict[str, Any] = {}
+        with contextlib.suppress(ValueError, AttributeError):
+            body = dict(r.json())
+        self.check(
+            r.status_code == 200 and body.get("aud_principal") == "everyone",
+            f"N binds the token of a consent of one audience to it {r.status_code} "
+            f"{body.get('aud_principal', body.get('error'))}",
+        )
+        return str(body.get("access_token", "")) if r.status_code == 200 else ""
+
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
         preview included, 503 `rollout_incomplete` with a 30-second retry, while N-1
@@ -3518,6 +3788,99 @@ class Scenario:
         self.check(
             (new.get("inherits_trunk_access"), stored()) == (True, "1"),
             "N sets a branch's trunk readers alone",
+        )
+
+    def repo_audience_across(self) -> None:
+        """A repository's `audience_grants` sent to `code.repo.set_access` on a standard
+        trunk whose directory and registry rows the gate writes. N-1 does not know the
+        field: it names it in `ignored_args`, applies the access sent beside it and stores
+        no audience row. N stores it, and N-1, which reads no audience grant, still
+        refuses a code search of the repository under that group while serving the
+        caller alone: no audience reads more than the org-readable code there, which is
+        narrower (skipped where N-1 carries no audience gate, as it then serves every
+        audience for the caller alone). Skipped where N-1's set_access declares the
+        field: it then stores it as N does."""
+        models = self.builds["N-1"].tree / "server" / "code" / "api" / "models_repos.py"
+        text = models.read_text() if models.is_file() else ""
+        accepted = text.partition("class CodeRepoSetAccessInput")[2].partition("\nclass ")[0]
+        if "audience_grants" in accepted:
+            print("  skip  a repository's audience grants on N-1: N-1 declares the field")
+            return
+        tag = uuid.uuid4().hex[:8]
+        org, repo, trunk = f"mixed-audience-{tag}", f"acme/aud-{tag}", f"code-aud-{tag}"
+        now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        access = {"classification": "standard", "join_policy": "approval"}
+        stamps = {"created_at": now, "updated_at": now}
+        directory = {
+            **access,
+            **stamps,
+            "org": org,
+            "namespace": trunk,
+            "owner_email": "",
+            "description": f"{repo} @ main",
+            "tags": ["code"],
+            "kind": "code",
+        }
+        entry = {
+            **access,
+            **stamps,
+            "org": org,
+            "namespace": trunk,
+            "repo": repo,
+            "git_remote": f"https://example.com/{repo}.git",
+            "git_branch": "main",
+            "row_kind": "page",
+            "inherits_trunk_access": 2,
+            "created_by": "mixed-version",
+            "active": True,
+            "version": time.time_ns(),
+        }
+        for table, row in (("loom.namespaces", directory), ("loom.code_repos", entry)):
+            sql(self.ch_port, f"INSERT INTO {table} FORMAT JSONEachRow\n{json.dumps(row)}")
+
+        def stored() -> str:
+            return sql(
+                self.ch_port,
+                "SELECT arrayStringConcat(audience_grants, ',') FROM loom.code_repo_audience FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String}",
+                {"org": org, "ns": trunk},
+            )
+
+        token, scope = mint(org, trunk), {"org": org, "namespace": trunk}
+        grants = {"audience_grants": ["group:h"]}
+        old = self.call("N-1", "code.repo.set_access", {**scope, **access, **grants}, token)
+        self.check(
+            "audience_grants" in (old.get("ignored_args") or []) and stored() == "",
+            "N-1 names a repository's audience grants in ignored_args and stores none",
+        )
+        new = self.call("N", "code.repo.set_access", {**scope, **grants}, token)
+        self.check(
+            (new.get("audience_grants"), stored()) == (["group:h"], "group:h"),
+            "N stores a repository's audience grants",
+        )
+        if not any(
+            (self.builds["N-1"].tree / "schemas" / "migrations").glob("*_audience_gate.sql")
+        ):
+            print("  skip  N-1 under a group audience: N-1 carries no audience gate")
+            return
+        # an audience names a group of the org with a member
+        group = {
+            "org": org,
+            "group_id": "h",
+            "members": ["user:mixed-member"],
+            "version": time.time_ns(),
+        }
+        sql(
+            self.ch_port,
+            f"INSERT INTO loom.principal_groups FORMAT JSONEachRow\n{json.dumps(group)}",
+        )
+        search = {**scope, "query": "mixed-version audience"}
+        alone, _ = self.answer("N-1", "code.search", search, token)
+        grouped, _ = self.answer("N-1", "code.search", {**search, "audience": "group:h"}, token)
+        self.check(
+            alone != 403 and grouped == 403,
+            "N-1 reads no audience grant: under group:h it refuses the repository whose "
+            f"grants N stored, which it serves the caller alone ({alone}, {grouped})",
         )
 
     def vocabulary_fields_across(self) -> None:
@@ -6587,6 +6950,59 @@ class Scenario:
             if time.monotonic() > deadline:
                 return False
             time.sleep(2)
+
+    def chunk_copy_waits_for_the_fleet(self) -> None:
+        """N writes no row to `loom.chunk_ivf`, the coded copy of document vectors, while
+        N-1, whose erasure has no step for the table, serves (rule 694): a document N adds
+        has chunks and no copy row, so an erasure N-1 runs has none to leave behind. Once
+        N-1 stops, a document N adds has a copy row for each chunk that carries a vector,
+        and N-1 starts again. N, having seen every replica at the table's migration, then
+        refuses a document write while N-1 serves: the check runs after every other that
+        writes one through N, and `one_leader` restarts every process after it. A base
+        build that carries the table's migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_chunk_ivf.sql")):
+            print("  skip  the vector copy waits for the fleet: N-1 carries the table")
+            return
+        scope = {"org": self.org, "namespace": "mixed-copy"}
+        token = mint(self.org, scope["namespace"])
+        text = "The harbour master logs the draught of each vessel before it berths."
+
+        def added(uri: str) -> tuple[int, int]:
+            """N adds the document: its copy rows, and its chunk rows that carry a vector."""
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text}, token)
+            where = "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+            counted = sql(
+                self.ch_port,
+                f"SELECT (SELECT count() FROM loom.chunk_ivf WHERE {where}), "
+                f"(SELECT count() FROM loom.chunks WHERE {where} AND embedding_dim > 0) "
+                "FORMAT TSV",
+                {"org": self.org, "ns": scope["namespace"], "uri": uri},
+            )
+            copies, chunks = (int(n) for n in counted.split())
+            return copies, chunks
+
+        copies, chunks = added("gate://copy-beside-base")
+        self.check(
+            chunks > 0 and copies == 0,
+            f"N writes no vector copy row while N-1 serves ({copies} of {chunks})",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            attempt = 0
+            while (copies == 0 or copies != chunks) and time.monotonic() < deadline:
+                attempt += 1
+                copies, chunks = added(f"gate://copy-after-base-{attempt}")
+                time.sleep(2)
+            self.check(
+                chunks > 0 and copies == chunks,
+                f"N writes a vector copy row for each chunk once N-1 has stopped "
+                f"({copies} of {chunks})",
+            )
+        finally:
+            base.start()
 
     def one_leader(self) -> None:
         """Every process on `auto`: one holds the workers lease, and it is N+1,

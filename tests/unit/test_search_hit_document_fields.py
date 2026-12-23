@@ -163,6 +163,7 @@ async def test_one_document_read_serves_the_page_and_synced_from(
     assert read.params == {
         "org": ORG,
         "addresses": [("lab", "docs/rota.md"), ("lab", "gone.md"), ("team", COPY)],
+        "ls_g0": ["lab", "team"],
     }
     sql = " ".join(read.sql.split())
     assert "(namespace, source_uri) IN {addresses:Array(Tuple(String, String))}" in sql

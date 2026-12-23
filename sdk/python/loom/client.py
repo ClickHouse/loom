@@ -840,6 +840,25 @@ class CollectionOps:
         )
 
 
+class ComplianceOps:
+    """The `compliance.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def export(
+        self, body: _ops.ComplianceExportBody | None = None, /, **options: Any
+    ) -> _ops.ComplianceExportOutput:
+        """`compliance.export`."""
+        return cast(
+            "_ops.ComplianceExportOutput",
+            await self._agent.call("compliance.export", body, **options),
+        )
+
+
 class ConflictsOps:
     """The `conflicts.*` operations."""
 
@@ -5474,6 +5493,7 @@ _GROUPS: dict[str, Any] = {
     "calibration": CalibrationOps,
     "code": CodeOps,
     "collection": CollectionOps,
+    "compliance": ComplianceOps,
     "conflicts": ConflictsOps,
     "connection": ConnectionOps,
     "consolidations": ConsolidationsOps,
@@ -5538,6 +5558,7 @@ class OpsClient:
     calibration: CalibrationOps
     code: CodeOps
     collection: CollectionOps
+    compliance: ComplianceOps
     conflicts: ConflictsOps
     connection: ConnectionOps
     consolidations: ConsolidationsOps

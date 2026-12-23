@@ -114,7 +114,7 @@ def _health_provider_fields(
     from server.assistant.app.service import assistant_state
     from server.auth import attempts, keyring, revocation, sealing
     from server.auth import claims as signin_claims
-    from server.code.app.index import ingest_trigger, tier_health
+    from server.code.app.index import audience_config, ingest_trigger, tier_health
     from server.code.app.index.sandbox import LAYOUT_REFUSED, layout_refusal, sandbox_state
     from server.code.domain.index.repos import known_repo_count
     from server.core import key_rewrite
@@ -192,6 +192,7 @@ def _health_provider_fields(
             code_repos=known_repo_count(),
             code_repos_untriggered=ingest_trigger.untriggered(),
             memory_links_behind=code_link_lag.behind(),
+            code_audience_drift=len(audience_config.drift()),
             document_anchors_behind=anchor_lag.behind(),
             audit_dropped=audit.stats()["by_event_type"],
             extractor_hidden_text_missing=extractors.hidden_text_missing(),
@@ -216,6 +217,9 @@ def _health_provider_fields(
         "embedding_dim_mismatch": probed_dim != settings.embedding_dim,
         "llm_provider": settings.llm_provider,
         "llm_model": settings.llm_model,
+        # False under LOOM_LLM_PROVIDER=none: no extraction, entity tagging, conflict
+        # judging or answer synthesis runs; search, the code index and the embedder do.
+        "llm_jobs_enabled": not settings.llm_disabled(),
         "providers_degraded": fake_embedding or fake_llm or provider_status["degraded"],
         "fake_embedding": fake_embedding,
         "fake_llm": fake_llm,
@@ -346,7 +350,9 @@ def _langfuse_block() -> dict[str, object]:
         # observability never fails a request, so a silently broken processor
         # is the failure mode to watch for.
         "span_processor": langfuse_processor_status(),
-        # What was posted, what failed, and what was dropped (queue full, breaker open).
+        # What was posted, what failed, and what was dropped (queue full, breaker open,
+        # shutdown; the judge also counts the searches it drops under
+        # LOOM_LLM_PROVIDER=none).
         "scores": langfuse_scores.status(),
         "retrieval_judge": retrieval_judge.status(),
     }

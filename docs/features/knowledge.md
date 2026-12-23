@@ -430,6 +430,18 @@ operation.
   them there; `loom worklist --kind channel_pending_notice` lists them too. Over MCP a
   confirmation is refused, and the refusal names the dashboard place and the
   `loom knowledge source update --confirm-channel` command.
+- A Slack source's propose item: `loom knowledge source add --item-json` or
+  `loom knowledge source update --item-json` with
+  `{"type": "propose", "include": [...], "exclude": [...]}`, which takes no attestation
+  and joins no channel; `loom knowledge source list` counts the channels it offered and
+  the confirmed ones awaiting the app or a place under the follow limit, and
+  `loom knowledge source inspect` names them with the same `--confirm-channel` command,
+  then the step left once each is confirmed: a person adds the app to the channel, and
+  the next sync reads it. In the dashboard, Add a source and Edit items have a Propose
+  channels by name switch, and the source's details list the offers to an admin beside
+  the channels waiting for their notice; `loom worklist --kind channel_proposed` lists
+  them too
+  ([propose channels by name](../guides/slack-channels.md#propose-channels-by-name)).
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a document's Exclude from its source… → Delete for good now on the
   Documents page, or a source's Privacy and retention… → Exclusion rules;
@@ -3576,11 +3588,17 @@ Turning it off stops the pass before its next document and deletes nothing: the
 decisions already mined stay, and a later write of their document no longer revises
 them. The source's `sync` then shows no `pending_extract` and no reason for a wait.
 Turned on again, the next pass mines each document whose stored revision is not the one
-last mined. `list` and `inspect` answer `mine_decisions` for every source. It is `false`
-for a mirrored source and for one assigned to a worker subject, which are never mined,
-and `knowledge.source.update` refuses `true` for those (`BAD_CONFIG`). On a source of
-the `crawl` credential mode it also refuses `false` named alone (`BAD_CONFIG`): the
-switch changes nothing there, and an update of such a source registers it again.
+last mined. A Slack source is the exception: each channel it reads records whether the
+notice its members were told named mining, and once mining is on, a channel told a notice
+without it is read and not mined (status `mining_pending_notice`) until an admin confirms
+the new notice in it ([turning mining on](../guides/slack-channels.md#turning-mining-on)).
+Turning mining on for one waits for every process to run a build that holds such channels
+back (`OVERLOADED`, `rollout_incomplete`). `list` and `inspect` answer `mine_decisions`
+for every source. It is `false` for a mirrored source and for one assigned to a worker
+subject, which are never mined, and `knowledge.source.update` refuses `true` for those
+(`BAD_CONFIG`). On a source of the `crawl` credential mode it also refuses `false` named
+alone (`BAD_CONFIG`): the switch changes nothing there, and an update of such a source
+registers it again.
 
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
 write of the document revises or retires the extractor's own rows. A frozen row (pinned,
@@ -4675,8 +4693,9 @@ reads it so. The answer is used for the request alone and never stored. A reques
 the model once: a wider page of its search reuses the rewrite its first page resolved.
 It runs only where `search_rewrite_enabled` is on (off by default), on a read that may
 call a model, in a search ranked by relevance with a vector leg. Otherwise the search
-runs without it and `applied` names why: `setting` for the deployment's switch or
-`reads_llm_free`, `reason` for `order_recent` or `search_mode`. The leg is additive: when
+runs without it and `applied` names why: `setting` for the deployment's switch,
+`llm_provider` under `LOOM_LLM_PROVIDER=none` or `reads_llm_free`, `reason` for
+`order_recent` or `search_mode`. The leg is additive: when
 the model gives no answer (`reason: "no_answer"`), the answer cannot be embedded
 (`embed_failed`) or the leg's statement fails (`read_failed`), the search runs without
 it. A model call that fails or outlasts `memory_search_hyde_timeout_s` gives no answer.
@@ -4742,15 +4761,15 @@ document is never served from the index. The answer says what ranked the leg:
 miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking;
 a request can only ask for the more exact method.
 
-| `reason`     | The search was ranked by brute force because                                                                   | In `degraded` |
-| ------------ | -------------------------------------------------------------------------------------------------------------- | ------------- |
-| `building`   | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model  | no            |
-| `merging`    | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both | no            |
-| `filtered`   | the request carries a filter, or a source of the namespace is withheld                                         | no            |
-| `page_size`  | the request asks for more rows than an index read returns (a vector leg over 125 rows)                         | no            |
-| `requested`  | the request sent `brute_force`                                                                                 | no            |
-| `unverified` | nothing vouched for the index in the last ten minutes, or its state could not be read                          | yes           |
-| `failed`     | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s | yes           |
+| `reason`     | The search was ranked by brute force because                                                                    | In `degraded` |
+| ------------ | --------------------------------------------------------------------------------------------------------------- | ------------- |
+| `building`   | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model   | no            |
+| `merging`    | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both  | no            |
+| `filtered`   | the request carries a filter, a source of the namespace is withheld, or the caller's reads leave rows of it out | no            |
+| `page_size`  | the request asks for more rows than an index read returns (a vector leg over 125 rows)                          | no            |
+| `requested`  | the request sent `brute_force`                                                                                  | no            |
+| `unverified` | nothing vouched for the index in the last ten minutes, or its state could not be read                           | yes           |
+| `failed`     | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s  | yes           |
 
 A filtered search is always ranked by the scan, which filters before it ranks and is
 exact. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
@@ -5220,6 +5239,71 @@ loom call knowledge.search query="release checklist" recheck_permissions:=3 \
   uri_prefix:='["https://wiki.example.com/spaces/team-a/"]'
 ```
 
+### A source's recheck age
+
+A namespace admin can set a source's `recheck_after_s`, so that no read serves a copy on
+an access list older than that without asking the source first. It applies to a source
+whose copies are read per item and that a live re-read can ask: a mirrored source with a
+shared or connected credential that the sync writes into the namespace's mirror. It holds
+for every read path: search, fetch and listing. A copy's list is as old as the source's
+last listing. Once that is older than the age, the read asks the source whether the caller
+may still open the item, through the same live re-read as `recheck_permissions`. A read
+asks once it has closed its reads of the mirror. All the asks of one read wait at most
+`knowledge_live_search_timeout_s` together and, inside a `search.query` section, end
+before the section is cut. The wait is an upstream's, so the operation's own latency
+budget does not bound it. Search and listing never ask about a copy they would leave out
+for the caller anyway, such as an org-wide copy its source does not show in search. A
+search asks about the copies each of its legs keeps, up to the leg's pool, before the legs
+are fused into the page. A listing asks about its page and the one copy past it, which
+tells it whether a next page exists. When two sources hold one item, a search or listing
+asks about the copy it would serve. If that source revokes the copy or gives no answer,
+the read serves the other copy instead, under the same rule, as a fetch does, and a
+listing places the item by that copy. A copy that can get no answer, in the cases listed
+below, is withheld without a read of its row or an ask, and a listing gives it no place on
+the page. When the source revokes copies of a full page or gives no answer for them, the
+listing reads the mirror once more from the start of the page, leaving those copies out,
+for twice as many copies as the page lacks. A page that loses more than that ends short at
+the last copy it read, and still carries a `next_cursor`: the next page reads on from
+there.
+
+- **Admitted.** The copy is served.
+- **Revoked.** The copy is left out and counted nowhere.
+- **No answer.** The copy is withheld. A search counts it in
+  `coverage.withheld.recheck_unavailable`; a fetch answers as for a missing document, and
+  a listing leaves the copy out, as neither answer carries a coverage block. It is not
+  served as last synced, as `recheck_permissions` serves a hit it could not recheck.
+
+A recheck stores nothing: the copy's list moves only at the source's next listing, so a
+later read past the age asks again. Each copy is asked once per request and reader, and a
+`recheck_permissions` render of the same request reuses the answer. Two reads never get an
+answer, so past the age their copies are withheld until the next listing:
+
+1. Any read made for an audience, even one that is only the person an agent reads as, such
+   as a delegated or acting-for read: the live re-read answers for no audience. A group
+   audience reads no mirrored copy at all.
+2. A read of a connected account's copies by anyone but the account's owner: only the
+   owner's own session reads the account live.
+
+A copy Loom cannot read live, such as a Slack source's channel-day, or a shared source's
+copy whose live reader reads no access list, is the same: for such copies the age works as
+a tighter bound on their stored lists. A crawl source takes no
+age: its copies are never re-read live. `0` turns the age off, and the age is at most
+`knowledge_source_acl_stale_seconds`, the bound within which a copy's list must be read at
+all; a larger value is refused with `VALIDATION_FAILED` naming the bound. The age is set
+alone, by a namespace admin, from the source's Access section, or with:
+
+```bash
+loom knowledge source update --namespace team --name handbook --recheck-after-s 900
+```
+
+Each recheck is one upstream call on the budget the source's sync draws on, so a short age
+on a large source spends that budget on reads, and a copy the budget cannot cover is
+withheld. The copy past a listing's page is asked about again by the request for the next
+page. A source assigned to a worker takes no recheck age: its copies are bounded by its
+own `permission_lag_bound_s`. While an upgrade is in progress, an age is refused with 503
+`rollout_incomplete` until every replica runs the build that keeps it
+([rolling upgrades](../architecture/rolling-upgrades.md)).
+
 ### Leaving tagged documents out of a list
 
 `tags_none` on `knowledge.list` leaves out every document carrying any one of the tags
@@ -5366,7 +5450,7 @@ relevance order, which is not paged, carries no `next_cursor`.
 ```bash
 loom call knowledge.search query="deploy window" search_mode=lexical order=recent top_k=50
 loom call knowledge.search query="deploy window" search_mode=lexical order=recent top_k=50 \
-  cursor=<next_cursor of the page before>
+  cursor=<next_cursor>
 ```
 
 ```python
@@ -5874,7 +5958,8 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`,
 `your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
 `history_coverage`) and what says which span it holds and how the read continues
-(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`). An
+(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), and
+with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count`. An
 answer whose `fields` leave out `content` covers the whole span in one page, and a
 `cut.next` carries the call's `fields`.
 
@@ -6007,6 +6092,77 @@ citable block, each named by its namespace when they come from several (per requ
 `knowledge=false` opts out). It routes a summary-shaped question to
 `knowledge.synthesize` when the knowledge search concentrates on a few documents of one
 namespace, and reads them there. See [search and ask](./memory/search-and-ask.md).
+
+### Reading an item's links
+
+`knowledge.get` with `links` also answers the document's links in `graph`: the document
+as its first node (`hop` 0), each item linked to it as a node (`hop` 1), once however
+many of its addresses the links name, and each link once as an edge, however many rows
+assert it.
+
+```bash
+loom call knowledge.get source_uri=<uri> links.relations=fixes links.direction=out
+loom call knowledge.get source_uri=<uri> links.limit:=50
+```
+
+`links` takes:
+
+- `relations`: 1 to 16 relation names, inverse names or upstream spellings the
+  namespace registers; unset follows every relation. A name the namespace does not
+  register answers 422 `relation_unknown`, naming the ones it does.
+- `direction`: `out` (links from the document), `in` (links to it) or `both`, the
+  default.
+- `authority`: `strong`, the default, serves the links a trusted rule states; `all` adds
+  the leads, each marked `lead`.
+- `limit`: links at most, 1 to 20,000. Unset serves every link up to the node cap,
+  `knowledge_links_traverse_max_nodes` nodes with the document's own.
+- `depth`: this server reads 1 hop. A deeper value is served as 1 and named in
+  `applied`.
+- `cursor`: the cursor of a cut's `next`; send the other fields as you first did.
+
+Each edge names `from` and `to` by node address, the `relation` as the document reads it
+(its inverse name for a link to the document), `direction`, `authority`, `basis`
+(`declared`, `stated`, `inferred` or `decided`), the `asserters` at the served
+authority, the link's `attributes` and its `validity`. Each node names its `address`
+(read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind of source
+that wrote it, `document`, or an entity's kind), `namespace`, `source_class` (where its
+text came from, as a document read names it; left out for an entity) and `state`: `live`;
+`revised` when a link that found it names an older revision of it; `gone` when it is
+deleted; or `unresolved` for an entity no item stands for. A node whose item moved names
+the address the link holds in `moved_from`. An address is one node: when the links to one
+address find items in different namespaces, all of them name the first live item a link
+finds in key order (below), else the first deleted one.
+
+A link is served only when you read the item that asserts it and the item at its other
+end. A link you cannot read is left out before anything is counted: the document's
+`degree`, a cut's `remaining` and every cursor count only the links you read. A source's
+copy the graph shows, or whose link it serves, is checked again before the answer is
+sent, and the answer is refused if your access to it has ended. The links come strong
+first, then newest first, over the document's first 20,001 links you read; any later
+ones follow in a fixed key order (relation, direction, then the address key of the
+other end, a hash rather than the address text), and a page past the first 20,001
+names no `degree`, since it counts from where it starts. The links are read in
+the namespaces a [knowledge search](#searching) reads for you;
+`namespaces_unread_count` counts those past its namespace cap, whose links were not
+read.
+
+When `limit` leaves links over, the document's node carries `truncated` and a `cut` with
+reason `limit`, the links not yet served in `remaining` and the `next` call that serves
+the rest. With more nodes than the cap, whatever the `limit`, the graph carries `cut`
+with reason `nodes` and its `next`. A node marked `degree_bounded` stopped counting
+before its links ended, and its cut has no `remaining`. A graph past the reply budget is
+cut at the last link that fits, leaving the text at least its smallest page: the graph's
+`cut` names the budget's reason, `reply_budget` or `transport_ceiling` as a cut text
+does, and its `next` serves the links past it. Every `next` repeats the call's own
+`reply_chars`, `chars`, `lines`, `include_superseded`, `include_hidden`,
+`machine_authored`, `fields` and audience, so the links that follow are read under the
+same budget beside the same span of the text.
+
+A read with `known_as_of` or `revision`, a catalogue card and a call with `items` read no
+links and name `links` in `ignored_args`; a call with `items` still serves its items.
+`links.as_of` and `links.derived` are named there too. A server a release behind names
+`links` in `ignored_args`, and the SDKs raise their not-applied error. A deleted document
+answers no `graph`.
 
 ### Hidden text
 
@@ -6422,6 +6578,8 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
   `reason: "source_uri_required"`. An item's range, and `include_superseded` or
   `include_hidden` beside an item that addresses a [catalogue card](#catalogue-hits) the
   reader is shown, are refused as a read of one document refuses them, before any read.
+  `links` is not refused: the items are served without their links, and `ignored_args`
+  names `links`.
 - **Read receipts** name the documents an answer served, never a deferred one.
 
 `loom docs cat` with several addresses reads them in one call and prints each document

@@ -78,12 +78,15 @@ WithheldReason = Literal[
     "label",
     "changed_since_page",
     "unplaceable",
+    "recheck_unavailable",
 ]
 TrimmedReason = Literal["answer_first", "below_floor", "no_created_at", "archived"]
 HeldBackReason = Literal[
     "home_fact_leads", "tracker_verdict_leads", "loom_output", "below_precision_floor"
 ]
 CutReason = Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
+# The reasons a cut to the reply budget names (`ReplyBudget.cut_reason`).
+BudgetCutReason = Literal["reply_budget", "transport_ceiling"]
 CoverageView = Literal["summary", "full"]
 # Why a source in scope served the caller nothing: the caller must connect and present
 # an account to read it, or an admin has not acknowledged what it exposes.
@@ -177,6 +180,7 @@ _WITHHELD_WORDS: Final = {
     "label": "labelled for other readers",
     "changed_since_page": "changed since the page was made",
     "unplaceable": "outside their source's scope",
+    "recheck_unavailable": "whose access could not be rechecked live",
 }
 _TRIMMED_WORDS: Final = {
     "answer_first": "held back by a leading answer",
@@ -1004,7 +1008,7 @@ class ReplyBudget:
     fences_copied_text: bool = False
 
     @property
-    def cut_reason(self) -> CutReason:
+    def cut_reason(self) -> BudgetCutReason:
         """The reason a reply cut to this budget names: the transport's ceiling, or a
         bound the call or its connection set."""
         return "transport_ceiling" if self.bound_by == "transport_ceiling" else "reply_budget"

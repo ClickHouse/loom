@@ -4630,6 +4630,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::AuditReadsOutput>, crate::CallFailure> {
         self.call("audit.reads", &request, options)
     }
+    /// Call `compliance.export`.
+    pub fn compliance_export(
+        &self,
+        request: crate::ComplianceExportInput,
+    ) -> Result<crate::ComplianceExportOutput, crate::Error> {
+        self.compliance_export_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `compliance.export` with per-request options and metadata.
+    pub fn compliance_export_with_options(
+        &self,
+        request: crate::ComplianceExportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ComplianceExportOutput>, crate::CallFailure> {
+        self.call("compliance.export", &request, options)
+    }
     /// Call `namespace.register`.
     pub fn namespace_register(
         &self,

@@ -185,15 +185,22 @@ async def require_fleet_cached(migration: int) -> None:
 
 
 class Refused(Exception):
-    """A proof Loom does not accept; `error` is the OAuth error code, and `extra` the
-    fields the answer carries beside it, each a string the server built."""
+    """A proof Loom does not accept; `error` is the OAuth error code, `extra` the fields
+    the answer carries beside it, each a string the server built, and `retry_after_s`,
+    when set, the seconds its `Retry-After` names."""
 
     def __init__(
-        self, error: str, description: str = "", *, extra: dict[str, str] | None = None
+        self,
+        error: str,
+        description: str = "",
+        *,
+        extra: dict[str, str] | None = None,
+        retry_after_s: int = 0,
     ) -> None:
         super().__init__(description or error)
         self.error, self.description = error, description
         self.extra = extra or {}
+        self.retry_after_s = retry_after_s
 
 
 # The token subject of a machine identity: `sa:<name>`, its agents' `sa:<name>:<agent>`.
@@ -491,7 +498,7 @@ def _signed_by(
 # The header `typ` of a person assertion: a bot's own signed statement of the person it
 # asks to read as, which a client assertion never carries.
 PERSON_ASSERTION_TYP = "loom-person+jwt"
-# The longest address a person assertion names (RFC 5321's path limit).
+# not a setting: a person assertion's longest address, RFC 5321's local-part and domain limits
 _ADDRESS_MAX = 320
 
 

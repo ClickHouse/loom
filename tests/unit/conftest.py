@@ -230,6 +230,32 @@ def _link_writers_closed() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_vector_copy_state() -> Iterator[None]:
+    """A chunk write asks whether every replica runs the vector copy's migration, reading
+    the replica list where its process holds none, and when not, whether its namespace's
+    copy has started. A unit test has no replica list and no connected client: here the
+    gate is closed, no copy has started, both with no read, and the process has not seen
+    the gate open. A test of the gate replaces them with
+    `monkeypatch.setattr(chunk_writes, "_replicas_at_copy", ...)` and `"_copy_slot"`.
+    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import chunk_writes
+
+    async def closed() -> bool:
+        return False
+
+    async def not_started(org: str, namespace: str) -> str:
+        return ""
+
+    real = chunk_writes._replicas_at_copy, chunk_writes._copy_slot
+    chunk_writes._replicas_at_copy = closed  # type: ignore[assignment]
+    chunk_writes._copy_slot = not_started  # type: ignore[assignment]
+    chunk_writes._copy_seen_open = False
+    yield
+    chunk_writes._replicas_at_copy, chunk_writes._copy_slot = real  # type: ignore[assignment]
+    chunk_writes._copy_seen_open = False
+
+
+@pytest.fixture(autouse=True)
 def _no_speaker_suppressions() -> Iterator[None]:
     """Every write reads its namespace's speaker suppressions; here a namespace has none,
     with no read. A test of suppression replaces them with
@@ -628,6 +654,23 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
         documents.page_documents = _none  # type: ignore[assignment]
     yield
     documents.page_documents = before
+
+
+@pytest.fixture(autouse=True)
+def _no_repo_audience_rows() -> Iterator[None]:
+    """`code.repos` and every read under an audience read the org's stored repository
+    audience grants; here no repository names an audience, with no read. A test of the
+    grants replaces `repo_audience.stored_rows` with `monkeypatch`. No `monkeypatch`, as
+    `_no_page_documents`."""
+    from server.code.app import repo_audience
+
+    async def none(org: str) -> dict[str, Any]:
+        return {}
+
+    before = repo_audience.stored_rows
+    repo_audience.stored_rows = none  # type: ignore[assignment]
+    yield
+    repo_audience.stored_rows = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -1814,19 +1857,32 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
     """Every gate check reads its org's namespace label settings (`namespace_labels`)
-    through the grant cache. Unit fakes answer statements by shape, so no namespace has a
-    label setting, with no read, unless a test is marked `label_state`."""
+    through the grant cache, and a labelled read its org's removal entries. Unit fakes
+    answer statements by shape, so no namespace has a label setting and no org a removal
+    entry, with no read, unless a test is marked `label_state`."""
     from server.auth import namespace_labels
+    from server.core import label_scope
 
     before = namespace_labels._load
+    removals = namespace_labels._load_removals
     if not request.node.get_closest_marker("label_state"):
 
         async def _none(org: str) -> namespace_labels._OrgState:
             return namespace_labels._state_of(())
 
+        async def _no_removals(org: str) -> tuple[label_scope.Removal, ...]:
+            return ()
+
         namespace_labels._load = _none  # type: ignore[assignment]
+        namespace_labels._load_removals = _no_removals  # type: ignore[assignment]
+    # A test that boots the token state installs the label scope loader; the next one
+    # starts without it.
+    loader = label_scope._loader
     yield
     namespace_labels._load = before  # type: ignore[assignment]
+    namespace_labels._load_removals = removals  # type: ignore[assignment]
+    namespace_labels._unread_at.clear()
+    label_scope._loader = loader
 
 
 @pytest.fixture(autouse=True)

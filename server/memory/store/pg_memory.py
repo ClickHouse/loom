@@ -3072,7 +3072,8 @@ async def key_heads_across_sessions(
         "SELECT DISTINCT ON (memory_key) memory_key, "
         "row->>'tombstoned_at' IS NOT NULL AS deleted, "
         "coalesce(row->>'status', 'active') AS head_status, content_sha256 AS head_sha256, "
-        "coalesce(row->>'sensitivity', '') AS head_sensitivity "
+        "coalesce(row->>'sensitivity', '') AS head_sensitivity, "
+        "(row->>'valid_to')::timestamp AS head_valid_to "
         "FROM loom.memory_current WHERE org = $1 AND namespace = $2 AND agent = $3 "
         f"AND user_id = $4 AND memory_key = ANY($5::text[]){pg_scope_and(scope, args)} "
         "ORDER BY memory_key, version DESC",
@@ -4001,6 +4002,28 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
     if r is None:
         return None
     return dict(r)
+
+
+async def copy_traces(key: IdentityKey, memory_id: str, first: int, last: int) -> set[str]:
+    """The source traces of the journal's revisions of `memory_id` on `key` from version
+    `first` to `last` (`history.copy_traces`)."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    rows = await pg.fetch(
+        f"SELECT DISTINCT {_PAYLOAD_ROW}->>'source_trace' AS source_trace "
+        "FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND user_id = $3 "
+        "AND memory_id = $4 AND agent = $5 AND session_id = $6 AND memory_key = $7 "
+        "AND version BETWEEN $8 AND $9",
+        org,
+        namespace,
+        user_id,
+        UUID(str(memory_id)),
+        agent,
+        session_id,
+        memory_key,
+        first,
+        last,
+    )
+    return {r["source_trace"] or "" for r in rows}
 
 
 async def status_before(

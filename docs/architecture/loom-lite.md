@@ -13,9 +13,9 @@ full server. A git repository can hold its memory and restore it on another mach
 ([keep memory in a git repository](../features/integrations/okf.md#keep-memory-in-a-git-repository)).
 
 `loom lite` starts it, and the `clickhouse-loom-lite` package installs it with
-everything it runs. That package is published once the chdb-core release it pins
-(`server.core.chdb.MIN_CHDB_CORE`) is on PyPI: no install of Lite resolves before then,
-and from a checkout `loom lite` needs that chdb-core installed. `LOOM_STORAGE=chdb` selects
+everything it runs. Publication waits for the pinned chdb-core and Pillow
+releases on PyPI. From a checkout `loom lite` needs the chdb-core version named
+by `server.core.chdb.MIN_CHDB_CORE`. `LOOM_STORAGE=chdb` selects
 the engine, and `LOOM_CHDB_PATH` (`~/.loom/lite` by default) names the directory that
 holds its data.
 
@@ -525,8 +525,9 @@ Two wheels, both pure Python:
   release build sets `LOOM_WHEEL_SHIPPED=require`, under which a missing one fails it.
 - **`clickhouse-loom-lite`**: metadata alone. It requires the server with its
   `extractor`, `local-embedder`, `code` and `aws` extras, and `chdb-core` at the release
-  Lite was tested with, and pins every package beneath the server's extras to the
-  version `uv.lock` holds (`lite/hatch_build.py`). The `lemma` extra's pins (lemmagen3)
+  Lite was tested with. The server builds Pillow from source. Lite pins its matching
+  release in `lite/pyproject.toml` so installation needs only wheels. The remaining
+  dependencies use the versions in `uv.lock` (`lite/hatch_build.py`). The `lemma` pins
   carry a marker for macOS and Linux x86_64, the platforms it has wheels for; on Linux
   arm64 and Windows the lemma column holds plain lowercase tokens. Stemming works
   on all four platforms. Windows pins `tzdata` for the extractor so Parquet timestamps
@@ -535,28 +536,33 @@ Two wheels, both pure Python:
   `clickhouse-loom-lite`, is `loom lite`, and it puts no other `loom` command on PATH.
   It is installed as an application (uvx, pipx), which is what makes exact pins safe.
 
-Every pinned package has a wheel for macOS 14 or later on Apple silicon and for Linux on
+Every pinned package needs a wheel for macOS 14 or later on Apple silicon and for Linux on
 x86_64 and arm64 with glibc 2.28 or later. On Windows x86_64 Lite uses Python 3.12.4 or
 later in the 3.12 or 3.13 series for private directory creation. Intel
 macOS is not among them: `cryptography` and `onnxruntime` publish macOS wheels for Apple
 silicon only. Nor is musl (Alpine), for which `chdb-core` has none, or an older glibc,
-below `pyarrow`'s. The `lite` workflow first checks that the chdb-core release Lite pins
-is on PyPI (`scripts/gates/lite_engine.py`), since no install resolves before it is:
-until then it warns, the smoke does not run, and a release publishes no Lite and does
-not hold the Python SDK for it; a manual run, for the integration suite on Lite, fails,
-and so does a release's check when PyPI does not answer, which turns the run red and, on
-a final, holds the Python SDK until its failed jobs are re-run.
+below `pyarrow`'s. The `lite` workflow checks that PyPI has the chdb-core and Pillow
+releases Lite pins (`scripts/gates/lite_engine.py`). If either release is missing, the
+workflow warns and skips the smoke tests. A release publishes no Lite and the
+Python SDK proceeds independently. Manual integration from source needs only the
+chdb-core release. If PyPI does not answer,
+the release check fails and holds the final Python SDK until the failed jobs run again.
 It builds both wheels, checks what the server wheel carries, scans the pinned set for a
 critical CVE with a fix, installs binaries only on each platform with Python 3.12 and
-3.13, and runs `scripts/gates/lite_smoke.py`. It also packs the npx launcher and
+3.13, and runs `scripts/gates/lite_smoke.py`. On the Linux x86_64 cell with Python 3.12
+it then runs `scripts/gates/no_network_smoke.py` against the installed Lite with the
+network fenced off
+([what CI checks](../operations/run-with-no-network.md#what-ci-checks)). It also packs
+the npx launcher and
 checks that it can invoke the Lite command from the built wheels on each platform.
 The release workflow calls it at the tag (`lite`). On a final release, `pypi-lite`
 publishes both wheels before `npm-lite` publishes the tested tarball.
 The Lite workflow runs on a pull request that
-touches anything the server wheel ships or the Python SDK the smoke drives, on every
+touches anything the server wheel ships, the Python SDK the smoke drives or a script the
+smoke runs (`scripts/gates/lite_*.py`, `scripts/gates/no_network_*`), on every
 cell when Lite's own files change and on one cell (Linux x86_64, Python 3.12) otherwise,
 and on every cell on main and nightly. In the release workflow the preflight reports the
-same engine check as a warning, and once that chdb-core release is on PyPI the job that
+same check as a warning, and once both releases are on PyPI the job that
 publishes a final's Python SDK waits until `pypi-lite` published that Lite, so no tag
 then publishes an SDK whose `uvx` fallback names a Lite that is not on PyPI, while the
 images and the other packages do not wait on it. A candidate publishes no Lite, so an

@@ -77,13 +77,24 @@ when the deployment indexes more than one repository.
   the host's `loom code` commands both read. A mirror or checkout directory Loom
   creates in that group is mode 2770; every other one is 0700, open to the server's
   user only, so nothing is shared until the setting names the group. With the
-  setting, the server and every `loom code` command run with umask 007: the
-  directories and lock files they create are writable by the group, git's files give
-  the group what they give the owner (its objects stay read-only), and other users get
-  nothing. Run a harness by hand on a checkout under the root through
+  setting, the server and every `loom code` command run with umask 007. The group
+  can write the directories. Git's files give the group what they give the owner
+  (its objects stay read-only), and other users get nothing. Run a harness by hand
+  on a checkout under the root through
   `loom code entry-lock`, which runs it under the same umask. Loom changes an existing
   directory's mode only for a restricted entry: run the commands again for files an
   older build or another tool created.
+
+  Keep shared locks on a local filesystem where the group can take an exclusive
+  `flock` with read access alone. Loom creates lock files with mode 0640 where they
+  inherit the configured group and 0600 elsewhere. Existing permissions stay in
+  place. After the recursive permission change above, apply `chmod 0640` to each
+  existing shared lock file.
+
+  - `.clone-lock`, `.fetch-lock` and `.gc-lock` beside each mirror
+  - `.sweep-lock` in `LOOM_CODE_REPOS_ROOT` and each shared tier cache root
+  - `scip.*.lock` in `LOOM_CODE_SCIP_LOCK_DIR`
+  - `lock` inside each shipment spool
 
   The group reads every mirror, restricted ones included, so it must hold only the
   users that run Loom: the host operator and the containers' user (`getent group 999`).
@@ -91,10 +102,9 @@ when the deployment indexes more than one repository.
   distributions), run the containers with a dedicated group instead (Compose
   `user: "999:<gid>"`) and use that gid in the commands and the setting. Keep every
   path the host and the containers share (`code_repos_root`, `code_scip_checkout_dir`
-  and each entry's `git_dir` and `scip_checkout_dir`) inside the prepared directory: a
-  directory or lock file Loom creates elsewhere takes its parent's group under a
-  setgid parent and the creating process's group otherwise, and with the umask that
-  group could write it.
+  and each entry's `git_dir` and `scip_checkout_dir`) inside the prepared directory.
+  A directory Loom creates elsewhere takes its parent's group under a setgid parent
+  and the creating process's group otherwise. With the umask that group could write it.
 
   The umask covers every file those processes write, outside the root too, where a
   file takes the writer's primary group: the host operator's primary group must be
@@ -160,7 +170,9 @@ add refuses any other, so the two spell a host alike.
 
 An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a remote
 `code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
-password under `ssh://`, no query and no fragment. A token goes in `github_token` or
+password under `ssh://`, no query, no fragment and no character that does not print (a
+tab among them; percent-encoded where a URL's path holds one). A token goes in
+`github_token` or
 `LOOM_CODE_GITHUB_TOKEN`. An `https://` URL may also hold a user name, or a user name
 and a token, with no `/`, `?`, `#`, `@`, square bracket, backslash, white space or
 non-printing character in them, written or percent-encoded, and the URL is shown with
@@ -3027,8 +3039,8 @@ has a gold question set; it is never run in CI, whose embedder is fake
   confirmation names that the maintainer administers, and lists any it could not, or
   retired and could not erase. With
   `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
-  `code.repo.remove` (over HTTP, MCP or the SDK) and `code.repo.remove_all` (over HTTP
-  or the SDK) are still served; the other replicas then sweep their copy of the mirror
+  `code.repo.remove` and `code.repo.remove_all` are still served, over HTTP or an
+  SDK; the other replicas then sweep their copy of the mirror
   only once code intelligence is on again.
 - **Erase an index.** `erasure.request` with `scope_type = namespace` on a code namespace
   also purges indexed content and the `git_head` watermark. An active self-service
@@ -3045,11 +3057,15 @@ has a gold question set; it is never run in CI, whose embedder is fake
   still write the namespace: a live entry lock or `code.refresh` lease on it, or a code
   worker's pass that may have begun before then (an enabled worker with no finished pass
   yet counts), until that pass's deadline; a worker status that cannot be read refuses
-  too. On Loom Lite only the code workers its one process runs count, since no other
-  process opens its data directory. The recovery worker retries the erasure; once it has
-  given up, repeat the request. This is best effort: a statement already sent, or a
-  writer of an older build, can still leave rows, and `verify.residue` then fails the
-  saga so it is repeated.
+  too. A worker held under `LOOM_LLM_PROVIDER=none` (`code_summary`) holds no purge,
+  since no pass of it starts. On Loom Lite only the code workers its one process runs
+  count, since no other process opens its data directory. The recovery worker retries
+  the erasure; once it has given up, repeat the request. This is best effort: a statement
+  already sent, a writer of an older build, or a `code_summary` pass begun before `none`
+  was in force on the process that runs the purge (on a server, also one on a workers
+  pod that has not applied it yet, or one a workers pod starts once it has applied an
+  LLM configuration that process has not) can still write the namespace, and
+  `verify.residue` then fails the saga so it is repeated.
 
 ## When a tier fails
 
@@ -3187,7 +3203,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 677). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 696). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -3475,7 +3491,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 677). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 696). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds, from its first apply or, after a full run, from that run's read of the

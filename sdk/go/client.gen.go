@@ -1061,6 +1061,12 @@ type CompareBlock = wire.CompareBlock
 // CompletableEntry is a model used by Loom operations.
 type CompletableEntry = wire.CompletableEntry
 
+// ComplianceExportInput is the request to compliance.export.
+type ComplianceExportInput = wire.ComplianceExportInput
+
+// ComplianceExportOutput is the response from compliance.export.
+type ComplianceExportOutput = wire.ComplianceExportOutput
+
 // ConfirmIn is a model used by Loom operations.
 type ConfirmIn = wire.ConfirmIn
 
@@ -2096,6 +2102,18 @@ type GrantsUnshareAgentInput = wire.GrantsUnshareAgentInput
 // GrantsUnshareAgentOutput is the response from grants.unshare_agent.
 type GrantsUnshareAgentOutput = wire.GrantsUnshareAgentOutput
 
+// Graph is a model used by Loom operations.
+type Graph = wire.Graph
+
+// GraphCut is a model used by Loom operations.
+type GraphCut = wire.GraphCut
+
+// GraphEdge is a model used by Loom operations.
+type GraphEdge = wire.GraphEdge
+
+// GraphNode is a model used by Loom operations.
+type GraphNode = wire.GraphNode
+
 // GrepDependency is a model used by Loom operations.
 type GrepDependency = wire.GrepDependency
 
@@ -2915,6 +2933,9 @@ type KnowledgeSourcePrivateAccess = wire.KnowledgeSourcePrivateAccess
 // KnowledgeSourceProbe is a model used by Loom operations.
 type KnowledgeSourceProbe = wire.KnowledgeSourceProbe
 
+// KnowledgeSourcePropose is a model used by Loom operations.
+type KnowledgeSourcePropose = wire.KnowledgeSourcePropose
+
 // KnowledgeSourcePushConfigureInput is the request to knowledge.source.push_configure.
 type KnowledgeSourcePushConfigureInput = wire.KnowledgeSourcePushConfigureInput
 
@@ -3280,6 +3301,9 @@ type LinkedRequirement = wire.LinkedRequirement
 
 // LinkedRun is a model used by Loom operations.
 type LinkedRun = wire.LinkedRun
+
+// LinksRequest is a model used by Loom operations.
+type LinksRequest = wire.LinksRequest
 
 // ListingDecision is a model used by Loom operations.
 type ListingDecision = wire.ListingDecision
@@ -4466,6 +4490,9 @@ type NextCall = wire.NextCall
 // NoLongerCurrent is a model used by Loom operations.
 type NoLongerCurrent = wire.NoLongerCurrent
 
+// NodeCut is a model used by Loom operations.
+type NodeCut = wire.NodeCut
+
 // NotLive is a model used by Loom operations.
 type NotLive = wire.NotLive
 
@@ -5171,6 +5198,12 @@ type Ratio = wire.Ratio
 // ReaderPolicy is a model used by Loom operations.
 type ReaderPolicy = wire.ReaderPolicy
 
+// ReadsAsLabel is a model used by Loom operations.
+type ReadsAsLabel = wire.ReadsAsLabel
+
+// ReadsAsTarget is a model used by Loom operations.
+type ReadsAsTarget = wire.ReadsAsTarget
+
 // ReasonCount is a model used by Loom operations.
 type ReasonCount = wire.ReasonCount
 
@@ -5245,6 +5278,12 @@ type ReplacesOut = wire.ReplacesOut
 
 // RepoAnchorTotals is a model used by Loom operations.
 type RepoAnchorTotals = wire.RepoAnchorTotals
+
+// RepoAudienceCounts is a model used by Loom operations.
+type RepoAudienceCounts = wire.RepoAudienceCounts
+
+// RepoAudiencePreview is a model used by Loom operations.
+type RepoAudiencePreview = wire.RepoAudiencePreview
 
 // RepoGroup is a model used by Loom operations.
 type RepoGroup = wire.RepoGroup
@@ -5573,6 +5612,9 @@ type SearchTraceLogOutput = wire.SearchTraceLogOutput
 // SearchTraceLogRow is a model used by Loom operations.
 type SearchTraceLogRow = wire.SearchTraceLogRow
 
+// SectionEstimate is a model used by Loom operations.
+type SectionEstimate = wire.SectionEstimate
+
 // SeenDecision is a model used by Loom operations.
 type SeenDecision = wire.SeenDecision
 
@@ -5890,6 +5932,9 @@ type StoredFindingCode = wire.StoredFindingCode
 
 // StoredFindingDay is a model used by Loom operations.
 type StoredFindingDay = wire.StoredFindingDay
+
+// StreamPlan is a model used by Loom operations.
+type StreamPlan = wire.StreamPlan
 
 // SuccessorRef is a model used by Loom operations.
 type SuccessorRef = wire.SuccessorRef
@@ -6407,6 +6452,9 @@ type UserSummary = wire.UserSummary
 // ValidBasis is a model used by Loom operations.
 type ValidBasis = wire.ValidBasis
 
+// Validity is a model used by Loom operations.
+type Validity = wire.Validity
+
 // VectorClassDefault is a model used by Loom operations.
 type VectorClassDefault = wire.VectorClassDefault
 
@@ -6652,6 +6700,7 @@ type Client struct {
 	Calibration      CalibrationService
 	Code             CodeService
 	Collection       CollectionService
+	Compliance       ComplianceService
 	Conflicts        ConflictsService
 	Connection       ConnectionService
 	Consolidations   ConsolidationsService
@@ -6715,6 +6764,7 @@ func (c *Client) initServices() {
 	c.Calibration = CalibrationService{client: c.clientTransport}
 	c.Code = CodeService{client: c.clientTransport}
 	c.Collection = CollectionService{client: c.clientTransport}
+	c.Compliance = ComplianceService{client: c.clientTransport}
 	c.Conflicts = ConflictsService{client: c.clientTransport}
 	c.Connection = ConnectionService{client: c.clientTransport}
 	c.Consolidations = ConsolidationsService{client: c.clientTransport}
@@ -6790,6 +6840,9 @@ type CodeService struct{ client *clientTransport }
 
 // CollectionService provides the operations on Client.Collection.
 type CollectionService struct{ client *clientTransport }
+
+// ComplianceService provides the operations on Client.Compliance.
+type ComplianceService struct{ client *clientTransport }
 
 // ConflictsService provides the operations on Client.Conflicts.
 type ConflictsService struct{ client *clientTransport }
@@ -8264,6 +8317,14 @@ func (s CollectionService) SettingsSet(ctx context.Context, opts ...Option[Colle
 	return callOperation[CollectionSettingsSetOutput](s.client, ctx, "collection.settings_set", in)
 }
 
+// Export calls compliance.export.
+func (s ComplianceService) Export(ctx context.Context, in ComplianceExportInput) (*ComplianceExportOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ComplianceExportOutput](s.client, ctx, "compliance.export", in)
+}
+
 // AllowlistList calls conflicts.allowlist_list.
 // Use WithInput to supply additional request fields.
 func (s ConflictsService) AllowlistList(ctx context.Context, opts ...Option[ConflictsAllowlistListInput]) (*ConflictsAllowlistListOutput, error) {
@@ -8362,8 +8423,8 @@ func (s ConnectionService) List(ctx context.Context, opts ...Option[ConnectionLi
 // Use WithInput to supply additional request fields.
 func (s ConsolidationsService) List(ctx context.Context, opts ...Option[ConsolidationsListInput]) (*ConsolidationsListOutput, error) {
 	in := applyOptions(opts)
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -14865,6 +14926,7 @@ var operationPolicies = map[string]operationPolicy{
 	"collection.list":                        {idempotent: true, readOnly: true, replays: true},
 	"collection.move":                        {idempotent: true, readOnly: false, replays: true},
 	"collection.settings_set":                {idempotent: true, readOnly: false, replays: true},
+	"compliance.export":                      {idempotent: true, readOnly: false, replays: false},
 	"conflicts.allowlist_list":               {idempotent: true, readOnly: true, replays: true},
 	"conflicts.allowlist_remove":             {idempotent: true, readOnly: false, replays: true},
 	"conflicts.bulk_accept":                  {idempotent: true, readOnly: false, replays: true},
@@ -15438,8 +15500,9 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
-	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"reply_offset", ""}},
+	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"term_kind", ""}, {"term_name", ""}, {"reply_offset", ""}},
 	"code.bisect_candidates":                 {{"page", ""}, {"audience", "audience"}},
+	"code.context_pack":                      {{"page", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
@@ -15448,6 +15511,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
 	"decision.record":                        {{"depends_on", ""}, {"supersedes", ""}, {"audience", "audience"}},
+	"delegation.consent_link":                {{"audiences", "audiences"}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.traverse":                         {{"closure", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}},
@@ -15458,12 +15522,12 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}, {"audience", "audience"}},
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"audience", "audience"}},
 	"knowledge.source.sync_now":              {{"qualify", ""}, {"profile_digest", ""}},
-	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"reads_as", "reads_as"}, {"audience", "audience"}},
+	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"reads_as", "reads_as"}, {"dry_run", ""}, {"audience", "audience"}},
 	"knowledge.source.list_org":              {{"kinds", ""}, {"states", ""}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}, {"audience", "audience"}},
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}, {"audience", "audience"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}, {"audience", "audience"}},
-	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"fresh", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"items", "items"}, {"lines", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"fresh", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"items", "items"}, {"lines", ""}, {"links", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"knowledge.catalog":                      {{"cursor", ""}, {"audience", "audience"}},
 	"knowledge.citations.check":              {{"include_turns", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"knowledge.grep":                         {{"include_hidden", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -15480,6 +15544,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.export_evidence":                 {{"own", "own"}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.demonstrate":                     {{"page", ""}, {"audience", "audience"}},
 	"memory.for_file":                        {{"include_documents", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"memory.import":                          {{"entries[].valid_to", "valid_to_written"}},
 	"memory.search":                          {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"audience", "audience"}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
@@ -15508,7 +15573,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.callers":                           {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.catch_up":                          {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.changed_paths":                     {{"reply_offset", ""}, {"audience", "audience"}},
-	"code.context_pack":                      {{"audience", "audience"}},
 	"code.context_packs":                     {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.conventions":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.coverage":                          {{"reply_offset", ""}},
@@ -15552,6 +15616,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.verify_citations":                  {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.why":                               {{"reply_offset", ""}, {"audience", "audience"}},
 	"collection.list":                        {{"reply_offset", ""}, {"audience", "audience"}},
+	"compliance.export":                      {{"audience", "audience"}},
 	"conflicts.allowlist_list":               {{"reply_offset", ""}, {"audience", "audience"}},
 	"conflicts.list":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"conflicts.propose_revision":             {{"reply_offset", ""}, {"audience", "audience"}},

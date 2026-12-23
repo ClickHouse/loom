@@ -245,6 +245,30 @@ def test_status_uses_committed_models_before_replica_refresh(client, monkeypatch
     assert "environment-embedding-key" not in response.text
 
 
+def test_status_names_the_environment_llm_provider_beside_a_saved_one(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The reset confirmation warns from it when the environment would put `none` in force.
+    env = {**runtime.environment_settings(), "llm_provider": "none", "llm_model": ""}
+    monkeypatch.setattr(routes, "environment_settings", lambda: env)
+    body = client.get("/v1/admin/models").json()
+    assert (body["source"], body["llm_provider"]) == ("environment", "none")
+    assert body["environment_llm_provider"] == "none"
+    monkeypatch.setattr(
+        routes,
+        "open_configuration",
+        Mock(return_value=ProviderSetupInput.model_validate(payload())),
+    )
+    monkeypatch.setattr(
+        routes,
+        "configurations",
+        AsyncMock(return_value=[{"state": "active", "version": 127, "envelope": "encrypted"}]),
+    )
+    body = client.get("/v1/admin/models").json()
+    assert (body["source"], body["llm_provider"]) == ("dashboard", "anthropic")
+    assert body["environment_llm_provider"] == "none"
+
+
 def test_reset_status_uses_environment_not_old_dashboard_keys(client, monkeypatch):
     monkeypatch.setattr(
         routes,

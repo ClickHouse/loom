@@ -1,4 +1,4 @@
-import type { MyNamespaceEntry } from "../api";
+import type { MineRows, MyNamespaceEntry } from "../api";
 import { parseChTime } from "./chTime";
 import type { View } from "./state";
 
@@ -152,7 +152,15 @@ export function landableClaims(claims: readonly string[], mine: readonly MyNames
 /** list_mine's `rows` plus the reached rows they do not name (`reachedNamespaces` in the store). */
 export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamespaceEntry[]): MyNamespaceEntry[] {
   const extra = reached.filter((r) => !rows.some((m) => m.namespace === r.namespace));
-  return extra.length > 0 ? [...rows, ...extra] : rows;
+  return extra.length > 0 ? sameAnswer(rows, [...rows, ...extra]) : rows;
+}
+
+/** `copy`, made from list_mine's `rows`, with what list_mine put beside them on the array
+ *  (`MineRows`): every copy of stored rows goes through it, since a copy that dropped
+ *  `token_roles_read` would read a scoped token's unread roles as none (`tokenRolesUnread`). */
+export function sameAnswer(rows: readonly MyNamespaceEntry[], copy: MyNamespaceEntry[]): MineRows {
+  const { completes_registration, token_roles_read } = rows as MineRows;
+  return Object.assign(copy, { completes_registration, token_roles_read });
 }
 
 /** Whether a link may open `namespace`, from what the picker lists: a claim names it, or an

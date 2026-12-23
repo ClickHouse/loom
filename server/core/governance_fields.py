@@ -77,6 +77,9 @@ class FieldRule:
     unlimited: tuple[Any, ...] = (None,)  # limit: the values that mean no limit
     set_restricts: bool = True  # presence: setting restricts (else setting widens)
     added_restricts: bool = False  # set_diff: an added member restricts, a removed widens
+    # set_diff: an empty set bounds nothing, the widest value, so its first member
+    # restricts and the last one removed widens
+    empty_widest: bool = False
     items: Literal["", "json_pairs", "jwks", "comma"] = ""  # set_diff: how members parse
     json_path: tuple[str, ...] = ()
     default: Any = None
@@ -139,8 +142,12 @@ _GROUP_CONSENT_REDO = "delegation.admin_consent.set"
 _CONSENTS_SINCE: Final = 335
 # schemas/migrations/351_group_consents.sql, which adds a consent's kind, group and approver.
 _CONSENT_KINDS_SINCE: Final = 351
+# schemas/migrations/357_consent_audiences.sql, which adds a consent's audiences column.
+_CONSENT_AUDIENCES_SINCE: Final = 357
 # schemas/migrations/339_branch_inheritance.sql, which adds a branch's inheritance column.
 _INHERITANCE_SINCE: Final = 339
+# schemas/migrations/354_repo_audience.sql, which creates the repository audience table.
+_REPO_AUDIENCE_SINCE: Final = 354
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -360,6 +367,11 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         default=2,
         since=_INHERITANCE_SINCE,
     ),
+    # The audiences a repository is served to: an added grant widens, a removed one
+    # restricts.
+    ("loom.code_repo_audience", "audience_grants"): FieldRule(
+        "set_diff", "namespace", "code.repo.set_access", since=_REPO_AUDIENCE_SINCE
+    ),
     ("loom.code_repo_groups", "members"): FieldRule("set_diff", "org", "code.repo_group.set"),
     ("loom.code_repo_groups", "is_deleted"): FieldRule(
         "flag_on_restrictive", "org", "code.repo_group.set", default=False
@@ -439,6 +451,11 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ),
     ("loom.delegation_consents", "ns_roles"): FieldRule(
         "set_diff", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
+    ),
+    # The audiences its tokens are bound to: none binds nothing, so the first one restricts
+    # and the last one removed widens; between, an added one widens.
+    ("loom.delegation_consents", "audiences"): FieldRule(
+        "set_diff", "org", _CONSENT_REDO, empty_widest=True, since=_CONSENT_AUDIENCES_SINCE
     ),
     ("loom.delegation_consents", "expires_at"): FieldRule(
         "limit", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
@@ -793,6 +810,16 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     ),
     **_ordinary("loom.code_repos", _SECRET, "github_token_enc"),
     **_ordinary("loom.code_repos", _BOOK, "created_by", "created_at", "updated_at", "version"),
+    **_ordinary("loom.code_repo_audience", _KEY, "org", "namespace"),
+    **_ordinary(
+        "loom.code_repo_audience",
+        "who and when, and the configuration ordering; the journal record carries the change",
+        "source",
+        "config_generation",
+        "config_digest",
+        "set_at",
+        "version",
+    ),
     **_ordinary("loom.code_repo_groups", _KEY, "org", "repo_group"),
     **_ordinary("loom.code_repo_groups", _LABEL, "description"),
     **_ordinary("loom.code_repo_groups", _BOOK, "created_at", "updated_at", "version"),
@@ -883,9 +910,7 @@ GOVERNANCE_TABLES: Final[frozenset[str]] = frozenset(t for t, _ in GOVERNED_FIEL
 # Governance tables a later change creates, and what it holds. Once such a table is in
 # `schemas/schema.sql`, the change that creates it classifies every column and writes it
 # through `governed_write` (tests/unit/test_governance_fields.py).
-EXPECTED_GOVERNANCE_TABLES: Final[Mapping[str, str]] = {
-    "loom.code_repo_audience": "a repository's audience grants",
-}
+EXPECTED_GOVERNANCE_TABLES: Final[Mapping[str, str]] = {}
 
 TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     "loom.namespace_grants": TableKey(
@@ -944,6 +969,7 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
             "inherits_trunk_access": 2,
         },
     ),
+    "loom.code_repo_audience": TableKey((("org", "String"), ("namespace", "String"))),
     "loom.code_repo_groups": TableKey((("org", "String"), ("repo_group", "String"))),
     "loom.org_admins": TableKey((("org", "String"), ("subject", "String")), in_postgres=True),
     "loom.org_retention": TableKey((("org", "String"),), in_postgres=True),
@@ -1145,6 +1171,8 @@ def effect_of(rule: FieldRule, old: Any, new: Any) -> Effects:
         if added:
             out.add("restrictive" if rule.added_restricts else "widening")
             fragment["added"] = added
+        if rule.empty_widest and not (before and after):
+            out = {"restrictive" if after else "widening"} if fragment else set()
         return out, fragment
     if kind == "limit":
         return _limit_effects(rule, old, new), {"old": canon(old), "new": canon(new)}
@@ -1349,8 +1377,9 @@ def _field_change(
 
 def _part(rule: FieldRule, effect: Effect, fragment: dict[str, Any]) -> dict[str, Any]:
     """A field's fragment as one effect's record holds it: of a set difference, only the
-    members whose change has that effect."""
-    if rule.kind != "set_diff":
+    members whose change has that effect. A change of one side has one effect, which that
+    side holds."""
+    if rule.kind != "set_diff" or len(fragment) == 1:
         return fragment
     restricting, widening = ("added", "removed") if rule.added_restricts else ("removed", "added")
     side = restricting if effect == "restrictive" else widening

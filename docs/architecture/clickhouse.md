@@ -639,8 +639,8 @@ differs from the new value. On a lightweight-update server it is an `UPDATE … 
 writes a patch part, under a guard of half the table's
 `max_uncompressed_bytes_in_patches`, and a recalculation folds old patches; elsewhere,
 on a table without the block-number columns a patch part names its rows by
-([migrations](../development/migrations.md#runner-directives)), and on `memory_embeddings`
-and `chunks` where a patch part turns off the codes-first vector read, it is a tagged
+([migrations](../development/migrations.md#runner-directives)), and on `memory_embeddings`,
+`chunks` and `chunk_ivf` where a patch part turns off the codes-first vector read, it is a tagged
 `ALTER … UPDATE` looked for at the next pass. `ch.insert`
 refuses to start an attempt for a batch whose stamps were read longer ago than the
 cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
@@ -957,7 +957,7 @@ aggregate function included):
 
 | Class           | Columns                                                                                                                                                                        |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `documents`     | `chunks.embedding`                                                                                                                                                             |
+| `documents`     | `chunks.embedding`, `chunk_ivf.embedding` (its coded copy)                                                                                                                     |
 | `memory`        | `memory_embeddings.embedding` and `.memory_key_embedding`, `memory_chunks.embedding`                                                                                           |
 | `code`          | `code_chunks.embedding` (and the table of each `LOOM_CODE_VECTOR_TABLES` label), `code_chunks_prefix.embedding`, `code_summaries.embedding`, `code_answers.question_embedding` |
 | `conversations` | `conversation_embeddings.embedding`, `session_summaries.summary_embedding`                                                                                                     |
@@ -1676,18 +1676,18 @@ token's org and the namespaces the gate admitted, both partition-key columns, an
 keyed read applies the leg's scope again on `chunks`: only its rows are returned. A
 wrong or stale index row can cost recall or a fallback; it cannot add a row.
 
-| The namespace's method is `hnsw` and                              | Ranked by   | `vector_index_skipped` | `degraded` |
-| ----------------------------------------------------------------- | ----------- | ---------------------- | ---------- |
-| the build is not `ready`, or is of another reset, model or width  | brute force | `building`             | no         |
-| the indexes' rescoring estimates reach the bound                  | brute force | `merging`              | no         |
-| the request is filtered, or a source of the namespace is withheld | brute force | `filtered`             | no         |
-| the vector statement's `LIMIT` is over 125                        | brute force | `page_size`            | no         |
-| the request sent `brute_force`                                    | brute force | `requested`            | no         |
-| the stamp is stale or older than a beat below the migration       | brute force | `unverified`           | note       |
-| the search's read of the state or of the fleet fails              | brute force | `unverified`           | note       |
-| a statement failed or passed its limit, or the page is not whole  | brute force | `failed`               | note       |
-| this process saw such a failure in the last 30 s                  | brute force | `failed`               | note       |
-| both statements returned a whole page                             | the index   | none                   | no         |
+| The namespace's method is `hnsw` and                                                                       | Ranked by   | `vector_index_skipped` | `degraded` |
+| ---------------------------------------------------------------------------------------------------------- | ----------- | ---------------------- | ---------- |
+| the build is not `ready`, or is of another reset, model or width                                           | brute force | `building`             | no         |
+| the indexes' rescoring estimates reach the bound                                                           | brute force | `merging`              | no         |
+| the request is filtered, a source of the namespace is withheld, or the caller's reads leave rows of it out | brute force | `filtered`             | no         |
+| the vector statement's `LIMIT` is over 125                                                                 | brute force | `page_size`            | no         |
+| the request sent `brute_force`                                                                             | brute force | `requested`            | no         |
+| the stamp is stale or older than a beat below the migration                                                | brute force | `unverified`           | note       |
+| the search's read of the state or of the fleet fails                                                       | brute force | `unverified`           | note       |
+| a statement failed or passed its limit, or the page is not whole                                           | brute force | `failed`               | note       |
+| this process saw such a failure in the last 30 s                                                           | brute force | `failed`               | note       |
+| both statements returned a whole page                                                                      | the index   | none                   | no         |
 
 When the state read a write shares (`state.indexed_namespaces`) fails, no
 namespace is known to have an index: the search scans and names none in
@@ -1863,6 +1863,66 @@ holds. A budget of `0` turns both indexes off and drops every partition. An oper
 turns the memory index off alone by writing `brute_force` over its `method` rows
 ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 26): the build
 then drops each partition, as for a document namespace set to `brute_force`.
+
+### The coded copy of document vectors
+
+`chunk_ivf` holds one narrow row for each version of a chunk that carries a vector (an
+`embedding_dim` above 0 and a vector of that length): the chunk's key, its identity
+columns, its label columns, its hidden flag, its retention stamps and its vector, which
+the migrator stores under the `Quantized` codec at the declared width
+([vector storage](#vector-storage)). It is a second column of the `documents` class,
+rebuildable from `chunks`, and no read takes it. The codec refuses a vector of
+another width (code 190), so a chunk stored without a vector has no copy row.
+
+The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
+chunk_idx, doc_version)` in granules of 256 rows, and bloom indexes on `user_id`,
+`source_uri` and `embed_input_sha256` serve the keyed deletes. It is partitioned by
+`part_key`, which no writer sends: its default puts a namespace with no band (`band` 0)
+in one of 64 partitions it shares with other namespaces, and a namespace with a band in
+the 8 partitions from it (`band + cid % 8`), so the number of tenants adds no partition.
+Writes leave `set_id`, `cid` and `band` at 0.
+`tests/unit/test_schema_baseline.py` fails on a table whose partition default places
+each tenant in its own partition, unless it is one of a bounded number of buckets.
+
+**The copy row is written first.** Every statement that writes chunk rows writes their
+copy rows before their index rows and the chunks
+(`server/knowledge/app/chunk_writes.py`). A restore writes none: a retired version keeps
+its copy rows until the retired-version purge deletes them with its chunks.
+
+| What writes chunk rows                                  | Its copy rows, written first                                                                           |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| a batch insert                                          | one insert of the batch's rows that carry a vector                                                     |
+| a move's copy, a re-flag, a rewrite of a version's tags | one `INSERT INTO loom.chunk_ivf SELECT …` over the chunk rows the chunk copy reads that carry a vector |
+
+A failed copy statement fails the write before the index or `chunks` holds anything,
+with a retryable 503 (`BACKEND_UNAVAILABLE`): "The write stopped before any chunk was
+stored: the vector copy of its namespace could not be written. Retry the write." A write
+that went on would leave a live chunk out of the copy. A chunk statement that fails
+after its copy statement leaves copy rows with no live chunk, as it leaves index rows.
+
+**The gate.** An erasure of a build without the table has no step for it. A write
+therefore takes copy rows only once every live replica of the deployment runs migration
+361 (`instances.every_live_replica_at`,
+[rolling upgrades rule 694](rolling-upgrades.md#the-rules)). Until then it takes none,
+unless this process has already seen the gate open, or a namespace it writes has a copy
+slot (`copy/documents` in `chunk_vector_state`) or a state that cannot be read: then
+the write refuses with the same 503 and stores nothing. A workers child writes no
+instance row and reads no replica list, so a process with no recent read of the list
+reads it itself, and that read serves its chunk writes for one heartbeat interval and
+opens no other gate of the process.
+
+**Removal.** Rows leave by lightweight deletes, never by a partition drop, since a
+partition holds other namespaces' rows. `chunks.delete_versions` deletes a version's
+copy rows after its chunks and before its postings; the retired-version purge and the
+document purge delete them after the chunks they delete; an erasure's
+`chunk_ivf.delete` step deletes a namespace's rows, or a user's by `user_id`, after
+`chunk_terms.erase`, under the legal-hold filter, and again when a hold is released.
+Retention gives the table the TTL of `chunks` (`LOOM_RETENTION_CHUNKS_DAYS` and each
+namespace's `retention_days`), with no warm tier. A restamp rewrites the stamp columns
+by `ALTER UPDATE` and never writes a patch part, which would turn off a codes-first read
+of the table, and no statement updates the vector.
+At an embedding rebuild's publication the table is published empty at the new width
+(`derive_copy`, [provider reconfiguration](provider-reconfiguration.md#rebuild-staging)).
 
 ## Text indexes and lexical search
 
@@ -2410,8 +2470,9 @@ carried). It is visible to the next `FINAL` read, keeps prior versions in `memor
 Only automatic retirement without permanent refusal has a restore window. Physical removal
 is for erasure, documents removed for privacy and the decisions mined from them, stale
 vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
-chunk versions of imported documents, and an instance transfer's stored bundle and older
-versions.
+chunk versions of imported documents, an instance transfer's stored bundle and older
+versions, and the audit chain's markers of removed receipts once expiry covers their
+windows.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -2463,14 +2524,15 @@ versions.
     AND (embedding_model, source_uri, doc_version) IN {rows:Array(Tuple(String, String, UInt64))}
   ```
 
-  then deletes the postings of the same versions (Postings, below), then runs the same
+  then runs the same delete on `loom.chunk_ivf`, the coded copy of their vectors, then
+  deletes the postings of the same versions (Postings, below), then runs the same
   delete on `loom.chunk_supersessions`. Chunks go first: a supersession row removed
-  while its chunks are readable would make them live through
+  while its chunks or their copies are readable would make them live through
   [the live-chunk predicate](#the-live-chunk-predicate). The supersession rows go last:
   the [postings ranking](#rank-then-read-rows) leaves out the versions the table lists,
   so a version whose postings are stored is not ranked while its row is. A pass that
   stops between two of the statements leaves the supersession rows, and a later pass
-  reads them and sends the three deletes again. When term rows of one statement's
+  reads them and sends the four deletes again. When term rows of one statement's
   versions are stored after their delete, the supersession rows of those versions stay
   as well and the pass record counts them under `postings_kept`. A namespace that holds
   no posting, which the pass reads once a batch, is sent no delete of postings: each is
@@ -2482,13 +2544,13 @@ versions.
   64 KiB a statement.
 
   A pass is bounded three ways. After it reads a batch and before it deletes any of it,
-  it reads `system.mutations` and ends while a mutation of `chunks`,
+  it reads `system.mutations` and ends while a mutation of `chunks`, `chunk_ivf`,
   `chunk_supersessions` or `discussion_turns` is unfinished, and, until it has sent a
   delete of postings that is not waited for, while one of `chunk_terms` is. After that
   delete the postings are left out of the read: its mutation would end the pass that
   sent it. It sends at most 16 lists across every namespace: each delete of turn maps
-  is one, and so is each list of versions, which sends one delete to `chunks` and one
-  to `chunk_supersessions`, and up to two to `chunk_terms`. A pass whose lists run out
+  is one, and so is each list of versions, which sends one delete each to `chunks`,
+  `chunk_ivf` and `chunk_supersessions`, and up to two to `chunk_terms`. A pass whose lists run out
   among a batch's turn maps keeps its cursor before the batch, and the next pass deletes
   the rest of the maps and then the chunks. It
   starts no batch past 80% of its deadline. The cursor is the last key whose deletes
@@ -2556,6 +2618,13 @@ versions.
   removes the postings of such a chunk at its next check, once two reads 120 s apart
   find the version without a chunk. The `chunk_terms.erase` step waits out a fill
   statement that started less than 130 s before it.
+
+- **The coded copy** (`chunk_ivf`) loses its rows by lightweight deletes beside the
+  chunks they copy, never by a partition drop: a partition holds the rows of other
+  namespaces. `chunks.delete_versions` and the two purges delete a version's copy rows
+  after its chunk rows; the `chunk_ivf.delete` step deletes a namespace's rows, or a
+  user's by `user_id`, under the legal-hold filter, and the compaction pass applies the
+  table's deleted mask ([the coded copy](#the-coded-copy-of-document-vectors)).
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope and issues one
@@ -2649,6 +2718,16 @@ versions.
   it ended, drops what the transfer no longer keeps: a run, a part request, a read of a
   stored bundle an erasure reached, and the worker's pass over what a run cut off left. A
   part is up to 4 MiB, so the bundle is never rewritten in place.
+
+- **The audit verifier** deletes the `erased` and `revoked` markers of
+  `loom.audit_removal_markers` in the windows the receipt stream's expiry coverage has
+  reached, as it advances that coverage (`drop_covered_removed` in
+  `server/insights/store/audit_markers.py`): a recount
+  there reads fewer receipts as lawful without them. It counts them first by the table's
+  key and sends a lightweight `DELETE FROM` only when there is one, not waited for
+  (`lightweight_deletes_sync = 0`). The markers' TTL, two days past the longest receipt
+  retention the setting accepts, removes them when the verifier does not
+  ([the receipt stream](../features/observability/audit.md#the-receipt-stream)).
 
 - **The privacy purges** delete every version and copy of a document removed for privacy
   (`knowledge_document_purge`, `server/knowledge/store/document_purge.py`) and of the
@@ -2744,11 +2823,19 @@ versions.
   erasure. The other tables are narrow and keep `ALTER TABLE … DELETE`: its rewrite is
   cheap, and the bytes leave when it finishes. The saga polls each mutation by an embedded
   tag, and a residue census checks the result.
-- **A user erasure's verifier rewrite** (`verified_by.scrub`) is an `ALTER TABLE … UPDATE`
-  of `verified_by` alone on `loom.memory` and `loom.memory_versions`, over the rows of
-  any writer in the org that name the user as their verifier. It keeps each row's
-  version, so a `FINAL` read serves the same row with `<erased>` as its verifier, and the
-  census counts the rows that still name the user.
+- **A user erasure's principal rewrite** (`memory_principals.scrub`) is a set of
+  `ALTER TABLE … UPDATE`s on `loom.memory` and `loom.memory_versions`. One sets
+  `verified_by` and `locked_by` over the rows of any writer in the org that name the user
+  as their verifier or lock holder, each column rewritten only where it names them. The
+  others set `actor` on the versions the user wrote of the memories not their own, and
+  `source_trace` (`replaceRegexpAll`, the rest of the trace kept) on the versions whose
+  `resolve:` marker names them: a mutation takes no subquery, so the step reads those
+  memories from `loom.memory_versions` first (`memory_names`, with the heads and the
+  journal under the Postgres authority) and binds them as `(namespace, memory_id)` pairs,
+  as many to a statement as its URL carries (`ch_params.URL_PARAM_BYTES`: a mutation's
+  parameters ride its URL). Each keeps each row's version, so a `FINAL` read serves the
+  same row with `<erased>` in place of the user, and the census counts the rows that
+  still name the user.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
@@ -3104,7 +3191,7 @@ client is gone only when the statement is read-only: the driver sets
 `cancel_http_readonly_queries_on_client_close`, which applies at `readonly` 1 or 2. A read
 sent without `readonly` runs on to its class deadline after its slot was released. A read of
 the block is sent with `readonly = 2`, the level at which a statement still carries its own
-settings, and is gone from `system.processes` within a second of the cut, logged with code 394. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's patch-part probe, whose reading every search uses. The key-axis probe runs as a task of its own with an empty context, so no block reaches it. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
+settings, and is gone from `system.processes` within a second of the cut, logged with code 394. A streamed read whose generator other tasks resume and close carries `STOPS_WHEN_CUT` in its own settings instead, since no block can span it: the evidence pack's monthly read summary. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's patch-part probe, whose reading every search uses. The key-axis probe runs as a task of its own with an empty context, so no block reaches it. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
 whether `n` slots are free and no statement waits for one. The reads of a search's taken-up
 namespaces use both ([`namespace_scope: taken_up`](../features/memory/search-and-ask.md#filters-and-scope)):
 they start only with room, and the dense read of each namespace stops when it is cut.
@@ -3381,8 +3468,11 @@ built, tasks spawned inside it included, or sends `ch.decision_settings()` itsel
 funnels that do are the erasure residue census, the speaker erasure's census and its read
 of the copies below the head of a passage gone since the preview, the org deletion's
 residue count, the residue count of a released hold's documents and the whole speaker
-release runner, a document purge's read of the originals the stored versions of held
-documents name, the directory read of a person's spellings, the revocation
+release runner, the reads of the legal holds an erasure works beside, which say what its
+steps keep, its record of held documents writes and a release erases
+(`server/erasure/store/steps_held.py`), a document purge's read of the originals the
+stored versions of held documents name, the directory read of a person's spellings, the
+revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the
 restricted or closed directory rows of one org and of several, the provisioning decision
 of a cell that requires SCIM provisioning (under the Postgres authority its reads of the

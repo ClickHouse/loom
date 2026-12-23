@@ -322,7 +322,9 @@ limit needs a higher limit for the container.
 A supervised worker failed three passes in a row; the supervisor logs
 `<worker>: DEGRADED`. A streak counts passes, so an hourly worker fires on its third failed
 pass. A process that loses the workers lease exports a streak of 0 from then on, so the
-new holder's passes decide.
+new holder's passes decide, and a worker held for an LLM under `LOOM_LLM_PROVIDER=none`
+exports 0 from the moment `none` takes effect, whatever wait it is in: it starts no pass,
+and a pass already running exports 0 if it ends while `none` still holds.
 
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, the process that ran it and its error
@@ -333,8 +335,15 @@ including the grants to check when a remote replica answers code 497.
 
 ## LoomWorkerFailingOften
 
-A worker failed at least 5 passes in 30 minutes, over half of its passes, without three
-in a row: a frequent worker failing on and off, whose streak keeps resetting.
+A worker failed at least 5 passes in 30 minutes, over half of its passes, while its
+failure streak reads under 3: a frequent worker failing on and off, whose streak keeps
+resetting.
+
+A worker held for an LLM under `LOOM_LLM_PROVIDER=none` runs no further pass, but its
+failures stay in the 30-minute window, including that of a pass running when `none` took
+effect. The alert fires while they meet its condition and clears at most 30 minutes after
+the last of them. A held worker's streak reads 0, so when failures that meet the condition
+end in 3 or more in a row, this alert fires in place of `LoomWorkerFailing`.
 
 First step: the worker's passes in `/v1/admin/workers.status` and its log lines, which
 name the errors; an intermittent failure is often a timeout against ClickHouse or
@@ -350,7 +359,10 @@ interval. A pass with a failed leg is no success, so a worker that keeps finishi
 failed leg fires here even while its passes end. The age starts at the worker's last
 successful pass in the deployment when the process starts it, or at the process start when
 none is recorded, and a process that stops running the worker (a lost lease) stops
-exporting it, so the new holder's passes decide.
+exporting it, so the new holder's passes decide. A worker held for an LLM under
+`LOOM_LLM_PROVIDER=none` exports no age from the moment `none` takes effect, since it runs
+no pass and `workers.status` reads it off; its age starts again at its first look once an
+LLM is in force.
 
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, its status and its error ([worker status](monitoring.md#worker-status)). A worker
@@ -1664,6 +1676,55 @@ Then, for the source it names:
 - Raise the source's `permission_lag_bound_s` only if the upstream lets a reader keep a
   document that long after their access was removed: re-send its assignment with the
   longer bound. The bound is how late a revoked reader may still be shown a copy.
+
+## LoomChatAppDeadLetters
+
+The chat app's store holds turns in `dead`: each failed `store.max_attempts` times (5 by
+default) and is not asked again until someone replays it. The rule is the
+[chat app chart's](../../chat_app/chart/README.md), with no wait: the app reads its store
+every few seconds into `loom.chat_app.dead_turns` and exports it each
+`telemetry.export_interval_s`.
+
+First step: list the dead turns, newest first, with each one's attempts and the reason of
+its last failure:
+
+```bash
+chat-app --config /etc/loom-chat-app/config.yaml replay --list
+```
+
+The same rows are in the store, for a store you can query (Postgres, or the embedded
+file with `sqlite3`):
+
+```sql
+SELECT turn_id, attempts, reason, updated_at FROM chat_turns
+WHERE state = 'dead' ORDER BY updated_at DESC LIMIT 50;
+```
+
+A reason such as `backend_unavailable` or `loom_5xx` says Loom failed for longer than the
+attempts last; fix that first ([chat app failures](../architecture/chat-app.md#failures)).
+Then `chat-app replay <turn_id>` sends one turn back to be answered with its attempts
+reset, and the alert clears once no dead turn is left. A turn left dead is deleted with
+the others after `store.retention_days`.
+
+## LoomChatAppNotReady
+
+For 5 minutes, a chat app replica failed a readiness check, named by the alert's `check`
+label, or no replica of the release exported its readiness for 10 minutes (`check`
+`no_telemetry`). A replica that is not ready still stores and acknowledges its events,
+but every question it picks gets the unavailable sentence and none reaches Loom.
+
+First step: the [readiness table](chat-app.md#readiness) gives each check's cause and its
+fix. The replica's `readiness_changed` log line names every failing check with what it
+points at, such as `namespace_unreachable:policies`, its status file
+(`/run/chat-app/ready.json` under the chart) holds the check names, and each question
+refused meanwhile logs a `not_ready_refusal` error line with its request id.
+
+- `no_telemetry`: no replica runs, or none reaches the collector. Check the Deployment's
+  Pods, `telemetry.otlpEndpoint` and the NetworkPolicy's egress to the collector.
+- `contract_too_old` during a Loom upgrade: replicas of the old build answer without a
+  field the app reads, and the check clears once every Loom replica serves the new one.
+- `embedded_store_taken`: a second Pod opened the embedded store's file, which serves one
+  replica; the chart's `Recreate` strategy keeps an upgrade from doing so.
 
 ## Related
 

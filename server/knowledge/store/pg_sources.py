@@ -34,7 +34,9 @@ from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     READS_AS,
+    MappedSource,
     json_object,
+    stored_reads_as,
 )
 
 TABLE = "loom.knowledge_sources"
@@ -327,7 +329,8 @@ async def reads_as_rows(
     hidden: Sequence[str],
     readable: Mapping[str, Any] | None,
     limit: int,
-) -> list[tuple[str, str, tuple[str, ...]]]:
+    with_principals: bool,
+) -> list[MappedSource]:
     """`sources.reads_as_rows` on the Postgres registry: the same rows, cut in the
     statement; `readable` leaves out the collections the caller cannot read (`_readable`).
     Options that do not parse map nothing; CASE, not AND, guards the cast."""
@@ -335,7 +338,7 @@ async def reads_as_rows(
         return []
     scope, extra = _readable(readable)
     found = await pg.fetch(
-        f"SELECT namespace, name, options_json FROM {TABLE} "
+        f"SELECT namespace, name, source_id::text AS source_id, options_json FROM {TABLE} "
         "WHERE org = $1 AND active AND NOT pending_delete "
         "AND COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
         f"THEN jsonb_typeof(options_json::jsonb -> '{READS_AS}') = 'object' "
@@ -348,14 +351,49 @@ async def reads_as_rows(
         limit,
         *extra,
     )
-    return [(str(r["namespace"]), str(r["name"]), _mapped_labels(r["options_json"])) for r in found]
+    return [
+        MappedSource(
+            str(r["namespace"]),
+            str(r["name"]),
+            str(r["source_id"]),
+            *_mapping(json_object(r["options_json"]), with_principals=with_principals),
+        )
+        for r in found
+    ]
 
 
-def _mapped_labels(options_json: str) -> tuple[str, ...]:
-    """The labels a row's stored `reads_as` mapping names, as ClickHouse's
-    `JSONExtractKeys` reads them: none unless the mapping is an object."""
-    mapping = json_object(options_json).get(READS_AS)
-    return tuple(mapping) if isinstance(mapping, dict) else ()
+def _mapping(
+    options: dict[str, Any], *, with_principals: bool
+) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
+    """A row's `reads_as` as `sources.reads_as_rows` answers it: its labels, as
+    ClickHouse's `JSONExtractKeys` reads them, and `with_principals` the mapping as a reader
+    takes it ({} without)."""
+    mapping = options.get(READS_AS)
+    labels = tuple(mapping) if isinstance(mapping, dict) else ()
+    return labels, (stored_reads_as(options) or {}) if with_principals else {}
+
+
+async def kinds_of(
+    org: str, names: Sequence[tuple[str, str]], ids: Sequence[str]
+) -> list[tuple[str, str, str, str]]:
+    """`(namespace, name, source_id, kind)` of each registration one of `names` or `ids`
+    names, active or not."""
+    held = [(ns, name) for ns, name in names if _held(ns, name)]
+    wanted = _names(ids)
+    if not (held or wanted) or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT namespace, name, source_id::text AS source_id, kind FROM {TABLE} "
+        "WHERE org = $1 AND ((namespace, name) IN (SELECT * FROM unnest($2::text[], $3::text[])) "
+        "OR source_id::text = ANY($4::text[]))",
+        org,
+        [ns for ns, _ in held],
+        [name for _, name in held],
+        wanted,
+    )
+    return [
+        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["kind"])) for r in found
+    ]
 
 
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
@@ -751,21 +789,32 @@ _DISCOVERS = (
     "THEN (options_json::jsonb -> 'discover_org_wide') = 'true'::jsonb END, false) "
     "AS discover_org_wide"
 )
+# The recheck age a row's stored options hold, as ClickHouse reads it
+# (`source_access.active_sources`): 0 for options that do not parse, no key, or a value
+# not written as a whole number. `json`, not `jsonb`, keeps the number as written, so
+# 60.0 and 1e2 read 0 there too.
+_RECHECK_AFTER = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'json') "
+    "THEN CASE WHEN json_typeof(options_json::json -> 'recheck_after_s') = 'number' "
+    "AND pg_input_is_valid(options_json::json ->> 'recheck_after_s', 'bigint') "
+    "THEN (options_json::json ->> 'recheck_after_s')::bigint END END, 0) AS recheck_after_s"
+)
 
 
 async def mirrored_registrations(
     org: str, namespaces: Sequence[str], *, mappings: bool = False
 ) -> list[dict[str, Any]]:
     """The active mirrored rows of `namespaces`: the native ones and every worker row, with
-    its config, worker subject and `discover_org_wide`, which the caller filters
-    (`source_access`), and with `mappings` its stored options."""
+    its kinds, config, worker subject, `discover_org_wide` and `recheck_after_s`, which
+    the caller filters (`source_access`), and with `mappings` its stored options."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
     found = await pg.fetch(
-        "SELECT namespace, name, credential_mode, source_id::text AS source_id, owner_subject, "
-        f"worker_subject, config_json, {'options_json, ' if mappings else ''}{_DISCOVERS} "
-        f"FROM {TABLE} WHERE org = $1 "
+        "SELECT namespace, name, kind, source_kind, credential_mode, source_id::text AS "
+        "source_id, owner_subject, worker_subject, config_json, "
+        f"{'options_json, ' if mappings else ''}{_DISCOVERS}, "
+        f"{_RECHECK_AFTER} FROM {TABLE} WHERE org = $1 "
         "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,

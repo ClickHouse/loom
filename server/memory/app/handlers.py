@@ -1868,8 +1868,9 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     """Bulk-tombstone for `memory.clear`.
 
     Defenses: a concrete `user_id` or `agent` other than `'-'` is required (`"*"` opens
-    an axis; a scope-less clear is `erasure.request_namespace`'s job), and
-    `confirm_subject` must match one (guard against UI-dropdown accidents).
+    an axis; a scope-less clear is the job of `erasure.request` with
+    `scope_type: namespace`), and `confirm_subject` must match one (guard against
+    UI-dropdown accidents).
 
     Same tombstone semantics as `memory.delete`.
     """
@@ -1888,9 +1889,10 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
                 "code": "MISSING_SCOPE",
                 "message": (
                     "memory.clear requires a concrete `user_id` or `agent` other than '-' "
-                    '("*" means every value of that field). For namespace-wide clearing use '
-                    "erasure.request_namespace (full saga, cross-system "
-                    "cascade, auditable)."
+                    '("*" means every value of that field). Clearing a whole namespace is an '
+                    "erasure: its admin asks for it with erasure.request and scope_type "
+                    "namespace over HTTP, with `loom erasure request --namespace <namespace>`, "
+                    "or with Erase data on the dashboard."
                 ),
             },
         )

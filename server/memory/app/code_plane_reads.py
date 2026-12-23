@@ -554,15 +554,15 @@ async def user_file_dirs(
     org: str, user_id: str, namespaces: Sequence[str] | None, *, scope: ReadFilters
 ) -> list[str]:
     """The parent directories of the files the user's live memories in
-    `namespaces` (None: every namespace) and inside `scope` name, in path order,
-    each once."""
+    `namespaces` (None: every namespace but the reserved ones) and inside `scope` name, in
+    path order, each once."""
     dirs: dict[str, None] = {}
     for f in await reads.user_file_paths(org, user_id, namespaces, scope=scope):
         dirs.setdefault(f.rsplit("/", 1)[0] if "/" in f else f, None)
     return list(dirs)
 
 
-async def undecided_pr_decisions(pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], int]:
-    """Per (org, trunk) with any, the live undecided decisions read back from merged PRs:
+async def undecided_pr_decisions(org: str, trunks: Sequence[str]) -> dict[str, int]:
+    """Per trunk of `org` with any, the live undecided decisions read back from merged PRs:
     the repository card's Review count."""
-    return await reads.undecided_pr_decisions(pairs)
+    return await reads.undecided_pr_decisions(org, trunks)

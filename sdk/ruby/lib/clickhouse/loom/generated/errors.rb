@@ -685,6 +685,11 @@ module ClickHouse
       CODE = "LIVE_CARD_LOCKED"
     end
 
+    # `LLM_DISABLED`: HTTP 409. 409 — the op needs a server-side LLM, which `LOOM_LLM_PROVIDER=none` turns off.
+    class LlmDisabled < Error
+      CODE = "LLM_DISABLED"
+    end
+
     # `LOCKED`: HTTP 423. 423 — nothing was stored because what the call changes is locked: a memory under a lock (only its user unlocks it), a document mirrored from a repository file (edit that file and commit), or a…
     class Locked < Error
       CODE = "LOCKED"
@@ -1708,6 +1713,7 @@ module ClickHouse
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
       "LEGAL_HOLD" => LegalHold,
       "LIVE_CARD_LOCKED" => LiveCardLocked,
+      "LLM_DISABLED" => LlmDisabled,
       "LOCKED" => Locked,
       "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,

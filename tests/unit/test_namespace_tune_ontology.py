@@ -223,10 +223,11 @@ async def test_no_draft_reads_no_writers(world: World) -> None:
 @pytest.mark.parametrize(
     ("registered", "stored"),
     [
-        # Rejected as drafted, from a point write's stem or an extraction's double stem.
+        # Rejected as drafted, from the stem triples store or a double stem stored triples
+        # can also hold.
         ("found_by", "found_by"),
         ("find_by", "find_by"),
-        # Registered by hand: blocks both the point write's and the extraction's form.
+        # Registered by hand: blocks both the stem and the double stem.
         ("founded_by", "found_by"),
         ("founded_by", "find_by"),
         # A seed relation's name, stored by retiring the relation: an entry of the
@@ -319,6 +320,20 @@ async def test_an_llm_free_read_reads_no_sample_and_calls_no_model(
     assert drafts == [] and world.calls == [] and out.model_used is False
     assert world.typed_with is None
     assert run.skipped == ["ontology.entity_types: LOOM_READS_LLM_FREE makes reads LLM-free"]
+
+
+@pytest.mark.asyncio
+async def test_a_server_with_no_llm_reads_no_sample_and_calls_no_model(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    monkeypatch.setattr(settings, "llm_model", "")
+    drafts, out, run = await _drafts(draft_entity_types=True)
+    assert drafts == [] and world.calls == [] and out.model_used is False
+    assert world.typed_with is None
+    assert run.skipped == [
+        "ontology.entity_types: LOOM_LLM_PROVIDER=none runs no server-side LLM job"
+    ]
 
 
 @pytest.mark.asyncio

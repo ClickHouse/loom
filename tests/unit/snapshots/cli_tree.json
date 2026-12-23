@@ -1,7 +1,7 @@
 {
  "prog": "loom",
  "usage": null,
- "description": "Loom — vendor-neutral agent memory plane on ClickHouse. The SDK's commands, from `login`, come first; the server package's client and operator commands follow.",
+ "description": "Loom — vendor-neutral agent memory plane on ClickHouse. `compliance` and the SDK's commands, from `login`, come first; the server package's client and operator commands follow.",
  "epilog": null,
  "formatter_class": "argparse:HelpFormatter",
  "add_help": true,
@@ -71,6 +71,469 @@
    "help": null,
    "metavar": "COMMAND",
    "subcommands": {
+    "compliance": {
+     "prog": "loom compliance",
+     "usage": null,
+     "description": "`loom compliance export | verify`: an org's evidence pack, exported and checked offline.\n\n  loom compliance export --from 2026-01-01 --to 2026-01-31\n  loom compliance export --from 2026-01-01 --to 2026-01-31 --check\n  loom compliance verify evidence-acme-20260101-20260201.zip\n\n`export` asks `compliance.export` for the plan (the window as the pack covers it and each\nfile's size estimate), prints it, then streams the pack from POST /v1/compliance/pack into\nthe file through `<file>.partial`, renamed once the stream ended. A date --from starts at\nthat day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC\nwhen it names no zone. --check stops after the plan. Org admin of the org, or platform\nadmin for any org (--org). Exit 0 when written, 1 on a refusal, a server out of reach or\na file that could not be written, 2 when the stream was cut short (the partial file is\ndeleted).\n\n`verify` needs no login, no configuration and no network: it checks the manifest's\nsignature under the pack's key history (or the keys --trusted-key pins), the manifest's\ndigest and every file's digest and size. Exit 0 verified, 1 altered or signed by another\nkey, 2 incomplete or unreadable.\n\nThe operator's `loom compliance verify-chain` is a server command: it checks the audit\ncheckpoint chain with database access, and is not part of this family.\n",
+     "epilog": null,
+     "formatter_class": "argparse:RawDescriptionHelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "action"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "action",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": "ACTION",
+       "subcommands": {
+        "export": {
+         "prog": "loom compliance export",
+         "usage": null,
+         "description": "Ask compliance.export for the pack's plan, print the window and each file's size estimate, then stream the pack from /v1/compliance/pack into the file.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "from_",
+            "to",
+            "sections",
+            "read_rows",
+            "out",
+            "check",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "from_",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_compliance:_datetime_arg",
+           "required": true,
+           "help": "window start: a date (its 00:00 UTC) or an ISO 8601 time",
+           "metavar": "DATE"
+          },
+          {
+           "option_strings": [
+            "--to"
+           ],
+           "dest": "to",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_compliance:_datetime_arg",
+           "required": true,
+           "help": "window end: a date (the whole day is covered) or an ISO 8601 time (excluded)",
+           "metavar": "DATE"
+          },
+          {
+           "option_strings": [
+            "--sections"
+           ],
+           "dest": "sections",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_compliance:_sections",
+           "required": false,
+           "help": "the sections, of audit, reads_summary, erasures (default: every section)",
+           "metavar": "A,B"
+          },
+          {
+           "option_strings": [
+            "--read-rows"
+           ],
+           "dest": "read_rows",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "add the read-audit rows file after the summary (default: the summary only)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--out"
+           ],
+           "dest": "out",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the pack's file (default: the server's name)",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--check"
+           ],
+           "dest": "check",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the plan only; write no file",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the plan, with path and bytes once written",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        },
+        "verify": {
+         "prog": "loom compliance verify",
+         "usage": null,
+         "description": "Check an evidence pack with no login, configuration or network. Exit 0 verified, 1 altered or signed by another key, 2 incomplete or unreadable.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "pack"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "trusted_key"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "pack",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the pack's zip file",
+           "metavar": "PACK"
+          },
+          {
+           "option_strings": [
+            "--trusted-key"
+           ],
+           "dest": "trusted_key",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a verifier key the signature must be by (repeatable; default: the pack's key history)",
+           "metavar": "VKEY"
+          }
+         ]
+        },
+        "verify-chain": {
+         "prog": "loom compliance verify-chain",
+         "usage": null,
+         "description": "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.compliance_chain:_cmd_verify_chain"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "start",
+            "end",
+            "all",
+            "json"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "start",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "First window, a date (its 00:00Z) or an ISO time (default: --to less 7 days)",
+           "metavar": "DATE"
+          },
+          {
+           "option_strings": [
+            "--to"
+           ],
+           "dest": "end",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "End of the range, a date (through its whole day) or an ISO time (default: now)",
+           "metavar": "DATE"
+          },
+          {
+           "option_strings": [
+            "--all"
+           ],
+           "dest": "all",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Print every window, verified ones included",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Print one JSON object",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "export": "loom compliance export",
+        "verify": "loom compliance verify",
+        "verify-chain": "loom compliance verify-chain"
+       },
+       "choices_help": [
+        {
+         "dest": "export",
+         "help": "write the org's evidence pack for a window to a file",
+         "metavar": "export"
+        },
+        {
+         "dest": "verify",
+         "help": "check a pack offline: its signature, manifest and every file",
+         "metavar": "verify"
+        }
+       ]
+      }
+     ]
+    },
     "login": {
      "prog": "loom login",
      "usage": null,
@@ -363,7 +826,7 @@
     "call": {
      "prog": "loom call",
      "usage": null,
-     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |\nerasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |\nrename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |\ngit-hook | runs | guardrails | why | pr | catch-up | questions | parity`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows, then how many join requests wait for you\n(`loom worklist --help`).\n\n`loom erasure speaker preview` lists where one person's words and items are across a\nnamespace's sources and what an erasure would change, and changes nothing in the sources;\n`loom erasure speaker erase` erases what a saved preview answered, and `loom erasure\nstatus` and `list` follow the erasures (`loom erasure --help`).\n\n`loom sources catalog` prints each source's catalogue card in a namespace, and with\n`--lint` the findings on its texts (`loom sources --help`).\n\n`loom live source add` connects a live source, reading its credential from a file,\nstandard input or an environment variable, never an argument; `set-spec` and `approve`\nstore and approve its spec by digest, `check`, `list`, `rotate` and `remove` follow and\nchange it, and `loom live query` runs one of its named operations (`loom live --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions, `loom namespace requests` the join requests that wait for you, and\n`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines or characters, and `loom docs grep` prints the lines that\nmatch a pattern as `path:line:text`. `loom docs stale` lists the sections whose code\nchanged since they were written, `loom docs confirm` records that one still holds,\n`loom docs enable` turns a repository's Markdown files into documents, and\n`loom docs check` checks stored documents, or a branch's Markdown files before they merge\n(`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print\nwhere a name is defined, what calls it and what a file declares, from the code index, one\nplace a line (`loom lookup --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs` lists your active runs with their state, worktree, branch and checks, or with\n`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`\nprints a namespace's runs, `loom runs grade` records whether a closed run's result held\nup, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,\nfrom the decisions of the runs behind it, with a preview and the command that applies it\nwith gh, and with `--apply` writes it (`loom pr decisions --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\n`loom parity run` replays a baseline search system's recorded queries against the server\nunder read-only tokens and writes a report of coverage, recall and identifier parity, with\nan exit code from its thresholds (`loom parity --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
+     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |\ncompliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |\nagent-use | rename-plan | lookup | suites | definitions | ontology | learnings | stewardship |\ntasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows, then how many join requests wait for you\n(`loom worklist --help`).\n\n`loom erasure speaker preview` lists where one person's words and items are across a\nnamespace's sources and what an erasure would change, and changes nothing in the sources;\n`loom erasure speaker erase` erases what a saved preview answered, and `loom erasure\nstatus` and `list` follow the erasures (`loom erasure --help`).\n\n`loom sources catalog` prints each source's catalogue card in a namespace, and with\n`--lint` the findings on its texts (`loom sources --help`).\n\n`loom live source add` connects a live source, reading its credential from a file,\nstandard input or an environment variable, never an argument; `set-spec` and `approve`\nstore and approve its spec by digest, `check`, `list`, `rotate` and `remove` follow and\nchange it, and `loom live query` runs one of its named operations (`loom live --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions, `loom namespace requests` the join requests that wait for you, and\n`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines or characters, and `loom docs grep` prints the lines that\nmatch a pattern as `path:line:text`. `loom docs stale` lists the sections whose code\nchanged since they were written, `loom docs confirm` records that one still holds,\n`loom docs enable` turns a repository's Markdown files into documents, and\n`loom docs check` checks stored documents, or a branch's Markdown files before they merge\n(`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print\nwhere a name is defined, what calls it and what a file declares, from the code index, one\nplace a line (`loom lookup --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs` lists your active runs with their state, worktree, branch and checks, or with\n`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`\nprints a namespace's runs, `loom runs grade` records whether a closed run's result held\nup, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,\nfrom the decisions of the runs behind it, with a preview and the command that applies it\nwith gh, and with `--apply` writes it (`loom pr decisions --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\n`loom parity run` replays a baseline search system's recorded queries against the server\nunder read-only tokens and writes a report of coverage, recall and identifier parity, with\nan exit code from its thresholds (`loom parity --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": false,
@@ -15339,7 +15802,7 @@
     "worklist": {
      "prog": "loom worklist",
      "usage": null,
-     "description": "`loom worklist`: what waits for a person's decision in a namespace, by kind.\n\n  loom worklist\n  loom worklist --namespace team -v\n  loom worklist --namespace team --kind conflict --limit 20\n  loom worklist --namespace team --kind proposal --window-days 7\n  loom worklist --namespace team --kind upstream_changed\n  loom worklist --namespace team --upstream runbooks/deploy\n  loom worklist --namespace team --json\n\n`--namespace` defaults to the token's default namespace, as `loom call` reads it, and the\ncommand says so on standard error.\n\nWithout `--kind` the command prints each kind `namespace.worklist` read for you that has\nsomething waiting, in the server's fixed order, on three lines: its name, how many things\nof it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,\non how many changed upstream keys or, for `conflict`, in how many open conflicts, and the\nrole and the operation that settle it; why its rows wait; and the command to run next.\nThat is the command that reads one row of the kind (for `duplicate`, the listing that\nholds the ids its settling operation takes; for `link_suggestion`, the listing that holds\nthe hash an accept takes), or the command that settles one: for `channel_pending_notice`\nthe server CLI's `loom knowledge source update`, which prints the channel's notice and the\ncommand that confirms it, with the dashboard place to use without it and how to settle a\nchannel without reading it, and for any other kind `loom call <operation>` on its settling\noperation, to which `--help` adds the operation's fields. When no new suggestions are\nbeing made, a fourth line under `link_suggestion` says why: they are off, or their cost\nlimit is reached. Nothing is listed. One line counts the kinds with nothing waiting,\n`nothing waiting in the other N kinds`, or, when nothing waits at all,\n`nothing waiting in the N kinds read in <namespace>`; `-v` prints them as the others,\neach with its reason, and `--kind` prints the kind it names either way.\n\nIn a printed command `REF` stands for the first cell of a row as `--kind` lists it,\n`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SOURCE` for\nits target key, `SEEDER` for the producer a learning names after its reference, and `N`\nfor its revision.\n\nA kind that was not read is printed under `not listed` with its cause and never with a\nnumber: `not shown to your role` names the role that lists it, and `could not be read`\nnames the error code. Nothing there says whether anything of the kind waits, and no\ncommand is named for it.\n\n`--kind K` also lists that kind: at most `--limit` rows (1 to 100; default: the\noperation's), with how many of the kind's total they are. A memory row prints its key,\nits writer, how often its key was served to agents in the window and how long ago it was\nwritten; then, each when there is one, who verified it, the runs its key was served to in\nthe window with their grades, and its steward with what keeps the steward from acting\nand who acts instead. It never prints a value or an id. A row of `evidence_changed`\nprints after its key whether the document it cites changed (`source_changed`) or is gone\n(`source_gone`). Anything else that waits prints its reference first, which is what the\nkind's command takes; then its label when that says more, its state, what it names with\nthe agent of a memory, for how long it has waited, and its steward.\n\n`--kind upstream_changed` lists the memories resting on an upstream key that changed\nafter they were written or confirmed, under one header per upstream key: the key, how it\nchanged, when and by whom, how many memories rest on it and the key that replaced it.\nEach memory prints its key, the relation of its link, its writer and how many rows of\nother writers at its key the same settle covers. Under it a `settle:` line is the\n`call memory.link` the server sent as the entry's `keep_call`, which keeps the memory\nresting on the upstream, moved to the key that replaced it when one did. Under a memory\nwhose upstream was retired or expired, a `remove:` line is the `call memory.link` that\nremoves the link, for when the memory no longer rests on that upstream. Under a memory set\naside for its premise whose upstream holds again (`reinstated`), the `settle:` line keeps\nit set aside and a `restore:` line is the `call memory.set_aside` that brings it back.\nEach is printed as the kind's command is. `--upstream KEY` lists the memories resting on\nthat one key.\n\n`--window-days` sets the UTC days, today included, the served reads and the runs are\ncounted over (1 to 90; default: the operation's).\n\nAbove the rows one line says when no run number could be printed: `runs are not\nrecorded` on a deployment that keeps no read receipts, `the runs could not be read`\nwhen their read failed. A run number is printed only when the server read it. Under rows\nthat print grades, `grades:` says what a grade covers. `fallback steward:` names the\naccount that acts for a steward who cannot, under rows of memories or documents.\n\nLast, one line counts the join requests of the org that wait for you to decide them\n(`grants.pending_for_me`), with the command that lists them, `loom namespace requests`.\nIt is left out when none waits; when they could not be read, a line on standard error\nsays so.\n\n`--json` prints the operation's answer, and reads no join request. Without it, what the\nanswer says about itself is printed on standard error after the text: the fields the\nserver did not apply and each part of the answer that is missing. With `--json` they are\ninside the answer.\n\nExit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server\ndoes not know the kind `--kind` names (`upstream_changed` with `--upstream`), and when\nthe server refuses the call. Exit 2, before any request, for a `--limit` or a\n`--window-days` outside its bounds.\n",
+     "description": "`loom worklist`: what waits for a person's decision in a namespace, by kind.\n\n  loom worklist\n  loom worklist --namespace team -v\n  loom worklist --namespace team --kind conflict --limit 20\n  loom worklist --namespace team --kind proposal --window-days 7\n  loom worklist --namespace team --kind upstream_changed\n  loom worklist --namespace team --upstream runbooks/deploy\n  loom worklist --namespace team --json\n\n`--namespace` defaults to the token's default namespace, as `loom call` reads it, and the\ncommand says so on standard error.\n\nWithout `--kind` the command prints each kind `namespace.worklist` read for you that has\nsomething waiting, in the server's fixed order, on three lines: its name, how many things\nof it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,\non how many changed upstream keys or, for `conflict`, in how many open conflicts, and the\nrole and the operation that settle it; why its rows wait; and the command to run next.\nThat is the command that reads one row of the kind (for `duplicate`, the listing that\nholds the ids its settling operation takes; for `link_suggestion`, the listing that holds\nthe hash an accept takes), or the command that settles one: for `channel_pending_notice`\nthe server CLI's `loom knowledge source update`, which prints the channel's notice and the\ncommand that confirms it, with the dashboard place to use without it and how to settle a\nchannel without reading it, the same for `channel_proposed`, whose channel a person adds\nthe app to after confirming it, and for any other kind `loom call <operation>` on its\nsettling operation, to which `--help` adds the operation's fields. When no new suggestions are\nbeing made, a fourth line under `link_suggestion` says why: they are off, or their cost\nlimit is reached. Nothing is listed. One line counts the kinds with nothing waiting,\n`nothing waiting in the other N kinds`, or, when nothing waits at all,\n`nothing waiting in the N kinds read in <namespace>`; `-v` prints them as the others,\neach with its reason, and `--kind` prints the kind it names either way.\n\nIn a printed command `REF` stands for the first cell of a row as `--kind` lists it,\n`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SOURCE` for\nits target key, `SEEDER` for the producer a learning names after its reference, and `N`\nfor its revision.\n\nA kind that was not read is printed under `not listed` with its cause and never with a\nnumber: `not shown to your role` names the role that lists it, and `could not be read`\nnames the error code. Nothing there says whether anything of the kind waits, and no\ncommand is named for it.\n\n`--kind K` also lists that kind: at most `--limit` rows (1 to 100; default: the\noperation's), with how many of the kind's total they are. A memory row prints its key,\nits writer, how often its key was served to agents in the window and how long ago it was\nwritten; then, each when there is one, who verified it, the runs its key was served to in\nthe window with their grades, and its steward with what keeps the steward from acting\nand who acts instead. It never prints a value or an id. A row of `evidence_changed`\nprints after its key whether the document it cites changed (`source_changed`) or is gone\n(`source_gone`). Anything else that waits prints its reference first, which is what the\nkind's command takes; then its label when that says more, its state, what it names with\nthe agent of a memory, for how long it has waited, and its steward.\n\n`--kind upstream_changed` lists the memories resting on an upstream key that changed\nafter they were written or confirmed, under one header per upstream key: the key, how it\nchanged, when and by whom, how many memories rest on it and the key that replaced it.\nEach memory prints its key, the relation of its link, its writer and how many rows of\nother writers at its key the same settle covers. Under it a `settle:` line is the\n`call memory.link` the server sent as the entry's `keep_call`, which keeps the memory\nresting on the upstream, moved to the key that replaced it when one did. Under a memory\nwhose upstream was retired or expired, a `remove:` line is the `call memory.link` that\nremoves the link, for when the memory no longer rests on that upstream. Under a memory set\naside for its premise whose upstream holds again (`reinstated`), the `settle:` line keeps\nit set aside and a `restore:` line is the `call memory.set_aside` that brings it back.\nEach is printed as the kind's command is. `--upstream KEY` lists the memories resting on\nthat one key.\n\n`--window-days` sets the UTC days, today included, the served reads and the runs are\ncounted over (1 to 90; default: the operation's).\n\nAbove the rows one line says when no run number could be printed: `runs are not\nrecorded` on a deployment that keeps no read receipts, `the runs could not be read`\nwhen their read failed. A run number is printed only when the server read it. Under rows\nthat print grades, `grades:` says what a grade covers. `fallback steward:` names the\naccount that acts for a steward who cannot, under rows of memories or documents.\n\nLast, one line counts the join requests of the org that wait for you to decide them\n(`grants.pending_for_me`), with the command that lists them, `loom namespace requests`.\nIt is left out when none waits; when they could not be read, a line on standard error\nsays so.\n\n`--json` prints the operation's answer, and reads no join request. Without it, what the\nanswer says about itself is printed on standard error after the text: the fields the\nserver did not apply and each part of the answer that is missing. With `--json` they are\ninside the answer.\n\nExit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server\ndoes not know the kind `--kind` names (`upstream_changed` with `--upstream`), and when\nthe server refuses the call. Exit 2, before any request, for a `--limit` or a\n`--window-days` outside its bounds.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -16763,7 +17226,7 @@
     "audit": {
      "prog": "loom audit",
      "usage": null,
-     "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, or when the server refused the call or does not check documents yet.\n",
+     "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, or when the server refused the call or does not check documents yet.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -16819,7 +17282,7 @@
         "document": {
          "prog": "loom audit document",
          "usage": null,
-         "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, or when the server refused the call or does not check documents yet.\n",
+         "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 on a usage error, or when the server refused the call or does not check documents yet.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -16985,16 +17448,222 @@
            "metavar": null
           }
          ]
+        },
+        "term": {
+         "prog": "loom audit term",
+         "usage": null,
+         "description": "`loom audit term`: the history of one team vocabulary term, from the audit log.\n\n  loom audit term entity_type/customer --namespace billing\n  loom audit term customer --namespace billing\n  loom audit term 'entity_type/Sales Order' --scope org\n\nTakes the term as KIND/NAME (KIND is entity_type, relation_verb or attribute; split at\nthe first `/`, so the name may hold one) or as NAME --kind KIND, which name the same\nterm, or as a NAME alone. In a namespace the name takes its kind and stored spelling from\nthe namespace's terms, as `loom ontology show` reads them; a name with a kind that no term\nhas is matched as written. Prints one line per change, newest first: when, who, the event\nand what it did (\"Retired customer (entity type)\"). `--scope org` reads every namespace of\nthe org you can read, and adds a NAMESPACE column; there no terms are read, so the name\nneeds a kind and is matched as written.\n\nExit 0 when a row was found; 1 when none was (\"No audit events for customer\", and in a\nnamespace when the term was last updated and by whom); 2 on a usage error, a NAME without\na kind that no term has, or when the server refused the call or cannot filter by term yet.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "name"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "kind",
+            "namespace",
+            "scope",
+            "limit",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "namespace",
+            "scope"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "name",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the term, as KIND/NAME or NAME",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--kind"
+           ],
+           "dest": "kind",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "entity_type",
+            "relation_verb",
+            "attribute"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the term's kind as KIND prints it: entity_type, relation_verb or attribute",
+           "metavar": "KIND"
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the namespace (default: the session's)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: every namespace of the org you can read",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--limit"
+           ],
+           "dest": "limit",
+           "action": "_StoreAction",
+           "default": 100,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_audit_terms:_positive",
+           "required": false,
+           "help": "at most N rows (default 100)",
+           "metavar": "N"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the matching audit rows",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
-        "document": "loom audit document"
+        "document": "loom audit document",
+        "term": "loom audit term"
        },
        "choices_help": [
         {
          "dest": "document",
          "help": "whether and why one document was deleted",
          "metavar": "document"
+        },
+        {
+         "dest": "term",
+         "help": "the history of one team vocabulary term",
+         "metavar": "term"
         }
        ]
       }
@@ -39527,7 +40196,7 @@
     "tasks": {
      "prog": "loom tasks",
      "usage": null,
-     "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object: as text, as `@file` or as `@-` for standard\ninput. `--note` is free text. When another claimant takes the task between the calls,\nnothing is completed, nothing is sent again and the command says so. When the call that\ncompletes fails after this run's claim, the command says to run it again: a refused call\nleaves the task in progress under that claim, and a call that got no answer may have\ncompleted it.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
+     "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object of at most 256 KiB: as text, as `@file` or as\n`@-` for standard input. `--note` is free text. When another claimant takes the task\nbetween the calls, nothing is completed, nothing is sent again and the command says so.\nWhen the server refuses the outcome or the note after this run's claim, as invalid or\nas a request larger than it takes, the task stays in progress under that claim and the\ncommand names what to fix before running it again; after any other failure it says to\nrun it again, and not that nothing was completed, since a call that got no answer may\nhave completed the task.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -39583,7 +40252,7 @@
         "list": {
          "prog": "loom tasks list",
          "usage": null,
-         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object: as text, as `@file` or as `@-` for standard\ninput. `--note` is free text. When another claimant takes the task between the calls,\nnothing is completed, nothing is sent again and the command says so. When the call that\ncompletes fails after this run's claim, the command says to run it again: a refused call\nleaves the task in progress under that claim, and a call that got no answer may have\ncompleted it.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
+         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object of at most 256 KiB: as text, as `@file` or as\n`@-` for standard input. `--note` is free text. When another claimant takes the task\nbetween the calls, nothing is completed, nothing is sent again and the command says so.\nWhen the server refuses the outcome or the note after this run's claim, as invalid or\nas a request larger than it takes, the task stays in progress under that claim and the\ncommand names what to fix before running it again; after any other failure it says to\nrun it again, and not that nothing was completed, since a call that got no answer may\nhave completed the task.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -39813,7 +40482,7 @@
         "show": {
          "prog": "loom tasks show",
          "usage": null,
-         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object: as text, as `@file` or as `@-` for standard\ninput. `--note` is free text. When another claimant takes the task between the calls,\nnothing is completed, nothing is sent again and the command says so. When the call that\ncompletes fails after this run's claim, the command says to run it again: a refused call\nleaves the task in progress under that claim, and a call that got no answer may have\ncompleted it.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
+         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object of at most 256 KiB: as text, as `@file` or as\n`@-` for standard input. `--note` is free text. When another claimant takes the task\nbetween the calls, nothing is completed, nothing is sent again and the command says so.\nWhen the server refuses the outcome or the note after this run's claim, as invalid or\nas a request larger than it takes, the task stays in progress under that claim and the\ncommand names what to fix before running it again; after any other failure it says to\nrun it again, and not that nothing was completed, since a call that got no answer may\nhave completed the task.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -39967,7 +40636,7 @@
         "accept": {
          "prog": "loom tasks accept",
          "usage": null,
-         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object: as text, as `@file` or as `@-` for standard\ninput. `--note` is free text. When another claimant takes the task between the calls,\nnothing is completed, nothing is sent again and the command says so. When the call that\ncompletes fails after this run's claim, the command says to run it again: a refused call\nleaves the task in progress under that claim, and a call that got no answer may have\ncompleted it.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
+         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object of at most 256 KiB: as text, as `@file` or as\n`@-` for standard input. `--note` is free text. When another claimant takes the task\nbetween the calls, nothing is completed, nothing is sent again and the command says so.\nWhen the server refuses the outcome or the note after this run's claim, as invalid or\nas a request larger than it takes, the task stays in progress under that claim and the\ncommand names what to fix before running it again; after any other failure it says to\nrun it again, and not that nothing was completed, since a call that got no answer may\nhave completed the task.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -40142,7 +40811,7 @@
         "complete": {
          "prog": "loom tasks complete",
          "usage": null,
-         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object: as text, as `@file` or as `@-` for standard\ninput. `--note` is free text. When another claimant takes the task between the calls,\nnothing is completed, nothing is sent again and the command says so. When the call that\ncompletes fails after this run's claim, the command says to run it again: a refused call\nleaves the task in progress under that claim, and a call that got no answer may have\ncompleted it.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
+         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object of at most 256 KiB: as text, as `@file` or as\n`@-` for standard input. `--note` is free text. When another claimant takes the task\nbetween the calls, nothing is completed, nothing is sent again and the command says so.\nWhen the server refuses the outcome or the note after this run's claim, as invalid or\nas a request larger than it takes, the task stays in progress under that claim and the\ncommand names what to fix before running it again; after any other failure it says to\nrun it again, and not that nothing was completed, since a call that got no answer may\nhave completed the task.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -40289,7 +40958,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "the result as a JSON object; @file reads it from a file, @- from standard input",
+           "help": "the result as a JSON object of at most 256 KiB; @file reads it from a file, @- from standard input",
            "metavar": "JSON"
           },
           {
@@ -40312,7 +40981,7 @@
         "dismiss": {
          "prog": "loom tasks dismiss",
          "usage": null,
-         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object: as text, as `@file` or as `@-` for standard\ninput. `--note` is free text. When another claimant takes the task between the calls,\nnothing is completed, nothing is sent again and the command says so. When the call that\ncompletes fails after this run's claim, the command says to run it again: a refused call\nleaves the task in progress under that claim, and a call that got no answer may have\ncompleted it.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
+         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object of at most 256 KiB: as text, as `@file` or as\n`@-` for standard input. `--note` is free text. When another claimant takes the task\nbetween the calls, nothing is completed, nothing is sent again and the command says so.\nWhen the server refuses the outcome or the note after this run's claim, as invalid or\nas a request larger than it takes, the task stays in progress under that claim and the\ncommand names what to fix before running it again; after any other failure it says to\nrun it again, and not that nothing was completed, since a call that got no answer may\nhave completed the task.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -40466,7 +41135,7 @@
         "reassign": {
          "prog": "loom tasks reassign",
          "usage": null,
-         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object: as text, as `@file` or as `@-` for standard\ninput. `--note` is free text. When another claimant takes the task between the calls,\nnothing is completed, nothing is sent again and the command says so. When the call that\ncompletes fails after this run's claim, the command says to run it again: a refused call\nleaves the task in progress under that claim, and a call that got no answer may have\ncompleted it.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
+         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object of at most 256 KiB: as text, as `@file` or as\n`@-` for standard input. `--note` is free text. When another claimant takes the task\nbetween the calls, nothing is completed, nothing is sent again and the command says so.\nWhen the server refuses the outcome or the note after this run's claim, as invalid or\nas a request larger than it takes, the task stays in progress under that claim and the\ncommand names what to fix before running it again; after any other failure it says to\nrun it again, and not that nothing was completed, since a call that got no answer may\nhave completed the task.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -40636,7 +41305,7 @@
         "inboxes": {
          "prog": "loom tasks inboxes",
          "usage": null,
-         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object: as text, as `@file` or as `@-` for standard\ninput. `--note` is free text. When another claimant takes the task between the calls,\nnothing is completed, nothing is sent again and the command says so. When the call that\ncompletes fails after this run's claim, the command says to run it again: a refused call\nleaves the task in progress under that claim, and a call that got no answer may have\ncompleted it.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
+         "description": "`loom tasks`: list the tasks of an inbox or the ones you posted, read one, and accept,\ncomplete, dismiss or reassign it.\n\n  loom tasks list --namespace support --inbox support-reviews\n  loom tasks list --namespace support --posted-by-me --status done --status failed\n  loom tasks list --namespace support --inbox support-reviews kinds=namespace_reminder\n  loom tasks show <task_id> --namespace support --history\n  loom tasks accept <task_id> --namespace support --priority 2\n  loom tasks complete <task_id> --namespace support --outcome '{\"issue_url\": \"https://...\"}'\n  loom tasks dismiss <task_id> --namespace support --reason \"Read on Monday.\"\n  loom tasks reassign <task_id> --namespace support --to billing --reason \"Billing owns it.\"\n  loom tasks inboxes --namespace support --everywhere\n\n`--namespace` is the namespace you act from: the server checks your role on it, and\nthen checks you on the namespace that owns the task's inbox. `list`, `show` and\n`inboxes` need the viewer role. `accept`, `complete`, `dismiss` and `reassign` need the\nwriter role on the namespace that owns the task's inbox; anyone else is answered as for\na task that does not exist. The poster of a task may not accept it.\n\n`list` prints one line a task, in the order `task.list` serves them (by priority, then\noldest first): its id, its status (`blocked on <who>` when a blocked task names who must\nact), its inbox, its deadline (`-` for none), how long ago it was posted and its title.\nIt names an inbox (`--inbox`) or lists the tasks you posted anywhere in the org\n(`--posted-by-me`). It prints the unfinished tasks (triage, todo, in_progress, blocked\nand deferred) unless `--status`, which repeats, or `--all` says otherwise. Every other\nfield of the op is written `name=value` after the flags, as `loom call` writes them\n(`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and\n`loom call task.list --help` lists them. A field a flag set is not given again as\n`name=value`, and `inbox`, `posted_by` and `owner` are not given together with\n`posted_by_me`, which lists your posts whatever they say. A last line says when more\nmatch than were listed.\n\n`show` prints one task: its status and reason, its title, kind, inbox, priority and\ndisclosure, who posted it and who changed it last, the claim of a task in progress, its\ndates, its brief and its outcome, and with `--history` one line an event, oldest first.\nA weekly reminder (kind `namespace_reminder`) prints its brief as lines: the week and\nthe namespace, the counts of what waits, the accounts that should act and the address of\nthe page that lists the items. The counts are those of the moment the reminder was\nposted. A reminder is closed with `dismiss`; it is not completed or reassigned.\n\n`accept` moves a task in triage to todo, with a priority (`--priority`) and a note\n(`--note`) when given.\n\n`complete` finishes a task as done. It reads the task, claims a todo task for a day and\ncompletes it with the fence of that claim. A task already in progress, also one an agent\nholds, is completed with the fence read, and the line printed names the holder.\n`--outcome` is the result as a JSON object of at most 256 KiB: as text, as `@file` or as\n`@-` for standard input. `--note` is free text. When another claimant takes the task\nbetween the calls, nothing is completed, nothing is sent again and the command says so.\nWhen the server refuses the outcome or the note after this run's claim, as invalid or\nas a request larger than it takes, the task stays in progress under that claim and the\ncommand names what to fix before running it again; after any other failure it says to\nrun it again, and not that nothing was completed, since a call that got no answer may\nhave completed the task.\n\n`dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is\nhow a weekly reminder is closed. `reassign` cancels a task and posts its copy to another\ninbox (`--to`), with `--reason`, and prints both.\n\n`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes\nof the org you may post to. With `--everywhere` the operation reads the org's inboxes in\nname order up to `--limit` (its own default when not given) and keeps yours among them,\nso an org with more inboxes than that lists only some: raise `--limit`.\n\nEvery write is sent at once and prints the new state. `--json` prints the operation's\nanswer: for `complete` the answer of the call that completes, and for `show --history`\nthe task's answer with the events under `events`.\n\nExit 0 when a listing was printed, also an empty one, when a task was printed and when a\nwrite was made. Exit 1 when no task you can read has the id, when another claimant took\nthe task, and when the server refused the call or the call failed. Exit 2 for a usage\nerror, before any request.\n\nPosting a task is `loom call task.create`, registering an inbox is\n`loom call inbox.register` and its poster rules are `loom call inbox.policy_set`;\n`loom call --list task.` lists every other move of a task.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -49550,7 +50219,7 @@
        "choices_help": [
         {
          "dest": "extract",
-         "help": "Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and its caption is not sent), again when its reply holds no decision, and writes each decision's outcome, reasons and rejected options in its own words, each claim citing quotes of the text. A claim none of whose quotes is in the text is left out, and a decision whose outcome quote is missing or only in a recap, summary or background section is dropped; a second call, the support check, keeps only the claims their quotes state and reads the extractor's stored rows against the text. Kept decisions are written through decision.record as agent loom-decisions. A re-run revises or retires the extractor's own rows the text no longer states and tags a pinned or attested row source-changed instead: pinning or attesting freezes a row against re-extraction. Dry run by default (still calls the model); --apply writes. Exits 1 when it could not run on the document (no document, a copy of a rolling source, whose copies are derived again within a window, no chunks, no usable model, model calls held for the org, which stops the run with nothing more written and nothing retired, an unknown --repo or a namespace it may not use, --into without --repo or source on another repository's namespace, a --repo with no remote to tag rows with, the dashboard's repositories unread, its own rows unreadable, left in another namespace or linked to another repository, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed (a window or its support check included), was refused or failed (a row changed since the run read it is reported, not counted).",
+         "help": "Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and its caption is not sent), again when its reply holds no decision, and writes each decision's outcome, reasons and rejected options in its own words, each claim citing quotes of the text. A claim none of whose quotes is in the text is left out, and a decision whose outcome quote is missing or only in a recap, summary or background section is dropped; a second call, the support check, keeps only the claims their quotes state and reads the extractor's stored rows against the text. Kept decisions are written through decision.record as agent loom-decisions. A re-run revises or retires the extractor's own rows the text no longer states and tags a pinned or attested row source-changed instead: pinning or attesting freezes a row against re-extraction. Dry run by default (still calls the model); --apply writes. Exits 1 when it could not run on the document (no document, a copy of a rolling source, whose copies are derived again within a window, a copy of a Slack channel whose members were not told that a model reads it, no chunks, no usable model, model calls held for the org, which stops the run with nothing more written and nothing retired, an unknown --repo or a namespace it may not use, --into without --repo or source on another repository's namespace, a --repo with no remote to tag rows with, the dashboard's repositories unread, its own rows unreadable, left in another namespace or linked to another repository, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed (a window or its support check included), was refused or failed (a row changed since the run read it is reported, not counted).",
          "metavar": "extract"
         },
         {
@@ -50916,7 +51585,8 @@
                 "declared_rps",
                 "burst",
                 "class_rps",
-                "no_rate_budget"
+                "no_rate_budget",
+                "recheck_after_s"
                ]
               }
              ],
@@ -51603,6 +52273,21 @@
                "required": false,
                "help": "Clear the source's declared rate, its burst and every class rate: each request runs at its documented rate. To drop one class rate or the burst, clear the rate, then declare again what stays",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--recheck-after-s"
+               ],
+               "dest": "recheck_after_s",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_recheck_seconds",
+               "required": false,
+               "help": "A shared or connected source whose copies are read per item: once a copy's access list is older than this, a read asks the source before serving it and withholds it when the source gives no answer; 0 turns it off. Given alone.",
+               "metavar": "SECONDS"
               }
              ]
             },
@@ -56396,7 +57081,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; set a source's card; or declare its upstream rate (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; set a source's card; declare its upstream rate; or set the age past which its copies are rechecked live (knowledge.source.update).",
              "metavar": "update"
             },
             {
@@ -67050,6 +67735,7 @@
             "redirect_uri",
             "reads_as",
             "audience_groups",
+            "dry_run",
             "replace",
             "clear_flags"
            ]
@@ -67418,6 +68104,21 @@
            "required": false,
            "help": "Group audience: a group whose membership this bot may check with identity.members_in; repeatable",
            "metavar": "GROUP"
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Save nothing: print, for each --reads-as label, each source that maps it, the principals it maps to there and how many of the source's copies each list names",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -68436,7 +69137,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Nine things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census); the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in); the shared_versions rows of the scope stamped before that second; the document_parses, document_anchors, document_open_marks, document_marks, document_mark_events, document_links and document_link_targets rows of the scope written before the census, and for a namespace the decision marks elsewhere that name one of its erased decisions; the document_drafts versions, the decision_sources lineage edges and the discussion_turns rows of the scope written before the census; and for a user, the memories of any writer that name them as their verifier in an attestation made before the census, and the document versions of any writer, with the Postgres authority's heads and owed rows, that name them as publisher, protector or hidden-passage reviewer before it. A build without those steps left them; --resume deletes them, and rewrites to <erased> a user named as verifier or in a document",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Nine things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census); the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in); the shared_versions rows of the scope stamped before that second; the document_parses, document_anchors, document_open_marks, document_marks, document_mark_events, document_links and document_link_targets rows of the scope written before the census, and for a namespace the decision marks elsewhere that name one of its erased decisions; the document_drafts versions, the decision_sources lineage edges and the discussion_turns rows of the scope written before the census; and for a user, the memories of any writer that name them as their verifier, the holder of their lock or who settled a conflict over them, or as the writer of a version of a memory not their own, from before the census, and the document versions of any writer, with the Postgres authority's heads and owed rows, that name them as publisher, protector or hidden-passage reviewer before it. A build without those steps left them; --resume deletes them, and rewrites to <erased> a user named on a memory or in a document",
        "metavar": "ISO_TIMESTAMP"
       },
       {
@@ -75312,6 +76013,7 @@
     }
    },
    "aliases_of": {
+    "compliance": "loom compliance",
     "login": "loom login",
     "logout": "loom logout",
     "whoami": "loom whoami",
@@ -75433,6 +76135,11 @@
    },
    "choices_help": [
     {
+     "dest": "compliance",
+     "help": "Export an org's evidence pack and verify a pack offline (loom compliance --help); the operator's loom compliance verify-chain checks the audit chain with database access.",
+     "metavar": "compliance"
+    },
+    {
      "dest": "login",
      "help": "Sign in to a Loom server on any browser with a one-time code.",
      "metavar": "login"
@@ -75519,7 +76226,7 @@
     },
     {
      "dest": "audit",
-     "help": "Check whether and why one document was deleted (`loom audit --help`).",
+     "help": "Check whether and why one document was deleted, and print a team vocabulary term's history (`loom audit --help`).",
      "metavar": "audit"
     },
     {

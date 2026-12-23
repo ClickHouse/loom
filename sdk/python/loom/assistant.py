@@ -20,7 +20,7 @@ import json
 import math
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError, _set_sdk_class, from_response
 from loom.transport import merge_caller_headers
@@ -131,7 +131,8 @@ class AssistantCompletion:
     `ok`, `ok_partial`, `ok_unsupported`, `no_answer` or `needs_choice`.
     `turn_key_checked` is whether the request's turn key was checked: False when the
     server could not check it and answered anyway, None when the request sent no key or
-    the server does not read keys."""
+    the server does not read keys. `effort_applied` is whether a model turn was sent with a
+    reasoning effort (False from an older server)."""
 
     cost_usd: float | None
     cost_status: str
@@ -145,6 +146,7 @@ class AssistantCompletion:
     request_id: str
     outcome: str
     turn_key_checked: bool | None = None
+    effort_applied: bool = False
 
 
 @dataclass(frozen=True)
@@ -384,6 +386,7 @@ def _completion(raw: Any) -> AssistantCompletion | None:
         request_id=str(raw.get("request_id") or ""),
         outcome=str(raw.get("outcome") or ""),
         turn_key_checked=checked if isinstance(checked, bool) else None,
+        effort_applied=raw.get("effort_applied") is True,
     )
 
 
@@ -410,13 +413,17 @@ def _messages(question: str, history: Sequence[Mapping[str, str]] | None) -> lis
 
 
 def _options(
-    answer_chars: int | None, turn_key: str | None, history_budget_chars: int | None
+    answer_chars: int | None,
+    turn_key: str | None,
+    history_budget_chars: int | None,
+    effort: str,
 ) -> dict[str, Any]:
     """The answer's options the request sets, for its `loom` object."""
     named = {
         "answer_chars": answer_chars,
         "turn_key": turn_key,
         "history_budget_chars": history_budget_chars,
+        "effort": effort or None,
     }
     return {k: v for k, v in named.items() if v is not None}
 
@@ -447,6 +454,7 @@ class AssistantClient:
         answer_chars: int | None = None,
         turn_key: str | None = None,
         history_budget_chars: int | None = None,
+        effort: Literal["", "low", "medium", "high"] = "",
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -463,12 +471,14 @@ class AssistantClient:
         first user message and the newest whole ones (`AssistantAnswer.history_used`);
         `history_budget_chars` lowers that budget, in bytes. `answer_chars`: about how
         many characters the answer should be, a hint the model is told, never a cut.
-        `turn_key`: the client's key for this question (1 to 128 of A-Z, a-z, 0-9, `.`,
-        `_`, `:` and `-`); a second request with it while the answer runs, or within the
-        server's window after it completed, raises `AnswerAlreadyStarted` with that
-        answer's `run_id`. A refusal before the answer starts raises its typed error; a
-        failure once it has started (The native assistant failing, the answer limit)
-        raises the same way, after the text written so far.
+        `effort`: how hard the model reasons (`low`, `medium` or `high`) where its
+        provider takes an effort; '' uses the deployment's effort, and a request may ask
+        more or less. `turn_key`: the client's key for this question (1 to 128 of A-Z,
+        a-z, 0-9, `.`, `_`, `:` and `-`); a second request with it while the answer runs,
+        or within the server's window after it completed, raises `AnswerAlreadyStarted`
+        with that answer's `run_id`. A refusal before the answer starts raises its typed
+        error; a failure once it has started (The native assistant failing, the answer
+        limit) raises the same way, after the text written so far.
 
         `request_id` is sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`,
         `_` or `-`, else a new uuid is. `on_behalf_of` names the person a trusted caller
@@ -483,7 +493,7 @@ class AssistantClient:
         The pieces yielded before a retry still came as `AssistantText`; the answer's
         `text` holds only the text written after the last retry."""
         body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
-        if options := _options(answer_chars, turn_key, history_budget_chars):
+        if options := _options(answer_chars, turn_key, history_budget_chars, effort):
             body["loom"] = options
         reading = _Reading()
         complete = False
@@ -534,6 +544,7 @@ class AssistantClient:
         answer_chars: int | None = None,
         turn_key: str | None = None,
         history_budget_chars: int | None = None,
+        effort: Literal["", "low", "medium", "high"] = "",
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -547,6 +558,7 @@ class AssistantClient:
             answer_chars=answer_chars,
             turn_key=turn_key,
             history_budget_chars=history_budget_chars,
+            effort=effort,
             read_timeout_s=read_timeout_s,
             request_id=request_id,
             on_behalf_of=on_behalf_of,

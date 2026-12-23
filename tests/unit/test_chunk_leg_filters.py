@@ -28,8 +28,24 @@ _KEYED = (
     "arrayJoin(if(user_id IN ('', '-'), ['', '-'], [user_id])), "
     "arrayJoin(if(session_id IN ('', '-'), ['', '-'], [session_id])), "
     "parent_memory_key FROM loom.memory_chunks WHERE org = {org:String} "
-    "AND namespace = {ns:String} AND "
+    "AND namespace IN {lk_n:Array(String)} AND "
 )
+
+
+def _parent_reads(pred: str) -> list[str]:
+    """Each `memory_embeddings` parent subquery of `pred`, up to its closing parenthesis."""
+    out = []
+    head = "(SELECT memory_key FROM loom.memory_embeddings FINAL "
+    at = pred.find(head)
+    while at >= 0:
+        depth = 0
+        for end in range(at, len(pred)):
+            depth += {"(": 1, ")": -1}.get(pred[end], 0)
+            if depth == 0:
+                break
+        out.append(pred[at : end + 1])
+        at = pred.find(head, end)
+    return out
 
 
 def _cands(*pairs: tuple[str, int]) -> list[dict[str, Any]]:
@@ -56,8 +72,12 @@ def test_default_read_excludes_nonserved_known_parents_without_dropping_orphans(
     params: dict[str, Any] = {}
     pred = _chunk_parent_pred(_q(), params)
     assert _PARENT_NOT_IN in pred
-    assert "NOT (tombstoned_at IS NULL AND status IN ('active', 'conflicted'))" in pred
-    assert "WHERE org = {org:String} AND namespace = {ns:String}" in pred
+    # a parent the read's label scope leaves out is one it would not serve
+    assert (
+        "NOT (tombstoned_at IS NULL AND status IN ('active', 'conflicted') "
+        "AND (namespace = {ls_t0:String}))" in pred
+    )
+    assert "WHERE org = {org:String} AND namespace IN {lk_n:Array(String)}" in pred
     assert _PARENT_IN not in pred  # A session without a memory parent is still evidence.
 
 
@@ -114,16 +134,12 @@ def test_a_key_is_tested_among_the_rows_the_read_reaches() -> None:
     """Fails when a row outside the read's user, session or run decides a chunk: under
     `own_session` a row in another session that carries an excluded tag would leave out
     the caller's own chunks, and say through that whether such a row exists."""
-    import re
-
     from server.memory.app.retrieval.chunks import _chunk_parent_pred
 
     params: dict[str, Any] = {}
     q = _q(tags=["t"], exclude_tags=["wip"], user_id="u1", session_id="s1", run_id="r1", agent="*")
     pred = _chunk_parent_pred(q, params)
-    subqueries = re.findall(
-        r"IN \(SELECT memory_key FROM loom\.memory_embeddings FINAL [^)]*", pred
-    )
+    subqueries = _parent_reads(pred)
     assert len(subqueries) == 2
     for sub in subqueries:
         assert "user_id = {user_id:String}" in sub
@@ -133,9 +149,7 @@ def test_a_key_is_tested_among_the_rows_the_read_reaches() -> None:
     spanning = _chunk_parent_pred(_q(exclude_tags=["wip"], session_ids=["s1", "s2"]), {})
     assert "session_id IN {session_ids:Array(String)}" in spanning
     unbounded = _chunk_parent_pred(_q(exclude_tags=["wip"], agent="*"), {})
-    (sub,) = re.findall(
-        r"IN \(SELECT memory_key FROM loom\.memory_embeddings FINAL [^)]*", unbounded
-    )
+    (sub,) = _parent_reads(unbounded)
     assert "user_id" not in sub and "session_id" not in sub and "run_id" not in sub
 
 

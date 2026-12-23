@@ -220,10 +220,10 @@ async def extraction_agents(run: TuneRun) -> tuple[list[str], int | None]:
 
 
 def _spelled(kind: str, name: str) -> set[str]:
-    """A registered name in every form a draft can spell it: a verb as written, as a point
-    write stores it and as extraction stores it, which stems it twice (`founded_by` is
-    `found_by` and then `find_by`); a type as its words (`Billing Service` and
-    `billing_service` are both `billing service`)."""
+    """A registered name in every form a draft can spell it: a verb as written, as triples
+    store it (`founded_by` is `found_by`) and stemmed twice (`find_by`), a form stored
+    triples can also hold; a type as its words (`Billing Service` and `billing_service` are
+    both `billing service`)."""
     if kind != "relation_verb":
         return {_words(name)}
     once = lemma_relation(name)
@@ -289,10 +289,9 @@ async def _verb_drafts(
                     "and a verb that is not a plain ASCII name (letters, digits, `_`, `.` "
                     "and `-`) is not drafted, so a verb in another script gets no draft. "
                     "Once the namespace accepts any verb, extraction answers the agents named "
-                    "here with an ontology warning for each verb it uses that is not accepted. "
-                    "It compares a fact's verb, stemmed once, with the accepted names as "
-                    "written, so an accepted verb triples store stemmed twice (`find_by` for "
-                    "`founded by`) still draws one."
+                    "here with an ontology warning for each verb it uses that is not accepted; "
+                    "accepting a verb stemmed twice (`find_by` for `founded by`) does not end "
+                    "the warning for `founded by`."
                 ),
                 refs=_VERB_REFS,
             )
@@ -308,6 +307,11 @@ async def _type_drafts(
     accepted_keys: set[str],
 ) -> list[TuneProposal]:
     i = run.inp
+    if settings.llm_disabled():
+        run.skipped.append(
+            "ontology.entity_types: LOOM_LLM_PROVIDER=none runs no server-side LLM job"
+        )
+        return []
     if reads_llm_free():
         run.skipped.append("ontology.entity_types: LOOM_READS_LLM_FREE makes reads LLM-free")
         return []

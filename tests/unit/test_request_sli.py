@@ -1335,6 +1335,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
         # The memory is readable without guidance about its supporting source.
         ("server/memory/app/use_guidance.py", "_readable_documents", never),
+        # A label removal whose namespace's grant cannot be read hides the rows that carry
+        # it, and marks the request the server's.
+        ("server/auth/namespace_labels.py", "_scope", cond),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
@@ -1385,6 +1388,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/identity/app/delegation.py", "_revoker", cond),
         # The admin check of an audit document check: an unverified verdict marks.
         ("server/insights/app/audit.py", "_require_admin", cond),
+        # The admin check of the read receipts of a namespace an `audit.reads` call names:
+        # an unverified verdict refuses and marks.
+        ("server/insights/app/reads.py", "_admin_on", cond),
         # A namespace a sync records in or names as unwritable: an unverified verdict marks.
         ("server/memory/app/instructions.py", "_reaches", cond),
         # Who may switch a namespace's recording: an unread admin check marks.
@@ -1462,6 +1468,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/knowledge/app/marks_confirm.py", "_require_readers", never),
         ("server/knowledge/app/protection.py", "_require_remover", never),
         ("server/knowledge/app/decision_confirm.py", "_readable", never),
+        # whoami's ceiling access, a route with no ledger row: an unread restricted verdict
+        # answers 503 AUTH_UNAVAILABLE, never a shorter list.
+        ("server/auth/ceiling_access.py", "_restricted_admitted", never),
         # (OVERLOADED, retried: the trunk's maintainer check of the draft targets)
         ("server/code/app/draft_targets.py", "handle_code_draft_targets", never),
         # (the report queue's role, which decides whose reports are listed)

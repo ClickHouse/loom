@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import consent, grant_claims, sharing
+from server.auth import consent, grant_claims, oauth, sharing
 from server.core import ch, governance_journal, leases
 from server.core.errors import BackendUnavailableError, GrantBusyError, ValidationError
 from server.settings import settings
@@ -288,9 +288,11 @@ async def test_an_opt_out_revokes_first_then_writes_its_row_once(store: Store) -
     assert store.log[0][1][0] == 'consent:["acme", "helpdesk", "ada"]'
     token_id, kw = store.log[1][1]
     assert token_id == oid and kw["revoked_by"] == "ada"
+    # Past every token's lifetime and the leeway at its cap, which a replica whose leeway
+    # was raised during a roll verifies within.
+    lifetime = consent.TOKEN_TTL_MAX_S + oauth.setting_cap("jwt_leeway_seconds")
     left = kw["expires_at"] - datetime.now(UTC)
-    assert left <= timedelta(seconds=consent.TOKEN_TTL_MAX_S + settings.jwt_leeway_seconds)
-    assert left > timedelta(seconds=consent.TOKEN_TTL_MAX_S - 60)
+    assert timedelta(seconds=lifetime - 60) < left <= timedelta(seconds=lifetime)
     row = store.log[3][1]
     assert (row["kind"], row["person_id"], row["consent_id"], row["group_name"]) == (
         "opt_out",

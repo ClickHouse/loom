@@ -271,15 +271,16 @@ states kept for its namespace, so the next search on that replica reads them aga
 
 ### Withheld and trimmed
 
-| `withheld` reason    | Items held back because they are                                     |
-| -------------------- | -------------------------------------------------------------------- |
-| `unverified_copy`    | copies whose freshness could not be verified                         |
-| `stale_copy`         | copies older than their source allows                                |
-| `acl_stale`          | copies with a stale access list                                      |
-| `audience`           | not readable by every member of the audience                         |
-| `label`              | labelled for other readers                                           |
-| `changed_since_page` | changed, or no longer readable, since a continuation's page was made |
-| `unplaceable`        | outside their source's scope                                         |
+| `withheld` reason     | Items held back because they are                                     |
+| --------------------- | -------------------------------------------------------------------- |
+| `unverified_copy`     | copies whose freshness could not be verified                         |
+| `stale_copy`          | copies older than their source allows                                |
+| `acl_stale`           | copies with a stale access list                                      |
+| `audience`            | not readable by every member of the audience                         |
+| `label`               | labelled for other readers                                           |
+| `changed_since_page`  | changed, or no longer readable, since a continuation's page was made |
+| `unplaceable`         | outside their source's scope                                         |
+| `recheck_unavailable` | past their source's recheck age, and the source gave no answer       |
 
 `unverified_copy` and `stale_copy` count the copies of an assigned source that a ranked
 read of the documents leg left out because no worker verified them within the bound,
@@ -294,7 +295,10 @@ access list admits but whose source's listing or group read is older than
 access list excludes the caller is counted nowhere. The copies of a source whose listing
 is past that bound are never searched for the answer: each ranked read of mirrored copies
 counts them from one more read of its own, closed at the read's page size, so a source
-that stopped syncing costs that read however many copies it holds.
+that stopped syncing costs that read however many copies it holds. `recheck_unavailable`
+counts the copies past their source's
+[recheck age](../features/knowledge.md#a-sources-recheck-age) that the source, asked live,
+gave no answer for; a copy the source no longer lets the caller open is counted nowhere.
 
 `audience` counts the candidates of the namespaces the caller reads and the audience does
 not, which a read under that audience serves none of: up to the read's namespace limit of
@@ -738,6 +742,31 @@ cursor whose pool expired runs the search again, as any cursor does, and says so
 none and a deployment with cursors off stores none: the cut of such an answer names no
 `next`.
 
+### A task briefing cut
+
+A `code.context_pack` reply cut by its budget serves its `context` and then its `lessons`,
+and its `cut.next` replays the call from a position, as any replayed op's does
+([continuing a cut answer](#continuing-a-cut-answer)). A task briefing starts from a
+`code.search` for the task, which may ask a model and can rank other hits on another call,
+so the cut parks the hits that search found, each by its key and line span with no text,
+and the `next` sends the page's handle in `page` beside the replay's fields. A call with
+`page` runs no search and asks no model: it reads each parked hit again by its key, a chunk
+under the embedding model the search read and a symbol at its path, and builds the
+briefing from the hits the index still holds, in the order the search ranked them, each
+with the line span the first page served. A chunk hit is left out once its own text, scope
+or path changed or it was removed, and a symbol hit once its name or signature changed or
+it is no longer defined at that path: a chunk whose file changed elsewhere, or a symbol
+whose body was rewritten, is kept. A replay whose briefing differs from the first page's
+says `set_changed: true`. A task whose search found nothing is answered the repository map,
+and its cut parks the empty list, so its replays serve the map with no search. A `page`
+that is unknown or expired answers an empty `context` with `source: "task"`, and `degraded`
+says `code.context_pack: page_expired (…)`: run the call again without `page`. A briefing
+of a pull request or of the map of a call with no task runs no search, so its cut parks
+nothing and its replays build it again. A page whose list cannot be stored is cut with no
+`next`, as a parked search's is ([continuing a cut answer](#continuing-a-cut-answer)). The
+page is kept for `search_page_ttl_s` under the code namespace and the caller's identity,
+and a search sent its handle answers `page_expired`.
+
 ### Continuing a cut answer
 
 A cut reply names the call that reads the rest in `cut.next`. A `rows` reply counts the
@@ -751,11 +780,11 @@ still lists the documents after the page. A cut whose live handle cannot be stor
 no `next_live`, and its `degraded` says so (`<op>: live_handle_unstored`). The cut of an
 op that is never replayed names no `next` either: narrow the call instead.
 
-| Never replayed                                                                                                                             | Why                                                                                                                                                                                                               |
-| ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.ask`, `memory.brief`, `code.ask`, `code.context_pack`, `tracker.duplicate_check`, `namespace.tune`, `context.pack`, `memory.stack` | Each call may ask a model, to answer, to expand a query, to rank or to draft, and `memory.ask` credits the memories it cites: a replay would pay, credit and answer again, and a ranking can differ on each page. |
-| `code.repo.remote_branches`, `tracker.source.inspect`                                                                                      | The call carries a credential, which a `next` would send back.                                                                                                                                                    |
-| `skill.check`, `memory.instructions_plan`                                                                                                  | The call is the content it checks, a skill's folder or a repository's instruction files, which a `next` would repeat on every page.                                                                               |
+| Never replayed                                                                                                        | Why                                                                                                                                                                                                               |
+| --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.ask`, `memory.brief`, `code.ask`, `tracker.duplicate_check`, `namespace.tune`, `context.pack`, `memory.stack` | Each call may ask a model, to answer, to expand a query, to rank or to draft, and `memory.ask` credits the memories it cites: a replay would pay, credit and answer again, and a ranking can differ on each page. |
+| `code.repo.remote_branches`, `tracker.source.inspect`                                                                 | The call carries a credential, which a `next` would send back.                                                                                                                                                    |
+| `skill.check`, `memory.instructions_plan`                                                                             | The call is the content it checks, a skill's folder or a repository's instruction files, which a `next` would repeat on every page.                                                                               |
 
 Follow `next` as given until a reply carries none: every item is served once, and each
 character of a text once. A replay (below) reads on inside a clipped item, so each of its

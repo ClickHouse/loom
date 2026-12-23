@@ -5,8 +5,9 @@ network off, a laptop under a policy that asks for proof. Set up as this page de
 it embeds with a local model on the CPU, and its LLM is the fake client, which sends
 nothing. This page gives what to put on the disk while the machine still has a network,
 the settings that refuse the server's outbound calls to hosts you did not list, the
-embedder each install starts with, how to confirm the setup, and the senders those
-settings do not cover.
+embedder each install starts with, how to confirm the setup, how to index a checkout
+that is on the same disk, the senders those settings do not cover, and what CI checks of
+all this.
 
 ## What it gives
 
@@ -102,6 +103,12 @@ LOOM_LLM_PROVIDER=fake
 | `LOOM_ADOPTION_TELEMETRY_ENABLED=false` | No [adoption report](../features/observability/telemetry.md#self-hosted-adoption) is built. Left on, each pass of its worker sends nothing and Health counts the collector's host as refused. |
 | `LOOM_LLM_PROVIDER=fake`                | The LLM is the fake client, which sends nothing, and Health lists `fake_llm`. Left unset, the provider is inferred from the model's name, then from a provider key present.                   |
 
+`LOOM_LLM_PROVIDER=none` in place of `fake` runs no server-side LLM job at all, and Health
+then reports `llm_jobs_enabled: false` and no `fake_llm` problem. Delete the
+`LOOM_LLM_MODEL` line with it (the stack's `env.example` and the checkout's `.env.example`
+set one), since the server refuses to start with a model beside `none` ([no server-side
+LLM](../getting-started/models-and-keys.md#no-server-side-llm)).
+
 **A saved model setup wins over these lines.** A setup saved in **Settings → Models &
 keys** sets the LLM and the embedder it names over the environment's at every start, and
 its calls to a hosted provider are then refused (`EGRESS_REFUSED`). Choose **Use
@@ -110,12 +117,12 @@ environment configuration** there first, which restores the startup settings
 
 Where the lines go:
 
-| Install              | Startup settings                                                                                                                         |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Loom Lite            | `loom.env` in the data directory (`~/.loom/lite/loom.env`), or the environment                                                           |
-| From source          | the environment, or `.env` in the working directory                                                                                      |
-| The standalone stack | `~/.loom/.env`, then `docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`, which recreates the server          |
-| The Helm chart       | `env` in the release's values for the first three lines and `llm.provider: fake` for the last, then `helm upgrade`, which rolls the pods |
+| Install              | Startup settings                                                                                                                                     |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Loom Lite            | `loom.env` in the data directory (`~/.loom/lite/loom.env`), or the environment                                                                       |
+| From source          | the environment, or `.env` in the working directory                                                                                                  |
+| The standalone stack | `~/.loom/.env`, then `docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`, which recreates the server                      |
+| The Helm chart       | `env` in the release's values for the first three lines and `llm.provider: fake` (or `none`) for the last, then `helm upgrade`, which rolls the pods |
 
 **The embedder is a setting of its own.** The four lines do not choose it, and a
 provider named in `LOOM_EMBEDDING_PROVIDER` (the chart's `embedding.provider`) is used
@@ -193,12 +200,13 @@ gives both, and what to do before a rollback.
      -H 'Content-Type: application/json' -d '{}' | jq .egress
    ```
 
-3. Read Health. `fake_llm` is `true` and the problems include `fake_llm`. `false` means
-   the line is not in this process's startup settings, or a saved model setup applies
-   over it ([settings](#settings)).
+3. Read Health. `fake_llm` is `true` and the problems include `fake_llm`; under `none`,
+   `llm_jobs_enabled` is `false` instead, and no `fake_llm` problem is listed. Anything
+   else means the line is not in this process's startup settings, or a saved model setup
+   applies over it ([settings](#settings)).
 
    ```bash
-   curl -s http://127.0.0.1:7777/v1/health | jq '{fake_llm, problems: [.problems[].code]}'
+   curl -s http://127.0.0.1:7777/v1/health | jq '{fake_llm, llm_jobs_enabled, problems: [.problems[].code]}'
    ```
 
    An `egress_refused` problem means a sender asked for a host that is not listed in the
@@ -219,6 +227,18 @@ Loom Lite's start prints it on standard error, then
 from source or the image logs it when it first loads the model, which its boot does,
 once for each model and kind of error. With the outbound settings off and the network
 down, the cause in the brackets is the failed request (`URLError`).
+
+## Indexing a checkout on the same disk
+
+A repository that is already on the machine's disk needs no remote. On a single-user
+server that only this machine reaches, Loom Lite included, list the directory that holds
+the checkout in `LOOM_CODE_LOCAL_ROOTS`, a startup setting, and add the repository by
+its path with `code.repo.add`:
+[a checkout on a single-user server](../features/code-index/repositories.md#a-checkout-on-a-single-user-server)
+gives the paths that are taken, the entry's name and its branch. Loom reads the checkout
+inside the [repository-job sandbox](code-index-operations.md#repository-job-sandbox),
+with no network, and a host without the sandbox answers `SANDBOX_UNAVAILABLE`. The
+index holds what the branch has committed.
 
 ## Senders outside the check
 
@@ -255,8 +275,141 @@ The settings history (`loom settings history outbound_hosts_mode`, or
 which process made it: with sign-in off every caller is recorded under one subject
 ([runtime settings](runtime-settings.md#see-and-undo-past-changes)).
 
+## What CI checks
+
+Three checks run Loom where it cannot reach the network. Each sets its own part of the
+settings above.
+
+**The `no-network` job** of the `ci` workflow runs a server from source on a Linux
+runner. It sets the four lines and leaves the allowlist empty, with the local embedder,
+sign-in off and its ClickHouse on loopback. The server and the script that asks it run
+in one group and no other. For a socket a process of that group makes, the runner's
+firewall rejects and counts every packet that does not leave through loopback, and every
+DNS packet, on loopback too (`scripts/gates/no_network_fence.sh`). That script puts its
+rules up on a GitHub-hosted runner only: it changes the host's firewall and takes
+nothing down. The job asserts, in this order:
+
+1. A name lookup and two connects to a public address, made in that group, fail, and
+   each IPv4 rule of the fence counts one of them. The two DNS rules of IPv6 count a
+   datagram and a connect to port 53 of `::1`. The third IPv6 rule, for a packet that
+   does not leave through loopback, is installed and not shown to count: a runner with
+   no IPv6 route sends it nothing.
+2. `scripts/gates/no_network_smoke.py` runs as one user that is not root, in the fenced
+   group and in no other, with no capability and with `no_new_privs` set, before it
+   starts anything, and so does the server it starts, before the first write.
+3. With no token, the script writes three memories and three documents. Each document's
+   write names the local model, at its width, as what embedded it. A question that
+   shares no content word with one memory finds it first, and so does one for a
+   document: the local model's vectors find them, not the words.
+4. A checkout added by its path gets its first index. `code.search` answers the function
+   asked for first, `code.symbol` its definition and `code.callers` its caller.
+5. No refused call is recorded so far: Health counts no unlisted host, and the outbound
+   host check has recorded no row since the run began. Health is read more than a minute
+   after the step before, since a process reads those rows for Health once a minute at
+   most.
+6. `ops.capabilities` answers `enforced` for the outbound host check.
+7. A webhook to `api.openai.com`, the default host of an endpoint setting, answers 422
+   with the allowlist's refusal. Health then counts one unlisted host, and the outbound
+   host check has recorded one row since the run began, for that host.
+8. After the run, a failed one too, the jump into the fence's chain is still in place
+   for IPv4 and for IPv6, and no rule has counted a packet: the fence rejected no packet
+   of the group.
+
+The script runs outside the fence too, on a machine whose firewall stays as it is, with
+`--fence-gid` left out:
+
+```bash
+LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=8123 python scripts/gates/no_network_smoke.py \
+  --server source --work <new directory> --models <model directory>
+```
+
+That run needs an empty ClickHouse at the address,
+[the model directory](#the-model-directory) with the local embedding model in it, and
+the sandbox a path add clones in. The script reads that ClickHouse over http, in the
+database `loom`: it starts the server over http whatever the port, and refuses
+`LOOM_CH_DATABASE` and `LOOM_CH_SECURE`. It makes assertions 3 to 7: what the settings
+refuse, not that nothing else was tried. Given `--fence-gid`, a run outside the fence
+fails before it starts anything: its own process keeps the caller's groups.
+
+**The offline phase of the standalone stack's smoke**
+(`scripts/gates/docker_quickstart_smoke.py`, in the `docker-smoke` workflow) starts the
+stack again on a container network with no route out. It sets the two outbound lines and
+the telemetry line, with `extractor` on the allowlist; the fake LLM and the local
+embedder are the ones the stack's `.env` names. A connect from the server's container to
+a public address fails, the server embeds with the model its image carries, a question
+finds a memory that shares no content word with it, a webhook to the host an endpoint
+setting names is refused, Health counts a refused host, and the server still reaches the
+extractor service.
+
+**Loom Lite's smoke**, in the `lite` workflow on Linux x86_64 with Python 3.12, puts up
+the same fence and runs the `no-network` job's script inside it against the installed
+`clickhouse-loom-lite --ephemeral`, with the model an earlier start fetched. It sets the
+four lines over Loom Lite's defaults, and asserts what the job asserts, except the two
+reads of the recorded rows: Loom Lite keeps them in its own store, which the script does
+not read.
+
+What these checks leave unproven:
+
+- **Processes outside the fence.** The fence matches a socket by the primary group of
+  the process that made it. ClickHouse runs outside it, and every installer ran before
+  it went up. A repository job runs in a network namespace of its own, where it has no
+  network and the fence counts nothing. The script and the server run as the runner
+  user, with no capability and with `no_new_privs` set, which the second assertion
+  reads: neither changes its own group, and no child of theirs changes it through
+  `sudo`, `newgrp` or another setuid or setgid program.
+- **A request handed to a daemon outside the group.** A process of the group keeps none
+  of the runner user's other groups, which the second assertion reads, so a daemon's
+  socket that one of them opens, the container runtime's among them, is closed to it. A
+  unix socket the runner user owns or any user may open is not: a process of the group
+  still runs as that user. What a daemon behind such a socket sends for a caller is not
+  the group's. The first assertion shows a name lookup is not answered that way; no
+  check looks for another such request.
+- **An attempt that builds no packet.** The fence counts packets. A connect to a literal
+  IPv6 address on a runner with no IPv6 route fails with `ENETUNREACH` before a packet
+  reaches the firewall's `OUTPUT` chain, and nothing counts it.
+- **A sender's refused call to the same host.** A process records a host it refuses once
+  a minute, however many calls it refused, and every sender of a server process is
+  recorded under one component. A sender refused on `api.openai.com` shares that one row
+  with the webhook, and nothing tells the two apart, from just before the script's read
+  of the rows before the webhook to a minute after the webhook. The stretch starts
+  before that read, not at it: a row is written with the next batch, up to a tenth of a
+  second and an insert after its refusal, and one refused that close to the read lands
+  after it. On Loom Lite, where the script reads no recorded row, the stretch starts at
+  the read of the rows behind Health's answer before the webhook, which that answer
+  follows by up to a minute, and lasts to Health's answer after the webhook.
+- **A refused call that leaves no record, on any host.** A call refused under
+  [private work](../architecture/live-broker.md#private-work) or later in a
+  [marked request](../architecture/live-broker.md#marked-requests) writes no row. A row
+  that meets a full queue, or whose batch fails to insert, is dropped. So is the row of
+  a call made in a thread while its server starts or stops, before the writer of that
+  queue runs or after it has stopped. A server that stops gives the writer a bounded
+  time to empty the queue: a row still queued then is dropped, and one queued after the
+  writer has stopped is never written. Both fall after the script's last read. And
+  Health counts no host when its own read of the rows fails while the rest of it
+  answers, which on Loom Lite is the only evidence before the webhook. No check looks
+  for another way a refused call goes unrecorded.
+- **The steps of this page as written.** No check runs the commands under
+  [start and confirm](#start-and-confirm): the script asks `ops.capabilities` and Health
+  itself. No check starts Loom with a model file missing: the line that start logs has
+  a unit test.
+- **A call into another file.** The checkout's caller and the function it calls share a
+  file, so a call into another file of the same first index is not shown.
+- **The reranker.** No check searches with a `builtin:local` reranker.
+- **The compiler tiers.** They are off in the job, as they are on Loom Lite: the index
+  the script reads is the parser tier's.
+- **A sender on a timer longer than the run.** The job's server lives a few minutes, and
+  a worker whose first send comes later is not seen.
+- **What the checks do not call.** A sender behind an op, a worker or a dashboard page
+  that no check reaches is not exercised.
+- **Loom Lite, until its engine is published.** The `lite` workflow's smoke runs once
+  the engine release Lite pins is on PyPI. Until then the job from source is the
+  evidence.
+- **macOS and Windows.** The fence is a Linux firewall.
+
 ## Related
 
+- [A checkout on a single-user server](../features/code-index/repositories.md#a-checkout-on-a-single-user-server):
+  adding a repository by its path
 - [Outbound hosts](../architecture/security.md#outbound-hosts): what the check covers,
   the modes and the record of a refused call
 - [Outbound host enforcement](upgrades.md#outbound-host-enforcement): the settings

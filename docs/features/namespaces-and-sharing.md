@@ -1150,7 +1150,9 @@ drafts that wait for a person ([below](#document-drafts-in-the-worklist)), the
 ([below](#suite-drafts-in-the-worklist)), the `channel_pending_notice` kind the Slack
 channels a source follows by name that wait for an admin to post and confirm the
 source's notice ([below](#channels-waiting-for-their-notice-in-the-worklist)), the
-`question` kind the questions agents asked
+`channel_proposed` kind the public Slack channels a source's propose item offered that
+wait for an admin to confirm them ([below](#channels-a-propose-item-offered-in-the-worklist)),
+the `question` kind the questions agents asked
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
@@ -1209,8 +1211,8 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft` and
-`channel_pending_notice`, which are listed to an admin.
+`stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft`,
+`channel_pending_notice` and `channel_proposed`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -1765,6 +1767,28 @@ confirmed. A channel not to be read leaves it with nothing read: after two syncs
 app is removed from the channel, or at once when an exclude pattern of the follow item
 matches its name.
 
+#### Channels a propose item offered in the worklist
+
+The `channel_proposed` kind lists the public Slack channels that a Slack source of the
+namespace [proposes by name](../guides/slack-channels.md#propose-channels-by-name): the
+source's propose item matches the channel's name, and nothing of the channel is joined
+or read. Loom never joins a channel, so an admin who wants one read posts the source's
+notice in it, confirms that, and a person adds the app to it. The kind is listed to an
+admin of the namespace (`listing_role: admin`), the role that confirms a channel; a
+writer or a viewer gets it in `not_listed` with `cause: role`, and learns neither a
+channel's name nor a count.
+
+Each channel is one entry, as a waiting channel's is, with `state` `proposed` and
+`waiting_since` when the channel was offered, or when it began to wait for its notice
+again after a confirmation for a notice that has since changed. A source of private
+channels offers none. A channel leaves the kind at once when an admin confirms it
+(`settle_op: knowledge.source.update`, `settle_role: admin`), with `confirm_channels` and
+`members_notified: true` from the source's details on the dashboard or with
+`loom knowledge source update --namespace <ns> --name <source> --confirm-channel <id>`; it
+then waits for the app, shown on the source's details and `inspect`, and is read at the
+first sync after a person adds the app. A channel not to be read leaves the kind at once
+when an exclude pattern of the propose item matches its name, nothing joined or read.
+
 #### Questions in the worklist
 
 The `question` kind lists the namespace's open
@@ -1862,6 +1886,7 @@ loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the cu
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 loom worklist --namespace <ns> --kind suite_draft          # the suites whose draft cases wait, for an admin
 loom worklist --namespace <ns> --kind channel_pending_notice  # the followed channels waiting for their notice, for an admin
+loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
@@ -2143,20 +2168,24 @@ is read again, when the card closes, or as the page goes; Undo sends nothing.
   first. Inferred facts are not counted, and a relation that is not a plain ASCII name
   (letters, digits, `_`, `.` and `-`) is not drafted, so a verb in another script gets no
   draft. The evidence cites the rows. The name is the stemmed form triples store
-  (`managed by` is stored as `manag_by`). A point write stems a verb once and extraction
-  twice (`founded by` is `found_by` from a point write and `find_by` from extraction), so
-  a registered name blocks the draft of each form: a registered `founded_by` keeps both
-  `found_by` and `find_by` from being drafted. A seed relation's own name, such as
-  `member_of`, is not drafted: rejecting it would retire the relation for links. Extraction
-  reads only the namespace's own entries, so `member_of` is among the namespace's accepted
-  verbs only once registered with `namespace.register_ontology`; send the seed's
-  `description` to keep it on the entry. While the namespace holds no entry of a seed's
-  name, a form triples store the seed in, such as `block` for `blocks`, is drafted, since
-  an entry of another name leaves the relation as it is. An entry of the seed's name, which
-  Settings → Structure stores on a retire, a restore or an edit, blocks each form as any
-  registered name does. Extraction compares a fact's verb, stemmed once, with the accepted
-  names as written, so an accepted `find_by` still draws an `ontology_warnings` entry for
-  `founded by`.
+  (`managed by` is stored as `manag_by`, and `founded by` as `found_by`, from a point
+  write and from extraction alike). Stored triples can also hold a verb stemmed twice
+  (`find_by` for `founded by`), so a registered name blocks the draft of each form: a
+  registered `founded_by` keeps both `found_by` and `find_by` from being drafted. A seed
+  relation's own name, such as `member_of`, is not drafted: rejecting it would retire the
+  relation for links. Extraction reads only the namespace's own entries, so `member_of` is
+  among the namespace's accepted verbs only once registered with
+  `namespace.register_ontology`; send the seed's `description` to keep it on the entry.
+  While the namespace holds no entry of a seed's name, a form triples store the seed in,
+  such as `block` for `blocks`, is drafted, since an entry of another name leaves the
+  relation as it is. An entry of the seed's name, which Settings → Structure stores on a
+  retire, a restore or an edit, blocks each form as any registered name does. Extraction
+  compares the form triples store a fact's verb in with each accepted name, taken as
+  written and stemmed, and an `ontology_warnings` entry names that form: an accepted draft
+  `manag_by` or `found_by`, or a registered `founded_by`, draws no entry for `managed by`
+  or `founded by`, while an accepted `find_by` still draws one for `founded by`. A name
+  whose stored form stems again also accepts that second stem: an accepted `found_by`
+  draws no entry for `found by` (located), which triples store as `find_by`.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads

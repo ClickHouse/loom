@@ -177,7 +177,13 @@ def test_the_refusal_of_an_entrys_remote_has_a_fix_of_its_own(
         record = tier_health.failed(None, "fetch", UNREAD_REMOTE_REFUSAL, T0)
         assert (record.kind, record.error) == ("egress", UNREAD_REMOTE_REFUSAL)
         assert tier_health.error_line("egress", record.error) == UNREAD_REMOTE_REFUSAL
-        for named in ("code.repo.add", "git_remote", "github_token", "a path on the server"):
+        for named in (
+            "code.repo.add",
+            "git_remote",
+            "github_token",
+            "a path on the server",
+            "does not print",
+        ):
             assert named in record.fix
         assert "outbound_hosts_allowlist" not in record.fix and "git proxy" not in record.fix
         assert tier_health.fix_for("egress", record.error, name_where=False) == record.fix
