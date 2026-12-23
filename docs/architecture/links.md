@@ -854,24 +854,28 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   nothing, as the fetch there refuses it. A name that neither the addressed namespace
   nor any namespace the search reads registers is refused before the search runs
   (`prepare`), so the refusal does not turn on which hits ranked. `knowledge.search`
-  hands it the scope its search resolves (`_search_scope`: the fan-out, a named set,
-  or a collection and what is inside it), and `search.query` the namespaces its
-  plan's knowledge section reads, the repository's among them. Every registry holds
-  the seed relations, so that scope is resolved, and its registries read in one
-  statement of their relation verbs (`load_relations_of`), only for a name the
-  addressed namespace lacks. `search.query` checks once its plan has refused what it
-  refuses, a past time among them, as `knowledge.search` does, and only when its
-  knowledge section reads. The check runs within the op's latency budget. When a
-  registry read fails, `prepare` refuses nothing and keeps the error, the search runs,
+  hands it every readable namespace of the scope its search resolves (`_search_scope`:
+  the fan-out, a named set, or a collection and what is inside it), those past the
+  namespace limit included, since a source filter reads a selected source there in
+  place of a namespace that holds none (`resolve_scope`). `search.query` hands it the
+  namespaces its plan's knowledge section reads, the repository's among them. Every
+  registry holds the seed relations, so that scope is resolved, and its registries read
+  in one statement of their relation verbs (`load_relations_of`), only for a name the
+  addressed namespace lacks; only the registry reads carry the expansion's query tag,
+  as the scope is the search's own read. `search.query` checks once its plan has
+  refused what it refuses, a past time among them, as `knowledge.search` does, and only
+  when its knowledge section reads. The check runs within the op's latency budget. When
+  a registry read fails, `prepare` refuses nothing and keeps the error, the search runs,
   and the leg is `unavailable` with no hit expanded; past the budget the leg is
-  `cut_off` (`deadline`). A node's state is read over every link the read gathered to it, as the
-  fetch's page holds them.
+  `cut_off` (`deadline`). A node's state is read over every link the read gathered to
+  it, as the fetch's page holds them.
 - **One read for the page.** The scope is the one `knowledge.get` reads, with each hit's
-  namespace added. `seed_keys` reads the owned aliases of every hit in one statement,
-  and `node_links` reads the ends of every hit in one paged end read, a hit's own rows
-  trusted because its item passed the reader's check. Two items of one address share
-  their keys, and the read gives each row to one seed, so items that share a key, or
-  whose namespaces read other relation pairs, read in separate batches (`_disjoint`).
+  namespace added. `seed_keys` reads the owned aliases of every hit in one statement
+  per form field's worth of hits, and `node_links` reads the ends of every hit in one
+  paged end read, a hit's own rows trusted because its item passed the reader's check.
+  Two items of one address share their keys, and the read gives each row to one seed,
+  so items that share a key, or whose namespaces read other relation pairs, read in
+  separate batches (`_disjoint`).
   `want` is `max(limit, knowledge_links_hub_degree)`: an item with at most that many
   links reads all of them and serves the first `limit` in the order `knowledge.get`
   serves, and a busier item is cut without `remaining`.

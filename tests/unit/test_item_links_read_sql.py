@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.knowledge.app.item_links_read import LinkScope, StrongOnly, authority_terms
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.item_links import (
@@ -303,3 +304,31 @@ async def test_owned_alias_addresses_reads_every_item_in_one_statement(
     bounded = await store.owned_alias_addresses(ORG, owners, ch=ch)
     assert bounded == {k: [min(v, key=lambda a: key(ORG, a))] for k, v in got.items()}
     assert await store.owned_alias_addresses(ORG, {}, ch=ch) == {}
+
+
+async def test_owned_alias_addresses_binds_a_page_past_one_form_field_in_parts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page's items and names are bound whole: past one form field ClickHouse
+    refuses the statement, and the expansion of every hit of the page fails."""
+    ch = item_link_rows.kept(tmp_path)
+    uris = [f"kb://docs/{'section/' * 18}{i:03d}.md" for i in range(500)]
+    aliased = (uris[0], uris[250], uris[-1])
+    await insert(
+        ch, "loom.address_aliases", [item_link_rows.alias(u, f"{u}.old", u) for u in aliased]
+    )
+    owners = {("pub", u): [u, f"{u}#copy"] for u in uris}
+    bound: list[dict[str, Any]] = []
+    query_all = ch.query_all
+
+    async def recorded(sql: str, params: dict[str, Any], **kw: Any) -> list[dict[str, Any]]:
+        bound.append(params)
+        return await query_all(sql, params, **kw)
+
+    monkeypatch.setattr(ch, "query_all", recorded)
+    got = await store.owned_alias_addresses(ORG, owners, ch=ch)
+
+    assert got == {("pub", u): [f"{u}.old"] for u in aliased}
+    assert len(bound) > 1
+    assert all(ch_params.fits(p["owners"]) and ch_params.fits(p["names"]) for p in bound)
+    assert sorted(owner for p in bound for owner in p["owners"]) == sorted(owners)

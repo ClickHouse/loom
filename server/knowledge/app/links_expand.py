@@ -69,8 +69,8 @@ class Expanding:
     expired: bool = False
 
 
-# The namespaces a search reads, or the function that resolves them when a check needs them.
-Reads = Collection[str] | Callable[[], Awaitable[Collection[str]]]
+# Resolves the namespaces whose hits a search may serve, once a check needs them.
+Reads = Callable[[], Awaitable[Collection[str]]]
 
 
 async def prepare(
@@ -78,11 +78,11 @@ async def prepare(
 ) -> Expanding | None:
     """`expand` as this server serves it, None when it asks nothing: a `limit` past
     `knowledge_links_expand_max` is served at the setting and named in `applied`. Before
-    the search runs, a relation that neither the addressed `namespace` nor any of `reads`,
-    the namespaces whose hits `op` may serve, registers is refused, with the names the
-    addressed namespace offers instead (`_unregistered`). The check runs within `op`'s
-    latency budget. One that fails or runs out of it refuses nothing: the search runs,
-    and `decorate` answers the leg with the hits as ranked."""
+    the search runs, a relation that neither the addressed `namespace` nor any namespace
+    `reads` resolves, those whose hits `op` may serve, registers is refused, with the
+    names the addressed namespace offers instead (`_unregistered`). The check runs within
+    `op`'s latency budget. One that fails or runs out of it refuses nothing: the search
+    runs, and `decorate` answers the leg with the hits as ranked."""
     if expand is None or expand.links is None:
         return None
     req = expand.links
@@ -92,8 +92,7 @@ async def prepare(
         budget = _budget(op)
         try:
             async with budget:
-                with query_tag(QUERY_TAG):
-                    home, unknown = await _unregistered(org, namespace, req.relations, reads)
+                home, unknown = await _unregistered(org, namespace, req.relations, reads)
         except Exception as e:  # noqa: BLE001 — a relation check that cannot finish fails the expansion, not the search
             failed, expired = e, _expired(e, budget)
         else:
@@ -138,15 +137,18 @@ async def _unregistered(
     org: str, namespace: str, names: Sequence[str], reads: Reads
 ) -> tuple[RelationIndex, list[str]]:
     """The addressed `namespace`'s relation registry, and those of `names` that neither it
-    nor any of `reads` registers, so whichever hits rank, a name one of them registers is
-    served. Every registry holds the seed relations, so `reads` is resolved, and the
-    registries of its namespaces read in one statement (`load_relations_of`), only for a
-    name the addressed one lacks."""
-    home = await load_relations(org, namespace)
+    nor any namespace `reads` resolves registers, so whichever hits rank, a name one of
+    them registers is served. Every registry holds the seed relations, so `reads` is
+    resolved, and the registries of its namespaces read in one statement
+    (`load_relations_of`), only for a name the addressed one lacks. Only the registry
+    reads are tagged as the expansion's: `reads` may resolve the search's own scope."""
+    with query_tag(QUERY_TAG):
+        home = await load_relations(org, namespace)
     missing = [name for name in names if relations.fold(name) not in home.spellings]
     if missing:
-        read = await reads() if callable(reads) else reads
-        others = (await load_relations_of(org, set(read) - {namespace})).values()
+        read = set(await reads()) - {namespace}
+        with query_tag(QUERY_TAG):
+            others = (await load_relations_of(org, read)).values()
         missing = [
             name
             for name in missing

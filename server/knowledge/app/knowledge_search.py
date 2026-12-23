@@ -1236,10 +1236,12 @@ def _scoped_for_caller(input: KnowledgeSearchInput) -> KnowledgeSearchInput:
 
 
 async def _expansion_reads(input: KnowledgeSearchInput) -> list[str]:
-    """The namespaces a search of `input` reads before a source filter narrows them
-    (`_search_scope`): those whose hits its expansion may decorate."""
-    (read, _skipped), _cut = await _search_scope(_scoped_for_caller(input))
-    return read
+    """Every readable namespace of the scope of a search of `input` (`_search_scope`),
+    those its namespace limit left unread among them, since a source filter reads a
+    selected source there in place of a namespace that holds none (`resolve_scope`): the
+    namespaces whose hits its expansion may decorate, and maybe more."""
+    (read, skipped), _cut = await _search_scope(_scoped_for_caller(input))
+    return [*read, *skipped]
 
 
 async def _search_scope(input: KnowledgeSearchInput) -> tuple[Split, AudienceCut]:

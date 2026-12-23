@@ -5923,11 +5923,11 @@ their order:
   `span_start` and `span_end` keep their offsets in the whole passage. A hit that fits is
   not cut. No embedding call is made.
 - **`fields`** keeps only the named hit fields. Every hit also keeps `source_uri`,
-  `namespace`, `ref`, `next` and `source_class`, and a result of `live_sources` keeps
-  `id`, `url`, `source` and `source_class`. An unknown name answers 422
-  `VALIDATION_FAILED` with reason `unknown_field`, `field` naming the first unknown name
-  sent and `known_fields` the names the op serves. The search runs only once every name
-  is known.
+  `namespace`, `ref`, `next` and `source_class`, and under `expand` its `linked` and
+  `linked_cut`; a result of `live_sources` keeps `id`, `url`, `source` and
+  `source_class`. An unknown name answers 422 `VALIDATION_FAILED` with reason
+  `unknown_field`, `field` naming the first unknown name sent and `known_fields` the
+  names the op serves. The search runs only once every name is known.
 - **`format: "table"`** sends the hits as `columns`, `rows` and `constants` in place of
   `results`, and the results of `live_sources` likewise in place of `live.results`.
   `columns` lists the hit fields in first-seen order, a field that holds an object of
@@ -6187,16 +6187,21 @@ unset `limit` and caps a larger one, which `applied` names; the setting at 0 tur
 expansion off. Each hit reads as `knowledge.get` on it does, in the namespace the hit
 is shown in: that namespace's relations resolve `relations`, and a hit whose namespace
 does not register one of them carries no linked item. A name that neither the
-addressed namespace nor any namespace the search reads registers is refused before the
-search runs (422, `relation_unknown`), whichever hits rank. Those are the `namespaces`
-you name, a collection and the collections inside it, or your fan-out, and the
-repository a `search.query` code scope adds. When those registries cannot be read,
-nothing is refused, the search runs and the leg below is `unavailable`. A `search.query` whose knowledge section does not run (`sections`
-without `knowledge`, `reviewed_only`, or a `namespaces` list you read none of) checks
-no name, names no clamp and has no such leg. Each entry of `linked` holds an `edge`
-and a `node`, in the order `knowledge.get` with the same `relations` and `authority`
-serves them: strong first, then newest first. For a document with at most
-`knowledge_links_hub_degree` links, each is exactly as that fetch serves it.
+addressed namespace nor any namespace the search may read registers is refused before
+the search runs (422, `relation_unknown`), whichever hits rank. Those are the
+`namespaces` you name, a collection and the collections inside it, or your fan-out,
+for `knowledge.search` with those past its namespace limit, where `sources` may read a
+selected source; and the repository a `search.query` code scope adds. When those
+registries cannot be read, nothing is refused, the search runs and the leg below is
+`unavailable`; when reading them outlasts the search's latency budget, nothing is
+refused and the leg is `cut_off` (`deadline`). A `search.query` whose knowledge section
+does not run (`sections` without `knowledge`, `reviewed_only`, or a `namespaces` list
+you read none of) checks no name, names no clamp and has no such leg. Each entry of
+`linked` holds an `edge` and a `node`, in the order `knowledge.get` with the same
+`relations` and `authority` serves them: strong first, then newest first. For a
+document with at most `knowledge_links_hub_degree` links, each is exactly as that fetch
+serves it. `fields` keeps `linked` and `linked_cut` whichever fields it names, and
+`format: "table"` sends each as one cell of the hit's row.
 
 A hit with more links than `limit` carries `linked_cut`: reason `limit`, the links not
 yet served in `remaining`, and in `next` the `knowledge.get` that reads every link of
@@ -6219,10 +6224,12 @@ items are the first thing a cut gives up: before any hit is dropped or clipped, 
 lose their `linked`, the last hit first. Such a hit carries `linked_cut` with reason
 `reply_budget`, the links it held counted in `remaining`, and the `knowledge.get` that
 reads them in `next`; when the reply still does not fit, the hits lose that
-`linked_cut` too. A reply that then fits is not cut. The `links_expand` leg counts the
-hits as the expansion served them, before the budget: a hit that lost its `linked_cut`
-carries no trace of its links and is still counted there, and `knowledge.get` with
-`links` on it reads them.
+`linked_cut` too. A reply that then fits is not cut, unless it is a page of
+[parked hits](../reference/read-envelope.md#parked-continuation) that read only part of
+its list: that page is cut as shed and names the rest in `next`. The `links_expand` leg
+counts the hits as the expansion served them, before the budget: a hit that lost its
+`linked_cut` carries no trace of its links and is still counted there, and
+`knowledge.get` with `links` on it reads them.
 
 ### Hidden text
 

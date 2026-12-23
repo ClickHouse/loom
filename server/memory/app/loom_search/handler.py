@@ -260,8 +260,12 @@ async def _expanding(input: SearchInput, plan: SearchPlan) -> links_expand.Expan
     request, _access = plan.knowledge
     if isinstance(request, Exception):
         return None
+
+    async def reads() -> Sequence[str]:
+        return request.namespaces
+
     return await links_expand.prepare(
-        input.org, input.namespace, input.expand, op="search.query", reads=request.namespaces
+        input.org, input.namespace, input.expand, op="search.query", reads=reads
     )
 
 

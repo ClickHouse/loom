@@ -20,6 +20,7 @@ from pydantic import create_model
 from server.auth import fanout as auth_fanout
 from server.auth.fanout import Fanout, Split
 from server.core import diagnostics
+from server.core.ch import current_query_tag, query_tag
 from server.core.errors import PastTimeUnsupportedError, ValidationError
 from server.core.label_scope import LabelScope
 from server.core.read_envelope import (
@@ -944,24 +945,59 @@ async def test_the_registries_of_the_searched_namespaces_are_read_in_one_stateme
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A name the addressed namespace lacks is looked up in the registries of the
-    namespaces the search reads, all of them read together, whatever their number."""
+    namespaces the search reads, all of them read together, whatever their number. The
+    registry reads are tagged as the expansion's, the search's own scope read is not."""
     world.reach.update(f"team-{i}" for i in range(30))
     world.registries["team-29"] = relations.index((relations.RelationDef("tracks"),))
     batches: list[set[str]] = []
+    tags: dict[str, str] = {}
     load_of = world.load_relations_of
 
     async def recorded_of(org: str, namespaces: Any) -> dict[str, relations.RelationIndex]:
         batches.append(set(namespaces))
+        tags["registries"] = current_query_tag()
         return await load_of(org, namespaces)
+
+    async def reads() -> list[str]:
+        tags["scope"] = current_query_tag()
+        return sorted(world.reach)
 
     monkeypatch.setattr(links_expand, "load_relations_of", recorded_of)
     expand = ExpandRequest.model_validate({"links": {"relations": ["tracks"]}})
-    expanding = await links_expand.prepare(
-        ORG, "pub", expand, op="knowledge.search", reads=sorted(world.reach)
-    )
+    with query_tag("knowledge.search"):
+        expanding = await links_expand.prepare(
+            ORG, "pub", expand, op="knowledge.search", reads=reads
+        )
 
     assert expanding is not None and expanding.failed is None
     assert batches == [{f"team-{i}" for i in range(30)}]
+    assert tags == {"scope": "knowledge.search", "registries": links_expand.QUERY_TAG}
+
+
+async def test_the_registries_of_the_hits_namespaces_are_read_a_bounded_few_at_once(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The expansion reads the registry of each namespace its hits are shown in, at most
+    `_REGISTRY_READS_AT_ONCE` of them at once."""
+    shown = [f"team-{i}" for i in range(3 * links_expand._REGISTRY_READS_AT_ONCE)]
+    world.reach.update(shown)
+    load = world.load_relations
+    reading, most = 0, 0
+
+    async def slow(org: str, namespace: str) -> relations.RelationIndex:
+        nonlocal reading, most
+        reading += 1
+        most = max(most, reading)
+        await asyncio.sleep(0.001)
+        reading -= 1
+        return await load(org, namespace)
+
+    monkeypatch.setattr(links_expand, "load_relations", slow)
+    answer = await _knowledge(monkeypatch, [_hit(P, ns=ns) for ns in shown], expand={"links": {}})
+
+    leg = _leg(answer)
+    assert leg is not None and leg["state"] == "searched"
+    assert 1 < most <= links_expand._REGISTRY_READS_AT_ONCE
 
 
 def _registered_only_in(
@@ -1010,6 +1046,31 @@ async def test_a_named_namespace_outside_the_fan_out_is_checked_against_its_regi
 
     expand = {"links": {"relations": [relation]}}
     answer = await _knowledge(monkeypatch, [_hit(a, ns="svc")], namespaces=["svc"], expand=expand)
+
+    assert _others(answer["results"][0]) == [Q]
+
+
+async def test_a_source_past_the_namespace_limit_is_checked_against_its_registry(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`sources` reads a selected source in a namespace past the fan-out's limit in place
+    of one that holds none, so a relation only that namespace registers is served on its
+    hits."""
+    relation, a = _registered_only_in(world, monkeypatch, "svc")
+    world.reach.add("team")
+
+    async def capped(org: str, namespace_scope: str | None, **_: Any) -> Fanout:
+        return Fanout(org=org, namespaces=("pub", "team", "svc"), cap=1, ordered=True)
+
+    monkeypatch.setattr(auth_fanout, "fanout_to_search", capped)
+    expand = {"links": {"relations": [relation]}}
+    answer = await _knowledge(
+        monkeypatch,
+        [_hit(a, ns="svc")],
+        namespace_scope="all_mine",
+        sources=["tickets"],
+        expand=expand,
+    )
 
     assert _others(answer["results"][0]) == [Q]
 

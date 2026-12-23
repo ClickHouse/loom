@@ -257,7 +257,7 @@ async def seed_keys(
     address they show and `own`, the keys of that address and of the stored forms of it:
     `own`, then those of the addresses its aliases name it by: the aliases it asserts
     whose canonical address is its stored one or, for a mirrored copy, its address
-    without the suffix. One alias read serves every item."""
+    without the suffix. One alias read serves every item a form field holds."""
     names = {stored: sorted({stored[1], address}) for stored, address, _ in items}
     aliases = await store.owned_alias_addresses(org, names)
     return [
