@@ -290,9 +290,13 @@ def test_columns_behind_a_withdraw_disagree() -> None:
     p = proj([a, b, w])
     stale = facts(verified_by=A, verified_sha256=S, verified_at=b.at.replace(microsecond=0))
     assert not attestation_agrees(stale, [a, b, w], p)
-    # Later than every confirmation, so the time of A's repeat: no withdraw takes it back.
-    repeated = facts(verified_by=A, verified_sha256=S, verified_at=w.at.replace(microsecond=0))
-    assert attestation_agrees(repeated, [a, b, w], p)
+    same_second = facts(verified_by=A, verified_sha256=S, verified_at=w.at.replace(microsecond=0))
+    assert not attestation_agrees(same_second, [a, b, w], p)
+    # B's repeat moved the time and left A's name: it goes with B's withdraw.
+    repeated = facts(verified_by=A, verified_sha256=S, verified_at=T0 + timedelta(seconds=5))
+    assert attestation_agrees(repeated, [a, b], proj([a, b]))
+    late = [a, b, withdraw(b, B, 6)]
+    assert not attestation_agrees(repeated, late, proj(late))
 
 
 def test_no_agents_record_takes_back_the_time_of_a_persons_repeat() -> None:
