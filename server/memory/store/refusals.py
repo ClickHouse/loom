@@ -720,7 +720,7 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
 
     Probe each user's live and retired rows separately, as the write fence does.
     When a group matches and has several rows, the batch matcher for historical
-    reads identifies each match. The insert's own fence still checks the write.
+    reads identifies each match. Fenced inserts still check the remaining rows.
     """
     groups: dict[tuple[_Key, bool], dict[int, list[Any]]] = {}
     sessions: dict[tuple[_Key, bool], set[str]] = {}
@@ -1569,7 +1569,7 @@ async def without_forgotten[T](
     """`items` split into those the fence admits and those whose row in `rows` holds a
     value its writer deleted (`refused_rows`). The fence refuses a whole write for one
     such value; a deletion is a decision, so a caller skips those and writes the rest.
-    The fence still checks what is written: a deletion after this read raises there."""
+    A fenced insert also checks for deletions that land after this read."""
     refused = set(await refused_rows(ch, rows)) if items else set()
     return (
         [item for at, item in enumerate(items) if at not in refused],

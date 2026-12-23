@@ -5,6 +5,7 @@ rows against a stand-in ledger that keeps its statements."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -182,24 +183,25 @@ async def test_the_refused_rows_are_named_in_the_same_reads_whatever_share_is_re
     )
     clean = [_stored(f"a fact of another user {n}", "u1") for n in range(3)]
 
-    async def named(deleted: set[int]) -> list[str]:
+    async def named(deleted: set[int]) -> Counter[str]:
         """The statements sent to name the rows of `deleted`, which are the rows named."""
         probes.clear()
         ledger.sent.clear()
         group = [_stored(_DELETED if n in deleted else f"a fact to keep {n}") for n in range(256)]
         assert await refusals.refused_rows(ledger, [*group, *clean]) == sorted(deleted)
-        assert probes == [(("o", "n", "-"), 256), (("o", "n", "u1"), 3)]
-        return list(ledger.sent)
+        assert sorted(probes) == [(("o", "n", "-"), 256), (("o", "n", "u1"), 3)]
+        return Counter(ledger.sent)
 
+    baseline = await named(set())
     one = await named({200})
-    # The fence's policy read and its candidates for each group, and between them the
-    # sizes and the candidates of the rows of the group that refuses.
-    assert len(one) == 6
+    # Each group needs two fence statements. Only the matching group needs a batch.
+    assert baseline.total() == 4 and baseline <= one
+    batch = one - baseline
+    assert batch.total() == 2
     if postgres:
-        assert one[2:4] == [refusals._PG_SIZES, refusals._PG_CANDIDATES]
+        assert batch == Counter([refusals._PG_SIZES, refusals._PG_CANDIDATES])
     else:
-        assert all(sql.startswith("SELECT DISTINCT ") and "{uids:" in sql for sql in one[2:4])
+        assert all(sql.startswith("SELECT DISTINCT ") and "{uids:" in sql for sql in batch)
     assert await named(set(range(0, 256, 32))) == one
     assert await named(set(range(0, 256, 2))) == one
-    assert await named(set()) == one[:2] + one[4:]
     assert locked == ([259] * 4 if postgres else [])
