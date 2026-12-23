@@ -210,7 +210,7 @@ def test_a_worker_held_for_an_llm_is_no_failed_worker(
     import server.core.ch as _ch
     from server.workers.status import get_registry
 
-    async def no_gaps(ch: Any) -> list[Any]:
+    async def no_gaps(ch: Any, **_served: Any) -> list[Any]:
         return []
 
     monkeypatch.setattr(ops_mod, "session_search_checks", no_gaps)

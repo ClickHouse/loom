@@ -293,7 +293,7 @@ def test_a_server_with_no_llm_has_no_llm_capability(monkeypatch: pytest.MonkeyPa
     _ch().install(monkeypatch, *_GET_CLIENT)
     monkeypatch.setattr(settings, "llm_provider", "none")
     monkeypatch.setattr(settings, "llm_model", "")
-    monkeypatch.setattr(namespace_inventory, "embedder_is_fake", lambda: False)
+    monkeypatch.setattr(namespace_inventory, "no_semantic_embedder", lambda: False)
     assert {c.name: c.enabled for c in _run().capabilities} == {"llm": False, "embedder": True}
 
 
