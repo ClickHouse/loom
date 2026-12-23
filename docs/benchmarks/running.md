@@ -2225,17 +2225,17 @@ the baseline's value of that figure on the same recording:
 }
 ```
 
-| Field               | Meaning                                                                                                                                                              | Limit                                         |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `id`                | unique among the checks                                                                                                                                              | 1-128 of letters, digits, `.`, `_`, `:`, `-`  |
-| `signal`            | `links`, `facets`, `persons`, `exposure` or `named_read`                                                                                                             | required                                      |
-| `principal`         | the label of the token it reads under; empty for the default token                                                                                                   | 0-64 characters, not `default` or `reference` |
-| `recorded_at`       | when the baseline's figure was taken, ISO 8601 with an offset                                                                                                        | required                                      |
-| `request.op`        | `knowledge.get`, `knowledge.search`, `knowledge.query`, `entity.history` or `live.query`                                                                             | required                                      |
-| `request.arguments` | the op's own request fields; never `org` (the token's), `known_as_of` or `revision` (the replay sets the time), `rerank` or `narrow_spans`                           | at most 16,384 characters as JSON             |
-| `figure.pointer`    | an RFC 6901 pointer to the figure in the answer, such as `/graph/edges` or `/calls/0/rows`                                                                           | at most 512 characters                        |
-| `figure.key`        | `links`: the field each listed link is counted by (default `relation`); `persons`: the field of each listed object that names the person (empty for a list of names) | a field name                                  |
-| `figure.baseline`   | the baseline's value: an object of counts for `links` and `facets`, a list of names for `persons`, a count for `exposure`, a list of objects for `named_read`        | required                                      |
+| Field               | Meaning                                                                                                                                                                                              | Limit                                                       |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `id`                | unique among the checks                                                                                                                                                                              | 1-128 of letters, digits, `.`, `_`, `:`, `-`                |
+| `signal`            | `links`, `facets`, `persons`, `exposure` or `named_read`                                                                                                                                             | required                                                    |
+| `principal`         | the label of the token it reads under; empty for the default token                                                                                                                                   | 0-64 characters, not `default` or `reference`               |
+| `recorded_at`       | when the baseline's figure was taken, ISO 8601 with an offset                                                                                                                                        | required                                                    |
+| `request.op`        | `knowledge.get`, `knowledge.search`, `knowledge.query`, `entity.history` or `live.query`                                                                                                             | required                                                    |
+| `request.arguments` | the op's own request fields; never `org` (the token's), `known_as_of` or `revision` (the replay sets the time), `rerank` or `narrow_spans`                                                           | at most 16,384 characters as JSON                           |
+| `figure.pointer`    | an RFC 6901 pointer to the figure in the answer, such as `/graph/edges` or `/calls/0/rows`                                                                                                           | at most 512 characters                                      |
+| `figure.key`        | `links`: what each listed link is counted by (default `relation`), such as `/edge/relation` for a hit's `linked`; `persons`: what names the person in each listed object (empty for a list of names) | a field name, or an RFC 6901 pointer into each listed entry |
+| `figure.baseline`   | the baseline's value: an object of counts for `links` and `facets`, a list of names for `persons`, a count for `exposure`, a list of objects for `named_read`                                        | required                                                    |
 
 The ops are the reads the replay runs: a check naming any other op, a write among them, is
 refused with its line, whatever its token may call. Every check runs after phase 2, under
@@ -2251,9 +2251,11 @@ since its figure may differ by time. A `knowledge.search` check sends `rerank: "
 no check calls a model. `search.query` is not among the ops: it takes no `rerank`, and its
 legs rerank and expand the query as the deployment's defaults say. When a block on the
 pointer's path is cut and its `cut.next` calls the same op, such as a graph cut at the node
-cap, that call is followed, up to 10 pages; the figure's lists from several pages are
-concatenated and counts summed. The answer's own `cut.next` reads on through the text and
-would read the figure again, so it is not followed.
+cap, that call is followed, up to 10 pages, each sent the check's `audience`; the
+figure's lists from several pages are concatenated, less an entry naming an `address` an
+earlier page listed (a graph lists its item on every page), and counts summed. The
+answer's own `cut.next` reads on through the text and would read the figure again, so it
+is not followed.
 
 | Signal       | Loom's figure                                                                                           | Row figures                                                                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2268,7 +2270,8 @@ after 10 pages, or the answer said it was cut, whose figures are reported and ne
 counted as equal in the summary; or `error`, with the HTTP status, the error code and its
 reason, such as `404 RESOURCE_NOT_FOUND` for an address the principal cannot read, and
 never a body. An answer says it was cut with `truncated` on the answer or on an object on
-the pointer's path, other than a block whose `cut.next` was followed, a `next_cursor`
+the pointer's path, other than a block whose `cut.next` was followed, a cut beside a field
+on the path (a hit's `linked_cut` beside its `linked`), a `next_cursor`
 (`knowledge.search` ordered by date, `entity.history`), a past-time coverage block that is
 not complete (`history_coverage` on `knowledge.get`, `coverage` elsewhere),
 `complete: false` on a `knowledge.query` result, a `live.query` call that answered
@@ -2308,12 +2311,12 @@ under the default token, which `default=env:VAR` names, else `--token-env`
 principals should: a document the reference token reads and the query's principal does
 not is a reach loss, unless the recording waives it.
 
-**Time.** Every call of the default replay sends `known_as_of`, the query's `recorded_at`
-unless `--as-of` names one time for all, so a document written after the recording does
-not count for Loom. A search at a past time reads one namespace, so a query over several
-sends one search per namespace with `namespace_scope: "this"` and merges the answers by
-rank. A server that does not apply `known_as_of`, or any other field every search sends,
-stops the run.
+**Time.** Every phase 1 and 2 call of the default replay sends `known_as_of`, the query's
+`recorded_at` unless `--as-of` names one time for all, so a document written after the
+recording does not count for Loom; a check sends it as **Checks** says. A search at a
+past time reads one namespace, so a query over several sends one search per namespace
+with `namespace_scope: "this"` and merges the answers by rank. A server that does not
+apply `known_as_of`, or any other field every search sends, stops the run.
 
 **Through `search.query`.** `--op search.query` measures what an agent's default search
 finds: phase 2 asks `search.query` for its knowledge section (`sections: ["knowledge"]`)

@@ -21,7 +21,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, Literal, cast
+from typing import Any, Final, Literal, TypeGuard, cast
 
 from loom import ops
 from loom.parity.measures import mean, rounded
@@ -39,7 +39,7 @@ State = Literal["compared", "incomplete", "error"]
 CHECK_OPS: Final = frozenset(
     {
         "knowledge.get",  # an item's links, an entity's fetch
-        "knowledge.search",  # exposure, the hits listed and, under `expand`, their links
+        "knowledge.search",  # exposure, the hits listed and, under `expand`, their `linked`
         "knowledge.query",  # facet aggregates, exposure counts
         "entity.history",  # person matches, up to ENTITY_MATCHES_MAX a read
         "live.query",  # named reads
@@ -67,6 +67,9 @@ _REFUSED: Final = {
 }
 # Sent on every check whose op takes the field, so no deployment default calls a model.
 _NO_MODEL: Final = {"rerank": "none"}
+# The check's fields every page reads under, which a block's `cut.next` leaves out: a
+# page read for the token's whole reach would mix two reaches in one figure.
+_CARRIED: Final = ("audience",)
 
 
 def _asked(value: object) -> bool:
@@ -130,8 +133,9 @@ ABSENT: Final = _Absent()
 class Figure:
     # RFC 6901 into the answer.
     pointer: str
-    # links: the field each listed link is counted by; persons: the field of each listed
-    # object that names the person ('' for a list of strings); '' for the others.
+    # An RFC 6901 pointer into each listed entry: links, to what it is counted by
+    # (`/relation`, `/edge/relation`); persons, to what names the person ('' for a list
+    # of names, the entry itself). '' for the others.
     key: str
     # The baseline's value of the figure on the same recording.
     baseline: Any
@@ -236,22 +240,39 @@ def _arguments(check_id: str, op: str, value: object) -> dict[str, Any]:
     return value
 
 
+def _is_pointer(value: object) -> TypeGuard[str]:
+    return (
+        isinstance(value, str)
+        and len(value) <= POINTER_MAX_CHARS
+        and bool(_POINTER.fullmatch(value))
+    )
+
+
+def _within(key: object) -> str | None:
+    """`figure.key` as a pointer into each listed entry: a field's name reads that field;
+    None for a key that is neither a name nor a pointer."""
+    if not isinstance(key, str):
+        return None
+    if _KEY.fullmatch(key):
+        return f"/{key}"
+    return key if key.startswith("/") and _is_pointer(key) else None
+
+
 def _figure(check_id: str, signal: Signal, value: object) -> Figure:
     if not isinstance(value, dict):
         raise ValueError(f"check {check_id}: figure must be an object")
     pointer = value.get("pointer")
-    if (
-        not isinstance(pointer, str)
-        or len(pointer) > POINTER_MAX_CHARS
-        or not _POINTER.fullmatch(pointer)
-    ):
+    if not _is_pointer(pointer):
         raise ValueError(f"check {check_id}: figure.pointer is not an RFC 6901 pointer")
     key = value.get("key", "relation" if signal == "links" else "")
     # A persons figure without a key is a list of names; a links figure always counts by one.
-    names_only = signal == "persons" and key == ""
-    if signal in ("links", "persons") and not names_only:
-        if not isinstance(key, str) or not _KEY.fullmatch(key):
-            raise ValueError(f"check {check_id}: figure.key must name a field")
+    if signal == "links" or (signal == "persons" and key != ""):
+        within = _within(key)
+        if within is None:
+            raise ValueError(
+                f"check {check_id}: figure.key must name a field or be an RFC 6901 pointer"
+            )
+        key = within
     elif key != "":
         raise ValueError(f"check {check_id}: figure.key applies to links and persons only")
     baseline = value.get("baseline")
@@ -265,9 +286,10 @@ def _figure(check_id: str, signal: Signal, value: object) -> Figure:
 def parse_check(obj: Mapping[str, Any]) -> RecordedCheck:
     """One recording line of kind `check`. Raises ValueError naming the field, with a
     length or a code and never a value the line holds: an unknown signal, an op outside
-    CHECK_OPS, arguments that hold `org`, `known_as_of`, a model-backed option or a field
-    the op does not take, or that are over CHECK_ARGS_MAX_CHARS, a pointer that is not
-    RFC 6901, and a baseline whose type does not fit the signal."""
+    CHECK_OPS, arguments that hold `org`, `known_as_of`, `revision`, a model-backed option
+    or a field the op does not take, or that are over CHECK_ARGS_MAX_CHARS, a pointer that
+    is not RFC 6901, a key that is neither a field's name nor a pointer, and a baseline
+    whose type does not fit the signal."""
     check_id = obj.get("id")
     if not isinstance(check_id, str) or not _CHECK_ID.fullmatch(check_id):
         raise ValueError("id is missing or malformed")
@@ -386,9 +408,10 @@ def _cut(
     """Whether the answer says it holds part of the figure: the op's coverage block not
     complete (`history_coverage` on `knowledge.get`), a `knowledge.query` result not
     complete, a cursor to a further page, `truncated` on the answer or on any object on
-    the path to the figure but `read_on`, the block a further page read on from, a
-    `live.query` call that stopped before its end, or `entity.history` matches, read by
-    the figure, as many as the op lists at most."""
+    the path to the figure but `read_on`, the block a further page read on from, a cut
+    beside a field on the path (a hit's `linked_cut` beside its `linked`), a `live.query`
+    call that stopped before its end, or `entity.history` matches, read by the figure, as
+    many as the op lists at most."""
     timed = ops.PAST_TIME_OPS.get(op)
     coverage = answer.get(timed[1] if timed else "coverage")
     if isinstance(coverage, dict) and coverage.get("complete") is False:
@@ -402,17 +425,34 @@ def _cut(
         if isinstance(matches, list) and len(matches) >= ENTITY_MATCHES_MAX:
             return True
     path = _path(answer, pointer)
+    # Each object on the path and the field read from it, whose `<field>_cut` beside it
+    # names what the field leaves out.
+    beside = zip(path, _tokens(pointer), strict=False)
+    if any(isinstance(n, dict) and n.get(f"{t}_cut") for n, t in beside):
+        return True
     return any(
         isinstance(n, dict) and n is not read_on and n.get("truncated") is True for n in path
     )
 
 
+def _address(entry: Any) -> str | None:
+    address = entry.get("address") if isinstance(entry, dict) else None
+    return address if isinstance(address, str) else None
+
+
 def _merged(values: Sequence[Any]) -> Any:
-    """The figure over every page read: lists concatenated, counts summed."""
+    """The figure over every page read: lists concatenated, counts summed. A graph lists
+    its item on every page, and a node on each page that holds one of its links, so an
+    entry naming an `address` an earlier page listed is left out."""
     if len(values) == 1:
         return values[0]
     if all(isinstance(v, list) for v in values):
-        return [item for v in values for item in v]
+        merged: list[Any] = []
+        seen: set[str] = set()
+        for page in values:
+            merged += [entry for entry in page if _address(entry) not in seen]
+            seen.update(a for entry in page if (a := _address(entry)) is not None)
+        return merged
     if all(_is_count(v) for v in values):
         return sum(values)
     raise _FigureError("figure_malformed")
@@ -423,7 +463,7 @@ def _counted_by(value: Any, key: str) -> Counter[str]:
         raise _FigureError("figure_malformed")
     counts: Counter[str] = Counter()
     for item in value:
-        named = item.get(key) if isinstance(item, dict) else None
+        named = resolve(item, key)
         if not isinstance(named, str):
             raise _FigureError("figure_malformed")
         counts[named] += 1
@@ -500,7 +540,7 @@ def _links(value: Any, figure: Figure, detail: bool) -> dict[str, Any]:
         # Loom's links of each relation, as the answer lists them: the baseline gave counts.
         listed: dict[str, list[Any]] = {r: [] for r in sorted(loom)}
         for item in value:
-            listed[item[figure.key]].append(item)
+            listed[resolve(item, figure.key)].append(item)
         figures["detail"] = listed
     return figures
 
@@ -525,11 +565,9 @@ def _facets(value: Any, figure: Figure, detail: bool) -> dict[str, Any]:
 def _persons(value: Any, figure: Figure, detail: bool) -> dict[str, Any]:
     if not isinstance(value, list):
         raise _FigureError("figure_malformed")
-    if figure.key:
-        value = [item.get(figure.key) if isinstance(item, dict) else None for item in value]
-    if not all(isinstance(n, str) and n.strip() for n in value):
+    names = [resolve(item, figure.key) for item in value]
+    if not all(isinstance(n, str) and n.strip() for n in names):
         raise _FigureError("figure_malformed")
-    names: list[str] = value
     loom, baseline = {person(n) for n in names}, {person(n) for n in figure.baseline}
     matched = len(loom & baseline)
     return {
@@ -608,12 +646,14 @@ async def run_check(
     `when` on an op whose served fields (`served_fields`) list it, unless the check asks
     for what the op answers only for the present (`_reads_present`); any other check
     reads the present and its row says `live`. The `cut.next` of a block on the figure's
-    path (`_continued`) is followed, up to CHECK_PAGES_MAX pages in all, the figure's
-    lists concatenated and counts summed. A `live.query` call that answered no rows is an
-    error row naming its status and reason. `detail` adds the links by relation, the
-    facet values and the named-read rows one side alone holds (`--show-queries`)."""
+    path (`_continued`) is followed with the check's `_CARRIED` fields, up to
+    CHECK_PAGES_MAX pages in all, the figure's pages merged (`_merged`). A `live.query`
+    call that answered no rows is an error row naming its status and reason. `detail`
+    adds the links by relation, the facet values and the named-read rows one side alone
+    holds (`--show-queries`)."""
     timed = "known_as_of" in served.get(check.op, ()) and not _reads_present(check)
     fixed = {k: v for k, v in _NO_MODEL.items() if k in _request_fields(check.op)}
+    fixed |= {k: check.arguments[k] for k in _CARRIED if k in check.arguments}
     if timed:
         fixed["known_as_of"] = when
     body = {**check.arguments, **fixed}

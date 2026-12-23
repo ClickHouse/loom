@@ -9,11 +9,12 @@ the gaps the answers' coverage blocks named (a retention window, history not yet
 retained), so a document Loom lacks reads apart from one the server said it may have left
 out. Then each recorded check sends its read (`loom.parity.signals`) and compares one
 figure of the answer with the baseline's. Every phase 1 and 2 request of the default
-replay carries `known_as_of`, and a check's where its op takes it (`ops.capabilities`);
-every request carries the consumer `parity-replay` and a request id derived from the
-inputs, so a second run of the same inputs sends the same requests. At most `IN_FLIGHT`
-requests of a run are in flight. No clock is read and every result is gathered under a
-deterministic key, so the report's bytes depend only on the inputs and the answers.
+replay carries `known_as_of`, and a check's where its op takes it (`ops.capabilities`),
+unless the check asks for what the op answers only for the present; every request
+carries the consumer `parity-replay` and a request id derived from the inputs, so a
+second run of the same inputs sends the same requests. At most `IN_FLIGHT` requests of a
+run are in flight. No clock is read and every result is gathered under a deterministic
+key, so the report's bytes depend only on the inputs and the answers.
 
 With `op` `search.query`, phase 2 asks `search.query` for its knowledge section in place
 of `knowledge.search`, ranked by that op's own defaults, and neither phase sends

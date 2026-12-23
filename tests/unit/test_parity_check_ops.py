@@ -1,14 +1,46 @@
 """Every read a parity check may send is an op the server serves to a viewer and that
 writes nothing: the list, not the token, keeps the replay read-only, so a change that
-makes a listed op a write fails here."""
+makes a listed op a write fails here. The server rules the SDK copies hold too: the most
+matches `entity.history` lists, and the fields each op refuses with `known_as_of`, which
+a check sends only for the present."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from typing import Any
+
 import loom.ops
+import pytest
+from loom.parity import signals
 from loom.parity.signals import CHECK_OPS
 
+from server.core.errors import PastTimeUnsupportedError
+from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeSearchInput
+from server.knowledge.app import document_reads, past_time
+from server.memory.app import entity_history
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
+
+PAST = datetime(2026, 11, 2, 10, tzinfo=UTC)
+# A value of each field `knowledge.search` refuses with `known_as_of` that asks for it.
+SEARCH_ASKS: dict[str, Any] = {
+    "expand": {"links": {}},
+    "order": "recent",
+    "cursor": "c1",
+    "namespaces": ["docs", "eng"],
+    "namespace_scope": "all_mine",
+    "live_sources": [{"namespace": "docs", "name": "tickets"}],
+    "glossary": True,
+}
+# The same for `knowledge.get`, which refuses them before it reads. Of its other fields
+# read for the present, `links` comes back in `ignored_args`, `explain` loses its facets
+# and the past read itself refuses `include_superseded`.
+GET_ASKS: dict[str, Any] = {
+    "lines": {"start": 1, "end": 9},
+    "chars": {"start": 0},
+    "include_turns": True,
+    "turns_cursor": "t1",
+}
 
 
 def test_every_check_op_is_a_served_viewer_read() -> None:
@@ -20,3 +52,37 @@ def test_every_check_op_is_a_served_viewer_read() -> None:
         assert not op.writes, name
         # A check's arguments are checked against the SDK's own table of the op's fields.
         assert name in loom.ops.OPS, f"the SDK does not know {name}"
+
+
+def test_entity_matches_are_cut_at_the_servers_cap() -> None:
+    assert signals.ENTITY_MATCHES_MAX == entity_history.MATCHES_SHOWN
+
+
+@pytest.mark.parametrize(("field", "value"), SEARCH_ASKS.items())
+def test_a_search_field_read_for_the_present_is_refused_at_a_past_time(
+    field: str, value: Any
+) -> None:
+    assert set(SEARCH_ASKS) == set(signals._PRESENT_FIELDS["knowledge.search"])
+    assert signals._PRESENT_FIELDS["knowledge.search"][field](value)
+    sent = {"org": "acme", "namespace": "docs", "query": "q", "known_as_of": PAST, field: value}
+    with pytest.raises(PastTimeUnsupportedError):
+        past_time._check_search(KnowledgeSearchInput.model_validate(sent))
+
+
+@pytest.mark.parametrize(("field", "value"), GET_ASKS.items())
+def test_a_get_field_read_for_the_present_is_refused_at_a_past_time(field: str, value: Any) -> None:
+    assert signals._PRESENT_FIELDS["knowledge.get"][field](value)
+    sent = KnowledgeGetInput.model_validate(
+        {
+            "org": "acme",
+            "namespace": "docs",
+            "source_uri": "doc:a",
+            "known_as_of": PAST,
+            field: value,
+        }
+    )
+    # In the order `knowledge.get` checks a request before it reads.
+    with pytest.raises(PastTimeUnsupportedError):
+        document_reads._check_turns(sent, past=True)
+        document_reads._check_lines(sent, past=True)
+        document_reads._check_chars(sent, past=True)

@@ -163,6 +163,7 @@ def write(tmp_path: Path, *rows: dict[str, Any]) -> Path:
         ({"figure": links_figure(baseline=[3])}, "figure.baseline of links must be an object"),
         ({"figure": links_figure(baseline={"blocks": -1})}, "must be an object of counts"),
         ({"figure": links_figure(key="")}, "figure.key must name a field"),
+        ({"figure": links_figure(key="edge.relation")}, "or be an RFC 6901 pointer"),
         (
             {"request": links_request(source_uri="doc:" + "x" * signals.CHECK_ARGS_MAX_CHARS)},
             f"characters; at most {signals.CHECK_ARGS_MAX_CHARS}",
@@ -477,9 +478,28 @@ async def test_a_cut_figure_is_incomplete_never_equal(srv: ParityServer, tmp_pat
     assert (summary["compared"], summary["incomplete"], summary["equivalent"]) == (0, 2, 0)
 
 
+def edge(source: str, to: str, relation: str) -> dict[str, Any]:
+    """A link of `source` to `to`, as `knowledge.get` lists it."""
+    return {
+        "from": source,
+        "to": to,
+        "relation": relation,
+        "direction": "out",
+        "authority": "strong",
+        "basis": "declared",
+        "asserters": ["sync"],
+        "hop": 1,
+    }
+
+
+def node(address: str) -> dict[str, Any]:
+    return {"address": address, "kind": "document", "namespace": "docs", "state": "live", "hop": 1}
+
+
 def test_a_graph_cut_is_read_on_and_the_answers_own_cut_is_not() -> None:
-    """A graph cut at the node cap is read on to its last page, whose figure is whole; the
-    answer's own `cut.next` reads on through the text, so its figure stays incomplete."""
+    """A graph cut at the node cap is read on to its last page, whose figure is whole, every
+    page sent for the check's audience and each node counted once; the answer's own
+    `cut.next` reads on through the text, so its figure stays incomplete."""
     check = signals.parse_check(check_line("links-1"))
     scripted = json.loads((FIXTURES / "answers.json").read_text())["checks"]
     first = scripted[TOKENS["BOT_TOKEN"]]["knowledge.get"][0]["answer"]
@@ -488,7 +508,9 @@ def test_a_graph_cut_is_read_on_and_the_answers_own_cut_is_not() -> None:
     texts = {**first, "truncated": True, "cut": {"reason": "reply_budget", "next": nxt}}
     OPERATIONS_BY_NAME["knowledge.get"].output_model.model_validate(texts)
 
-    def read(*answers: dict[str, Any]) -> tuple[signals.SignalRow, list[dict[str, Any]]]:
+    def read(
+        check: signals.RecordedCheck, *answers: dict[str, Any]
+    ) -> tuple[signals.SignalRow, list[dict[str, Any]]]:
         sent: list[dict[str, Any]] = []
 
         async def call(op: str, body: dict[str, Any], page: int) -> tuple[dict[str, Any], str]:
@@ -497,12 +519,62 @@ def test_a_graph_cut_is_read_on_and_the_answers_own_cut_is_not() -> None:
 
         return asyncio.run(signals.run_check(call, {}, check, RECORDED)), sent
 
-    row, sent = read(graph_cut(body, first, "c1"), first)
+    row, sent = read(check, graph_cut(body, first, "c1"), first)
     assert (row.state, row.request_ids) == ("compared", ("r0", "r1"))
     assert sent[1] == {**ITEM, "links": {**body["links"], "cursor": "c1"}}
     assert row.figures["by_relation"]["blocks"]["loom"] == 4
-    row, sent = read(texts)
+    row, sent = read(check, texts)
     assert (row.state, len(sent)) == ("incomplete", 1)
+    # The server lists the item on every page, and `doc:runbook-6`, linked from both pages,
+    # on each: 6 nodes, then 1 more.
+    seed, nodes = first["graph"]["nodes"][0], [node("doc:runbook-6"), node("doc:runbook-10")]
+    edges = [edge(seed["address"], n["address"], "cites") for n in nodes]
+    last = {**first, "graph": {"nodes": [seed, *nodes], "edges": edges}}
+    OPERATIONS_BY_NAME["knowledge.get"].output_model.model_validate(last)
+    audience = {"audience": "group:support"}
+    heard = exposure("knowledge.get", {**body, **audience}, "/graph/nodes")
+    row, sent = read(heard, graph_cut(body, first, "c1"), last)
+    assert (row.state, row.figures["loom"]) == ("compared", 7)
+    # The graph's `cut.next` names no audience: every page reads for the check's.
+    assert sent[1] == {**ITEM, "links": {**body["links"], "cursor": "c1"}, **audience}
+
+
+@pytest.mark.parametrize(("cut", "state"), [(False, "compared"), (True, "incomplete")])
+def test_a_hits_links_are_counted_through_their_edge_and_their_cut_is_a_cut(
+    cut: bool, state: str
+) -> None:
+    """A hit served under `expand.links` lists each link as `{edge, node}`, counted by
+    `/edge/relation`, and names the links past its `linked` in `linked_cut` beside it,
+    whose `next` reads them with `knowledge.get`: the figure is incomplete, never equal."""
+    scripted = json.loads((FIXTURES / "answers.json").read_text())["checks"]
+    found = scripted[TOKENS["PERSON_TOKEN"]]["knowledge.search"][0]["answer"]
+    hit = dict(found["results"][0])
+    hit["linked"] = [
+        {"edge": edge(hit["source_uri"], a, "blocks"), "node": node(a)}
+        for a in ("doc:release-8", "doc:release-9")
+    ]
+    if cut:
+        item = {"namespace": "docs", "source_uri": hit["source_uri"]}
+        nxt = {"op": "knowledge.get", "arguments": {**item, "links": {"limit": 2, "cursor": "c1"}}}
+        hit["linked_cut"] = {"reason": "limit", "remaining": 3, "next": nxt}
+    answer = {**found, "results": [hit]}
+    OPERATIONS_BY_NAME["knowledge.search"].output_model.model_validate(answer)
+    line = {
+        **check_line("exposure-1"),
+        "signal": "links",
+        "request": {"op": "knowledge.search", "arguments": {**SEARCH, "expand": {"links": {}}}},
+        "figure": {
+            "pointer": "/results/0/linked",
+            "key": "/edge/relation",
+            "baseline": {"blocks": 2},
+        },
+    }
+
+    async def call(op: str, body: dict[str, Any], page: int) -> tuple[dict[str, Any], str]:
+        return copy.deepcopy(answer), f"r{page}"
+
+    row = asyncio.run(signals.run_check(call, {}, signals.parse_check(line), RECORDED))
+    assert (row.state, row.figures["relations_equal"], row.request_ids) == (state, 1, ("r0",))
 
 
 def checked(check_id: str, **changed: Any) -> signals.SignalRow:
