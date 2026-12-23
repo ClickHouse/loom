@@ -233,6 +233,9 @@ class OpsCapabilitiesOutput(BaseModel):
     # any X-Loom-Audience header the same way, and assistant.ask answers such a bot that
     # names no audience 400 audience_required first.
     assistant_audience: Literal["unsupported", "enforced"] = "unsupported"
+    # Additive: `enforced` once every live process labels a write with the namespaces its
+    # caller read and serves labelled rows only to readers of them; `pending` before.
+    write_labels: Literal["pending", "enforced"] = "pending"
 
 
 # ============================================================

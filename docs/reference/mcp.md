@@ -1274,8 +1274,9 @@ arguments."` followed by each field error, every unknown key with the field
   namespace the token neither names nor holds a grant on answers
   `NAMESPACE_NOT_ACCESSIBLE`. On a code or tracker namespace, or a shared
   collection (not someone else's personal one), the refusal says how to get access.
-  A mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) takes no grant,
-  so its refusal gives the reason HTTP gives and no way in. A
+  A mirror's, code store's or derived shadow's name (`acl-` or `crs-` and 24 hex digits,
+  or a name ending in `~derived`) takes no grant, so its refusal gives the reason HTTP
+  gives and no way in. A
   `namespace`, `from_namespace`, `to_namespace` or `target_namespace` argument longer than
   128 characters, or an `org` or `from_org` longer than 2,048 UTF-8 bytes, is refused
   `VALIDATION_FAILED` on every tool, `loom_search` and `loom_op` included, before the

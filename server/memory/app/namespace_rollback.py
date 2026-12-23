@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Any
 
 import server.memory.store as store
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
@@ -242,6 +242,7 @@ async def apply_rollback(
             # The reinstated version's attestation, if it still binds its content.
             verified=int(attests(row.verified_by, row.verified_sha256, row.content_sha256)),
             conflict_checked_at=conflict_checked_at,
+            **label_scope.carried(row, label_scope.DEPENDENT_COLUMNS),
         )
 
     # --- reinstate: the historical row becomes the head again ---------------

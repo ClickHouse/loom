@@ -3626,5 +3626,6 @@ both tables (`server/memory/app/webhook_boot.py`).
   [retention and erasure](../features/memory/retention-and-erasure.md),
   [history and provenance](../features/memory/history-and-provenance.md).
 - [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md),
-  [coding-session control](coding-session-control.md), [entity identity](entity-identity.md).
+  [coding-session control](coding-session-control.md), [entity identity](entity-identity.md),
+  [labels](labels.md).
 - [Operations reference](../reference/operations.md#memory).

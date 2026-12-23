@@ -1076,6 +1076,22 @@ async def _finish_oidc_login(request: Request) -> Response:
     if not first:
         await oidc.revoke(upstream, provider=provider)
         return expired_sign_in()
+    return await _hand_off_vouched(pending, address, id_claims, upstream, connection)
+
+
+async def _hand_off_vouched(
+    pending: dict[str, Any],
+    address: str,
+    id_claims: dict[str, Any],
+    upstream: str,
+    connection: org_connections.Connection | None,
+) -> Response:
+    """The answer to a round trip the IdP vouched for, from the flow its `kind` started: an
+    org claim, an alias confirmation, a sign-in handed to its org's host, a platform
+    sign-in routed elsewhere, else the sign-in to the verified email's account."""
+    from server.auth import oidc, platform_signin
+
+    kind = pending["kind"]
     email = oidc.verified_email(id_claims)
     if kind == "org_claim":
         from server.auth import org_claims

@@ -24,8 +24,21 @@ from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, authz, consent, revocation, scim, scim_people
+from server.auth import (
+    alias_rows,
+    aliases,
+    authz,
+    consent,
+    namespace_labels,
+    revocation,
+    scim,
+    scim_people,
+)
 from server.auth.alias_rows import AliasClaim
+
+# Imported before the unit suite's stand-in replaces the module's function for every gate
+# check (`_no_label_state`).
+from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.reader_identity import ReaderIdentity
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
@@ -1115,6 +1128,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["billing"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # The gate's label step decides every request on the first; a label check on the second.
+    "namespace label settings": lambda c: load_label_settings("acme"),
+    "namespace incarnations": lambda c: namespace_labels._incarnations("acme", ["team"]),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",
