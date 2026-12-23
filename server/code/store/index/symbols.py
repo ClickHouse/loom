@@ -55,7 +55,7 @@ TYPE_READ_S = 10
 TYPE_ROW_KEYS_MAX = 800
 # not a setting: the definitions one `ids_at_paths` statement asks for
 IDS_PLACES = 500
-# not a setting: the ids one page of that statement returns
+# not a setting: the ids one page of `ids_at_paths` returns
 IDS_PAGE = 5_000
 
 # The callers note names three marked paths; a bounded read returns one more, so the
