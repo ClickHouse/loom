@@ -15405,7 +15405,7 @@ in ClickHouse as before.
      on both ops over HTTP and MCP's `loom_op`, and does not check a parked listing or
      `knowledge.get`.
 
-674. **Receipt seals, removal markers and signed checkpoints**
+675. **Receipt seals, removal markers and signed checkpoints**
      (`351_audit_chain_receipts.sql`, five columns with defaults on
      `loom.audit_checkpoints` and a new table; `audit_chain.AUDIT_CHAIN_MIGRATION`): N
      writes a removal marker into `loom.audit_removal_markers` before every read receipt
