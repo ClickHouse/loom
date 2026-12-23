@@ -320,7 +320,6 @@ def unknown_result(name: str, suggestions: list[str]) -> dict[str, Any]:
     """The tool result for a namespace no repository or tracker has. A code read gets
     `code_answers.unknown_namespace` instead."""
     from server.code.domain.scope import current_code_scope
-    from server.settings import settings
 
     said = [f"no namespace {name!r}: no indexed repository or tracker record has that name."]
     if suggestions:
@@ -329,8 +328,22 @@ def unknown_result(name: str, suggestions: list[str]) -> dict[str, Any]:
     # What a code tool reads without the name; with neither, nothing.
     if current_code_scope():
         said.append("On a code tool, omit `namespace` to use this checkout's repository.")
-    elif settings.code_namespace:
+    elif _code_default():
         said.append("On a code tool, omit `namespace` to use this server's default repository.")
     msg = " ".join(said)
     body = {"error": msg, "code": UNKNOWN_NAMESPACE, "namespace": name, "did_you_mean": suggestions}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
+
+
+def _code_default() -> str:
+    """The namespace a code tool that names none reads in the code org
+    (`repos.default_code_namespace`); "" when there is none, when the page added or
+    retired it, or while the registry is not read."""
+    from server.code.domain.index.repos import RegistryUnread, default_code_namespace
+    from server.core.errors import ValidationError
+    from server.settings import settings
+
+    try:
+        return default_code_namespace(str(settings.code_org))
+    except (RegistryUnread, ValidationError):
+        return ""
