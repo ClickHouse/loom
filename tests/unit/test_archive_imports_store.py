@@ -92,7 +92,12 @@ def test_each_row_is_every_column_of_the_table() -> None:
     """FINAL serves a key's newest row whole: a column a builder leaves out lands its
     DEFAULT over the stored value."""
     schema = set(column_names("knowledge_source_archive_imports", materialized=False))
-    for row in (store.job_row(_job(), version=1), store.decision_row(_decision(), version=1)):
+    rows = (
+        store.job_row(_job(), version=1),
+        store.decision_row(_decision(), version=1),
+        store.index_row(_job(), {"channel": "C0000001"}, at=NOW, version=1),
+    )
+    for row in rows:
         assert set(row) == schema, set(row) ^ schema
 
 
@@ -229,3 +234,15 @@ def test_the_index_row_is_read_by_its_full_key_sequentially_consistent() -> None
     assert sent["select_sequential_consistency"] == 1
     assert sent["use_query_condition_cache"] == 0
     assert asyncio.run(store.index_of("acme", "eng", "eng-chat", JOB, ch=_Client())) is None  # type: ignore[arg-type]
+
+
+def test_a_cancel_is_read_from_its_row_alone_sequentially_consistent() -> None:
+    client = _Client([{"found": 1}])
+    assert asyncio.run(store.cancel_requested("acme", "eng", "eng-chat", JOB, ch=client))  # type: ignore[arg-type]
+    ((sql, params, sent),) = client.reads
+    assert f"FROM {store.TABLE} FINAL PREWHERE" in sql and "row_kind = 'cancel'" in sql
+    assert "LIMIT 1" in sql and "counts" not in sql
+    assert params == {"org": "acme", "ns": "eng", "src": "eng-chat", "job": JOB}
+    assert sent["select_sequential_consistency"] == 1
+    assert sent["use_query_condition_cache"] == 0
+    assert not asyncio.run(store.cancel_requested("acme", "eng", "eng-chat", JOB, ch=_Client()))  # type: ignore[arg-type]

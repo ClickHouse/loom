@@ -4126,10 +4126,12 @@ any thread as the channel-day. A thread at or after the channel's read floor, an
 channel-day on the floor's UTC day or later, are `live_window`; a reply whose root the
 export lacks is `root_not_in_archive`; an address with a copy is `exists_live` or
 `already_imported`. Each remaining document goes through live sync's rules with nothing
-recorded: the exclusion list (`excluded`), the opt-out reaction (`opted_out`, a thread
-whole or a day's message), retention (`retention`, by the message for a thread) and the
-source's rules (`rule`), then the source's refuse policy on its render (`secret_refused`)
-and the source's room (`source_full`). Messages count as live sync writes them, so the
+recorded: the exclusion list (`excluded`), the bound on one item's messages
+(`too_large`), the opt-out reaction (`opted_out`, a thread whole or a day's message),
+retention (`retention`, by the message for a thread) and the source's rules (`rule`), then
+the source's refuse policy on its render (`secret_refused`) and the source's room
+(`source_full`). A name a rule compares that cannot be looked up pauses the job
+(`participants_unreadable`). Messages count as live sync writes them, so the
 figures add up: `messages` is the messages skipped plus those planned, and `not_read` the
 day files never read. The leg saves its counts and position on the job row at most every
 10 seconds and at each stop, and a channel's index on the job's `index` row, so a later
@@ -4137,7 +4139,10 @@ turn resumes without reading a day file twice for its index; `days_read` of `day
 shows its progress before any message is counted. The preview ends `previewed` with
 `preview_sha256`, a hash of the request and its counts, and an expiry 24 hours later,
 while the job holds its parts. A leg failing five turns in a row ends `failed`
-(`leg_failed`), and a cancel stops it at the next day file with its counts kept.
+(`leg_failed`), and a cancel stops it at the next day file with its counts kept. A turn
+that cannot settle the status of the channel a stopped walk stands in pauses the job there
+(`state_unreadable`), and a channel whose status changed otherwise starts the preview
+over. A new pause asks for one more turn, so an error that passes costs a request gap.
 
 One leg runs in a process at a time, whichever sync lanes or request worker turns ask, so
 a process holds one leg's memory at most: two upload parts, one day file and its parse

@@ -328,6 +328,30 @@ async def test_the_request_s_channels_leave_the_others_unread(w: World) -> None:
     assert w.read == ["users.json", "channels.json", R2]
 
 
+@pytest.mark.parametrize(
+    ("since", "until", "skipped", "planned"),
+    [
+        # Before `since` and at or after `until`, per message; the thread's root is inside,
+        # so its day-3 reply comes too.
+        (_at(DAY1, 9, 30), _at(DAY3, 9), 2, {THREAD, RANDOM_DAY2}),
+        # A root before `since` takes its replies out with it.
+        (_at(DAY1, 10, 30), None, 4, {DESIGN_DAY3, RANDOM_DAY2}),
+    ],
+    ids=["messages", "root"],
+)
+async def test_the_request_s_window_counts_what_it_leaves_out_per_message(
+    w: World, since: datetime, until: datetime | None, skipped: int, planned: set[str]
+) -> None:
+    job = w.job(since=since, until=until)
+    await _leg(w)
+
+    counts = w.counts(job)
+    assert counts.skipped == {"outside_request": skipped}
+    assert {i.uri for i in w.turn.judged} == planned
+    assert counts.messages == 6 and _planned(counts) == 6 - skipped
+    assert counts.not_read == {"conversation_not_read": 3}
+
+
 async def test_the_turn_s_answer_wins_over_the_request_naming_the_channel(w: World) -> None:
     job = w.job(channels=(DESIGN,))
     w.turn.skips[DESIGN] = "archived"
@@ -535,6 +559,33 @@ async def test_a_resumed_channel_the_turn_no_longer_admits_starts_the_preview_ov
     assert (counts.channels_importable, counts.messages, counts.documents) == (2, 1, 1)
 
 
+async def test_a_resumed_channel_the_turn_could_not_settle_pauses_the_job_unadvanced(
+    w: World,
+) -> None:
+    whole = w.job()
+    await _leg(w)
+    job = w.job()
+    w.turn.stop_after = 1
+    await _leg(w)
+    stopped = w.row(job)
+    w.turn.stop_after, w.turn.asked, w.turn.continues = None, 0, False
+    w.turn.skips[DESIGN] = "state_unreadable"
+    await _leg(w)
+    await _leg(w)
+
+    # One error on the channel the walk stands in costs no progress: the job waits there,
+    # asks for one turn, and writes the pause once.
+    row = w.row(job)
+    assert (row.state, row.paused_reason) == ("previewing", "state_unreadable")
+    assert (row.counts, row.checkpoint) == (stopped.counts, stopped.checkpoint)
+    assert (w.turn.asked, w.turn.continues) == (1, True)
+    assert [k for k, j in w.jobs.inserts if j == job.job_id].count("job") == 2
+    del w.turn.skips[DESIGN]
+    await _leg(w)
+    assert (w.row(job).state, w.row(job).paused_reason) == ("previewed", "")
+    assert w.counts(job).to_json() == w.counts(whole).to_json()
+
+
 async def test_an_item_pass_without_its_index_row_starts_the_preview_over(w: World) -> None:
     whole = w.job()
     await _leg(w)
@@ -643,9 +694,13 @@ async def test_a_judge_that_cannot_resolve_names_pauses_the_job(w: World) -> Non
     job = w.job()
     w.turn.pause = "participants_unreadable"
     await _leg(w)
+    await _leg(w)
 
+    # The pause is written once, and only its first turn asks for another.
     row = w.row(job)
     assert (row.state, row.paused_reason) == ("previewing", "participants_unreadable")
+    assert [k for k, j in w.jobs.inserts if j == job.job_id] == ["job"]
+    assert (w.turn.asked, w.turn.continues) == (1, True)
 
 
 async def test_a_job_fails_after_five_failing_turns_in_a_row(w: World) -> None:

@@ -84,6 +84,7 @@ SkipReason = Literal[
     "answer_app_post",
     "secret_refused",
     "member_too_large",
+    "too_large",
     "root_not_in_archive",
     "source_full",
     "write_refused",
@@ -123,7 +124,6 @@ _BOT_KEYS = ("name", "app_id", "id")
 _EDITED_KEYS = ("user", "ts")
 _REACTION_KEYS = ("name", "users", "count")
 _NAME_MAX = 80  # not a setting: the platform's channel name bound
-PERSON_NAME_MAX: Final = 80  # not a setting: the name bound of a live member lookup
 
 
 class ArchiveFormatError(ValueError):
@@ -597,6 +597,14 @@ class Judged:
     dropped: dict[SkipReason, int] = field(default_factory=dict)
 
 
+class ArchivePaused(Exception):
+    """An import leg waits, unadvanced, for `reason` (its job's `paused_reason`) to pass."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _root(m: Mapping[str, Any]) -> bool:
     return bool(m.get("thread_ts")) and m.get("thread_ts") == m.get("ts")
 
@@ -616,9 +624,13 @@ def roots_of(day: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return [m for m in day if _root(m)]
 
 
-def replies_to(day: Sequence[Mapping[str, Any]], thread_ts: str) -> list[Mapping[str, Any]]:
-    """The replies a day file holds to the thread rooted at `thread_ts`."""
-    return [m for m in day if _reply_of(m) == thread_ts]
+def replies_by_thread(day: Sequence[Mapping[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
+    """The replies a day file holds, by the thread ts each answers, in file order."""
+    found: dict[str, list[Mapping[str, Any]]] = {}
+    for m in day:
+        if thread_ts := _reply_of(m):
+            found.setdefault(thread_ts, []).append(m)
+    return found
 
 
 def thread_messages(
@@ -716,15 +728,6 @@ def days_done(lay: ArchiveLayout, cp: Mapping[str, Any]) -> int:
     names = [name for _, name in days]
     member = cp.get("member")
     return done + (names.index(member) + 1 if member in names else 0)
-
-
-def person_name(user: ArchiveUser) -> str:
-    """The name live sync shows for a member: the display name, else the handle, else the
-    id, its whitespace collapsed and cut as a live lookup (`slack.user_info`) cuts it."""
-    for name in (user.display_name, user.name):
-        if text := " ".join(name.split()):
-            return text[:PERSON_NAME_MAX]
-    return user.user_id
 
 
 def preview_digest(job: JobRow, counts: ArchiveCounts, as_of: datetime) -> str:

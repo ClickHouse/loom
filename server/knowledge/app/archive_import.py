@@ -178,7 +178,7 @@ async def _dry_run(
         async with sources.sources_lease(src.org, src.namespace):
             fresh = await _fresh(src)
             now = utc_instant(utc_now())
-            jobs = await _jobs_of(fresh)
+            jobs = await jobs_of(fresh)
             _refuse_open(fresh, jobs, now)
             _refuse_cap(await archive_imports.active_in_org(fresh.org), now)
             # A newer dry run replaces a preview nobody confirmed.
@@ -287,7 +287,7 @@ async def _fresh(src: KnowledgeSource) -> KnowledgeSource:
     return fresh
 
 
-async def _jobs_of(src: KnowledgeSource, limit: int = JOBS_READ) -> list[JobView]:
+async def jobs_of(src: KnowledgeSource, limit: int = JOBS_READ) -> list[JobView]:
     """The source's newest jobs, leaving out those of an earlier source of the name."""
     jobs = await archive_imports.jobs_of(src.org, src.namespace, src.name, limit=limit)
     return [v for v in jobs if v.job.source_id == src.source_id]
@@ -383,7 +383,7 @@ async def end_jobs(src: KnowledgeSource) -> None:
     sources lease."""
     now = utc_instant(utc_now())
     actor = writer_actor()
-    for found in await _jobs_of(src):
+    for found in await jobs_of(src):
         state = effective_state(found, now)
         if state == "previewed" or is_open(state):
             await archive_imports.insert_decision(
@@ -394,7 +394,7 @@ async def end_jobs(src: KnowledgeSource) -> None:
 async def jobs_for_inspect(src: KnowledgeSource) -> list[KnowledgeSourceArchiveImport]:
     """The source's newest jobs as inspect lists them, newest first."""
     now = utc_now()
-    return [view(v, now) for v in await _jobs_of(src, INSPECT_JOBS)]
+    return [view(v, now) for v in await jobs_of(src, INSPECT_JOBS)]
 
 
 def view(found: JobView, now: datetime) -> KnowledgeSourceArchiveImport:

@@ -18,7 +18,6 @@ from server.knowledge.domain.archive_jobs import JobRow
 from server.knowledge.domain.slack import ts_of
 from server.knowledge.domain.slack_archive import (
     CONVERSATION_LISTS,
-    PERSON_NAME_MAX,
     ArchiveChannel,
     ArchiveCounts,
     ArchiveFormatError,
@@ -38,11 +37,10 @@ from server.knowledge.domain.slack_archive import (
     parse_channels,
     parse_day,
     parse_users,
-    person_name,
     plan_members,
     plan_message,
     preview_digest,
-    replies_to,
+    replies_by_thread,
     roots_of,
     thread_index,
     thread_messages,
@@ -651,7 +649,10 @@ def test_thread_messages_are_the_readable_ones_oldest_first_each_once() -> None:
 
     assert [m["text"] for m in got] == ["root", "early", "late"]
     assert roots_of([root, early, _msg(_at(DAY1, 9))]) == [root]
-    assert replies_to([root, early, other], ts) == [early]
+    assert replies_by_thread([root, early, other, late]) == {
+        ts: [early, late],
+        other["thread_ts"]: [other],
+    }
 
 
 def test_flat_messages_are_a_day_s_readable_messages_outside_any_thread() -> None:
@@ -679,16 +680,6 @@ def test_an_index_round_trips_and_a_malformed_entry_is_left_out() -> None:
     assert index_from_json(None) == {}
 
 
-def test_person_name_is_the_display_name_then_the_handle_then_the_id() -> None:
-    def user(name: str, display: str) -> ArchiveUser:
-        return ArchiveUser(ANA, name, display, TEAM, False)
-
-    assert person_name(user("ana", "  Ana   Lima ")) == "Ana Lima"
-    assert person_name(user("ana", " ")) == "ana"
-    assert person_name(user("", "")) == ANA
-    assert len(person_name(user("", "x" * 200))) == PERSON_NAME_MAX
-
-
 def _job_row(**over: Any) -> JobRow:
     fields: dict[str, Any] = {
         "org": "acme",
@@ -713,7 +704,9 @@ def test_preview_digest_covers_the_request_and_the_counts_the_person_saw() -> No
     more = ArchiveCounts(messages=4, documents=1)
     changed = [
         preview_digest(_job_row(part_sha256=("bb" * 32, "aa" * 32)), counts, FLOOR),
+        preview_digest(_job_row(part_sha256=("aa" * 32, "cc" * 32)), counts, FLOOR),
         preview_digest(_job_row(job_id="ai_" + "c" * 24), counts, FLOOR),
+        preview_digest(_job_row(source_id="99999999-2222-4333-8444-555555555555"), counts, FLOOR),
         preview_digest(_job_row(channels=(DESIGN,)), counts, FLOOR),
         preview_digest(_job_row(since=_at(DAY1, 0)), counts, FLOOR),
         preview_digest(_job_row(until=_at(DAY3, 0)), counts, FLOOR),

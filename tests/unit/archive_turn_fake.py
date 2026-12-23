@@ -19,8 +19,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 
-from server.knowledge.app.archive_leg import ArchivePaused
-from server.knowledge.domain.slack_archive import ArchiveItem, ArchiveUser, Judged, SkipReason
+from server.knowledge.domain.slack_archive import (
+    ArchiveItem,
+    ArchivePaused,
+    ArchiveUser,
+    Judged,
+    SkipReason,
+)
 from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.slack_fake import TEAM
 
@@ -64,7 +69,7 @@ class ArchiveTurnFake:
             return "", ""
         return ("imported", job) if job else ("live", "")
 
-    def room(self, planned: int) -> bool:
+    async def room(self, planned: int) -> bool:
         return self.room_left is None or planned < self.room_left
 
     def start_leg(self) -> bool:

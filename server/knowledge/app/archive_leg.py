@@ -20,9 +20,10 @@ The walk checkpoints on the job row: its counts and position at most every
 `CHECKPOINT_S` and at every stop, and the channel's index on the job's index row at each
 stop in the index pass and before the first save of its item pass, so no turn reads a
 channel's day files twice for its index. A leg stops at its pass's leg time and asks for
-the next turn; a cancel stops it at a member boundary, its counts kept. The preview ends
-`previewed` with its hash and an expiry `ARCHIVE_PREVIEW_TTL` away, during which the job
-holds its parts.
+the next turn; a cancel stops it at a member boundary, its counts kept. A turn that cannot
+settle the channel the walk stopped in pauses the job there, unadvanced, and a channel whose
+status changed otherwise starts the preview over. The preview ends `previewed` with its
+hash and an expiry `ARCHIVE_PREVIEW_TTL` away, during which the job holds its parts.
 
 One leg runs in a process at a time (`ARCHIVE_LEGS_PER_PROCESS`), whichever sync lanes
 or request worker turns ask, so the process holds one leg's memory at most: two upload
@@ -66,6 +67,7 @@ from server.knowledge.domain.slack_archive import (
     ArchiveFormatError,
     ArchiveItem,
     ArchiveLayout,
+    ArchivePaused,
     ArchiveUser,
     Judged,
     SkipReason,
@@ -86,7 +88,7 @@ from server.knowledge.domain.slack_archive import (
     plan_members,
     plan_message,
     preview_digest,
-    replies_to,
+    replies_by_thread,
     roots_of,
     thread_messages,
 )
@@ -137,7 +139,7 @@ class ArchiveTurn(Protocol):
         wrote."""
         ...
 
-    def room(self, planned: int) -> bool:
+    async def room(self, planned: int) -> bool:
         """Whether the source's document ceiling and the org's limit take one more
         document beside `planned`."""
         ...
@@ -167,14 +169,6 @@ class ArchiveTurn(Protocol):
     def progressed(self) -> None:
         """Marks the turn as leaving work for the next one."""
         ...
-
-
-class ArchivePaused(Exception):
-    """The leg waits, unadvanced, for `reason` (the job's `paused_reason`) to pass."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
 
 
 class _Cancelled(Exception):
@@ -218,7 +212,7 @@ async def run_leg(turn: ArchiveTurn) -> None:
 
 
 async def _leg(turn: ArchiveTurn) -> None:
-    views = await archive_import._jobs_of(turn.src)
+    views = await archive_import.jobs_of(turn.src)
     now = _now()
     await _settle(views, now)
     view = _actionable(views, now)
@@ -314,7 +308,11 @@ async def _run_job(turn: ArchiveTurn, view: JobView) -> None:
     except _TURNS:
         raise
     except ArchivePaused as e:
-        await job.pause(e.reason)
+        if await job.pause(e.reason):
+            # A new pause asks for one turn, so an error that passes costs a request gap;
+            # one that stays waits for the sync passes, and reads stalled after a week.
+            await turn.request_turn()
+            turn.progressed()
     except _Cancelled as e:
         await job.end("cancelled", counts=e.counts)
     except ArchiveUnreadable as e:
@@ -414,10 +412,11 @@ class _Job:
             at=at, state=state, error=error, ended_at=at, counts=final.to_json(), **changes
         )
 
-    async def pause(self, reason: str) -> None:
-        """Writes the pause once: a job paused unchanged for JOB_STALL reads stalled."""
+    async def pause(self, reason: str) -> bool:
+        """Writes the pause once, and whether it did: a job paused unchanged for JOB_STALL
+        reads stalled."""
         if self.row.paused_reason == reason:
-            return
+            return False
         log.info(
             "archive import %s/%s: job %s paused: %s",
             self.row.namespace,
@@ -426,6 +425,7 @@ class _Job:
             reason,
         )
         await self.write(paused_reason=reason)
+        return True
 
     async def failed_turn(self, e: Exception) -> None:
         """A failed turn counted on the stored checkpoint, which a turn that advances a
@@ -446,8 +446,18 @@ class _Job:
 
     async def cancelled(self) -> bool:
         row = self.row
-        found = await archive_imports.job(row.org, row.namespace, row.source_name, row.job_id)
-        return found is not None and "cancel" in found.decisions
+        return await archive_imports.cancel_requested(
+            row.org, row.namespace, row.source_name, row.job_id
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _DayFile:
+    """A day file's messages, and its replies by the thread ts each answers, grouped once
+    as the file is parsed."""
+
+    messages: list[dict[str, Any]]
+    replies: dict[str, list[Mapping[str, Any]]]
 
 
 class _Parsed:
@@ -455,24 +465,24 @@ class _Parsed:
     PARSED_FACTOR times each file's bytes."""
 
     def __init__(self) -> None:
-        self._held: OrderedDict[str, tuple[list[dict[str, Any]], int]] = OrderedDict()
+        self._held: OrderedDict[str, tuple[_DayFile, int]] = OrderedDict()
         self._weight = 0
 
-    def get(self, name: str) -> list[dict[str, Any]] | None:
+    def get(self, name: str) -> _DayFile | None:
         hit = self._held.get(name)
         if hit is None:
             return None
         self._held.move_to_end(name)
         return hit[0]
 
-    def put(self, name: str, messages: list[dict[str, Any]], size: int) -> None:
+    def put(self, name: str, parsed: _DayFile, size: int) -> None:
         weight = PARSED_FACTOR * size
         if weight > REPLY_CACHE_BYTES:
             return
         while self._held and self._weight + weight > REPLY_CACHE_BYTES:
             _, (_, dropped) = self._held.popitem(last=False)
             self._weight -= dropped
-        self._held[name] = (messages, weight)
+        self._held[name] = (parsed, weight)
         self._weight += weight
 
 
@@ -535,6 +545,8 @@ class _Walk:
         for channel in channels[start:]:
             resumed = channel.channel_id == at
             reason = self._reason(channel.channel_id)
+            if reason == "state_unreadable" and resumed:
+                raise ArchivePaused(reason)  # an unsettled answer: a later turn reads it again
             if reason and resumed:
                 raise _Restart  # its figures so far were counted under another answer
             if reason:
@@ -600,8 +612,8 @@ class _Walk:
         names = [name for _, name in days]
         start = names.index(after) + 1 if after in names else 0
         for day, name in days[start:]:
-            if (messages := await self._day(name)) is not None:
-                add_day(self.index, day, messages)
+            if (parsed := await self._day(name)) is not None:
+                add_day(self.index, day, parsed.messages)
             self.cp = {"channel": cid, "member": name, "phase": "index", "failures": 0}
             if await self._stopping():
                 await self._save_index(cid, name)
@@ -621,28 +633,29 @@ class _Walk:
         names = [name for _, name in days]
         start = names.index(after) + 1 if after in names else 0
         for day, name in days[start:]:
-            messages = await self._day(name)
-            if messages is None:
+            parsed = await self._day(name)
+            if parsed is None:
                 self.counts.not_read_days(cid, "member_too_large", 1)
             else:
-                await self._member(cid, day, messages)
+                await self._member(cid, day, parsed)
             self.cp = {"channel": cid, "member": name, "phase": "items", "failures": 0}
             if await self._stopping():
                 return False
             await self.save()
         return True
 
-    async def _member(self, cid: str, day: date, messages: list[dict[str, Any]]) -> None:
+    async def _member(self, cid: str, day: date, parsed: _DayFile) -> None:
         """One day file planned: each thread rooted on it, whole; each reply whose root the
         export lacks, counted alone; then its messages outside any thread as its
         channel-day, unless the day is live sync's."""
         floor = self.turn.floor(cid)
         since, until = self.job.row.since, self.job.row.until
+        messages = parsed.messages
         for root in roots_of(messages):
             ts = str(root["ts"])
-            replies = replies_to(messages, ts)
+            replies = parsed.replies.get(ts, [])
             if (span := self.index.get(ts)) is not None:
-                replies += await self._replies_elsewhere(ts, span, day)
+                replies = replies + await self._replies_elsewhere(ts, span, day)
             thread = thread_messages(root, replies)
             if not thread:
                 continue
@@ -669,8 +682,8 @@ class _Walk:
         found: list[Mapping[str, Any]] = []
         for other in span.reply_days:
             name = self.by_day.get(other)
-            if other != day and name and (messages := await self._day(name)) is not None:
-                found += replies_to(messages, ts)
+            if other != day and name and (parsed := await self._day(name)) is not None:
+                found += parsed.replies.get(ts, ())
         return found
 
     async def _item(self, cid: str, item: ArchiveItem, reason: SkipReason | None) -> None:
@@ -694,7 +707,7 @@ class _Walk:
         if judged.reason:
             self._add(cid, judged.reason, n - sum(judged.dropped.values()))
             return
-        if not self.turn.room(self.counts.documents):
+        if not await self.turn.room(self.counts.documents):
             self._add(cid, "source_full", len(judged.kept))
             return
         self.counts.add(cid, None, len(judged.kept), documents=1)
@@ -706,9 +719,9 @@ class _Walk:
         if n:
             self.counts.add(cid, reason, n)
 
-    async def _day(self, name: str) -> list[dict[str, Any]] | None:
-        """A day file's messages, from the parsed files kept when there; None for one past
-        the reader's member bounds."""
+    async def _day(self, name: str) -> _DayFile | None:
+        """A day file parsed, from the parsed files kept when there; None for one past the
+        reader's member bounds."""
         if (hit := self.parsed.get(name)) is not None:
             return hit
         member = self.reader.member(name)
@@ -719,8 +732,9 @@ class _Walk:
         except MemberTooLarge:
             return None
         self.members += 1
-        self.parsed.put(name, messages, member.size)
-        return messages
+        parsed = _DayFile(messages, replies_by_thread(messages))
+        self.parsed.put(name, parsed, member.size)
+        return parsed
 
     async def _stopping(self) -> bool:
         """At a member boundary: whether the leg's time is spent. A cancel read there, at

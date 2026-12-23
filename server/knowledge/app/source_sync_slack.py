@@ -115,10 +115,10 @@ from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
 from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.slack_archive import (
     ArchiveItem,
+    ArchivePaused,
     ArchiveUser,
     Judged,
     SkipReason,
-    person_name,
 )
 from server.knowledge.domain.source_controls import PENDING_DELAY, StateDelta
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
@@ -3839,34 +3839,23 @@ async def _archive_leg(t: _Turn) -> None:
     if not await archive_leg.leg_open():
         return
     with query_tag("knowledge.archive_import.leg"):
-        await archive_leg.run_leg(await _ArchiveSide.of(t))
+        await archive_leg.run_leg(_ArchiveSide(t, t.src, t.auth.team_id))
 
 
 @dataclass(slots=True)
 class _ArchiveSide:
     """An archive import's view of one turn (`archive_leg.ArchiveTurn`): the statuses the
     turn probed, the copies it read at its start, and live sync's rules with no side
-    effect. It asks the upstream nothing but the author names a rule compares."""
+    effect. It asks the upstream nothing but the author names a rule compares. What it
+    builds or reads for a job (the copies by address, the secret policy, the org's room)
+    waits for the leg to take one on, so a turn with no job pays for none."""
 
     t: _Turn
     src: KnowledgeSource
     team_id: str
-    copies: dict[str, str]  # address -> the import job of its copy, '' for a live one
-    policy: screening.ScreenPolicy
-    org_full: bool  # the org at its documents limit, read once a turn
+    copies: dict[str, str] | None = None  # address -> the import job of its copy, '' live
+    policy: screening.ScreenPolicy | None = None  # the source's, as this turn's writes'
     budget: PassBudget | None = None  # set by start_leg, under the leg slot
-
-    @classmethod
-    async def of(cls, t: _Turn) -> _ArchiveSide:
-        return cls(
-            t,
-            t.src,
-            t.auth.team_id,
-            {c["source_uri"]: c.get("import_job", "") for c in t.all},
-            # The policy this turn's writes screen under.
-            screening.turn_policy() or screening.policy_for(None),
-            await sync._org_full(t.src.org, t.result),
-        )
 
     def admission(self, channel_id: str) -> SkipReason | None:
         """From this turn's probe alone: a channel it could not settle is unreadable; one
@@ -3892,14 +3881,19 @@ class _ArchiveSide:
         return self.t.floor(channel_id)
 
     def held(self, uri: str) -> tuple[Literal["", "live", "imported"], str]:
+        if self.copies is None:
+            self.copies = {c["source_uri"]: c.get("import_job", "") for c in self.t.all}
         job = self.copies.get(uri)
         if job is None:
             return "", ""
         return ("imported", job) if job else ("live", "")
 
-    def room(self, planned: int) -> bool:
+    async def room(self, planned: int) -> bool:
         room = self.t.result.room
-        return isinstance(room, int) and room - planned > 0 and not self.org_full
+        if not isinstance(room, int) or room - planned <= 0:
+            return False
+        # The org's limit, read at most once a turn (`TurnResult.org_room`).
+        return not await sync._org_full(self.src.org, self.t.result)
 
     def start_leg(self) -> bool:
         left = self.t.run.leg_s  # what the pass's earlier legs left: read under the slot
@@ -3918,20 +3912,25 @@ class _ArchiveSide:
         return self.budget is None or self.budget.exhausted()
 
     def seed_users(self, users: Mapping[str, ArchiveUser]) -> None:
+        """The export's names, in the order and bound a member lookup shows them."""
         if self.t.users.names:
-            people = {u: Person(u, person_name(a), non_human=a.is_bot) for u, a in users.items()}
-            self.t.users.seed(people)
+            self.t.users.seed(
+                {
+                    u: Person(u, slack.member_name(a.display_name, a.name) or u, non_human=a.is_bot)
+                    for u, a in users.items()
+                }
+            )
 
     async def judge(self, channel_id: str, item: ArchiveItem) -> Judged:
         """What live sync would write of an item at an address with no copy: the exclusion
-        list, the opt-out reaction, retention and the source's rules, then the secret
-        screen on its render. Nothing is written and nothing recorded in the gate's state."""
-        # Imported here, as in `_archive_leg`.
-        from server.knowledge.app.archive_leg import ArchivePaused
-
+        list, the message bound, the opt-out reaction, retention and the source's rules,
+        then the secret screen on its render. Nothing is written and nothing recorded in
+        the gate's state."""
         t = self.t
         if item.uri in t.excluded:
             return Judged("excluded")
+        if len(item.messages) > MAX_ITEM_MESSAGES:
+            return Judged("too_large")  # live sync gives such an item up whole
         try:
             people = (
                 await t.users.resolve(slack_domain.mentioned(item.messages), strict=True)
@@ -4006,6 +4005,8 @@ class _ArchiveSide:
     def _refused(self, cid: str, item: ArchiveItem, kept: tuple[Mapping[str, Any], ...]) -> bool:
         """Whether a refuse policy keeps the render out. Members are shown by id: no name
         holds a credential, so the verdict is the one the write reaches."""
+        if self.policy is None:
+            self.policy = screening.policy_for(self.t.gate.controls, source_name=self.src.name)
         if self.policy.policy != "refuse":
             return False  # a masked or held value is still written
         rendered = slack_domain.render(

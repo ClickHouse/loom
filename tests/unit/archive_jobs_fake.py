@@ -2,12 +2,12 @@
 writes and reads archive import jobs.
 
 `FakeJobs.install(monkeypatch)` answers `archive_imports.job`, `jobs_of`, `active_in_org`,
-`insert_job`, `insert_decision`, `index_of` and `insert_index` from `jobs`, `decisions` and
-`indexes`, each keyed as the table's sorting key is, so a later insert of a key replaces
-the row as a merge does. An index row goes through JSON, as the table stores it. `now`
-stands in for the server's clock in `active_in_org`, and `unreadable` makes every read
-raise. `inserts` records each insert's row kind and job id in order, and `rows` each job
-row inserted.
+`cancel_requested`, `insert_job`, `insert_decision`, `index_of` and `insert_index` from
+`jobs`, `decisions` and `indexes`, each keyed as the table's sorting key is, so a later
+insert of a key replaces the row as a merge does. An index row goes through JSON, as the
+table stores it. `now` stands in for the server's clock in `active_in_org`, and
+`unreadable` makes every read raise. `inserts` records each insert's row kind and job id in
+order, and `rows` each job row inserted.
 """
 
 from __future__ import annotations
@@ -49,6 +49,7 @@ class FakeJobs:
         monkeypatch.setattr(archive_imports, "job", self._job)
         monkeypatch.setattr(archive_imports, "jobs_of", self._jobs_of)
         monkeypatch.setattr(archive_imports, "active_in_org", self._active_in_org)
+        monkeypatch.setattr(archive_imports, "cancel_requested", self._cancel_requested)
         monkeypatch.setattr(archive_imports, "insert_job", self._insert_job)
         monkeypatch.setattr(archive_imports, "insert_decision", self._insert_decision)
         monkeypatch.setattr(archive_imports, "index_of", self._index_of)
@@ -93,6 +94,12 @@ class FakeJobs:
         self._read()
         views = [self.view(k) for k in self.jobs if k[0] == org]
         return [v for v in views if last_change(v) > self.now - JOB_STALL]
+
+    async def _cancel_requested(
+        self, org: str, namespace: str, source: str, job_id: str, *, ch: Any = None
+    ) -> bool:
+        self._read()
+        return "cancel" in self.decisions.get((org, namespace, source, job_id), {})
 
     async def _insert_job(self, row: JobRow, *, ch: Any = None) -> None:
         self.inserts.append(("job", row.job_id))
