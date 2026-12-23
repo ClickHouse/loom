@@ -15808,6 +15808,11 @@ fn run_complete() {
         "run.complete:used_applied"
     );
     assert_eq!(
+        encoded["private_used"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.complete:private_used"
+    );
+    assert_eq!(
         encoded["undelivered"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.complete:undelivered"

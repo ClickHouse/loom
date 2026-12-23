@@ -174,6 +174,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 | `duration_ms` | `int` | Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`. |
 | `already_closed` | `bool` | True when the run's client had closed it already: `status` is that close's, which stands, this call ended the run at its own time and credited only the memories no close of the run had reported, as used, and the run's `metadata.closes`… |
 | `used_applied` | `int` | memories_used keys with a live memory row that the run had not reported before (each got `used`). |
+| `private_used` | `int` | The caller's own private notes among `memories_used` that the run had not reported before. |
 | `undelivered` | `int` | memories_used keys left uncredited because memories_delivered did not name them. |
 | `evidence_applied` | `int` | rows that also received a positive-outcome evidence event. |
 | `harm_applied` | `int` | rows that received a harm event: those used on a negative outcome, and those that misled. |

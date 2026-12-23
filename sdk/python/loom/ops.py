@@ -16519,6 +16519,7 @@ class ContextPackInput(TypedDict, total=False):
                 "other_namespaces",
                 "skills",
                 "vocabulary",
+                "private_notes",
             ]
         ]
     ]
@@ -16579,6 +16580,7 @@ class ContextPackBody(TypedDict, total=False):
                 "other_namespaces",
                 "skills",
                 "vocabulary",
+                "private_notes",
             ]
         ]
     ]
@@ -42532,6 +42534,7 @@ class RunCompleteOutput(TypedDict, total=False):
     duration_ms: Required[int]
     already_closed: NotRequired[bool]
     used_applied: NotRequired[int]
+    private_used: NotRequired[int]
     undelivered: NotRequired[int]
     evidence_applied: NotRequired[int]
     harm_applied: NotRequired[int]
@@ -42627,10 +42630,19 @@ class RunRow(TypedDict, total=False):
     used_versions: NotRequired[list[str]]
     misled: NotRequired[list[str]]
     likely_used: NotRequired[list[str]]
+    private_signals: NotRequired[list["PrivateSignal"]]
     memories_written: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
+
+
+class PrivateSignal(TypedDict, total=False):
+    "What the caller reported on a run of one of their own private notes."
+
+    memory_key: Required[str]
+    signal: Required[Literal["used", "misled", "likely_used"]]
+    at: Required[str]
 
 
 class RequirementView(TypedDict, total=False):

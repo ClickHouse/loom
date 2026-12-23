@@ -151,12 +151,16 @@ class _Team:
             default_conflict_policy="newest_wins",
         )
 
-    async def held(self, namespace: str = TEAM) -> dict[str, int]:
-        """How many rows each table holds for `namespace`, once every write has landed."""
-        ch = get_client()
+    async def landed(self, namespace: str) -> None:
+        """Wait until ClickHouse has every memory `namespace` committed in Postgres."""
         if pg.enabled():
             committed = await pg_memory.generation(self.org, namespace)
             await pg_admission.wait_searchable(self.org, namespace, committed)
+
+    async def held(self, namespace: str = TEAM) -> dict[str, int]:
+        """How many rows each table holds for `namespace`, once every write has landed."""
+        ch = get_client()
+        await self.landed(namespace)
         await _in_process.drain()
         await get_emitter().flush_now()
         await audit.drain()

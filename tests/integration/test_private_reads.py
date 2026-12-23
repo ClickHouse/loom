@@ -10,7 +10,7 @@ LOOM_CH_HOST."""
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -70,10 +70,12 @@ async def _rule(team: _Team, **more: Any) -> None:
         files=[FILE],
         **more,
     )
+    await team.landed(TEAM)
 
 
 async def _noted(team: _Team, **more: Any) -> dict[str, Any]:
     out = await team.note(**{"memory_key": KEY, "value": NOTE, "files": [FILE], **more})
+    await team.landed(HOME)
     await _in_process.drain()
     return out
 
@@ -93,7 +95,9 @@ async def _reads(team: _Team, who: str) -> dict[str, str]:
     }
 
 
-async def _events(team: _Team, namespace: str) -> tuple[list[dict[str, Any]], list[int]]:
+async def _events(
+    team: _Team, namespace: str, ops: Collection[str] = frozenset(op for op, _ in READS.values())
+) -> tuple[list[dict[str, Any]], list[int]]:
     """What the call ledger holds of a namespace's reads, less what each cost: who asked
     what, what the answer held (`out_*`), its latency budget and how its reply was cut
     (`cut`); and the tokens of each answer."""
@@ -103,7 +107,7 @@ async def _events(team: _Team, namespace: str) -> tuple[list[dict[str, Any]], li
         "SELECT operation, memory_key, response_tokens, budget_ms, subject, success, args "
         "FROM loom.agent_events WHERE org = {org:String} AND namespace = {ns:String} "
         "AND operation IN {ops:Array(String)} ORDER BY ts, operation",
-        params={"org": team.org, "ns": namespace, "ops": sorted({op for op, _ in READS.values()})},
+        params={"org": team.org, "ns": namespace, "ops": sorted(ops)},
     )
     for r in rows:
         cost = ("out_ch_", "out_pg_", "out_stage_", "out_loop_")

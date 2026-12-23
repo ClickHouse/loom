@@ -1917,8 +1917,10 @@ and the organisation's admins. The team's namespace never holds it
 - **What the reads show.** A read of the team by the note's owner carries their notes about
   it apart from the team's rows: up to three in `memory.search` and `loom_search`
   (`private_results`), up to 50 on the first page of `memory.list` (`private_entries`,
-  `private_total`), up to two after the rows of `memory.for_file`, and in `memory.get` one
-  under a key the team holds no row of. `private_notes.reach` decides who the owner is and
+  `private_total`), up to two after the rows of `memory.for_file`, in `memory.get` one
+  under a key the team holds no row of, and up to three in `context.pack`, five at a session
+  start (its [`private_notes`](../features/unified-search.md#contextpack) section, whose first
+  line names the person). `private_notes.reach` decides who the owner is and
   answers nobody for a service account, a token bounded to one user or session, one that
   does not reach the person's own namespace, and a reply narrowed to an audience. For
   everybody else the answer is, byte for byte, the one without notes. A note about another
@@ -1947,6 +1949,16 @@ and the organisation's admins. The team's namespace never holds it
   call. The latency budget of a `memory.list`, and of a `memory.get` whose key the team holds
   no row of, is the same for every person whose notes it asks for, whether they have one or
   not.
+- **What a run records.** A run is the team's: its row, metadata, reflection and usage events
+  name the team's memories alone. `run.complete` and `run.begin` ask whose each key they are
+  sent is (`private_notes.split_keys`). A key that both the team and the person's home hold is
+  the team's, a deleted memory's key included. A note the person reported as used, misleading
+  or likely used is labelled in their home under the run's id, and a key neither holds is
+  dropped, as is every key the team does not hold while the home cannot be read. The person
+  alone reads what they reported, as `private_used` on `run.complete` and as `private_signals`
+  on `run.get` and `run.list`: these read the caller's own home, which holds no other person's
+  report. The audit row of either call is made from the split input. For a caller whose
+  private notes are not read, nothing is split and nothing is read.
 - **A slow or failed read.** The notes are read beside the team's rows and cut (300 ms, 500 ms
   for `memory.for_file`), and not read when the ClickHouse pool has no free slot: the answer is
   the team's and `degraded` says `private_notes_unread`. That a person has no note about a team

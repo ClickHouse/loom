@@ -15,6 +15,7 @@ compensating events.
 
 from __future__ import annotations
 
+import operator
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -33,7 +34,7 @@ from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL, named, names_session
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
-from server.memory.api.models_common import IdentityName, version_number
+from server.memory.api.models_common import HoldsPrivateNotes, IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
@@ -585,7 +586,7 @@ class RunCompleteInput(BaseModel):
         return [version_number(entry) for entry in v]
 
 
-class RunCompleteOutput(BaseModel):
+class RunCompleteOutput(HoldsPrivateNotes):
     run_id: str
     # The status the run was closed with. An agent's report closes nothing (`run.complete`
     # over MCP on a run its coding plugin ends, or with no `run_id` on the run its
@@ -602,6 +603,9 @@ class RunCompleteOutput(BaseModel):
     # memories_used keys with a live memory row that the run had not reported before (each
     # got `used`).
     used_applied: int = 0
+    # The caller's own private notes among `memories_used` that the run had not reported
+    # before. The run's row and the counts here name the team's memories alone. Absent when 0.
+    private_used: int = Field(default=0, exclude_if=operator.not_)
     # memories_used keys left uncredited because memories_delivered did not name them.
     undelivered: int = 0
     # rows that also received a positive-outcome evidence event.
@@ -932,6 +936,15 @@ class RunRetractCreditOutput(BaseModel):
     dry_run: bool = False
 
 
+class PrivateSignal(BaseModel):
+    """What the caller reported on a run of one of their own private notes."""
+
+    memory_key: str
+    signal: Literal["used", "misled", "likely_used"]
+    # When it was reported, ISO UTC.
+    at: str
+
+
 class RunRow(ProjectedRow):
     run_id: str
     agent: str = ""
@@ -966,6 +979,9 @@ class RunRow(ProjectedRow):
     # Metadata past its limit loses the last of them; the usage events keep every one.
     misled: list[str] = Field(default_factory=list)
     likely_used: list[str] = Field(default_factory=list)
+    # What you reported on the run of your own private notes, newest first: only you are
+    # answered them, and the lists above leave them out. Absent when there are none.
+    private_signals: list[PrivateSignal] = Field(default_factory=list, exclude_if=operator.not_)
     # The memory_keys written under the run's id, read live from `loom.memory` by run.get;
     # a run.list row has those the run's close counted, none while the run is active.
     memories_written: list[str] = Field(default_factory=list)
@@ -1097,7 +1113,7 @@ class RunStateView(BaseModel):
     actor: str = ""
 
 
-class RunGetOutput(AudienceEcho):
+class RunGetOutput(HoldsPrivateNotes, AudienceEcho):
     # False when no run with this id exists in the namespace; every other field is then empty.
     found: bool
     # The run row, its `memories_written` read live; `None` when not found.
@@ -1577,7 +1593,7 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
     fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
-class RunListOutput(AudienceEcho):
+class RunListOutput(HoldsPrivateNotes, AudienceEcho):
     # Matching runs in `order_by` order (newest `started_at` first by default),
     # projected to `fields` when given.
     runs: list[RunRow]

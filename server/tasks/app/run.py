@@ -20,7 +20,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal, get_args
@@ -41,7 +41,7 @@ from server.core.naming import SENTINEL, WILDCARD_REFUSED, named, names_session
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
-from server.memory.app import run_feedback, run_reads, run_retention
+from server.memory.app import private_notes, run_feedback, run_reads, run_retention
 from server.memory.domain import labels
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
@@ -52,6 +52,7 @@ from server.operations.read_projection import project_rows
 from server.settings import settings
 from server.tasks.api.models_run import (
     MEMORIES_USED_MAX,
+    PrivateSignal,
     Requirement,
     RunBeginInput,
     RunBeginOutput,
@@ -132,6 +133,8 @@ _RECALL_LABELS: Final = {
 # `likely_used`.
 MISLED = "memories_misled"
 LIKELY_USED = "memories_likely_used"
+# The metadata key of the memories the session's tools served, which a client may send too.
+RECALLED = "recalled_keys"
 # The metadata key that says who ends a run with a coding plugin's `environment`
 # (`_hook_began`): true, its agent, which began it over MCP; false, written once a begin is
 # sent again on it, the plugin, whose hook began it over HTTP.
@@ -171,7 +174,7 @@ def _shortened(meta: dict[str, Any]) -> dict[str, Any]:
     """`meta` with the last entries of its key lists dropped, a list at a time, until its
     text fits the limit: the keys that misled go last."""
     over = len(_dumps(meta)) - _METADATA_LIMIT
-    for name in ("recalled_keys", LIKELY_USED, MISLED):
+    for name in (RECALLED, LIKELY_USED, MISLED):
         keys = meta.get(name)
         if over <= 0 or not isinstance(keys, list):
             continue
@@ -722,6 +725,11 @@ async def handle_run_begin(input: RunBeginInput) -> RunBeginOutput:
     written no run row, so it releases the claim it won."""
     if repeated := _repeated_requirement(input.requirements):
         raise ValidationError(f"requirement ids must be unique: {repeated}")
+    if recalled := _key_list(input.metadata, RECALLED):
+        whose = await private_notes.split_keys("run.begin", input.org, input.namespace, recalled)
+        if whose.private or whose.unknown:
+            # In place: the audit row, which the team reads, is made from this input.
+            input.metadata = _recalled_among(input.metadata, whose.team)
     ch = get_client()
     supplied = (input.run_id or "").strip()
     parent = input.parent_run.strip()
@@ -1069,6 +1077,74 @@ async def _credit_used(
     )
 
 
+def _recalled_among(metadata: dict[str, Any], keys: Collection[str]) -> dict[str, Any]:
+    """A client's `metadata` whose recalled keys are only those among `keys`."""
+    if RECALLED not in metadata:
+        return metadata
+    return {**metadata, RECALLED: [k for k in _key_list(metadata, RECALLED) if k.strip() in keys]}
+
+
+def _named_keys(input: RunCompleteInput) -> list[str]:
+    """Every memory key the report names, in whichever field."""
+    lists = (
+        input.memories_used,
+        input.memories_misled,
+        input.memories_likely_used,
+        input.memories_delivered or [],
+        input.recalled_keys,
+        _key_list(input.metadata, RECALLED),
+        input.reflection.evidence if input.reflection else [],
+    )
+    return [key for keys in lists for key in keys]
+
+
+def _naming(input: RunCompleteInput, among: Collection[str]) -> dict[str, Any]:
+    """The fields of `input` that name memories, each with only its keys in `among`."""
+
+    def kept(keys: list[str]) -> list[str]:
+        return [k for k in keys if k.strip() in among]
+
+    fields: dict[str, Any] = {
+        "memories_used": kept(input.memories_used),
+        "memories_misled": kept(input.memories_misled),
+        "memories_likely_used": kept(input.memories_likely_used),
+        "recalled_keys": kept(input.recalled_keys),
+        "metadata": _recalled_among(input.metadata, among),
+    }
+    if input.used_versions:
+        named = zip(input.memories_used, input.used_versions, strict=True)
+        fields["used_versions"] = [v for k, v in named if k.strip() in among]
+    if input.memories_delivered is not None:
+        fields["memories_delivered"] = kept(input.memories_delivered)
+    if input.reflection is not None:
+        fields["reflection"] = input.reflection.model_copy(
+            update={"evidence": kept(input.reflection.evidence)}
+        )
+    return fields
+
+
+async def _credit_private(
+    ch: Any, input: RunCompleteInput, existing: RunLedgerRow, out: RunCompleteOutput
+) -> None:
+    """Label the caller's private notes `input`, their part of a report, names. The labels go
+    to their home, `input`'s namespace, under the run, so the run's row says nothing of them
+    and only `out`, which the caller reads, counts them."""
+    credit = await private_notes.beside(
+        "run.complete",
+        _credit_used(
+            ch,
+            input,
+            RunLedgerRow(agent=existing.get("agent") or ""),
+            _outcome(input, existing),
+            room=MEMORIES_USED_MAX,
+        ),
+        _UsageCredit(),
+    )
+    if credit.counts.used:
+        out._team_part = out.model_copy()
+        out.private_used = credit.counts.used
+
+
 def _hook_began(run: RunLedgerRow) -> bool:
     """Whether a coding plugin's hook began `run`, and so ends it with the session."""
     if run.get("environment") not in PLUGIN_HOOK_CLIENTS:
@@ -1117,6 +1193,16 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
         raise ValidationError(WILDCARD_REFUSED)
     from server.tasks.app import run_progress  # run_progress imports this module
 
+    # The run's row, its reflection and its credit are the team's to read: they name the
+    # team's memories, and no key that may be a person's private note.
+    whose = await private_notes.split_keys(
+        "run.complete", input.org, input.namespace, _named_keys(input)
+    )
+    own = input.model_copy(update=_naming(input, whose.private) | {"namespace": whose.home})
+    if whose.private or whose.unknown:
+        # In place: the audit row, which the team reads too, is made from this input.
+        for name, keys in _naming(input, whose.team).items():
+            setattr(input, name, keys)
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
     # checks or links fail to land, closes nothing, so a retry never counts the run's
     # usage twice.
@@ -1129,6 +1215,8 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
         out = await _complete(ch, input, existing)
     out.checks_recorded = recorded
     out.commits_recorded = linked
+    if whose.private:
+        await _credit_private(ch, own, existing, out)
     return out
 
 
@@ -1383,7 +1471,7 @@ def _close_metadata(
     if input.recalled_keys:
         # What the session's tools served, kept beside the run for run.get's `recalled`;
         # never a usage event.
-        meta["recalled_keys"] = _merge_recalled(meta.get("recalled_keys"), input.recalled_keys)
+        meta[RECALLED] = _merge_recalled(meta.get(RECALLED), input.recalled_keys)
 
 
 async def _retain_run_rows(
@@ -1914,7 +2002,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     await hide_store_writes([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
-    written, observations, recalled, story = await asyncio.gather(
+    written, observations, recalled, story, signals = await asyncio.gather(
         runs_store.written_keys(
             ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
         ),
@@ -1923,11 +2011,12 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         ),
         _recalled_keys(ch, input.org, input.namespace, input.run_id),
         run_progress.run_story(ch, existing, input),
+        _private_signals("run.get", input.org, input.namespace, [input.run_id]),
     )
     # The keys the plugin's hooks saw served under this session join the trace-derived
     # set (MCP reads are ledgered under the connection's own run and never reach the
     # trace query above).
-    stashed = run.metadata.get("recalled_keys") if isinstance(run.metadata, dict) else None
+    stashed = run.metadata.get(RECALLED) if isinstance(run.metadata, dict) else None
     if stashed:
         recalled = _merge_recalled(recalled, stashed)
     since, until = _run_window(existing)
@@ -1940,7 +2029,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     # The row's column holds the writes the close counted, none while the run is active,
     # and none written after the close: the live read answers.
     run.memories_written = written
-    return RunGetOutput(
+    out = RunGetOutput(
         found=True,
         run=run,
         recalled=-1 if recalled is None else len(recalled),
@@ -1958,6 +2047,18 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         ),
         **story,
     )
+    if signals:
+        out._team_part = out.model_copy(update={"run": run.model_copy()})
+        run.private_signals = signals[input.run_id]
+    return out
+
+
+async def _private_signals(
+    op: str, org: str, namespace: str, run_ids: list[str]
+) -> dict[str, list[PrivateSignal]]:
+    """What the caller reported of their own private notes on each of `run_ids`."""
+    found = await private_notes.beside(op, private_notes.run_signals(org, namespace, run_ids), {})
+    return {run_id: [PrivateSignal(**s) for s in signals] for run_id, signals in found.items()}
 
 
 def _run_window(row: RunLedgerRow) -> tuple[datetime, datetime]:
@@ -2164,7 +2265,16 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     runs = [_row_to_model(r) for r in rows]
     await hide_store_writes(runs, input.org, input.namespace)
     project_rows(runs, RunRow, input.fields, always=frozenset({"run_id"}))
-    return RunListOutput(runs=runs, total=total, coverage=coverage)
+    out = RunListOutput(runs=runs, total=total, coverage=coverage)
+    if not input.fields or "private_signals" in input.fields:
+        signals = await _private_signals(
+            "run.list", input.org, input.namespace, [run.run_id for run in runs]
+        )
+        if signals:
+            out._team_part = out.model_copy(update={"runs": [run.model_copy() for run in runs]})
+            for run in runs:
+                run.private_signals = signals.get(run.run_id, [])
+    return out
 
 
 async def recent_run_heads(

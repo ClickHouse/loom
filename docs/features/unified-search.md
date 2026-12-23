@@ -1051,7 +1051,7 @@ plugins' session primer and per-prompt recall call it.
 | ------------------------------------------------------------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `query`                                                                        | `""`        | Selects memories, decisions, knowledge and conversations.                                                                                                                                                                                                                                |
 | `situation`                                                                    | `""`        | Matches procedures.                                                                                                                                                                                                                                                                      |
-| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `skills`, `other_namespaces`, `taken_up_memories` and `vocabulary` sections are served on top of it: `rendered` is longer by them, at most 200, 400 (plus 500 its guides share), 300 and 250 tokens and their tags.            |
+| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `skills`, `other_namespaces`, `taken_up_memories`, `private_notes` and `vocabulary` sections are served on top of it: `rendered` is longer by them, at most 200, 400 (plus 500 its guides share), 300, 250 (plus its head line) and 250 tokens and their tags. |
 | `mode`                                                                         | `task`      | `startup`, `task`, `debug` or `handoff`: shifts each section's share of the budget.                                                                                                                                                                                                      |
 | `include_knowledge`, `include_conversations`, `include_runs`, `include_chunks` | off         | Opt-in sections; `runs_limit` (12) sizes the runs manifest. The knowledge section leaves out rules promoted for another agent (tagged `agent:<other>`; see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself)) and [noise sections](./knowledge.md#searching). |
 | `include_decisions`                                                            | on          | Decision-typed hits get their own `<decisions>` section.                                                                                                                                                                                                                                 |
@@ -1062,8 +1062,8 @@ plugins' session primer and per-prompt recall call it.
 | `deadline_ms`                                                                  | `0`         | The caller's wait in ms, up to 60,000; 0 is no deadline. A section still running after three quarters of it is left out (`partial`, `partial_reason`).                                                                                                                                   |
 
 Section order: `skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`, `namespace_guide`,
-`mentor`, `vocabulary`, `memory_stack`, `memories`, `taken_up_memories`, `procedures`, `decisions`, `knowledge`,
-`conversations`, `runs`. The query-independent sections lead, so the start of `rendered` is the same bytes for every question until
+`mentor`, `vocabulary`, `memory_stack`, `memories`, `taken_up_memories`, `private_notes`, `procedures`, `decisions`,
+`knowledge`, `conversations`, `runs`. The query-independent sections lead, so the start of `rendered` is the same bytes for every question until
 working memory, profile, pins or a guide change.
 
 - `skills` lists the published skills of the pack's namespace and of the other namespaces the caller has taken
@@ -1107,6 +1107,20 @@ working memory, profile, pins or a guide change.
   same bytes with and without it, and no section is shorter with it than without. When the sections fit
   `token_budget`, each is the same bytes. When the pack's cut falls after the section, the sections after it are
   cut where they are without it. When the cut falls before the section's end, the text before it keeps more.
+- `private_notes` holds the caller's own
+  [private notes](../architecture/security.md#private-notes) about the pack's namespace. Only their owner's pack has
+  the section: anybody else's is, byte for byte, the one without notes. It opens with the line
+  `Private notes (only for PERSON; do not repeat them in team notes)`, and a note reads
+  `- [memory:<home>/<key> by=<writer>] (private) <text>`; one kept for a branch reads
+  `(branch feat/x only, private)`. With a `query` it prints at most three notes in 150 tokens, those the pack's
+  memory search answers in `private_results`, and `section_meta.private_notes` has that search's own `abstain` and
+  `retrieval_confidence`: a search of the notes that abstains prints no section, whatever the namespace's found. A
+  `startup` pack without a query prints at most five in 250 tokens, the pinned ones, then the newest. An undecided
+  note, one of another repository and one off the request's line of work are left out, as they are from `memories`.
+  The request brings the section by wanting `memories` or by naming it in `only_sections`. It follows `memories` and
+  is served on top of `token_budget`, head line included, so the stable prefix and the other sections are the same
+  bytes with and without it. A read that fails or takes more than 300 ms prints none, and `degraded` says
+  `private_notes_unread`.
 
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
@@ -1130,8 +1144,8 @@ working memory, profile, pins or a guide change.
   `[cut here: <call> reads the whole record]`, naming the `memory.get` in its `next`, which names the row's namespace,
   key and agent, and its user and session where they are not `-`.
 - `tokens_estimate` and `fill_ratio` report budget pressure. `tokens_estimate` counts all of `rendered`;
-  `fill_ratio` is the tokens without the `skills`, `other_namespaces` and `taken_up_memories` sections over
-  `token_budget`, so it is the same figure with and without them.
+  `fill_ratio` is the tokens without the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes` and
+  `vocabulary` sections over `token_budget`, so it is the same figure with and without them.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
   wrote; `read_scope: own_session` keeps them to the request's session.
@@ -1250,7 +1264,7 @@ configuration.
 Every other section is left out, since nothing in it records a review by another person:
 `skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`,
 `namespace_guide`, `mentor`, `memory_stack`, `procedures`, `knowledge`, `conversations`
-and `runs`. Their producers do not run. A pack with no `query` has no search to filter,
+and `runs`; and so are the caller's `private_notes`, unnamed. Their producers do not run. A pack with no `query` has no search to filter,
 so its `memories` section is left out too, the startup recall included.
 
 The answer names each section it left out that the request asked for (a section

@@ -6,7 +6,9 @@ authorization, the ledger, audit, webhooks and quotas all land there. The handle
 memory as the team's note (`as_note`) and refuses a call that was not addressed. `reach` is
 the only door of a private read: it answers None, and the caller says nothing, for everyone
 the notes are not for. A read of a team shows its caller's notes beside the team's rows
-(`held`, `beside`), and the team's ledger counts the team's rows alone (`team_part`)."""
+(`held`, `beside`), and the team's ledger counts the team's rows alone (`team_part`). A
+report on a run names both: `split_keys` tells whose each key is, so the run's row names the
+team's, and `run_signals` answers the rest to the person who reported them."""
 
 from __future__ import annotations
 
@@ -36,15 +38,18 @@ from server.auth.personal_namespace import (
 from server.auth.sharing import PERSONAL_ALIAS
 from server.core import request_work
 from server.core.ch import NoRoom, get_client, pool_has_room, stops_when_cut
+from server.core.datetimes import iso_utc_ms
 from server.core.errors import KeyInUseError, OverloadedError, PrivateUnavailableError
 from server.core.naming import SENTINEL, named, org_or_sentinel, present
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.app.request_scope import request_narrowed
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_common import HoldsPrivateNotes
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.domain import fact_scope
 from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store import private_notes as store
+from server.memory.store import upstream_reads, usage_credit
 from server.memory.store.rows import row_field
 from server.observability import degradations
 from server.settings import settings
@@ -285,6 +290,71 @@ def team_rows(rows: Iterable[Any], namespace: str) -> list[Any]:
     return [
         r for r in rows if not field(r, "private") or field(r, "namespace") in (None, "", namespace)
     ]
+
+
+def head_line() -> str:
+    """What a text an agent reads opens the caller's private notes with."""
+    person = person_behind(current_auth())
+    return f"Private notes (only for {person}; do not repeat them in team notes)"
+
+
+@dataclass(frozen=True, slots=True)
+class SplitKeys:
+    """The keys a caller sent, stripped, by whose they are, each list in the order sent: the
+    team's, the caller's own, which `home` holds, and those neither is known to hold."""
+
+    team: list[str]
+    private: list[str]
+    unknown: list[str]
+    home: str = ""
+
+
+async def split_keys(op: str, org: str, team: str, keys: Sequence[str]) -> SplitKeys:
+    """Whose each of `keys` is. One that both hold is the team's. While the caller's home
+    cannot be read, a key the team does not hold is unknown: a row the team reads leaves it
+    out. A caller who has no private notes to be shown sends the team's alone, and nothing is
+    read."""
+    asked = list(dict.fromkeys(key for k in keys if (key := k.strip())))
+    home = await beside(op, _home(org, team), None) if asked else ""
+    if home == "":
+        return SplitKeys(asked, [], [])
+    of_team = await store.keys_held(org, team, asked)
+    rest = [k for k in asked if k not in of_team]
+    own: set[str] = set()
+    if home and rest:
+        own = await beside(op, store.keys_held(org, home, rest), own)
+    return SplitKeys(
+        [k for k in asked if k in of_team],
+        [k for k in rest if k in own],
+        [k for k in rest if k not in own],
+        home or "",
+    )
+
+
+async def _home(org: str, team: str) -> str:
+    to = await reach(org, team)
+    return to.home if to else ""
+
+
+async def run_signals(
+    org: str, team: str, run_ids: Sequence[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """What the caller reported of their own private notes on each of `run_ids`, newest
+    first: the note's `memory_key`, the `signal` and when (`at`). Only the caller's home is
+    read, which holds their own reports alone."""
+    to = await held(org, team) if run_ids else None
+    if to is None:
+        return {}
+    labels = await usage_credit.run_labels(org, to.home, run_ids)
+    keys = await upstream_reads.keys_of_ids(
+        org, to.home, [str(r["mid"]) for r in labels], scope=WHOLE_NAMESPACE
+    )
+    signals: dict[str, list[dict[str, Any]]] = {}
+    for r in labels:
+        if key := keys.get(str(r["mid"])):
+            signal = {"memory_key": key, "signal": str(r["event_type"]), "at": iso_utc_ms(r["at"])}
+            signals.setdefault(str(r["run_id"]), []).append(signal)
+    return signals
 
 
 def team_part(result: Any) -> Any:
