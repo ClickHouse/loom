@@ -25,6 +25,9 @@ import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 import { ADVICE_UNREAD } from "./sourceDetail/Contract";
 import { PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
+import ARCHIVE_FIXTURE from "./archiveImport.fixture.json";
+import type { KnowledgeSourceArchiveImport } from "../lib/archiveImport";
+import { renderAsRoles, ROLE_NAMESPACE, type TestRole } from "../test/renderAsRoles";
 
 /** A reader of the place: no standing on any source. */
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
@@ -2539,5 +2542,55 @@ describe("the details' sections by role", () => {
     const coverage = await screen.findByRole("region", { name: "Coverage" });
     expect(coverage).toHaveTextContent("Backfill to profile version 3 under way");
     expect(screen.queryByRole("region", { name: "Jobs" })).toBeNull();
+  });
+});
+
+describe("the Jobs section's history import by role", () => {
+  const RUNNING = ARCHIVE_FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport;
+  const SLACK: KnowledgeSourceDetail = { ...DETAIL, name: ARCHIVE_FIXTURE.source, kind: "slack", channels: [] };
+  const callerOf = (role: TestRole): SourceCaller => ({
+    subject: `${role}@example.com`,
+    admin: role === "admin",
+    writer: role !== "viewer",
+    platformAdmin: false,
+    closed: false,
+  });
+
+  // Fails when a viewer or a writer sees the Jobs section, a job or a control that stops or
+  // undoes one, or an admin does not see the source's job.
+  it("shows the job and its controls to a namespace admin alone", async () => {
+    for (const role of ["viewer", "writer", "admin"] as const) {
+      // Inspect answers a source's jobs to its namespace's admins, and [] to anyone else.
+      vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({
+        ...SLACK,
+        archive_imports: role === "admin" ? [RUNNING] : [],
+      });
+      await renderAsRoles(
+        () => (
+          <SourceDetailsDialog
+            org="dev"
+            namespace={ROLE_NAMESPACE}
+            name={SLACK.name}
+            noun="namespace"
+            caller={callerOf(role)}
+            onChanged={() => {}}
+            onClose={() => {}}
+          />
+        ),
+        [role],
+        async (_role, view) => {
+          await view.findByRole("heading", { name: "Overview" });
+          const job = view.queryByRole("group", { name: `History import of ${SLACK.name}` });
+          if (role === "admin") {
+            expect(view.getByRole("region", { name: "Jobs" })).toContainElement(job);
+            expect(view.getByRole("button", { name: "Stop import" })).toBeInTheDocument();
+            return;
+          }
+          expect(view.queryByRole("region", { name: "Jobs" }), role).toBeNull();
+          expect(job, role).toBeNull();
+          expect(view.queryByRole("button", { name: /^(Stop import|Undo import)$/ }), role).toBeNull();
+        },
+      );
+    }
   });
 });

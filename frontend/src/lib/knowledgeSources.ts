@@ -15,6 +15,7 @@ import type { CascadeCounts } from "../api/assistant";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
+import type { KnowledgeSourceArchiveImport } from "./archiveImport";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -1384,6 +1385,9 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
   /** Where a mirrored source's group entries find their members; null for any other
    *  source, absent from an older server. */
   group_evidence?: SourceGroupEvidence | null;
+  /** A chat source's newest archive import jobs, newest first, answered to a namespace
+   *  admin; [] for anyone else and for another kind; absent from an older server. */
+  archive_imports?: KnowledgeSourceArchiveImport[];
 }
 
 /** `server/knowledge/api/models_sources.py::KnowledgeSourceGroupEvidenceShown`. With
