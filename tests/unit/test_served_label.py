@@ -225,7 +225,10 @@ def test_text_serves_json_excerpts() -> None:
     # memory.set stores a string as JSON text; a search excerpt adds the key after it
     hedged = json.dumps("Pin exact versions — floated by the assistant") + " (#pin)"
     assert served_label.text(hedged, "decided", json_text=True) == '"Pin exact versions" (#pin)'
-    assert served_label.text(hedged, "undecided", "preference", json_text=True) == hedged
+    # an undecided preference keeps its hedge, with its characters read back from escapes
+    assert served_label.text(hedged, "undecided", "preference", json_text=True) == (
+        '"Pin exact versions — floated by the assistant" (#pin)'
+    )
     proposed = json.dumps("Proposed postgres because it is there.") + " (#store)"
     assert served_label.text(proposed, "undecided", "decision", json_text=True) == (
         '"Postgres because it is there." (#store)'

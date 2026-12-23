@@ -246,9 +246,12 @@ def _reindex_texts(r: dict[str, Any]) -> tuple[str, str, str]:
     """(excerpt, embed text, key-axis text) of a stored row: memory.set's own
     builder over the stored value (the mirror row carries it as
     `content_excerpt`; a procedural value is parsed back to the dict its text
-    comes from)."""
+    comes from). A shared copy's row carries its excerpt, which memory.promote embeds
+    alone (`shared.reindex_copies`)."""
     from server.memory.domain.embed_text import embedding_texts
 
+    if r.get("scope") == "shared":
+        return r["content_excerpt"], r["content_excerpt"], ""
     serialized = str(r.get("content_excerpt") or "")
     value: Any = serialized
     if str(r.get("memory_type") or "") == "procedural":
@@ -352,11 +355,36 @@ async def _recheck_reindexed_heads(
 _REINDEX_POSITION = "memory.reindex position"
 
 # The keys of a reindex page's row that are not copied into its embedding row as read: the
-# version read and the page position (`created_at_s`) are not columns, and the excerpt, hash
-# and attestation are recomputed from the stored value, as memory.set computes them.
+# version read, the page position (`created_at_s`) and the excerpt the vector embeds
+# (`stored_excerpt`) are not columns, and the excerpt, hash and attestation are recomputed
+# from the stored value, as memory.set computes them (a shared copy's insert takes the hash
+# and attestation of its source).
 _REINDEX_KEYS_NOT_COPIED = frozenset(
-    {"memory_version", "created_at_s", "content_excerpt", "content_sha256", "verified"}
+    {
+        "memory_version",
+        "created_at_s",
+        "stored_excerpt",
+        "content_excerpt",
+        "content_sha256",
+        "verified",
+    }
 )
+
+
+def _reindex_attestation(r: dict[str, Any]) -> dict[str, Any]:
+    """The hash and attestation of a reindexed memory's row, from its stored value as
+    memory.set computes them; none for a shared copy's, whose insert takes its source's."""
+    from server.core.hashing import hash_text, served_row_value, sha256_value
+
+    if r.get("scope") == "shared":
+        return {}
+    canonical_hash = sha256_value(served_row_value({"value": r["content_excerpt"]}))
+    return {
+        "content_sha256": canonical_hash,
+        "verified": int(
+            bool(r.get("verified")) and hash_text(r.get("content_sha256")) == canonical_hash
+        ),
+    }
 
 
 def _reindex_cursor(p: ReindexPosition, scope: tuple[str, ...]) -> str:
@@ -474,8 +502,10 @@ async def _page_vectors(
 
 
 async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutput:
-    """Re-embed a namespace's memories with no vector of the current embedding model (another
-    model's, or a stub waiting or marked failed), or all of them with `force`, a page a call."""
+    """Re-embed a namespace's memories with no vector of the current model (all of them with
+    `force`), then the memories and shared copies whose search text holds JSON escapes, a page
+    a call. Such an escape is a non-ASCII character as `\\uXXXX`. A memory without a vector of
+    the model holds another model's, or a stub waiting or marked failed."""
     import server.memory.store as memory_repo
     from server.core.ch import get_client
     from server.embedding import get_embedder
@@ -497,15 +527,21 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     # By rows read, not admitted: a refused insert must not end or repeat the walk.
     next_cursor = _reindex_cursor(position, scope) if position else None
 
+    page = [(r, _reindex_texts(r)) for r in rows]
+    # A vector found by its excerpt is current when this build cuts the same excerpt: a
+    # backslash the writer put in a procedure's text is no escape.
+    stale = [(r, t) for r, t in page if r.get("stored_excerpt") != t[0]]
+    rows, texts = [r for r, _t in stale], [t for _r, t in stale]
+    current = len(page) - len(stale)
     if not rows:
         return MemoryReindexOutput(
             processed=0,
-            skipped_already_current=0,
+            next_cursor=next_cursor,
+            skipped_already_current=current,
             target_model=target_model,
             target_dim=embedder.dim,
         )
 
-    texts = [_reindex_texts(r) for r in rows]
     paired = await _page_vectors(embedder, texts)
     if not paired:
         raise RequestDeadlineError(
@@ -524,16 +560,10 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     # would; a key without axis text gets memory.set's zero vector at dim 0.
     embedding_rows = []
     for r, (excerpt, _t, _k), (vec, key_vec) in embedded:
-        from server.core.hashing import hash_text, served_row_value, sha256_value
-
-        canonical_hash = sha256_value(served_row_value({"value": r["content_excerpt"]}))
         embedding_rows.append(
             memory_repo.build_embedding_row(
                 **{k: v for k, v in r.items() if k not in _REINDEX_KEYS_NOT_COPIED},
-                content_sha256=canonical_hash,
-                verified=int(
-                    bool(r.get("verified")) and hash_text(r.get("content_sha256")) == canonical_hash
-                ),
+                **_reindex_attestation(r),
                 content_excerpt=excerpt,
                 embedding_model=target_model,
                 embedding_dim=embedder.dim,
@@ -544,8 +574,14 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
             )
         )
     admitted = await memory_repo.insert_embedding_rows(embedding_rows, ch=ch)
+    # A shared copy's insert proved it against its source under the publication fence.
+    own = [
+        (r, w)
+        for (r, _t, _v), w in zip(embedded, embedding_rows, strict=True)
+        if r.get("scope") != "shared"
+    ]
     await _recheck_reindexed_heads(
-        [r for r, _t, _v in embedded], embedding_rows, ch=ch, model=target_model
+        [r for r, _w in own], [w for _r, w in own], ch=ch, model=target_model
     )
     # One above versions read before the embed call: under the BM25 watermark.
     await memory_repo.index_late_rows(admitted, ch=ch)
@@ -554,7 +590,7 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
         processed=len(admitted),
         left_out=paired.count(None),
         next_cursor=next_cursor,
-        skipped_already_current=0,
+        skipped_already_current=current,
         target_model=target_model,
         target_dim=embedder.dim,
     )

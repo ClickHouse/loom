@@ -2550,7 +2550,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 
 ## `memory.reindex`
 
-Re-embed a namespace's memories with no vector of the current embedding model (another model's, or a stub waiting or marked failed), or all of them with `force`, a page a call.
+Re-embed a namespace's memories with no vector of the current model (all of them with `force`), then the memories and shared copies whose search text holds JSON escapes, a page a call.
 
 `POST /v1/memory.reindex` · MCP `loom_memory_reindex` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -2560,14 +2560,14 @@ Re-embed a namespace's memories with no vector of the current embedding model (a
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `200` | Max rows per call (bounded to avoid spiking the embedder / holding CH locks). |
 | `force` | `bool` | `False` | Also re-embed rows already matching the current model (force a clean rebuild). |
-| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on below the last memory it embedded or left out; omit to start at the newest memory. |
+| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on past the last row it read; omit to start at the newest memory. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `processed` | `int` | Rows re-embedded in this call. |
 | `left_out` | `int` | Rows read but left as they were: the embedding model does not take their text (too long by Loom's count, or refused by the provider with a 400, 403, 413 or 422). |
-| `next_cursor` | `str \| None` | Pass as cursor to go on; null once the namespace was read to its oldest memory. |
-| `skipped_already_current` | `int` | Always 0: rows with a vector of the current model are not read unless `force`. |
+| `next_cursor` | `str \| None` | Pass as cursor to go on, also after a short or empty page; null once the walk read the namespace's oldest memory and its last search document holding an escape. |
+| `skipped_already_current` | `int` | Rows read for an excerpt that looks escaped but is the one this build cuts (a backslash the writer put in a procedure's text), left as they were. |
 | `target_model` | `str` | The embedding model the rows were re-embedded under (the current one). |
 | `target_dim` | `int` | The vector dimension of that model. |
 
