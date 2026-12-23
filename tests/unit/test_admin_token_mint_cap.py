@@ -65,8 +65,14 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
     # A collection's grants are read through the grant cache under the org's collection
     # tree (`sharing.granted_role`): each `col-` name granted here is a root collection.
+    # The cache holds only those, so a test clears it after each collection grant it
+    # adds; the mint reads the other grants through `_grant`, and caps no claim at them.
     async def _grant_rows(org, subject):
-        mine = {ns: r for (o, ns, s), r in grants.items() if (o, s) == (org, subject)}
+        mine = {
+            ns: r
+            for (o, ns, s), r in grants.items()
+            if (o, s) == (org, subject) and sharing.is_collection(ns)
+        }
         return grant_cache.GrantMap(
             ranks={ns: grant_rank(r.name.lower()) for ns, r in mine.items()}
         )
