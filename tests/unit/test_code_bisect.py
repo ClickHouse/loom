@@ -554,7 +554,8 @@ async def test_issue_text_supplies_patterns_and_paths_only_stays_file_scoped(wir
 
 APP = "acme/app"
 ISSUE_URL = "https://code.example.com/acme/app/issues/100"
-PR77 = "https://code.example.com/acme/app/pull/77"
+PR_URL = "https://code.example.com/acme/app/pull/{}"
+PR77 = PR_URL.format(77)
 TICKET = "tickets/100.md"
 VERDICT = "block:notes/cause@1"
 
@@ -601,7 +602,7 @@ def _scan_row(n: int, title: str, day: int) -> dict[str, Any]:
         "merged_at": datetime(2026, 3, day),
         "minor_version": "26.3",
         "has_test": 0,
-        "url": f"u/{n}",
+        "url": PR_URL.format(n),
     }
 
 
@@ -806,6 +807,30 @@ async def test_a_rescan_past_a_strong_link_marks_its_culprit_where_the_scan_rank
     assert (culprit["pr_number"], nine["pr_number"]) == (77, 9)
     assert culprit["named_by"] == "caused_by_edge" and "named_by" not in nine
     assert culprit["score"] == nine["score"] != 3.0
+    # One the scan did not reach is listed last at 0.0, and is no hit
+    src.prs = []
+    use(src)
+    out = await h.handle_code_bisect_candidates(_bisect(rescan=True))
+    assert out.verdict == "no_candidates" and out.named_by_graph == [] and src.pr_calls
+    assert [(c["pr_number"], c["score"], c["named_by"]) for c in out.candidates] == [
+        (77, 0.0, "caused_by_edge")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_only_the_issues_own_caused_by_edges_are_leads(wired, links) -> None:
+    """The edge read takes the item of the issue's number in every repository of the
+    tracker: another repository's item of that number names no lead for this issue."""
+    _, use = wired
+    src = _cause_source(_cause_issue(), edge=True)
+    src.repos = lambda: [APP, "acme/docs"]  # type: ignore[method-assign]
+    src.edges[0]["src_ref"] = "acme/docs#100"
+    use(src)
+
+    out = await h.handle_code_bisect_candidates(_bisect())
+
+    assert out.verdict == "candidates" and [c["pr_number"] for c in out.candidates] == [77, 9]
+    assert all("named_by" not in c for c in out.candidates)
 
 
 @pytest.mark.asyncio

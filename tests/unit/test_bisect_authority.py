@@ -1,11 +1,14 @@
 """The pure half of cause ranking: which pull requests an issue's `caused_by` link ends
-name and at what authority, where a lead lands in a ranked pool, and what the verdict
+name and at what authority, where a cause lands in a ranked pool, and what the verdict
 counts. A defect these fail on: an end of another repository or of no pull request
-counted, a repository spelled otherwise than the tracker's refs, a lead outranking the strong link of a second asserter, a lead placed above a
-scan hit it ties, a lead moved below a neighbour the pool's order ranks apart (a demoted
-one, one with a lesser symbol bonus, one a promotion or the rerank placed), a lead given
-a score, a lead the scan did not reach appended while open, merged at no known time or
-merged after the report, or counted as a hit."""
+counted, a repository spelled otherwise than the tracker's refs, a lead outranking the
+strong link of a second asserter, a lead placed above a scan hit it ties, a lead moved
+below a neighbour the pool's order ranks apart (a demoted one, one with a lesser symbol
+bonus, one a promotion or the rerank placed), a lead given a score, another
+repository's pull request of the cause's number marked in its stead, a lead the scan did
+not reach appended while open, merged at no known time, after the report or outside the
+scan's release range or time window, a strong cause a re-scan did not reach left out,
+or a cause the scan did not reach counted as a hit."""
 
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ from server.tracker.domain import bisect as bi
 
 APP = "acme/app"
 PR = "https://code.example.com/acme/app/pull/{}"
+LIB_PR = "https://code.example.com/acme/lib/pull/{}"
 MERGED = datetime(2026, 3, 1, tzinfo=UTC)
 
 
@@ -29,11 +33,11 @@ def _hit(n: int, score: float, *, why: list[str] | None = None, **over: Any) -> 
         minor_version="26.4",
         score=score,
         why=list(why or []),
-        **over,
+        **{"url": PR.format(n), **over},
     )
 
 
-def _row(n: int, *, merged: datetime | None = MERGED) -> dict[str, Any]:
+def _row(n: int, *, merged: datetime | None = MERGED, **over: Any) -> dict[str, Any]:
     """PR `n`'s tracker row: merged at `merged`, or open with None."""
     return {
         "number": n,
@@ -43,6 +47,7 @@ def _row(n: int, *, merged: datetime | None = MERGED) -> dict[str, Any]:
         "title": f"Change {n}",
         "author": "bo",
         "url": PR.format(n),
+        **over,
     }
 
 
@@ -100,12 +105,13 @@ def test_a_lead_sits_below_a_hit_it_ties_and_keeps_its_score() -> None:
     assert appended.named_by == bi.LEAD_NAMED and appended.why == ["caused_by_lead"]
     assert appended.as_dict()["named_by"] == "caused_by_lead" and appended.title == "Change 99"
     assert appended.merged_at == "2026-03-01T00:00:00+00:00"
-    assert appended.lead_only and not lead.lead_only
+    assert appended.unscanned and not lead.unscanned
     assert all(c.named_by == "" for c in out if c.pr_number in (1, 2, 3))
 
 
 def _placed(pool: list[bi.Candidate], leads: list[int], **kw: Any) -> list[int]:
-    return [c.pr_number for c in bi.place_lead_causes(pool, leads, {}, report_at=None, **kw)]
+    rows = {n: _row(n) for n in leads}
+    return [c.pr_number for c in bi.place_lead_causes(pool, leads, rows, report_at=None, **kw)]
 
 
 def test_a_lead_ties_only_the_neighbours_the_pools_order_ranks_alike() -> None:
@@ -145,16 +151,46 @@ def test_a_fused_pool_ranks_by_the_fused_score_alone() -> None:
     assert _placed(pool, [77]) == [8, 77]  # unfused, the bonus makes them equal
 
 
-def test_a_rescanned_pool_marks_the_strong_causes_in_place() -> None:
+def test_a_rescanned_pool_marks_the_strong_causes_in_place_and_appends_the_rest() -> None:
+    """A re-scan checks the record's culprit: one the scan ranks is marked in its place,
+    one it did not reach is listed last at 0.0, open or not, and is no hit."""
     pool = [_hit(8, 1.5), _hit(77, 1.0), _hit(9, 1.0)]
+    rows = {77: _row(77), 99: _row(99, merged=None), 98: _row(98, url="")}
 
-    bi.mark_strong_causes(pool, [77, 99])
+    out = bi.mark_strong_causes(pool, [77, 99, 98, 97], rows)
 
-    assert [(c.pr_number, c.score, c.named_by) for c in pool] == [
+    assert [(c.pr_number, c.score, c.named_by) for c in out] == [
         (8, 1.5, ""),
         (77, 1.0, "caused_by_edge"),
         (9, 1.0, ""),
+        (99, 0.0, "caused_by_edge"),
     ]
+    assert out[-1].unscanned and out[-1].why == ["caused_by_edge"] and not out[1].unscanned
+
+
+def test_a_cause_marks_only_its_own_repositorys_pull_request() -> None:
+    """The pool can hold two repositories' pull requests of one number: a cause on
+    acme/lib#77 leaves the scanned acme/app#77 as it is and is placed itself."""
+    lib = {77: _row(77, url=LIB_PR.format(77))}
+    app_hit = _hit(77, 1.0, why=["vector"])
+
+    out = bi.place_lead_causes([app_hit, _hit(8, 1.0)], [77], lib, report_at=None)
+
+    assert [(c.url, c.named_by) for c in out] == [
+        (PR.format(77), ""),
+        (PR.format(8), ""),
+        (LIB_PR.format(77), "caused_by_lead"),
+    ]
+    assert app_hit.why == ["vector"]
+    out = bi.mark_strong_causes([_hit(77, 1.0)], [77], lib)
+    assert [(c.url, c.named_by) for c in out] == [
+        (PR.format(77), ""),
+        (LIB_PR.format(77), "caused_by_edge"),
+    ]
+    # the same pull request whatever the case or a trailing slash of its address
+    spelled = {77: _row(77, url="https://Code.Example.com/Acme/App/pull/77/")}
+    out = bi.place_lead_causes([_hit(77, 1.0)], [77], spelled, report_at=None)
+    assert [(c.url, c.named_by) for c in out] == [(PR.format(77), "caused_by_lead")]
 
 
 def test_a_lead_above_a_lower_score_stays_and_an_unknown_lead_is_not_appended() -> None:
@@ -186,8 +222,30 @@ def test_an_unscanned_lead_is_appended_only_when_merged_no_later_than_the_report
     assert [c.pr_number for c in out] == [91]
 
 
-def test_a_lead_the_scan_did_not_reach_is_no_hit_for_the_verdict() -> None:
-    lead = bi.lead_candidate(_row(77), 77)
+def test_an_unscanned_lead_is_appended_only_inside_the_scans_own_range() -> None:
+    """The scan reads the release range or, with none, a merge-time window: a lead it did
+    not reach that shipped outside them is not appended."""
+    rows = {
+        90: _row(90, minor_version="26.3"),
+        91: _row(91, minor_version="25.8"),  # shipped before the clean release
+        92: _row(92, merged=datetime(2026, 2, 1, tzinfo=UTC), minor_version="26.3"),
+    }
+    leads = [90, 91, 92]
+
+    out = bi.place_lead_causes([], leads, rows, report_at=None, versions=["26.3", "26.4"])
+    assert [c.pr_number for c in out] == [90, 92]
+    window = (datetime(2026, 3, 10, tzinfo=UTC), datetime(2026, 2, 15, tzinfo=UTC))
+    out = bi.place_lead_causes([], leads, rows, report_at=None, window=window)
+    assert [c.pr_number for c in out] == [90, 91]  # 92 merged before the window opens
+    out = bi.place_lead_causes([], leads, rows, report_at=None, window=(MERGED, None))
+    assert [c.pr_number for c in out] == [90, 91, 92]  # no later than its upper bound
+    early = (datetime(2026, 2, 20, tzinfo=UTC), None)
+    out = bi.place_lead_causes([], leads, rows, report_at=None, window=early)
+    assert [c.pr_number for c in out] == [92]
+
+
+def test_a_cause_the_scan_did_not_reach_is_no_hit_for_the_verdict() -> None:
+    lead = bi.unscanned_candidate(_row(77), 77, named_by=bi.LEAD_NAMED)
     searched = {
         "versions": ["26.3"],
         "paths": ["src/a.cpp"],

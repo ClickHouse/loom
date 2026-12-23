@@ -28,7 +28,7 @@ from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import bisect as bi
 from server.tracker.domain.errors import TrackerUnavailable
-from server.tracker.domain.namespaces import ref_of
+from server.tracker.domain.namespaces import REFS_READ, ref_of
 
 logger = logging.getLogger(__name__)
 
@@ -36,9 +36,6 @@ logger = logging.getLogger(__name__)
 # and the leads kept.
 CAUSES_READ: Final = 64
 CAUSES_MAX: Final = 8
-# The refs one `items_by_ref` read answers: that read's own limit, past which it keeps
-# the lowest refs rather than the first asked.
-ROWS_READ: Final = 64
 # The stored pair a cause is read at: a `caused_by` link from the issue, which is also how
 # a `causes` link to the issue is stored.
 _CAUSED_BY: Final = (("caused_by", "out"),)
@@ -73,8 +70,9 @@ async def issue_causes(
     linked = await _linked(org, tracker_ns, str(issue.get("url") or ""), source.repos())
     asked_first = [pr for pr, authority in linked.items() if authority == "strong"]
     # A ref the tracker answers with no pull request is dropped before the cut, so none
-    # crowds out a cause it answers; one read answers ROWS_READ refs.
-    asked = list(dict.fromkeys([*asked_first, *edge_leads, *linked]))[:ROWS_READ]
+    # crowds out a cause it answers. One read answers REFS_READ refs, the lowest past
+    # that, so the cut is made here, in the order asked.
+    asked = list(dict.fromkeys([*asked_first, *edge_leads, *linked]))[:REFS_READ]
     if not asked:
         return IssueCauses()
     try:
@@ -112,21 +110,21 @@ async def _linked(
     read addressed to `tracker_ns`, whose row names the issue, within the bisect's
     budget. {} before every replica reads the link tables, for an address no link can
     name, when too little is left of the call's deadline to start (the cut names
-    `causes`), and when the read fails or runs out of time."""
+    `cause_links`), and when the read fails or runs out of time."""
     if not url or not await fleet_at_cached(LINK_STORE_MIGRATION):
         return {}
     try:
         address = canonical(url)
     except ValueError:  # not an address a link can name
         return {}
-    if _short(STAGE_MIN_S, "causes"):
+    if _short(STAGE_MIN_S, "cause_links"):
         return {}
     try:
         with query_tag("code.bisect.causes"), plain_reads():
             async with asyncio.timeout(_budget(settings.tracker_live_bisect_budget_ms / 1000)):
                 ends = await _cause_ends(org, tracker_ns, address)
     except TimeoutError as e:
-        if not _expired("causes"):
+        if not _expired("cause_links"):
             degradations.partial("knowledge", "cause_links_timed_out", e)
         return {}
     except Exception as e:  # noqa: BLE001 — the links rank the culprit; the scan stands without them

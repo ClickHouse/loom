@@ -86,10 +86,10 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, Audienc
     # Answer within this many milliseconds with the best candidates found so far. The
     # optional stages (the read of the issue's `caused_by` links, fix blame, marks, the
     # duplicate check's wait, the rerank) wait no longer than what is left and are
-    # skipped when too little is; the scan always runs. A cut link read (`causes`) leaves
-    # the tracker's edges as leads, so the scan runs where a strong link would have named
-    # the culprit. The answer names what was cut in `partial` / `partial_reason`. None or
-    # 0 = none.
+    # skipped when too little is; the scan always runs. A cut link read (`cause_links`)
+    # leaves the tracker's edges as leads, so the scan runs where a strong link would have
+    # named the culprit. The answer names what was cut in `partial` / `partial_reason`.
+    # None or 0 = none.
     deadline_ms: int | None = Field(default=None, ge=0, le=60000)
     # The PR that fixed the regression, when one exists — its rewritten lines, blamed at
     # its parent, name the change that broke them. With `issue_number` the
@@ -129,7 +129,8 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, Audienc
     # Run the scan even when the record already names the culprit (an introducing commit
     # or a strong `caused_by` link) — to check a pin; `introduced_commit` still says what
     # the record holds, and a PR a strong link names carries `named_by: caused_by_edge`
-    # where the scan ranks it (`named_by_graph` stays empty: the scan ran)
+    # where the scan ranks it, or last at score 0 when the scan does not reach it
+    # (`named_by_graph` stays empty: the scan ran)
     rescan: bool = False
     # At most this many candidates (1–25).
     limit: int = Field(default=10, ge=1, le=25)

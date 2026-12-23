@@ -43,7 +43,8 @@ directories its PRs touch (`component`); the fix's own files (the record's `fixe
 else the link pass's probable fix) seed the paths (`fix_candidate`). The same IDF weighs
 the patterns in the ranking everywhere. `rescan=true` runs the scan although the record
 already names a culprit, to check the pin: a PR a strong link names is marked
-`caused_by_edge` where the scan ranks it.
+`caused_by_edge` where the scan ranks it, or listed last at 0.0 when the scan does not
+reach it.
 """
 
 from __future__ import annotations
@@ -175,10 +176,11 @@ async def _issue_range(
     source: Any, org: str, tracker_ns: str, number: int
 ) -> tuple[IssueFacts, dict[str, Any], list[dict[str, Any]]]:
     """The issue's facts from its QA row and its edges, read before any scan (a `fixes`
-    edge names the fix whose files may seed a frameless scan), with the row and the edges,
-    which `_issue_inputs` reads the issue's causes from. ({}, []) beside them when the
-    tracker holds no such issue."""
+    edge names the fix whose files may seed a frameless scan), with the row and its own
+    edges, which `_issue_inputs` reads the issue's causes from. ({}, []) beside them when
+    the tracker holds no such issue."""
     from server.tracker.app.facts import fact_of
+    from server.tracker.domain.namespaces import ref_of
 
     rows, edges = await asyncio.gather(
         source.items_by_number(org, tracker_ns, [number]),
@@ -204,7 +206,10 @@ async def _issue_range(
         introduced=str(row.get("introduced_commit") or ""),
         fixes=_edge_prs(edges, "fixes", "in"),
     )
-    return facts, row, edges
+    # The edge read takes the item of this number in every repository of the tracker; the
+    # causes are those of the issue the row names.
+    own = ref_of(str(row.get("repo") or ""), number)
+    return facts, row, [e for e in edges if e.get("src_ref") == own]
 
 
 async def _issue_edges(source: Any, org: str, tracker_ns: str, number: int) -> list[dict[str, Any]]:
@@ -585,9 +590,9 @@ async def _rank_pool(
     pool_scope: Sequence[tuple[str, str]],
 ) -> tuple[list[bi.Candidate], list[bi.Candidate], MarkStage, dict[str, Any], dict[str, Any]]:
     """The scan's pool through its priors and the report-time fusion, then the PRs the
-    issue's causes name marked and a lead's placed in it: (pool, dropped after the report,
-    the marks stage, the fusion summary, the fix-blame summary). `pool_scope`: the
-    trackers whose PRs the pool holds."""
+    issue's causes name marked, a lead's placed, and those the scan did not reach
+    appended: (pool, dropped after the report, the marks stage, the fusion summary, the
+    fix-blame summary). `pool_scope`: the trackers whose PRs the pool holds."""
     dropped: list[bi.Candidate] = []
     if not named:
         # The caller's `before` (the report's time) walls the candidates too, not only the
@@ -651,9 +656,10 @@ async def _rank_pool(
     )
     if fusion.get("window_prs"):
         pool = fu.lead_suspects(pool, list((fusion.get("suspects") or {}).get("named") or []))
-    if not named:
-        # A strong cause reaches a scanned pool only on a re-scan: it shows where it ranks.
-        bi.mark_strong_causes(pool, facts.caused)
+    if facts.caused and not named:
+        # A strong cause reaches a scanned pool only on a re-scan: it shows where it ranks,
+        # or that the scan does not reach it.
+        pool = bi.mark_strong_causes(pool, facts.caused, facts.cause_rows)
     if facts.caused_leads and not named:
         # last, after every stage that reorders the pool: none lifts a lead past a tie
         pool = bi.place_lead_causes(
@@ -661,6 +667,8 @@ async def _rank_pool(
             facts.caused_leads,
             facts.cause_rows,
             report_at=facts.opened_at or before,
+            versions=plan.versions,
+            window=(plan.before, plan.after),
             fused=bool(fusion.get("window_prs")),
         )
     return pool, dropped, stage, fusion, blame_summary

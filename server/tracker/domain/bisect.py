@@ -545,8 +545,8 @@ class Candidate:
     # caused_by_edge when a strong `caused_by` link, not the scan, put the PR here;
     # caused_by_lead when a lead names it, ranked by its scan score
     named_by: str = ""
-    # in the answer only because a lead names it: the scan did not reach it
-    lead_only: bool = False
+    # in the answer only because a cause names it: the scan did not reach it
+    unscanned: bool = False
     # frame names in the diff's hunk headers (the change lands inside them)
     hunk_symbols: list[str] = field(default_factory=list)
     # The blame marks (None when the caller asked for none, so
@@ -859,10 +859,11 @@ def graph_candidates(rows: dict[int, dict[str, Any]], numbers: list[int]) -> lis
     ]
 
 
-def lead_candidate(row: Mapping[str, Any], n: int) -> Candidate:
-    """PR `n`, which a lead names and the scan did not reach: scored below every hit."""
-    c = _named_candidate(row, n, score=0.0, named_by=LEAD_NAMED)
-    c.why, c.lead_only = [LEAD_NAMED], True
+def unscanned_candidate(row: Mapping[str, Any], n: int, *, named_by: str) -> Candidate:
+    """PR `n`, which a cause names (`named_by`) and the scan did not reach: scored below
+    every hit, and no hit for the verdict."""
+    c = _named_candidate(row, n, score=0.0, named_by=named_by)
+    c.why, c.unscanned = [named_by], True
     return c
 
 
@@ -898,14 +899,43 @@ def cause_numbers(
     return out
 
 
-def mark_strong_causes(pool: Sequence[Candidate], strong: Sequence[int]) -> None:
-    """Mark each PR of a scanned pool that a strong `caused_by` link names (`named_by`
-    caused_by_edge), its score and place kept: a re-scan shows where the record's culprit
-    ranks."""
-    named = set(strong)
+def _page(url: str) -> str:
+    """A pull request's web address as candidates and cause rows compare it: a host and a
+    repository name ignore case."""
+    return url.strip().rstrip("/").casefold()
+
+
+def _mark_causes(
+    pool: Sequence[Candidate],
+    causes: Sequence[int],
+    rows: Mapping[int, Mapping[str, Any]],
+    named_by: str,
+) -> list[int]:
+    """Mark each candidate of `pool` that is a cause's pull request (`named_by`), and
+    answer the causes none is. A candidate is cause `n` when it has the web address of
+    `rows[n]`, the cause's tracker row: the pool can hold two repositories' pull requests
+    of one number. A cause with no row or no address is neither."""
+    pages = {_page(str(rows[n].get("url") or "")): n for n in dict.fromkeys(causes) if n in rows}
+    pages.pop("", None)
+    found: set[int] = set()
     for c in pool:
-        if c.pr_number in named:
-            c.named_by = STRONG_NAMED
+        n = pages.get(_page(c.url))
+        if n is not None:
+            c.named_by = named_by
+            found.add(n)
+    return [n for n in pages.values() if n not in found]
+
+
+def mark_strong_causes(
+    pool: list[Candidate], strong: Sequence[int], rows: Mapping[int, Mapping[str, Any]]
+) -> list[Candidate]:
+    """`pool`, a scanned one, with each PR a strong `caused_by` link names marked
+    (`named_by` caused_by_edge), its score and place kept, and each such PR the scan did
+    not reach appended at 0.0, whatever its merge: a re-scan shows where the record's
+    culprit ranks, or that the scan does not find it. `rows` holds each cause's tracker
+    row."""
+    unreached = _mark_causes(pool, strong, rows, STRONG_NAMED)
+    return pool + [unscanned_candidate(rows[n], n, named_by=STRONG_NAMED) for n in unreached]
 
 
 # The `why` of a candidate the rerank placed: the model's order, not its score.
@@ -925,33 +955,50 @@ def _tie_key(c: Candidate, *, fused: bool) -> tuple[Any, ...]:
     return ("ranked", bool(m is not None and m.demoted), round(c.score + bonus, 3))
 
 
+def _in_scan_range(
+    c: Candidate, versions: Sequence[str], window: tuple[datetime | None, datetime | None]
+) -> bool:
+    """Whether the scan's own range holds `c`: its release among `versions` or, with no
+    release, its merge inside the merge-time `window`, `(before, after)`: no later than
+    `before` and later than `after`, each None for no bound."""
+    if versions:
+        return c.minor_version in versions
+    before, after = window
+    t = _ordinal(c.merged_at)
+    return (before is None or t <= before.timestamp()) and (after is None or t > after.timestamp())
+
+
 def place_lead_causes(
     pool: list[Candidate],
     leads: Sequence[int],
     rows: Mapping[int, Mapping[str, Any]],
     *,
     report_at: datetime | None,
+    versions: Sequence[str] = (),
+    window: tuple[datetime | None, datetime | None] = (None, None),
     fused: bool = False,
 ) -> list[Candidate]:
     """`pool` with each PR a lead names marked (`named_by` caused_by_lead, `caused_by_lead`
     first in `why`, its score kept), each lead the pool lacks appended at 0.0 when `rows`
-    holds it as merged at a known time no later than `report_at` (as the scan holds its
-    candidates: a PR merged after the report is not its cause), and each lead then placed
-    below every other candidate of its run of ties: neighbours the pool's order ranks
-    alike (`_tie_key`; `fused` when the fusion ordered the pool). No lead gains a score
-    or leaves a place a promotion gave it, so none sits above a scan hit it ties."""
-    named = set(leads)
+    holds it as merged at a known time inside the scan's own bounds (the scan's release
+    `versions` or, with none, its merge-time `window`, and no later than `report_at`: a
+    PR merged after the report is not its cause), and each lead then placed below every
+    other candidate of its run of ties: neighbours the pool's order ranks alike
+    (`_tie_key`; `fused` when the fusion ordered the pool). No lead gains a score or
+    leaves a place a promotion gave it, so none sits above a scan hit it ties."""
+    unreached = _mark_causes(pool, leads, rows, LEAD_NAMED)
     for c in pool:
-        if c.pr_number in named:
-            c.named_by = LEAD_NAMED
+        if c.named_by == LEAD_NAMED:
             c.why = [LEAD_NAMED, *(w for w in c.why if w != LEAD_NAMED)]
-    held = {c.pr_number for c in pool}
     merged = [
-        lead_candidate(rows[n], n)
-        for n in dict.fromkeys(leads)
-        if n not in held and n in rows and int(rows[n].get("is_merged") or 0) == 1
+        unscanned_candidate(rows[n], n, named_by=LEAD_NAMED)
+        for n in unreached
+        if int(rows[n].get("is_merged") or 0) == 1
     ]
-    kept, _later = split_after_report([c for c in merged if _ordinal(c.merged_at) > 0], report_at)
+    in_range = [
+        c for c in merged if _ordinal(c.merged_at) > 0 and _in_scan_range(c, versions, window)
+    ]
+    kept, _later = split_after_report(in_range, report_at)
     out: list[Candidate] = []
     for _, tied in groupby(pool + kept, key=lambda c: _tie_key(c, fused=fused)):
         run = list(tied)
@@ -987,7 +1034,7 @@ def verdict_of(
     names the introducing commit; `graph_named` when a strong `caused_by` link names the PR
     and no commit is recorded; `unknown` names what was missing. A scan bounded by
     directories or patterns instead of paths (`widened`) is a scope: `no_resolved_paths` is
-    not a cause then. A lead the scan did not reach is no hit: with nothing else,
+    not a cause then. A cause the scan did not reach is no hit: with nothing else,
     `no_candidates`."""
     causes: list[str] = []
     if introduced_commit:
@@ -1002,7 +1049,7 @@ def verdict_of(
         causes.append("no_resolved_paths")
     if causes:
         return UNKNOWN, causes
-    return (CANDIDATES if any(not c.lead_only for c in candidates) else NO_CANDIDATES), []
+    return (CANDIDATES if any(not c.unscanned for c in candidates) else NO_CANDIDATES), []
 
 
 __all__ = [
@@ -1024,7 +1071,6 @@ __all__ = [
     "is_hub_path",
     "is_older",
     "kind_of",
-    "lead_candidate",
     "mark_bisect_candidates",
     "mark_strong_causes",
     "master_reproduces",
@@ -1041,6 +1087,7 @@ __all__ = [
     "repro_names",
     "scope_patterns",
     "split_after_report",
+    "unscanned_candidate",
     "verdict_of",
     "versions_between",
     "window_name",

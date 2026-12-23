@@ -29,6 +29,7 @@ from server.knowledge.domain.item_links import AuthorityTerms, EndRow, RowPositi
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.namespaces import REFS_READ
 from tests.fixtures.links.link_world import AT, ORG, LinkWorld
 
 TRACKER = "tracker-app"
@@ -312,7 +313,7 @@ async def test_one_row_read_asks_strong_numbers_then_edges_then_links(
     got = await causes(tracker, 100)
 
     (asked,) = tracker.reads
-    assert len(asked) == bisect_causes.ROWS_READ
+    assert len(asked) == REFS_READ
     assert set(asked[:3]) == {ref(1), ref(2), ref(3)} and asked[3] == ref(100)
     assert sorted(got.strong) == [1, 2, 3] and got.leads[0] == 100
 
@@ -356,7 +357,7 @@ async def test_a_slow_link_read_leaves_the_trackers_edges_within_the_budget(
     deadline, cut = _DEADLINE.set(time.monotonic() + 0.05), _CUT.set([])
     try:
         got = await causes(Tracker(77, 81), 81)
-        assert got.leads == [81] and _CUT.get() == ["causes"]
+        assert got.leads == [81] and _CUT.get() == ["cause_links"]
     finally:
         _DEADLINE.reset(deadline)
         _CUT.reset(cut)
@@ -370,7 +371,7 @@ async def test_too_little_of_the_deadline_left_starts_no_link_read(
     deadline, cut = _DEADLINE.set(time.monotonic() + left), _CUT.set([])
     try:
         got = await causes(Tracker(77, 81), 81)
-        assert (got.strong, got.leads) == ([], [81]) and _CUT.get() == ["causes"]
+        assert (got.strong, got.leads) == ([], [81]) and _CUT.get() == ["cause_links"]
     finally:
         _DEADLINE.reset(deadline)
         _CUT.reset(cut)

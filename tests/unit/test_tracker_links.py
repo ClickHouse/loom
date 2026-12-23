@@ -1049,6 +1049,7 @@ async def test_bisect_names_the_fix_candidate_and_scans_its_files_when_no_frame_
     holder["src"] = _TrackerSrc(
         edges=[
             {
+                "src_ref": f"{REPO}#115506",
                 "rel_type": "caused_by",
                 "direction": "out",
                 "dst_kind": "github_pr",

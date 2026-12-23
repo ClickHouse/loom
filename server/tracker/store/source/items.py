@@ -11,6 +11,7 @@ from typing import Any
 from server.tracker.domain.catalogue import RISK_SNAPSHOT
 from server.tracker.domain.contract import REL_DUPLICATE_OF, REL_FIXES, REL_REFERENCES
 from server.tracker.domain.current import CurrentRead, rule_needs
+from server.tracker.domain.namespaces import REFS_READ
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import (
     ISSUE_COLS,
@@ -148,9 +149,10 @@ class ItemReads(SourceBase):
         return out
 
     async def items_by_ref(self, org: str, ns: str, refs: list[str]) -> dict[str, dict[str, Any]]:
-        """Issue and PR rows keyed by their `repo#number` ref (≤ 64, the lowest kept), in
-        the namespace's repositories: refs of one number in two repositories are two rows."""
-        wanted = sorted({str(r) for r in refs if r})[:64]
+        """Issue and PR rows keyed by their `repo#number` ref (≤ REFS_READ, the lowest
+        kept), in the namespace's repositories: refs of one number in two repositories are
+        two rows."""
+        wanted = sorted({str(r) for r in refs if r})[:REFS_READ]
         if not wanted:
             return {}
         return {f"{row['repo']}#{row['number']}": row for row in await self._items_at(wanted)}
