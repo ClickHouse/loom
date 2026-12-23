@@ -6890,10 +6890,10 @@ async def test_a_snapshot_under_postgres_reads_the_authoritys_heads(
 
     pages = [
         [
-            {"created_at": datetime(2026, 1, 2), "k": 2},
-            {"created_at": datetime(2026, 1, 1), "k": 1},
+            {"namespace": "n", "created_at": datetime(2026, 1, 2), "k": 2},
+            {"namespace": "n", "created_at": datetime(2026, 1, 1), "k": 1},
         ],
-        [{"created_at": datetime(2026, 1, 3), "k": 3}],
+        [{"namespace": "n", "created_at": datetime(2026, 1, 3), "k": 3}],
         [],
     ]
     asked: list[Any] = []

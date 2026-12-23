@@ -12,6 +12,11 @@ from typing import Any
 from server.code.domain.search_scope import SearchScope
 from server.core.ch_params import chunks
 
+# Ends a FINAL read whose conditions a skip index serves on sort-key columns alone: every
+# version of a key carries the same values there, so a granule the index passes over holds
+# no version of a key the read returns.
+EXACT_OFF = "SETTINGS use_skip_indexes_if_final_exact_mode = 0"
+
 
 def _batched(items: list[Any], size: int) -> list[list[Any]]:
     """An IN list split by item count and serialized UTF-8 size.

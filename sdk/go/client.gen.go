@@ -3332,6 +3332,9 @@ type LineageCandidate = wire.LineageCandidate
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter = wire.LineageSupporter
 
+// LinkFieldRule is a model used by Loom operations.
+type LinkFieldRule = wire.LinkFieldRule
+
 // LinkPatternView is a model used by Loom operations.
 type LinkPatternView = wire.LinkPatternView
 
@@ -4952,6 +4955,12 @@ type Precision = wire.Precision
 // PrecisionBucket is a model used by Loom operations.
 type PrecisionBucket = wire.PrecisionBucket
 
+// PreviewItem is a model used by Loom operations.
+type PreviewItem = wire.PreviewItem
+
+// PreviewLink is a model used by Loom operations.
+type PreviewLink = wire.PreviewLink
+
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
 
@@ -5024,6 +5033,9 @@ type ProfileActivityInput = wire.ProfileActivityInput
 // ProfileActivityOutput is the response from profile.activity.
 type ProfileActivityOutput = wire.ProfileActivityOutput
 
+// ProfileAnswer is a model used by Loom operations.
+type ProfileAnswer = wire.ProfileAnswer
+
 // ProfileAppendInput is the request to profile.append.
 type ProfileAppendInput = wire.ProfileAppendInput
 
@@ -5032,6 +5044,9 @@ type ProfileAppendOutput = wire.ProfileAppendOutput
 
 // ProfileMutationOutput is a model used by Loom operations.
 type ProfileMutationOutput = wire.ProfileMutationOutput
+
+// ProfilePreview is a model used by Loom operations.
+type ProfilePreview = wire.ProfilePreview
 
 // ProfileRenderInput is the request to profile.render.
 type ProfileRenderInput = wire.ProfileRenderInput
@@ -5389,6 +5404,9 @@ type ReviewEntry = wire.ReviewEntry
 
 // RevisionView is a model used by Loom operations.
 type RevisionView = wire.RevisionView
+
+// RuleChanges is a model used by Loom operations.
+type RuleChanges = wire.RuleChanges
 
 // RuleInput is a model used by Loom operations.
 type RuleInput = wire.RuleInput
@@ -5866,6 +5884,9 @@ type SourceListOrgOutput = wire.SourceListOrgOutput
 
 // SourceNote is a model used by Loom operations.
 type SourceNote = wire.SourceNote
+
+// SourceProfile is a model used by Loom operations.
+type SourceProfile = wire.SourceProfile
 
 // SourceRef is a model used by Loom operations.
 type SourceRef = wire.SourceRef
@@ -6370,6 +6391,9 @@ type TriedEntry = wire.TriedEntry
 
 // TrunkChange is a model used by Loom operations.
 type TrunkChange = wire.TrunkChange
+
+// TrustEntry is a model used by Loom operations.
+type TrustEntry = wire.TrustEntry
 
 // TryEntry is a model used by Loom operations.
 type TryEntry = wire.TryEntry
@@ -15604,9 +15628,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.register_ontology":            {{"code_refs", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
 	"namespace.list_ontology":                {{"names", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}, {"audience", "audience"}},
-	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"audience", "audience"}},
+	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"profile", ""}, {"audience", "audience"}},
 	"knowledge.source.sync_now":              {{"qualify", ""}, {"profile_digest", ""}},
-	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"reads_as", "reads_as"}, {"dry_run", ""}, {"audience", "audience"}},
+	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"reads_as", "reads_as"}, {"profile", ""}, {"dry_run", ""}, {"audience", "audience"}},
 	"knowledge.source.list_org":              {{"kinds", ""}, {"states", ""}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}, {"audience", "audience"}},
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}, {"audience", "audience"}},

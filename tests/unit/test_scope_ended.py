@@ -63,8 +63,8 @@ def _run(
 
 
 def _head(sql: str) -> str:
-    """A rows read's statement up to where the read scope goes in."""
-    return sql.split("{scope}")[0]
+    """A rows read's statement up to where the label condition or the read scope goes in."""
+    return sql.split("/*label*/")[0].split("{scope}")[0]
 
 
 class World(NS):

@@ -812,6 +812,34 @@ test("a prompt's hook prints a recalled memory with what is not drawn escaped", 
   }
 });
 
+test("a no-recall prompt is heard and not searched", async () => {
+  // Its words reach the topic gate, so the prompt after it on the same subject is a follow-up.
+  const box = sandbox();
+  const loom = await heldLoom({ replies: { "context.pack": PACK } });
+  loom.release();
+  const packs = () => loom.ops.filter((op) => op === "context.pack").length;
+  const ask = async (prompt) => {
+    const mode = { LOOM_PROMPT_RECALL: "topic" };
+    const r = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url, mode),
+      payload("UserPromptSubmit", box, { prompt }),
+    );
+    assert.equal(r.code, 0, r.stderr);
+    return packs();
+  };
+  try {
+    assert.equal(await ask("why does the login test fail on the second attempt?"), 1);
+    assert.equal(await ask("loom: no-recall\nUnrelated: the billing export drops cents"), 1);
+    assert.equal(await ask("Next: the billing export drops cents"), 1);
+    assert.equal(await ask("Unrelated: avatars"), 2);
+    assert.ok(await quiet(box));
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("a prompt's hook prints what both lookups found and waits for neither the run's open nor the audit", async () => {
   const box = sandbox();
   indexed(box);

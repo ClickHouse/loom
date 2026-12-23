@@ -837,7 +837,7 @@ test("the tracker answers an issue search once per query with no event, and stan
     const v = await judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample());
     assert.deepEqual(v, { action: "allow", events: [] });
   });
-  for (const env of [{ LOOM_TRACKER_SHUNT: "off" }, { LOOM_MODE: "code" }]) {
+  for (const env of [{ LOOM_TRACKER_SHUNT: "off" }, { LOOM_MODE: "code" }, { LOOM_RECALL_HOLDOUT: "100" }]) {
     await inSession(TRACKER, env, async ({ dir, seen }) => {
       assert.equal(await judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample()), null);
       assert.deepEqual(seen, []);

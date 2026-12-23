@@ -19,7 +19,11 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.insights.api.models_compliance import PACK_PATH, ComplianceExportInput
+from server.insights.api.models_compliance import (
+    PACK_PATH,
+    ComplianceExportInput,
+    CompliancePackBody,
+)
 from server.insights.app import compliance as pack
 from server.insights.domain.compliance import (
     COMPLIANCE_EXPORTS_MIGRATION,
@@ -142,11 +146,17 @@ async def test_the_plan_names_the_stream_route_and_its_body(ready, monkeypatch) 
     assert out.stream.path == PACK_PATH
     assert out.stream.body["until"] == "2026-06-01T12:00:00.000Z"
     assert out.stream.body["sections"] == ["erasures", "audit"]
-    # The body the route takes is a valid input.
-    ComplianceExportInput.model_validate(out.stream.body)
+    # The body is one the route takes.
+    CompliancePackBody.model_validate(out.stream.body)
     # A default plan sends no sections: a replica of an older build streams its own default.
     default = await pack.handle_compliance_export(_input())
     assert "sections" not in default.stream.body and "read_rows" not in default.stream.body
+    # Nor does it hold a key the op did not read: what a client adds to every op's body.
+    added = {"consumer": "loom-ui", "namespace": "team", "unread": 1}
+    sent = ComplianceExportInput.model_validate({**_input().model_dump(mode="json"), **added})
+    stamped = await pack.handle_compliance_export(sent)
+    assert not set(added) & set(stamped.stream.body)
+    CompliancePackBody.model_validate(stamped.stream.body)
 
 
 async def test_an_export_running_refuses_the_plan(ready, monkeypatch) -> None:

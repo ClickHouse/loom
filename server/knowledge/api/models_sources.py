@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import (
     AwareDatetime,
     BaseModel,
+    ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
     field_validator,
@@ -60,6 +61,7 @@ from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
 from server.knowledge.domain.source_probe_state import ProbeStatus
+from server.knowledge.domain.source_profile import RuleChanges, SourceProfile
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.sources import (
     LINEAR_DATA_SETS,
@@ -387,6 +389,92 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
         description="The source's Zoom check, answered to a call that starts one or turns "
         "follow_store on; null otherwise.",
     )
+
+
+# ---------------------------------------------------------------------------------------
+# Link profiles (`profile` on `knowledge.source.add` and `update`; docs/guides/source-profiles.md)
+# ---------------------------------------------------------------------------------------
+
+_PROFILE_IN = (
+    "Changes to the source's link profile: metadata fields that declare links, URL links "
+    "from text, person edges (off by default) and trusted origins. Each key sent replaces "
+    "that part, a key left out keeps it, and [] clears a list. Changing it needs a "
+    "namespace admin."
+)
+
+
+class ProfileAnswer(BaseModel):
+    """The stored link profile after a change."""
+
+    # The stored profile's version; 0 while none is stored.
+    profile_version: int
+    # The SHA-256 of the stored profile's canonical JSON.
+    digest: str
+    # False when the profile sent equals the stored one: nothing was written.
+    changed: bool
+
+
+class PreviewLink(BaseModel):
+    """One link a profile change would add, rewrite or remove."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+    # The registered relation.
+    relation: str
+    # The address the link is from.
+    from_: str = Field(alias="from")
+    # The address the link is to.
+    to: str
+    # declared (a metadata field) or stated (a URL in the text).
+    basis: str
+    # strong, or lead (a link worth following that no trust entry or strong relation stated).
+    authority: Literal["strong", "lead"]
+    # The trust entry id, or relation:<name>, that made the link strong; '' for a lead.
+    authority_rule: str = ""
+    # Who asserts it: field:<name> or stated:text.
+    asserter: str
+
+
+class PreviewItem(BaseModel):
+    """One stored item a profile change would change."""
+
+    # The item's address; a mirrored copy's without its source suffix.
+    source_uri: str
+    title: Annotated[str, CONTENT] = ""
+    # The links it would gain, at most 20.
+    added: list[PreviewLink] = Field(default_factory=list)
+    # The links it keeps with a new authority, trust entry or attributes, as they would
+    # be stored, at most 20.
+    changed: list[PreviewLink] = Field(default_factory=list)
+    # The links it would lose, at most 20.
+    removed: list[PreviewLink] = Field(default_factory=list)
+    # The links it keeps as stored.
+    unchanged: int = 0
+    # Links the relation registry refuses, by reason.
+    refused: dict[str, int] = Field(default_factory=dict)
+    # Links that name no valid address, attribute or validity, by reason.
+    invalid: dict[str, int] = Field(default_factory=dict)
+    # Values no link was written for (a contact, an empty value, the cap), by reason.
+    dropped: dict[str, int] = Field(default_factory=dict)
+
+
+class ProfilePreview(BaseModel):
+    """What a profile change would do to the source's stored items: a stable sample of
+    them, read as the caller may read them, and nothing written."""
+
+    # The readable items previewed, at most 200; an item the caller cannot read is
+    # neither listed nor counted.
+    sampled: int
+    # The items with a change, a drop or a refusal, at most 50.
+    items: list[PreviewItem] = Field(default_factory=list)
+    # The sums over every sampled item: items_changed, added, changed, removed,
+    # unchanged, refused, invalid, dropped.
+    totals: dict[str, int] = Field(default_factory=dict)
+    # The rule ids an apply would add, remove and change, by profile key; `settings`
+    # names the changed switches.
+    rules: dict[str, RuleChanges] = Field(default_factory=dict)
+    # True when an item or a link list was cut at its bound.
+    truncated: bool = False
 
 
 # ---------------------------------------------------------------------------------------
@@ -2267,6 +2355,11 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; default false."
     )
+    profile: SourceProfile | None = Field(
+        None,
+        description=_PROFILE_IN + " Checked before the source is stored: a refused profile "
+        "stores no source. With dry_run it is checked and nothing is stored.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -2312,6 +2405,13 @@ class KnowledgeSourceAddOutput(AudienceEcho):
     )
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_ADDED)
+    profile: ProfileAnswer | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The link profile stored with the source; left out when none was sent, "
+        "when the call only probed, and when the source was stored but its profile could "
+        "not be (`degraded` names profile_not_stored; knowledge.source.update applies it).",
+    )
 
 
 class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
@@ -2566,6 +2666,9 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."
     )
+    profile: SourceProfile | None = Field(
+        None, description=_PROFILE_IN + " Sent with no other change."
+    )
     reads_as: dict[str, Annotated[list[str], Field(max_length=READS_AS_MAX_PRINCIPALS)]] | None = (
         Field(
             None,
@@ -2578,7 +2681,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     dry_run: bool = Field(
         False,
         description="With reads_as: answer reads_as_preview and the preview_sha256 that "
-        "confirms the mapping, and write nothing.",
+        "confirms the mapping; with profile: preview the change over up to 200 stored "
+        "items. Either writes nothing.",
     )
     preview_sha256: str = Field(
         "",
@@ -2735,6 +2839,17 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         default="",
         description="A reads_as dry run: send it with the same mapping to confirm it; '' "
         "otherwise. It covers the source and the mapping, never the counts.",
+    )
+    profile: ProfileAnswer | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The link profile after an applied profile change; left out otherwise.",
+    )
+    preview: ProfilePreview | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="With profile and dry_run: what the change would do to the source's "
+        "stored items; left out otherwise.",
     )
 
 
@@ -3102,6 +3217,20 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
     withheld_n1: int | None = Field(default=None, description=_WITHHELD_N1)
+    profile: SourceProfile | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The source's stored link profile, every key of this server's profile "
+        "with its defaults, in the form `profile` on knowledge.source.update takes; absent "
+        "for a worker source, and when a stored profile could not be read (`degraded` names "
+        "profile_unread).",
+    )
+    profile_version: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The stored link profile's version, 0 while none is stored; absent "
+        "with `profile`.",
+    )
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

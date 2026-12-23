@@ -1,5 +1,6 @@
 """memory.outcome / memory.outcome_run under a negative outcome emit `harm`:
-the caller relied on the row and the work ended badly.
+the caller relied on the row and the work ended badly. memory.outcome judges the
+memory itself, so it emits `misled` too.
 Handlers run against a scripted fake ClickHouse; usage events are captured at
 `memory_repo.record_usage_event`."""
 
@@ -118,6 +119,9 @@ def test_outcome_negative_by_id_emits_harm_and_keeps_the_quarantine_gate_off(
         )
     )
     assert out.recorded and not out.quarantined
-    assert [(e["memory_id"], e["event_type"]) for e in events] == [("id-a", "harm")]
+    assert [(e["memory_id"], e["event_type"]) for e in events] == [
+        ("id-a", "harm"),
+        ("id-a", "misled"),
+    ]
     # the `rejection` counter is the quarantine gate and stays off at threshold 0
     assert fake.inserted == []

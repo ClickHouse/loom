@@ -110,7 +110,15 @@ CHECK_SECTIONS = (("sample", "", ()), ("channels", "", ("id", "name", "status"))
 NOTE_KEYS = ("ignored_args", "did_you_mean", "degraded")
 # Never a line of the text form: the mark of private source text, which `_call` words on
 # standard error, and for `inspect` the config, which says what the items say.
-INSPECT_UNPRINTED = ("config", "mirrored", "deferred_deletions", "retirements", *NOTE_KEYS)
+INSPECT_UNPRINTED = (
+    "config",
+    "mirrored",
+    "deferred_deletions",
+    "retirements",
+    "profile",
+    "profile_version",
+    *NOTE_KEYS,
+)
 CHECK_UNPRINTED = ("mirrored", *NOTE_KEYS)
 # The block whose `false` prints no line: `silent` is false for every source that is not
 # silent, the empty block of a caller without the source's details included.
@@ -135,8 +143,9 @@ REVOCATION = "revocation"
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
     "assignment, its items and documents, its exclusion list, its transcripts' turn "
-    "times, its mined decisions and, to an admin of its namespace, its recent "
-    "retirements, its declared upstream rate and its budget (knowledge.source.inspect). "
+    "times, its mined decisions, its link profile and, to an admin of its namespace, "
+    "its recent retirements, its declared upstream rate and its budget "
+    "(knowledge.source.inspect). "
     "A value that is empty or "
     "0 prints no line. A list prints "
     f"its first {SHOWN_ROWS} rows and how many more the answer holds; --json prints the "
@@ -302,7 +311,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
         for line in _text(out, INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
             print(line)
-        for line in _deferred(out) + _retirements(out):
+        for line in _deferred(out) + _retirements(out) + _profile_block(out):
             print(line)
         for line in waiting(out):
             print(line, file=sys.stderr)
@@ -376,6 +385,26 @@ def _waiting_line(channel: dict[str, Any]) -> str:
     return (
         f"{label} waits for its notice since {_one_line(str(channel.get('pending_since') or ''))}"
     )
+
+
+def _profile_block(out: dict[str, Any]) -> list[str]:
+    """The link profile block of a source the server syncs: its version, a line per list
+    key that holds rules with their count, the edge switches, then where the whole
+    profile is. Never a line of the profile's own text. Nothing for an answer that holds
+    no profile."""
+    profile = out.get("profile")
+    if not isinstance(profile, dict):
+        return []
+    lines = [f"profile: version {out.get('profile_version') or 0}"]
+    for key, rules in profile.items():
+        if isinstance(rules, list) and rules:
+            lines.append(
+                f"  {_one_line(str(key))}: {len(rules)} rule{'' if len(rules) == 1 else 's'}"
+            )
+    for key in ("link_edges", "person_edges"):
+        if isinstance(profile.get(key), bool):
+            lines.append(f"  {key}: {'on' if profile[key] else 'off'}")
+    return [*lines, "  full profile: --json"]
 
 
 def _deferred(out: dict[str, Any]) -> list[str]:
