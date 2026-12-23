@@ -186,7 +186,7 @@ A row of `loom.ontology_code_refs` carries the identity tuple of the declaration
 
 ## Audit
 
-The register's audit subject holds before and after of the entry without free text: the description and the usage notes as their sha256 and length, the code refs as their count and a sha256 over the sorted id forms the writer reads and the count of the others, and `transitive`. A write never changes the refs its writer cannot read, so an equal digest means the refs were kept, and nothing of a repository the writer cannot read can be guessed from it.
+The register's audit subject holds before and after of the entry without free text: the description and the usage notes as their sha256 and length, the code refs as their count and a sha256 over the sorted id forms the writer reads and the count of the others, `transitive`, and `rejected`, the list's verdict that the entry was retired before it was ever accepted (`ever_accepted`), which the statuses before and after cannot tell for a term accepted once and moved back to pending. A write never changes the refs its writer cannot read, so an equal digest means the refs were kept, and nothing of a repository the writer cannot read can be guessed from it.
 
 ## Rolling upgrade
 

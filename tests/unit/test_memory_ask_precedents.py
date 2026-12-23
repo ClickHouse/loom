@@ -144,7 +144,8 @@ def test_evidence_for_reads_live_rows_by_key_and_keeps_only_the_asked_pairs() ->
     assert ev.hashes == {("ns", "m1"): H1}
     sql, params = ch.queries[0]
     assert "FROM loom.memory FINAL" in sql and "tombstoned_at IS NULL" in sql
-    assert params == {"org": "o", "nss": ["ns"], "keys": ["m1", "m2"]}
+    assert "(namespace = {ls_t0:String})" in sql
+    assert params == {"org": "o", "ls_t0": "ns", "keys": ["m1", "m2"]}
     assert asyncio.run(repo.evidence_for("o", [], ch=ch)) == Evidence({})
 
 

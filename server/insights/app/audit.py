@@ -267,7 +267,32 @@ async def org_wide_pages(
         before = (page[-1].ts, page[-1].request_id, None)
 
 
+def _term(input: AuditListInput) -> tuple[str, str | None] | None:
+    """The (kind, name or None) of the term whose history the call reads; None for no
+    term. A name alone is refused: an entity type and a relation can share it. A term
+    beside a document field is refused too: no row is about both, and the empty page
+    would read as a document with no deletion record."""
+    if input.term_kind is None:
+        if input.term_name is not None:
+            raise ValidationError(
+                "audit.list: send term_kind with term_name; an entity type and a relation "
+                "can share a name",
+                reason="term_kind_missing",
+                field="term_name",
+            )
+        return None
+    if (input.document, input.document_source, input.document_day) != (None, None, None):
+        raise ValidationError(
+            "audit.list: send term_kind without document, document_source and document_day; "
+            "no row is about both a term and a document",
+            reason="term_beside_document",
+            field="term_kind",
+        )
+    return input.term_kind, input.term_name
+
+
 async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
+    ontology_term = _term(input)
     checked = await _document_check(input)
     ch = get_client()
     scope_where = ""
@@ -320,6 +345,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         since=input.since,
         until=input.until,
         document=document,
+        term=ontology_term,
         limit=input.limit + 1,  # +1 to detect "more"
         ch=ch,
     )

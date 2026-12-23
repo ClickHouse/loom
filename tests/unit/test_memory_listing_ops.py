@@ -13,6 +13,7 @@ import pytest
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import usage_counters
+from server.core.naming import shadow_of
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -65,7 +66,39 @@ async def test_agents_list_returns_the_live_agents_of_the_namespace(ch) -> None:
     assert out.agents == ["alpha", "beta"]  # a blank agent is not listed
     ((sql, params),) = fake.sql_for("loom.memory_embeddings")
     assert "tombstoned_at IS NULL" in sql and "DISTINCT agent" in sql
-    assert params == {"org": "o", "ns": "ns"}
+    assert params == {"org": "o", "ls_t0": "ns"}
+    # The plain filter names the namespace alone and merges nothing.
+    assert "FINAL" not in sql and "namespace = {ls_t0:String}" in sql
+
+
+@pytest.mark.parametrize(
+    ("label", "term"),
+    [
+        (
+            {"unheld": {"ns": ("finance#0:default_label",)}},
+            "NOT hasAny(reach_removed, {ls_u0:Array(String)})",
+        ),
+        ({"shadows": {shadow_of("ns"): (7,)}}, "label_set_id IN {ls_l0:Array(UInt64)}"),
+    ],
+    ids=["unheld", "shadow"],
+)
+async def test_agents_list_reads_a_label_column_on_the_newest_version(
+    ch, monkeypatch: pytest.MonkeyPatch, label: dict[str, Any], term: str
+) -> None:
+    """Fails when the agent list applies a condition that reads a label column before the
+    merge: an older version without the removal entry, or of a label set the request may
+    read, would list the agent of a hidden row."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, **label)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    fake = ch({"loom.memory_embeddings": [{"agent": "alpha"}]})
+    await _call("memory.agents_list", org="o", namespace="ns")
+    ((sql, _params),) = fake.sql_for("loom.memory_embeddings FINAL")
+    assert term in sql
 
 
 async def test_allowlist_list_maps_rows_and_passes_the_limit(ch) -> None:

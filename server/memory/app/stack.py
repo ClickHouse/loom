@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
 import server.memory.store as memory_repo
-from server.core import scan_slots, usage_counters
+from server.core import label_scope, scan_slots, usage_counters
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.identity.app.request_scope import request_scope
@@ -246,7 +246,6 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     """Section 2: pinned memories."""
     params: dict[str, Any] = {
         "org": input.org,
-        "ns": input.namespace,
         "agent": input.agent,
         "uid": input.user_id or "-",
         "sid": input.session_id or "-",
@@ -254,6 +253,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
+    label = await label_scope.scope(input.org, [input.namespace])
     pinned_rows = await ch.query_all(
         f"""
         SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor,
@@ -263,18 +263,19 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
                redacted_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {label_scope.namespaces_sql(label, params)}
           AND agent = {{agent:String}}
           AND user_id = {{uid:String}}
           AND session_id = {{sid:String}}
           AND pinned = 1
           -- FINAL collapses only this identity's keys holding a pinned version, found
           -- without FINAL (whose exact mode widens the pinned index to every key range a
-          -- kept granule overlaps); every head served below is one of them.
+          -- kept granule overlaps), so by the namespace names alone; every head served
+          -- below is one of them.
           AND (agent, user_id, session_id, memory_key) IN (
               SELECT agent, user_id, session_id, memory_key
               FROM loom.memory
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
                 AND agent = {{agent:String}} AND user_id = {{uid:String}}
                 AND session_id = {{sid:String}} AND pinned = 1
           )
@@ -349,8 +350,10 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
+    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
     # The WHERE and the ORDER BY read the counters as last folded, from this writer's
-    # rows of the fold's table; the rows served are raised to their usage totals.
+    # rows of the fold's table (by `ns`: it holds no label column); the rows served are
+    # raised to their usage totals.
     usage = usage_counters.folded_join("agent = {agent:String} AND user_id = {uid:String}")
     recent_rows = await ch.query_all(
         f"""
@@ -363,7 +366,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         FROM loom.memory FINAL
         {usage}
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {names}
           AND agent = {{agent:String}}
           AND user_id = {{uid:String}}
           AND session_id = {{sid:String}}

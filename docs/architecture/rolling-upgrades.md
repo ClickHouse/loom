@@ -15792,7 +15792,38 @@ in ClickHouse as before.
      checks that every view and the variant carry the term; the mixed-version gate does
      not check this rule.
 
-691. **A build reads a speaker scope's namespaces as its parser does, and a later build
+691. **`audit.list` reads one team vocabulary term's history** (no migration):
+     `term_kind`, and `term_name` with it, keep only the rows of the audited ontology ops
+     (`namespace.register_ontology`, `namespace.confirm_ontology`) about terms of that
+     kind and name. N-1 does not know the fields: it serves the page unfiltered and names
+     them in `ignored_args`. No client presents that page as a term's history:
+     `audit.list` is in `APPLIED_FIELDS`, so the Python and TypeScript SDKs raise
+     `NotAppliedError` on it, `loom audit term` then prints "This server can't list a
+     term's history yet." and exits 2, and the dashboard's Audit log says the server
+     ignored the term filter and that the list shows every event, not only the term's;
+     its line above Load more names no term. Both builds write the term's `kind` and
+     `name` in the subject, so N's filter finds the rows N-1 wrote. N's register subject
+     adds `rejected` to its `before` and `after`, which N-1 never reads; on a row without
+     it both histories word a retire from pending as a rejection. Nothing else is
+     stored, so a rollback needs no step. `tests/unit/test_cli_audit_terms.py`,
+     `tests/unit/test_ontology_audit_fixtures.py` and
+     `frontend/src/views/admin/Audit.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
+692. **Evidence records in the governance outbox** (no migration; the kinds in
+     `governance_journal.EVIDENCE_KINDS`, and `journalled_through` and
+     `journalled_record` in the audit verifier's progress row). Wherever a journal store
+     is configured, N hands the outbox a record of each sealed checkpoint, each evidence
+     pack's manifest, each erasure it completes and each applied `loom reconcile`. N-1
+     writes none of them, so an erasure N-1 completes has no receipt and a pack it
+     exports no record; nothing reads these records yet. N-1's verifier decodes N's
+     progress row and writes its own without either field, so the next checkpoint leg N
+     runs walks from the oldest checkpoint again, at most 1,000 records a run, each under
+     the id it had. A rollback leaves the records in the outbox, which N-1 never reads.
+     `tests/unit/test_governance_journal_evidence.py` checks a progress row without the
+     fields; the mixed-version gate does not check this rule.
+
+693. **A build reads a speaker scope's namespaces as its parser does, and a later build
      that changes a scope below the parts the list checks bumps its version** (no
      migration, no stored form): N's `erasure.list`, the identifier counts it shows and
      `erasure.suppressions_list`'s requesters read a stored speaker scope through
@@ -15814,7 +15845,6 @@ in ClickHouse as before.
      `tests/unit/test_erasure_list_authz.py` and
      `tests/unit/test_erasure_suppressions.py` check N's side; the mixed-version gate
      does not check this rule.
-
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

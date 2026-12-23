@@ -472,7 +472,7 @@ parts it reads (`scopes.SPEAKER_SCOPE_NAMESPACES`): the scope is a JSON object, 
 is `speaker:v1` when present, its top-level keys and identifier kinds are ones the
 parser knows, and it names 1 to 500 namespaces, each a string neither empty nor `*`. A
 later build that changes what a scope holds below those parts bumps `v`
-([rolling upgrades](rolling-upgrades.md), rule 691); the rest of a scope Loom writes
+([rolling upgrades](rolling-upgrades.md), rule 693); the rest of a scope Loom writes
 through the parser. The list reads the scope once for its checks, namespaces and
 identifier counts, and for the emails a `person_email` list matches. An org-wide admin's
 view, whose filter reads nothing else of a scope, reads the namespaces a scope holds by

@@ -1,8 +1,9 @@
 """A namespace's review rule against running servers: with `review_policy` set to
 `independent`, new shared memory from a service account is never served. A
 `memory.set`, a `memory.bulk_set`, an extraction and an import store a new key as a
-proposal and leave a key that holds a fact as it is; every other route is refused with
-403 at the commit and stores nothing; a person's write, a private-scope write and a
+proposal and leave a key that holds a fact as it is (a bundle's import sends a pending
+proposal once, and its prune withdraws one whose key left); every other route is refused
+with 403 at the commit and stores nothing; a person's write, a private-scope write and a
 rewrite that keeps the served content are stored. Only a person turns the rule on or
 off, and only on a server that requires sign-in.
 
@@ -59,6 +60,7 @@ from tests.integration._spawn import loom_server
 from tests.integration.test_memory_code_links import (  # noqa: F401 — `env`: a fixture
     env,
 )
+from tests.integration.test_okf_sync import _loom
 from tests.integration.test_structured_value_strings import (
     _store_with_inference,
     _stored_types,
@@ -1719,6 +1721,142 @@ def test_an_import_by_a_service_account_stores_proposals(space: _Space) -> None:
     ], again
     listed = space.call("memory.proposals", {}, "alice")
     assert [p["memory_key"] for p in listed["proposals"]] == [import_key(new)]
+
+
+def _copies(space: _Space, agent: str, **more: Any) -> dict[str, tuple[str, int]]:
+    """(status, version) of each row `agent` holds in the namespace, pending proposals
+    included, once the listing answers: under the Postgres authority, once the commits
+    before it reached ClickHouse. A `loom export` or `loom import` lists the same way and
+    does not ask again, so each run that follows a write is started after this answer."""
+
+    def _listed() -> dict[str, Any] | None:
+        asked = {"agent": agent, "include_proposed": True, "fields": ["status", "version"]}
+        r = space.post("memory.list", {**asked, **more}, "alice")
+        if r.status_code == 503 and r.json()["detail"]["code"] == "PROJECTION_BEHIND":
+            return None
+        assert r.status_code == 200, f"memory.list: {r.status_code} {r.text[:400]}"
+        answer: dict[str, Any] = r.json()
+        return answer
+
+    listed = wait_until(_listed, max_wait=15, description="the listing of the namespace")
+    return {e["memory_key"]: (e["status"], e["version"]) for e in listed["entries"]}
+
+
+def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_that_left(
+    space: _Space, tmp_path: Path
+) -> None:
+    """Fails when a second `loom import` of an unchanged bundle writes a pending proposal
+    again or stops naming its key as waiting, when `--prune` leaves the proposal of a key
+    that left the bundle in the review queue or a dry run does not list it, when a
+    proposal whose concept changed keeps its earlier content, when a rejected proposal
+    is not proposed again by the next run or is sent once more by the run after it, or
+    when a person's import of a changed concept is not stored as the proposal's content."""
+    source = {"namespace": "bundle-source", "agent": "writer-a"}
+    facts = {
+        "fact/b1": "The archive bucket is replicated to a second region.",
+        "fact/b2": "Invoices are issued on the first working day.",
+        "fact/b3": "The on-call rota changes hands on Thursday.",
+        "fact/b4": "Release notes are written by the release owner.",
+    }
+
+    def at_source(op: str, key: str, **more: Any) -> None:
+        r = space.post(op, {**source, "memory_key": key, **more}, "bot")
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
+
+    for key, value in facts.items():
+        at_source("memory.set", key, memory_type="semantic", value=value)
+    space.turn("independent")
+    bot = space.tokens["bot"]
+
+    def export(run: int) -> str:
+        _copies(space, source["agent"], namespace=source["namespace"])
+        out = ["--org", space.org, "--namespace", source["namespace"], "--no-evidence"]
+        _loom(space.main, bot, "export", *out, "--out", str(tmp_path / str(run)))
+        return str(tmp_path / str(run))
+
+    to = ["--org", space.org, "--namespace", NS, "--agent", "okf-sync", "--no-evidence"]
+
+    def imp(bundle: str, *flags: str) -> str:
+        return _loom(space.main, bot, "import", bundle, *to, "--prune", *flags)
+
+    def waiting(out: str) -> list[str]:
+        """The keys a run names as waiting for a review."""
+        return [line.strip() for line in out.splitlines() if line.startswith("  fact/")]
+
+    bundle = export(1)
+    first = imp(bundle)
+    assert "0 written, 4 stored as proposals, 0 unchanged, 0 failed" in first
+    stored = _copies(space, "okf-sync")
+    assert sorted(stored) == sorted(facts)
+    assert {status for status, _version in stored.values()} == {"proposed"}
+
+    second = imp(bundle)
+    assert "0 written, 4 unchanged, 0 failed" in second and ", 0 pruned" in second
+    assert "4 writes are stored as proposals and are served after an admin accepts" in second
+    assert waiting(second) == sorted(facts)
+    assert _copies(space, "okf-sync") == stored
+
+    for key in ("fact/b2", "fact/b3"):
+        at_source("memory.delete", key)
+    bundle = export(2)
+    dry = imp(bundle, "--dry-run")
+    assert "  would delete fact/b2\n  would delete fact/b3\n" in dry
+    assert "dry run: 0 of 2 rows (2 unchanged)" in dry and ", 2 would be pruned" in dry
+    assert _copies(space, "okf-sync") == stored
+    pruned = imp(bundle)
+    assert "0 written, 2 unchanged, 0 failed" in pruned and ", 2 pruned" in pruned
+    left = {key: stored[key] for key in ("fact/b1", "fact/b4")}
+    assert _copies(space, "okf-sync") == left
+    listed = space.call("memory.proposals", {}, "alice")
+    assert sorted(p["memory_key"] for p in listed["proposals"]) == sorted(left)
+
+    changed = "Release notes are written by the release owner and read by support."
+    at_source("memory.set", "fact/b4", memory_type="semantic", value=changed)
+    bundle = export(3)
+    third = imp(bundle)
+    assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in third
+    assert waiting(third) == ["fact/b1", "fact/b4"]
+    after = _copies(space, "okf-sync")
+    assert after["fact/b1"] == stored["fact/b1"]
+    assert after["fact/b4"][0] == "proposed" and after["fact/b4"][1] != stored["fact/b4"][1]
+    proposal = _pending(space, "fact/b4")["memory_id"]
+    assert space.call("memory.get_by_id", {"memory_id": proposal}, "alice")["value"] == changed
+
+    _accept(space, "fact/b1")
+    held = _copies(space, "okf-sync")
+    assert held["fact/b1"][0] == "active" and held["fact/b4"] == after["fact/b4"]
+    fourth = imp(bundle)
+    assert "0 written, 2 unchanged, 0 failed" in fourth and ", 0 pruned" in fourth
+    assert "1 write is stored as a proposal and is served after an admin accepts it" in fourth
+    assert waiting(fourth) == ["fact/b4"]
+    assert _copies(space, "okf-sync") == held
+
+    read = space.call("memory.get_by_id", {"memory_id": proposal}, "alice")
+    verdict = {"decision": "reject", "approved_sha256": {"fact/b4": read["content_sha256"]}}
+    decided = space.call("memory.proposal_decide", {"memory_keys": ["fact/b4"], **verdict}, "alice")
+    assert [(d["memory_key"], d["status"]) for d in decided["results"]] == [("fact/b4", "rejected")]
+    # No listing returns a rejected row, so the concept reads as new to the next run.
+    assert _copies(space, "okf-sync") == {"fact/b1": held["fact/b1"]}
+    fifth = imp(bundle)
+    assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in fifth
+    again = _copies(space, "okf-sync")
+    assert again["fact/b1"] == held["fact/b1"]
+    assert again["fact/b4"][0] == "proposed" and again["fact/b4"][1] != held["fact/b4"][1]
+    sixth = imp(bundle)
+    assert "0 written, 2 unchanged, 0 failed" in sixth and waiting(sixth) == ["fact/b4"]
+    assert _copies(space, "okf-sync") == again
+
+    # The rule does not cover a person, whose plain write over a proposal the target refuses.
+    edited = "Release notes are written by the release owner, then read by support."
+    at_source("memory.set", "fact/b4", memory_type="semantic", value=edited)
+    by_person = _loom(space.main, space.tokens["alice"], "import", export(4), *to)
+    assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in by_person
+    assert waiting(by_person) == ["fact/b4"]
+    last = _copies(space, "okf-sync")
+    assert last["fact/b1"] == held["fact/b1"]
+    assert last["fact/b4"][0] == "proposed" and last["fact/b4"][1] != again["fact/b4"][1]
+    proposal = _pending(space, "fact/b4")["memory_id"]
+    assert space.call("memory.get_by_id", {"memory_id": proposal}, "alice")["value"] == edited
 
 
 # ------------------------------------------------------------------ under load
