@@ -48,7 +48,8 @@ def vector_search_settings(
 ) -> str:
     """The `SETTINGS ...` fragment for a vector-ranked read, or "" when it sends none.
 
-    A scan reads no vector-similarity index. It sends two settings:
+    A scan reads no vector-similarity index. It sends the concurrent-read threshold and,
+    where it applies, the codes-first read:
     - `merge_tree_min_rows_for_concurrent_read`, from
       `vector_scan_concurrent_read_min_rows` while that is above 0: below the
       engine's default of 163,840 rows ClickHouse reads a range on one thread, so a
