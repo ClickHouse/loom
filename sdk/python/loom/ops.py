@@ -8724,6 +8724,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "ops.capabilities": {"cursor": ""},
     "procedure.match": {"page": "", "audience": "audience"},
     "run.active": {"my_repos": "", "pr_number": "", "reply_offset": "", "audience": "audience"},
+    "run.begin": {"parent_run": "parent_run"},
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -11167,7 +11168,7 @@ class OverlayUnused(TypedDict, total=False):
 
 
 class OverlayChangeWire(TypedDict, total=False):
-    "One call, or one citation of `code.verify_citations`, that the edits changed."
+    "One call, definition or citation that the edits changed."
 
     change: Required[str]
     path: Required[str]
@@ -12346,6 +12347,10 @@ class CodeEditContextBody(TypedDict, total=False):
 
 class CodeSymbolOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    overlay_unused: NotRequired[list["OverlayUnused"]]
+    overlay_changes: NotRequired[list["OverlayChangeWire"]]
+    overlay_changes_more: NotRequired[int]
+    overlay_changes_known: NotRequired[bool]
     lead: NotRequired[list[dict[str, Any]]]
     definitions: Required[list["CodeUnit"]]
     lessons_left_out: NotRequired[int]
@@ -12371,6 +12376,8 @@ class CodeSymbolOutput(TypedDict, total=False):
     names_not_read: NotRequired[list[str]]
     names_not_listed: NotRequired[int]
     read_sources: NotRequired[Optional[list["CodeEditReadSource"]]]
+    overlay: NotRequired[bool]
+    overlay_head_sha: NotRequired[str]
 
 
 class CodeUnit(TypedDict, total=False):
@@ -13286,6 +13293,9 @@ class CodeOutlineInput(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
+    working_files: NotRequired[dict[str, str]]
+    working_deleted: NotRequired[list[str]]
+    working_diff: NotRequired[str]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -13307,6 +13317,9 @@ class CodeOutlineBody(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
+    working_files: NotRequired[dict[str, str]]
+    working_deleted: NotRequired[list[str]]
+    working_diff: NotRequired[str]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -13320,6 +13333,10 @@ class CodeOutlineBody(TypedDict, total=False):
 
 class CodeOutlineOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    overlay_unused: NotRequired[list["OverlayUnused"]]
+    overlay_changes: NotRequired[list["OverlayChangeWire"]]
+    overlay_changes_more: NotRequired[int]
+    overlay_changes_known: NotRequired[bool]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
     path: Required[str]
@@ -13336,6 +13353,9 @@ class CodeOutlineOutput(TypedDict, total=False):
     head_truncated: NotRequired[bool]
     as_of: NotRequired[dict[str, Any]]
     trace_run_id: NotRequired[str]
+    overlay: NotRequired[bool]
+    overlay_head_sha: NotRequired[str]
+    overlay_note: NotRequired[str]
 
 
 class CodePathGuardsInput(TypedDict, total=False):
@@ -15048,6 +15068,9 @@ class CodeSymbolInput(TypedDict, total=False):
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
     reply_set: NotRequired[Optional[str]]
+    working_files: NotRequired[dict[str, str]]
+    working_deleted: NotRequired[list[str]]
+    working_diff: NotRequired[str]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -15086,6 +15109,9 @@ class CodeSymbolBody(TypedDict, total=False):
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
     reply_set: NotRequired[Optional[str]]
+    working_files: NotRequired[dict[str, str]]
+    working_deleted: NotRequired[list[str]]
+    working_diff: NotRequired[str]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -19923,6 +19949,9 @@ class FactRow(TypedDict, total=False):
     stale: NotRequired[bool]
     current: NotRequired[bool]
     not_current_reason: NotRequired[Optional[str]]
+    via_inverse: NotRequired[bool]
+    read_from: NotRequired[Optional[str]]
+    relation_stored: NotRequired[Optional[str]]
 
 
 class SourceRef(TypedDict, total=False):
@@ -20012,6 +20041,9 @@ class PathEdge(TypedDict, total=False):
     co_occur: Required[int]
     valid_from: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    via_inverse: NotRequired[bool]
+    read_from: NotRequired[Optional[str]]
+    relation_stored: NotRequired[Optional[str]]
 
 
 class FactsRelatedInput(TypedDict, total=False):
@@ -20128,6 +20160,9 @@ class TraversalNode(TypedDict, total=False):
     degree: NotRequired[int]
     via_relation: NotRequired[str]
     via_direction: NotRequired[str]
+    via_inverse: NotRequired[bool]
+    read_from: NotRequired[Optional[str]]
+    relation_stored: NotRequired[Optional[str]]
     via_provenance: NotRequired[str]
     valid_from: NotRequired[str]
     valid_to: NotRequired[str]
@@ -27934,6 +27969,8 @@ class PreviewItem(TypedDict, total=False):
     dropped: NotRequired[dict[str, int]]
     matches: NotRequired[Optional[list["PreviewMatch"]]]
     matches_total: NotRequired[Optional[int]]
+    keys: NotRequired[Optional[list["PreviewKey"]]]
+    keys_total: NotRequired[Optional[int]]
 
 
 PreviewLink = TypedDict(
@@ -27962,6 +27999,14 @@ class PreviewMatch(TypedDict, total=False):
     after: NotRequired[str]
     address: NotRequired[str]
     outcome: Required[str]
+
+
+class PreviewKey(TypedDict, total=False):
+    "One exact key `<kind>:<value>` a profile change would give an item's chunks."
+
+    kind: Required[str]
+    value: Required[str]
+    span: Required[tuple[int, int]]
 
 
 class RuleChanges(TypedDict, total=False):
@@ -29569,6 +29614,7 @@ class VectorIvfStatus(TypedDict, total=False):
     probes: NotRequired[int]
     codes_multiplier: NotRequired[int]
     fresh_rows: NotRequired[int]
+    recentre_due: NotRequired[bool]
     checked_recall: NotRequired[Optional[float]]
     checked_recall_strict: NotRequired[Optional[float]]
     phase: NotRequired[str]
@@ -41710,6 +41756,7 @@ class RunBeginInput(TypedDict, total=False):
     base_commit: NotRequired[str]
     task_id: NotRequired[str]
     presence: NotRequired[Optional[Literal["on", "off"]]]
+    parent_run: NotRequired[str]
 
 
 class Requirement(TypedDict, total=False):
@@ -41741,6 +41788,7 @@ class RunBeginBody(TypedDict, total=False):
     base_commit: NotRequired[str]
     task_id: NotRequired[str]
     presence: NotRequired[Optional[Literal["on", "off"]]]
+    parent_run: NotRequired[str]
 
 
 class RunBeginOutput(TypedDict, total=False):
@@ -41748,6 +41796,7 @@ class RunBeginOutput(TypedDict, total=False):
     status: NotRequired[Literal["active", "completed", "failed", "cancelled"]]
     started_at: Required[str]
     next: NotRequired[str]
+    parent_run: NotRequired[str]
 
 
 class RunCompareRevisionsInput(TypedDict, total=False):

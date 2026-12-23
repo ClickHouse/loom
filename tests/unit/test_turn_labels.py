@@ -36,8 +36,9 @@ def test_silent_counts_keep_at_most_sixteen_reasons() -> None:
 def test_silent_counts_keep_the_first_sixteen_valid_reasons_in_the_order_sent() -> None:
     # sent ahead of the valid ones, so a cut made before the filter keeps fewer than 16
     left_out: dict[Any, Any] = {"Same": 1, "zero": 0, "over": 100_001, "flag": True, 7: 1}
-    # reverse alphabetical, so a sorted result fails
-    sent = [(f"{letter}_reason", n) for n, letter in enumerate("tsrqponmlkjihgfedcba", 1)]
+    # reverse alphabetical, with counts out of order, so a result sorted by reason or by
+    # count fails
+    sent = [(f"{letter}_reason", 7 * i % 20 + 1) for i, letter in enumerate("tsrqponmlkjihgfedcba")]
     counts = turn_labels.silent_counts({"silent": {**left_out, **dict(sent)}})
     assert list(counts.items()) == sent[:16]
 

@@ -281,14 +281,18 @@ def _overlay_added_rows(overlay: PrOverlay | None) -> list[dict[str, Any]]:
 
 
 def _with_overlay_seeds(
-    seeds: list[dict[str, Any]], overlay: PrOverlay | None, name: str
+    seeds: list[dict[str, Any]], overlay: PrOverlay | None, name: str, symbol_id: str
 ) -> list[dict[str, Any]]:
     """`seeds`, the index's definitions of `name`, with the PR's own of that name when the
     index has none or the PR takes one away: a definition that moves to another module, file
     or class has a new id there, and the calls that follow it have edges to that id alone. An
-    old qualified name names none of them."""
-    if overlay is None or not overlay.ok or not name:
+    old qualified name names none of them. A `symbol_id` the index does not have is one of
+    the PR's own."""
+    if overlay is None or not overlay.ok:
         return seeds
+    if symbol_id:
+        own = (s for s in (*overlay.symbols, *overlay.types) if s.symbol_id == symbol_id)
+        return seeds or [s.row() for s in own]
     ids = set(_seed_ids_of(seeds))
     # a file that is no longer there counts too: `gone` does not hold every id of one
     left = overlay.replaced.difference(overlay.parsed)

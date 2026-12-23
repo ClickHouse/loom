@@ -1051,6 +1051,33 @@ checked hourly for a chunk row written since without its copy row; one found rea
 `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0 the copies still fill, and no centroids are
 trained.
 
+## Run reads
+
+Migration 373 creates `loom.run_reads`, a run's record of the namespaces it read
+([run reads](../features/runs.md#run-reads-and-parent-runs)), and adds the
+`companion_writer` and `declares_derivation` bot columns; Postgres migration 155 adds their
+Postgres twins. Nothing is recorded, and no read is refused, until every live replica runs
+migration 373: an older replica's erasure has no step for the table. From then on, a bot
+that can write is served only reads whose record was stored. Should an older build serve
+again, every content call of such a bot, a write such as `memory.set` included, and its
+`run.begin` answer 503 `OVERLOADED`, reason `rollout_incomplete`, before they run, until
+the rollout finishes, and a person's calls are served with nothing recorded and no run
+marked incomplete, as the older build serves them. `bots.create` refuses `companion_writer` and
+`declares_derivation` the same way until every replica runs the migration. An older build
+names `run.begin`'s `parent_run` in `ignored_args`. Under ClickHouse, a bot row an older
+build saves again loses both flags, which reads as no companion and no declared
+derivation: set them again once the upgrade is done. Under the Postgres authority its save
+keeps them, unless it moves the bot to another org. Both flags travel in the bot's tokens,
+which an older build cannot read: after a rollback, it refuses each token this release
+minted for a bot with either flag, 503 `AUTH_UNAVAILABLE` with reason `bot_flags_pending`,
+until the token expires, and the tokens it mints itself carry neither flag.
+
+On two ClickHouse replicas the record's quorum insert needs both, so one replica down
+refuses the reads of every bot that can write, and every `run.begin` whose run is
+recorded, a person's too, since its begin row is that insert; `loom doctor` and
+`/v1/health` say so (`run_reads_durability`). Configure the Postgres authority, or add a
+third replica.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -2528,7 +2555,8 @@ twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
 Before rolling back to a build without the coded copy of document vectors, stop every
 process of the newer build, empty the copy and delete the state rows that describe it:
 each namespace's `copy/documents` row, which a search reads the copy by once it says
-`ready`, and its `generation` row, which names clusters of the copy's rows. An erasure
+`ready`, its `generation` row, which names clusters of the copy's rows, and its
+`maintenance` and `recentre` rows, which name them too. An erasure
 the older build runs does not reach the copy's rows, and a `ready` row kept over the
 emptied copy would have the newer build, once upgraded to again, read the namespace from
 a copy that lacks its rows
@@ -2536,7 +2564,8 @@ a copy that lacks its rows
 
 ```sql
 TRUNCATE TABLE loom.chunk_ivf;
-DELETE FROM loom.chunk_vector_state WHERE slot IN ('copy/documents', 'generation');
+DELETE FROM loom.chunk_vector_state
+WHERE slot IN ('copy/documents', 'generation', 'maintenance', 'recentre');
 ```
 
 Under the Postgres authority the document index's state is in Postgres: run the `DELETE`

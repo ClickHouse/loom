@@ -76,6 +76,8 @@ SlotKind = Literal[
     "generation",
     "copy",
     "fallback",
+    "maintenance",
+    "recentre",
     "reset",
     "purge",
     "purge_due",
@@ -146,6 +148,10 @@ def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
 GENERATION_SLOT: Final = slot("generation", "documents")
 COPY_SLOT: Final = slot("copy", "documents")
 TABLE_SLOT: Final = slot("table", "documents")
+# The upkeep of its clusters (counts and a split's plan), and the clusters whose rows a
+# delete outside the clusters lease took (`vector_ivf_maintenance`, `vector_recentre`).
+MAINTENANCE_SLOT: Final = slot("maintenance", "documents")
+RECENTRE_SLOT: Final = slot("recentre", "documents")
 # The keys of the `generation` row's detail the namespace's next training reads: the
 # first and last cluster id the copy's rows are filed under, and what capped their
 # count. A user erasure that deletes the generation the row names keeps these alone.

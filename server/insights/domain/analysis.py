@@ -463,8 +463,9 @@ def key_spellings(key: bytes) -> list[str]:
 
 
 # A hex literal in a policy's text, as written or TSV-escaped: the key and
-# its pads are spelled so.
-KEY_LITERAL = re.compile(r"unhex\(\\?'([0-9A-Fa-f]+)\\?'\)")
+# its pads are spelled so. The closing quote is optional: a syntax error quotes
+# the statement cut to 160 characters, which can end inside a literal.
+KEY_LITERAL = re.compile(r"unhex\(\\?'([0-9A-Fa-f]+)(?:\\?'\))?")
 
 
 def _hmac_sql(key: bytes, payload: str) -> str:
@@ -655,12 +656,10 @@ def entity_sql(
     one, then every grant and role the user holds outside the allowlist
     (`granted` and `roles` are what it holds now) is revoked, and then the
     event views are written, and then the allowlist is granted, since a table's revoke
-    also takes the column grants
-    under it. The profile's pins come after every policy, so on an upgrade
-    the older profile's `log_queries = 0` holds until no policy has the pads
-    in clear, and before every grant, so a new pin is in force before the
-    grant it guards. A private table keeps a policy that reads nothing. The
-    stamp comes last, so a write cut short is written again by the next boot.
+    also takes the column grants under it. The profile's pins come after every
+    policy and before every grant, so a new pin is in force before the grant it
+    guards. A private table keeps a policy that reads nothing. The stamp comes
+    last, so a write cut short is written again by the next boot.
     The main profile inherits the operator's profile `inherit` ('' for none) first,
     so Loom's pins and caps win over it. `db` is already quoted."""
     user = f"`{ANALYST_USER}`"

@@ -3448,47 +3448,57 @@ type CodeOutcomeOutput struct {
 
 // CodeOutlineInput is the request to code.outline.
 type CodeOutlineInput struct {
-	Audience         Optional[string] `json:"audience,omitempty"`
-	ReplyChars       Optional[int64]  `json:"reply_chars,omitempty"`
-	ReplyOffset      Optional[int64]  `json:"reply_offset,omitempty"`
-	ReplyItemOffset  Optional[int64]  `json:"reply_item_offset,omitempty"`
-	ReplySet         Optional[string] `json:"reply_set,omitempty"`
-	IncludeLessons   *bool            `json:"include_lessons,omitempty"`
-	LessonNamespaces *[]string        `json:"lesson_namespaces,omitempty"`
-	Org              *string          `json:"org,omitempty"`
-	Namespace        *string          `json:"namespace,omitempty"`
-	Agent            *string          `json:"agent,omitempty"`
-	UserID           *string          `json:"user_id,omitempty"`
-	Consumer         *string          `json:"consumer,omitempty"`
-	Path             string           `json:"path"`
-	Kinds            *[]string        `json:"kinds,omitempty"`
-	TokenBudget      *int64           `json:"token_budget,omitempty"`
-	IncludePerItem   json.RawMessage  `json:"include_per_item,omitempty"`
+	Audience         Optional[string]   `json:"audience,omitempty"`
+	ReplyChars       Optional[int64]    `json:"reply_chars,omitempty"`
+	ReplyOffset      Optional[int64]    `json:"reply_offset,omitempty"`
+	ReplyItemOffset  Optional[int64]    `json:"reply_item_offset,omitempty"`
+	ReplySet         Optional[string]   `json:"reply_set,omitempty"`
+	IncludeLessons   *bool              `json:"include_lessons,omitempty"`
+	LessonNamespaces *[]string          `json:"lesson_namespaces,omitempty"`
+	WorkingFiles     *map[string]string `json:"working_files,omitempty"`
+	WorkingDeleted   *[]string          `json:"working_deleted,omitempty"`
+	WorkingDiff      *string            `json:"working_diff,omitempty"`
+	Org              *string            `json:"org,omitempty"`
+	Namespace        *string            `json:"namespace,omitempty"`
+	Agent            *string            `json:"agent,omitempty"`
+	UserID           *string            `json:"user_id,omitempty"`
+	Consumer         *string            `json:"consumer,omitempty"`
+	Path             string             `json:"path"`
+	Kinds            *[]string          `json:"kinds,omitempty"`
+	TokenBudget      *int64             `json:"token_budget,omitempty"`
+	IncludePerItem   json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // CodeOutlineOutput is the response from code.outline.
 type CodeOutlineOutput struct {
-	IgnoredArgs    *[]string                     `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string            `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                         `json:"mirrored,omitempty"`
-	Degraded       *[]string                     `json:"degraded,omitempty"`
-	Audience       Optional[string]              `json:"audience,omitempty"`
-	Lessons        *[]map[string]json.RawMessage `json:"lessons,omitempty"`
-	LessonsLeftOut *int64                        `json:"lessons_left_out,omitempty"`
-	Path           string                        `json:"path"`
-	Entries        []map[string]json.RawMessage  `json:"entries"`
-	Total          int64                         `json:"total"`
-	Returned       int64                         `json:"returned"`
-	Elided         int64                         `json:"elided"`
-	Next           *string                       `json:"next,omitempty"`
-	Indexed        *bool                         `json:"indexed,omitempty"`
-	Verdict        *string                       `json:"verdict,omitempty"`
-	TokensReturned *int64                        `json:"tokens_returned,omitempty"`
-	TookMs         *int64                        `json:"took_ms,omitempty"`
-	Head           *string                       `json:"head,omitempty"`
-	HeadTruncated  *bool                         `json:"head_truncated,omitempty"`
-	AsOf           *map[string]json.RawMessage   `json:"as_of,omitempty"`
-	TraceRunID     *string                       `json:"trace_run_id,omitempty"`
+	IgnoredArgs         *[]string                     `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string            `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                         `json:"mirrored,omitempty"`
+	Degraded            *[]string                     `json:"degraded,omitempty"`
+	Audience            Optional[string]              `json:"audience,omitempty"`
+	OverlayUnused       *[]OverlayUnused              `json:"overlay_unused,omitempty"`
+	OverlayChanges      *[]OverlayChangeWire          `json:"overlay_changes,omitempty"`
+	OverlayChangesMore  *int64                        `json:"overlay_changes_more,omitempty"`
+	OverlayChangesKnown *bool                         `json:"overlay_changes_known,omitempty"`
+	Lessons             *[]map[string]json.RawMessage `json:"lessons,omitempty"`
+	LessonsLeftOut      *int64                        `json:"lessons_left_out,omitempty"`
+	Path                string                        `json:"path"`
+	Entries             []map[string]json.RawMessage  `json:"entries"`
+	Total               int64                         `json:"total"`
+	Returned            int64                         `json:"returned"`
+	Elided              int64                         `json:"elided"`
+	Next                *string                       `json:"next,omitempty"`
+	Indexed             *bool                         `json:"indexed,omitempty"`
+	Verdict             *string                       `json:"verdict,omitempty"`
+	TokensReturned      *int64                        `json:"tokens_returned,omitempty"`
+	TookMs              *int64                        `json:"took_ms,omitempty"`
+	Head                *string                       `json:"head,omitempty"`
+	HeadTruncated       *bool                         `json:"head_truncated,omitempty"`
+	AsOf                *map[string]json.RawMessage   `json:"as_of,omitempty"`
+	TraceRunID          *string                       `json:"trace_run_id,omitempty"`
+	Overlay             *bool                         `json:"overlay,omitempty"`
+	OverlayHeadSHA      *string                       `json:"overlay_head_sha,omitempty"`
+	OverlayNote         *string                       `json:"overlay_note,omitempty"`
 }
 
 // CodePathGuardsInput is the request to code.path_guards.
@@ -4630,75 +4640,84 @@ type CodeSymbolHistoryOutput struct {
 
 // CodeSymbolInput is the request to code.symbol.
 type CodeSymbolInput struct {
-	Audience            Optional[string] `json:"audience,omitempty"`
-	ReplyChars          Optional[int64]  `json:"reply_chars,omitempty"`
-	ReplyOffset         Optional[int64]  `json:"reply_offset,omitempty"`
-	ReplyItemOffset     Optional[int64]  `json:"reply_item_offset,omitempty"`
-	ReplySet            Optional[string] `json:"reply_set,omitempty"`
-	Org                 *string          `json:"org,omitempty"`
-	Namespace           *string          `json:"namespace,omitempty"`
-	Agent               *string          `json:"agent,omitempty"`
-	UserID              *string          `json:"user_id,omitempty"`
-	Consumer            *string          `json:"consumer,omitempty"`
-	Name                *string          `json:"name,omitempty"`
-	SymbolID            *string          `json:"symbol_id,omitempty"`
-	IncludeBody         *bool            `json:"include_body,omitempty"`
-	IncludeHistory      *bool            `json:"include_history,omitempty"`
-	IncludeExamples     *bool            `json:"include_examples,omitempty"`
-	TestExamplesOnly    *bool            `json:"test_examples_only,omitempty"`
-	ExampleContextLines *int64           `json:"example_context_lines,omitempty"`
-	IncludeLessons      *bool            `json:"include_lessons,omitempty"`
-	LessonNamespaces    *[]string        `json:"lesson_namespaces,omitempty"`
-	TokenBudget         *int64           `json:"token_budget,omitempty"`
-	MinFanIn            *int64           `json:"min_fan_in,omitempty"`
-	SortBy              *string          `json:"sort_by,omitempty"`
-	Uses                Optional[bool]   `json:"uses,omitempty"`
-	UsesLimit           *int64           `json:"uses_limit,omitempty"`
-	UsesBrief           *bool            `json:"uses_brief,omitempty"`
-	NearPaths           *[]string        `json:"near_paths,omitempty"`
-	PrNumber            *int64           `json:"pr_number,omitempty"`
-	Namespaces          *[]string        `json:"namespaces,omitempty"`
-	RepoGroup           *string          `json:"repo_group,omitempty"`
-	Presence            *bool            `json:"presence,omitempty"`
-	Neighbours          Optional[bool]   `json:"neighbours,omitempty"`
-	NeighbourK          *int64           `json:"neighbour_k,omitempty"`
-	Lead                *bool            `json:"lead,omitempty"`
-	AtCommit            *string          `json:"at_commit,omitempty"`
-	IncludePerItem      json.RawMessage  `json:"include_per_item,omitempty"`
+	Audience            Optional[string]   `json:"audience,omitempty"`
+	ReplyChars          Optional[int64]    `json:"reply_chars,omitempty"`
+	ReplyOffset         Optional[int64]    `json:"reply_offset,omitempty"`
+	ReplyItemOffset     Optional[int64]    `json:"reply_item_offset,omitempty"`
+	ReplySet            Optional[string]   `json:"reply_set,omitempty"`
+	WorkingFiles        *map[string]string `json:"working_files,omitempty"`
+	WorkingDeleted      *[]string          `json:"working_deleted,omitempty"`
+	WorkingDiff         *string            `json:"working_diff,omitempty"`
+	Org                 *string            `json:"org,omitempty"`
+	Namespace           *string            `json:"namespace,omitempty"`
+	Agent               *string            `json:"agent,omitempty"`
+	UserID              *string            `json:"user_id,omitempty"`
+	Consumer            *string            `json:"consumer,omitempty"`
+	Name                *string            `json:"name,omitempty"`
+	SymbolID            *string            `json:"symbol_id,omitempty"`
+	IncludeBody         *bool              `json:"include_body,omitempty"`
+	IncludeHistory      *bool              `json:"include_history,omitempty"`
+	IncludeExamples     *bool              `json:"include_examples,omitempty"`
+	TestExamplesOnly    *bool              `json:"test_examples_only,omitempty"`
+	ExampleContextLines *int64             `json:"example_context_lines,omitempty"`
+	IncludeLessons      *bool              `json:"include_lessons,omitempty"`
+	LessonNamespaces    *[]string          `json:"lesson_namespaces,omitempty"`
+	TokenBudget         *int64             `json:"token_budget,omitempty"`
+	MinFanIn            *int64             `json:"min_fan_in,omitempty"`
+	SortBy              *string            `json:"sort_by,omitempty"`
+	Uses                Optional[bool]     `json:"uses,omitempty"`
+	UsesLimit           *int64             `json:"uses_limit,omitempty"`
+	UsesBrief           *bool              `json:"uses_brief,omitempty"`
+	NearPaths           *[]string          `json:"near_paths,omitempty"`
+	PrNumber            *int64             `json:"pr_number,omitempty"`
+	Namespaces          *[]string          `json:"namespaces,omitempty"`
+	RepoGroup           *string            `json:"repo_group,omitempty"`
+	Presence            *bool              `json:"presence,omitempty"`
+	Neighbours          Optional[bool]     `json:"neighbours,omitempty"`
+	NeighbourK          *int64             `json:"neighbour_k,omitempty"`
+	Lead                *bool              `json:"lead,omitempty"`
+	AtCommit            *string            `json:"at_commit,omitempty"`
+	IncludePerItem      json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // CodeSymbolOutput is the response from code.symbol.
 type CodeSymbolOutput struct {
-	IgnoredArgs     *[]string                                `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string                       `json:"did_you_mean,omitempty"`
-	Mirrored        *bool                                    `json:"mirrored,omitempty"`
-	Degraded        *[]string                                `json:"degraded,omitempty"`
-	Audience        Optional[string]                         `json:"audience,omitempty"`
-	Lead            *[]map[string]json.RawMessage            `json:"lead,omitempty"`
-	Definitions     []CodeUnit                               `json:"definitions"`
-	LessonsLeftOut  *int64                                   `json:"lessons_left_out,omitempty"`
-	Ambiguous       *bool                                    `json:"ambiguous,omitempty"`
-	Hierarchy       *map[string][]map[string]json.RawMessage `json:"hierarchy,omitempty"`
-	Candidates      *[]map[string]json.RawMessage            `json:"candidates,omitempty"`
-	TokensReturned  *int64                                   `json:"tokens_returned,omitempty"`
-	TraceRunID      *string                                  `json:"trace_run_id,omitempty"`
-	Uses            json.RawMessage                          `json:"uses,omitempty"`
-	UsesTruncated   *bool                                    `json:"uses_truncated,omitempty"`
-	UsesSkipped     *string                                  `json:"uses_skipped,omitempty"`
-	UsesTokens      *int64                                   `json:"uses_tokens,omitempty"`
-	PickedBy        *string                                  `json:"picked_by,omitempty"`
-	ResolvedBy      *string                                  `json:"resolved_by,omitempty"`
-	DocumentedIn    *[]map[string]json.RawMessage            `json:"documented_in,omitempty"`
-	Neighbours      *[]map[string]json.RawMessage            `json:"neighbours,omitempty"`
-	Anchors         *int64                                   `json:"anchors,omitempty"`
-	NeighbourTokens *int64                                   `json:"neighbour_tokens,omitempty"`
-	Presence        *[]map[string]json.RawMessage            `json:"presence,omitempty"`
-	Summary         *map[string][]string                     `json:"summary,omitempty"`
-	EditTargets     *[]CodeEditContextTarget                 `json:"edit_targets,omitempty"`
-	AtCommit        *map[string]json.RawMessage              `json:"at_commit,omitempty"`
-	NamesNotRead    *[]string                                `json:"names_not_read,omitempty"`
-	NamesNotListed  *int64                                   `json:"names_not_listed,omitempty"`
-	ReadSources     Optional[[]CodeEditReadSource]           `json:"read_sources,omitempty"`
+	IgnoredArgs         *[]string                                `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string                       `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                                    `json:"mirrored,omitempty"`
+	Degraded            *[]string                                `json:"degraded,omitempty"`
+	Audience            Optional[string]                         `json:"audience,omitempty"`
+	OverlayUnused       *[]OverlayUnused                         `json:"overlay_unused,omitempty"`
+	OverlayChanges      *[]OverlayChangeWire                     `json:"overlay_changes,omitempty"`
+	OverlayChangesMore  *int64                                   `json:"overlay_changes_more,omitempty"`
+	OverlayChangesKnown *bool                                    `json:"overlay_changes_known,omitempty"`
+	Lead                *[]map[string]json.RawMessage            `json:"lead,omitempty"`
+	Definitions         []CodeUnit                               `json:"definitions"`
+	LessonsLeftOut      *int64                                   `json:"lessons_left_out,omitempty"`
+	Ambiguous           *bool                                    `json:"ambiguous,omitempty"`
+	Hierarchy           *map[string][]map[string]json.RawMessage `json:"hierarchy,omitempty"`
+	Candidates          *[]map[string]json.RawMessage            `json:"candidates,omitempty"`
+	TokensReturned      *int64                                   `json:"tokens_returned,omitempty"`
+	TraceRunID          *string                                  `json:"trace_run_id,omitempty"`
+	Uses                json.RawMessage                          `json:"uses,omitempty"`
+	UsesTruncated       *bool                                    `json:"uses_truncated,omitempty"`
+	UsesSkipped         *string                                  `json:"uses_skipped,omitempty"`
+	UsesTokens          *int64                                   `json:"uses_tokens,omitempty"`
+	PickedBy            *string                                  `json:"picked_by,omitempty"`
+	ResolvedBy          *string                                  `json:"resolved_by,omitempty"`
+	DocumentedIn        *[]map[string]json.RawMessage            `json:"documented_in,omitempty"`
+	Neighbours          *[]map[string]json.RawMessage            `json:"neighbours,omitempty"`
+	Anchors             *int64                                   `json:"anchors,omitempty"`
+	NeighbourTokens     *int64                                   `json:"neighbour_tokens,omitempty"`
+	Presence            *[]map[string]json.RawMessage            `json:"presence,omitempty"`
+	Summary             *map[string][]string                     `json:"summary,omitempty"`
+	EditTargets         *[]CodeEditContextTarget                 `json:"edit_targets,omitempty"`
+	AtCommit            *map[string]json.RawMessage              `json:"at_commit,omitempty"`
+	NamesNotRead        *[]string                                `json:"names_not_read,omitempty"`
+	NamesNotListed      *int64                                   `json:"names_not_listed,omitempty"`
+	ReadSources         Optional[[]CodeEditReadSource]           `json:"read_sources,omitempty"`
+	Overlay             *bool                                    `json:"overlay,omitempty"`
+	OverlayHeadSHA      *string                                  `json:"overlay_head_sha,omitempty"`
 }
 
 // CodeTestGateInput is the request to code.test_gate.
@@ -9107,6 +9126,9 @@ type FactRow struct {
 	Stale            *bool            `json:"stale,omitempty"`
 	Current          *bool            `json:"current,omitempty"`
 	NotCurrentReason Optional[string] `json:"not_current_reason,omitempty"`
+	ViaInverse       *bool            `json:"via_inverse,omitempty"`
+	ReadFrom         Optional[string] `json:"read_from,omitempty"`
+	RelationStored   Optional[string] `json:"relation_stored,omitempty"`
 }
 
 // FactsExpireByAdapterInput is the request to facts.expire_by_adapter.
@@ -21805,13 +21827,16 @@ type PartOut struct {
 
 // PathEdge is a model used by Loom operations.
 type PathEdge struct {
-	EntityA   string           `json:"entity_a"`
-	EntityB   string           `json:"entity_b"`
-	Relation  *string          `json:"relation,omitempty"`
-	Direction *string          `json:"direction,omitempty"`
-	CoOccur   int64            `json:"co_occur"`
-	ValidFrom Optional[string] `json:"valid_from,omitempty"`
-	ValidTo   Optional[string] `json:"valid_to,omitempty"`
+	EntityA        string           `json:"entity_a"`
+	EntityB        string           `json:"entity_b"`
+	Relation       *string          `json:"relation,omitempty"`
+	Direction      *string          `json:"direction,omitempty"`
+	CoOccur        int64            `json:"co_occur"`
+	ValidFrom      Optional[string] `json:"valid_from,omitempty"`
+	ValidTo        Optional[string] `json:"valid_to,omitempty"`
+	ViaInverse     *bool            `json:"via_inverse,omitempty"`
+	ReadFrom       Optional[string] `json:"read_from,omitempty"`
+	RelationStored Optional[string] `json:"relation_stored,omitempty"`
 }
 
 // PathsHeader is a model used by Loom operations.
@@ -22167,6 +22192,15 @@ type PreviewItem struct {
 	Dropped      *map[string]int64        `json:"dropped,omitempty"`
 	Matches      Optional[[]PreviewMatch] `json:"matches,omitempty"`
 	MatchesTotal Optional[int64]          `json:"matches_total,omitempty"`
+	Keys         Optional[[]PreviewKey]   `json:"keys,omitempty"`
+	KeysTotal    Optional[int64]          `json:"keys_total,omitempty"`
+}
+
+// PreviewKey is a model used by Loom operations.
+type PreviewKey struct {
+	Kind  string   `json:"kind"`
+	Value string   `json:"value"`
+	Span  [2]int64 `json:"span"`
 }
 
 // PreviewLink is a model used by Loom operations.
@@ -23969,6 +24003,7 @@ type RunBeginInput struct {
 	BaseCommit      *string                     `json:"base_commit,omitempty"`
 	TaskID          *string                     `json:"task_id,omitempty"`
 	Presence        Optional[string]            `json:"presence,omitempty"`
+	ParentRun       *string                     `json:"parent_run,omitempty"`
 }
 
 // RunBeginOutput is the response from run.begin.
@@ -23981,6 +24016,7 @@ type RunBeginOutput struct {
 	Status      *string            `json:"status,omitempty"`
 	StartedAt   string             `json:"started_at"`
 	Next        *string            `json:"next,omitempty"`
+	ParentRun   *string            `json:"parent_run,omitempty"`
 }
 
 // RunCode is a model used by Loom operations.
@@ -27963,21 +27999,24 @@ type TransferListOutput struct {
 
 // TraversalNode is a model used by Loom operations.
 type TraversalNode struct {
-	Entity           string          `json:"entity"`
-	Spellings        *[]string       `json:"spellings,omitempty"`
-	Hop              int64           `json:"hop"`
-	CumulativeWeight float64         `json:"cumulative_weight"`
-	ViaCoOccur       int64           `json:"via_co_occur"`
-	Hub              *bool           `json:"hub,omitempty"`
-	Degree           *int64          `json:"degree,omitempty"`
-	ViaRelation      *string         `json:"via_relation,omitempty"`
-	ViaDirection     *string         `json:"via_direction,omitempty"`
-	ViaProvenance    *string         `json:"via_provenance,omitempty"`
-	ValidFrom        *string         `json:"valid_from,omitempty"`
-	ValidTo          *string         `json:"valid_to,omitempty"`
-	CommunityID      Optional[int64] `json:"community_id,omitempty"`
-	Path             *[]string       `json:"path,omitempty"`
-	Chain            *[]PathEdge     `json:"chain,omitempty"`
+	Entity           string           `json:"entity"`
+	Spellings        *[]string        `json:"spellings,omitempty"`
+	Hop              int64            `json:"hop"`
+	CumulativeWeight float64          `json:"cumulative_weight"`
+	ViaCoOccur       int64            `json:"via_co_occur"`
+	Hub              *bool            `json:"hub,omitempty"`
+	Degree           *int64           `json:"degree,omitempty"`
+	ViaRelation      *string          `json:"via_relation,omitempty"`
+	ViaDirection     *string          `json:"via_direction,omitempty"`
+	ViaInverse       *bool            `json:"via_inverse,omitempty"`
+	ReadFrom         Optional[string] `json:"read_from,omitempty"`
+	RelationStored   Optional[string] `json:"relation_stored,omitempty"`
+	ViaProvenance    *string          `json:"via_provenance,omitempty"`
+	ValidFrom        *string          `json:"valid_from,omitempty"`
+	ValidTo          *string          `json:"valid_to,omitempty"`
+	CommunityID      Optional[int64]  `json:"community_id,omitempty"`
+	Path             *[]string        `json:"path,omitempty"`
+	Chain            *[]PathEdge      `json:"chain,omitempty"`
 }
 
 // TriedEntry is a model used by Loom operations.
@@ -28527,6 +28566,7 @@ type VectorIvfStatus struct {
 	Probes              *int64            `json:"probes,omitempty"`
 	CodesMultiplier     *int64            `json:"codes_multiplier,omitempty"`
 	FreshRows           *int64            `json:"fresh_rows,omitempty"`
+	RecentreDue         *bool             `json:"recentre_due,omitempty"`
 	CheckedRecall       Optional[float64] `json:"checked_recall,omitempty"`
 	CheckedRecallStrict Optional[float64] `json:"checked_recall_strict,omitempty"`
 	Phase               *string           `json:"phase,omitempty"`

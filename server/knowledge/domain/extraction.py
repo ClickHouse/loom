@@ -7,12 +7,15 @@ A profile's entries resolve to the extractors it runs
 inline rules. An item's own container and number come from its address through the
 profile's container rule (`item_facts`), so a bare
 reference resolves in the item's container and a range validator reads the container's
-highest known number. `contribute` runs the extractors in profile order over one item,
-sharing its match limit and scan budget, applies the trust policy to each match, and
-counts every candidate it does not assert, per item and per extractor. A deployment's
-rules read at most DEPLOYMENT_SCAN_CHARS of each item. Pure: no I/O, no settings, no
-logging; the compiled rules, the container rule and the known numbers are read before
-and passed in, so a wave may run in a worker thread.
+highest known number. `contribute` runs the extractors with a link or mention output in
+profile order over one item, sharing its match limit and scan budget, applies the trust
+policy to each match, and counts every candidate it does not assert, per item and per
+extractor. `key_matches` runs the same scan over the body for the extractors with a key
+output, which share a limit, budget and reads of their own, and the write path stores
+what it finds as the chunks' exact keys. A deployment's rules read at most
+DEPLOYMENT_SCAN_CHARS of each item in each. Pure: no I/O, no settings, no logging; the
+compiled rules, the container rule and the known numbers are read before and passed in,
+so a wave may run in a worker thread.
 """
 
 from __future__ import annotations
@@ -45,6 +48,7 @@ from server.knowledge.domain.reference_rules import (
     MatchContext,
     Prepared,
     Reads,
+    ReferenceRule,
     Seen,
 )
 from server.knowledge.domain.source_profile import ExtractorOrigin, ExtractorSpec, TrustEntry
@@ -68,6 +72,12 @@ READ_IN_PART: Final = "read_in_part"
 # 200 items to about 22 s. Loom's own rules are measured within the linear-time bound
 # and read every item whole.
 DEPLOYMENT_SCAN_CHARS: Final = 8_192
+# The counts of an item's key candidates in a hidden passage, of its key matches past
+# its limit, and of its extractors with a key output whose scan stopped short, at its
+# scan budget or its reads: none gives a key.
+KEY_HIDDEN: Final = "key_hidden"
+KEY_CAPPED: Final = "key_capped"
+KEY_READ_IN_PART: Final = "key_read_in_part"
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +100,14 @@ class CompiledExtractor:
     def origin(self) -> ExtractorOrigin:
         return self.spec.origin
 
+    @property
+    def emits_keys(self) -> bool:
+        return self.spec.emits_keys
+
+    @property
+    def asserts(self) -> bool:
+        return self.spec.asserts
+
     def asserter(self, source_key: str) -> str:
         """`extractor:<source key>/<id>@<version>`, whatever the origin."""
         return extractor_asserter(source_key, self.id, self.version)
@@ -107,6 +125,17 @@ class MatchNote:
     after: str  # and after it
     address: str  # the first end it asserted; '' when it asserted none
     outcome: str  # "accepted" or the reason it was not asserted
+
+
+@dataclass(frozen=True, slots=True)
+class KeyMatch:
+    """One key output of an accepted match in an item's body: its key kind, the capture
+    as the rule casefolds it, and the reference's characters in the body."""
+
+    kind: str
+    value: str
+    start: int
+    end: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,6 +268,80 @@ def mention_address(kind: str, value: str) -> tuple[str | None, str]:
         return None, "contact_dropped" if e.args == ("contact_in_clear",) else "address_invalid"
 
 
+def _applies(rule: ReferenceRule, facts: ItemFacts) -> bool:
+    """Whether the rule's kind and author filters admit the item."""
+    applies = rule.applies_to
+    if applies.kinds and facts.kind not in applies.kinds:
+        return False
+    return not applies.authors or facts.author in {a.casefold() for a in applies.authors}
+
+
+def _spans(
+    prepared: Prepared, fld: TextField, sections: Sequence[str]
+) -> Sequence[tuple[int, int] | None]:
+    """The spans of a field one extractor scans, in text order: each section of the body
+    that `sections` names, else the whole field, and none of an empty one."""
+    if sections and fld == "body":
+        return reference_rules.section_spans(prepared, sections)
+    return [None] if prepared.text else []
+
+
+def key_matches(
+    facts: ItemFacts,
+    specs: Sequence[CompiledExtractor],
+    *,
+    limit: int,
+    hidden: Iterable[tuple[int, int]] = (),
+) -> tuple[list[KeyMatch], Counter[str]]:
+    """The key outputs of `specs` in the item's body, as `contribute` scans it: the
+    extractors with a key output, in profile order, each under its kind, author and
+    section filters and matching a reference once over the body's sections, sharing
+    among them the item's `limit` of distinct matches, a scan budget and, for a
+    deployment's rules, DEPLOYMENT_SCAN_CHARS of reads. The body alone: a key goes to
+    the chunks that hold its span. A candidate that overlaps a passage the body hides
+    (`hidden`: character ranges) gives no key and takes none of the limit, so a value it
+    holds keys the chunk where it next shows. An extractor whose scan stops short reads
+    nothing more of the body. One KeyMatch per key output of each accepted match, in
+    each extractor's text order, and the counts of what gives none: the candidates in a
+    hidden passage (`key_hidden`, counted before the exclusions, validators and repeats
+    are checked), the matches past `limit` (`key_capped`) and the extractors whose scan
+    stopped short (`key_read_in_part`)."""
+    body = reference_rules.prepare(facts.body)
+    budget = reference_rules.Budget.for_item(limit)
+    shared = Reads(DEPLOYMENT_SCAN_CHARS)  # a deployment's rules'
+    passages = reference_rules.disjoint(hidden)
+    out: list[KeyMatch] = []
+    dropped: Counter[str] = Counter()
+    for ce in specs:
+        rule = ce.spec.rule
+        if not ce.emits_keys or "body" not in rule.applies_to.fields or not _applies(rule, facts):
+            continue
+        reads = shared if ce.origin == "deployment" else None
+        seen: Seen = set()
+        for within in _spans(body, "body", rule.applies_to.sections):
+            if reads is not None and not reads.chars:  # its scan would stop at once
+                dropped[KEY_READ_IN_PART] += 1
+                break
+            ctx = MatchContext(
+                container=facts.container,
+                highest_known=facts.highest_known,
+                within=within,
+                hidden=passages,
+            )
+            r = reference_rules.match(ce.compiled, body, ctx, budget, reads=reads, seen=seen)
+            if hid := r.counts["hidden"]:
+                dropped[KEY_HIDDEN] += hid
+            if capped := r.counts["capped"]:
+                dropped[KEY_CAPPED] += capped
+            for m in r.keys:
+                start, end = m.span
+                out += [KeyMatch(o.kind, o.value, start, end) for o in m.outputs if o.type == "key"]
+            if r.saturated:
+                dropped[KEY_READ_IN_PART] += 1
+                break
+    return out, dropped
+
+
 def contribute(
     inp: DeriveInput,
     facts: ItemFacts,
@@ -258,18 +361,19 @@ def contribute(
     An extractor reads its strong fields first and matches a reference once over the
     item's fields and sections, so a reference in the title and the body is asserted
     once, at the better authority. An end that names a person is dropped
-    (`person_edges_off`) while `person_edges` is off. A key output asserts nothing: the
-    write path's. Every candidate not asserted is counted by reason in `counts`, once
-    plain and once under the extractor's label, and in its `ExtractorCount.dropped`. An
-    extractor whose scan stops at the item's scan budget (`Budget.for_item`), or a
-    deployment's rule at DEPLOYMENT_SCAN_CHARS, reads nothing more of the item: it is
-    counted `read_in_part` once, plain and under its label in `counts` and in its
-    `ExtractorCount.read_in_part`, and its asserter is `held`, since the references past
-    the stop are unknown and the write removes none of its links. Every version of each
-    id of `unloaded`, the extractors the profile names that this build does not run, is
-    held too. With `notes`, a preview's, the first `notes` matches are kept as
-    `MatchNote`s, each extractor's in field order, the title's first, and each field's in
-    text order."""
+    (`person_edges_off`) while `person_edges` is off. A key output asserts nothing, and
+    an extractor whose outputs are all keys does not run, so its matches take none of
+    the item's limit: the write path matches it (`key_matches`). Every candidate not
+    asserted is counted by reason in `counts`, once plain and once under the extractor's
+    label, and in its `ExtractorCount.dropped`. An extractor whose scan stops at the
+    item's scan budget (`Budget.for_item`), or a deployment's rule at
+    DEPLOYMENT_SCAN_CHARS, reads nothing more of the item: it is counted `read_in_part`
+    once, plain and under its label in `counts` and in its `ExtractorCount.read_in_part`,
+    and its asserter is `held`, since the references past the stop are unknown and the
+    write removes none of its links. Every version of each id of `unloaded`, the
+    extractors the profile names that this build does not run, is held too. With
+    `notes`, a preview's, the first `notes` matches are kept as `MatchNote`s, each
+    extractor's in field order, the title's first, and each field's in text order."""
     run = _Run(inp, facts, trust, limit=limit, notes=notes)
     for ce in specs:
         run.extractor(ce)
@@ -344,11 +448,9 @@ class _Run:
     def extractor(self, ce: CompiledExtractor) -> None:
         """Run one extractor over the item's fields it applies to, its strong fields
         first, until a scan stops short."""
-        rule, facts = ce.spec.rule, self.facts
+        rule = ce.spec.rule
         applies = rule.applies_to
-        if applies.kinds and facts.kind not in applies.kinds:
-            return
-        if applies.authors and facts.author not in {a.casefold() for a in applies.authors}:
+        if not ce.asserts or not _applies(rule, self.facts):
             return
         label = ce.spec.label
         tally = self.per.setdefault(label, ExtractorCount())
@@ -385,10 +487,7 @@ class _Run:
     def field(self, scan: _Scan, sections: Sequence[str]) -> bool:
         """Scan one field, or each section of it that `sections` names, in text order;
         False once a scan stops short."""
-        spans: Sequence[tuple[int, int] | None] = [None] if scan.prepared.text else []
-        if sections and scan.field == "body":
-            spans = reference_rules.section_spans(scan.prepared, sections)
-        for within in spans:
+        for within in _spans(scan.prepared, scan.field, sections):
             if not self.section(scan, within):
                 return False
         return True
@@ -474,8 +573,6 @@ class _Run:
                 )
             )
             scan.tally.linked += 1
-        if not outcome:  # key outputs alone: the write path's
-            return "accepted", m.address
         return outcome, shown
 
 

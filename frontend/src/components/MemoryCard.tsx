@@ -11,7 +11,7 @@ import { Tip } from "./ui/Tooltip";
 import { codeBadge } from "../lib/codeState";
 import { refBadge } from "../lib/instructionRefs";
 import { scopeBadge } from "../lib/factScope";
-import { truncate, previewValue, SENSITIVE_LABEL } from "../lib/format";
+import { truncate, previewValue, PROTECTED_TIP, SENSITIVE_LABEL } from "../lib/format";
 import { detectEncodedValue, detectEncodedRecord } from "../lib/encoded";
 import { useAbortableEffect } from "../lib/hooks";
 
@@ -286,6 +286,15 @@ export const MemoryCard = memo(function MemoryCard({
                 <Icon name="star" size="xs" color="var(--global-color-text-muted)" aria-hidden="true" />
                 <span className="sr-only">, pinned</span>
               </>
+            )}
+            {/* Beside the pin: a pinned row without it is one an agent may change. */}
+            {entry.protected && (
+              <Tip content={PROTECTED_TIP} describes={false}>
+                <span className="inline-flex shrink-0 list-row-control">
+                  <Badge text="Protected" state="neutral" size="sm" aria-hidden="true" />
+                  <span className="sr-only">, Protected ({PROTECTED_TIP})</span>
+                </span>
+              </Tip>
             )}
             {(entry.verification === "human" || entry.verification === "process") && (
               <>

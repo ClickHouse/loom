@@ -525,9 +525,7 @@ async def centroids_restored(by_class: Mapping[str, Plane]) -> bool:
             generation = methods.generation_of(str(row["value"]))
             if not generation or (org, namespace) not in ready:
                 continue
-            if not await vector_centroids.holds_generation(
-                org, namespace, IVF_CLASS, "", generation=generation
-            ):
+            if not await vector_centroids.has_generation(org, namespace, IVF_CLASS, "", generation):
                 print(
                     f"loom restore-drill: {IVF_CLASS}:{org}/{namespace} lacks the centroids of "
                     f"the generation it serves, {generation}",

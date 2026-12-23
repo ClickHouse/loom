@@ -2889,11 +2889,16 @@ postings worker started in its scope, which the namespace's `terms` row records:
 statement that read a chunk before `chunks.supersede` ended would otherwise write its
 postings after the delete. With no fill that recent, it does not wait.
 
-The `chunk_ivf.delete` step follows `chunk_terms.erase` in both sagas. It deletes the
+The `chunk_ivf.recentre` step follows `chunk_terms.erase` in both sagas. It deletes the
 scope's rows of `loom.chunk_ivf`, the coded copy of each chunk's vector, by lightweight
 delete under the legal-hold filter: those of the named namespaces, or, for a user, those
 whose row carries the user's `user_id`, which the copy takes from its chunk, in every
-namespace of the org. A partition of the table holds other namespaces' rows, so the step
+namespace of the org. A user's step, and a namespace's under a legal hold, first moves
+each cluster that holds an erased row to the mean of the rows left, and every cluster of
+each namespace that serves a generation and holds a document of the user, or of the held
+namespaces, since the copy's retention TTL takes rows with no record; a namespace's with
+no hold deletes the namespace's centroids with its rows
+([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)). A partition of the table holds other namespaces' rows, so the step
 drops none. The census counts the table, so a copy row a write lands after the delete
 fails the saga and its resume runs the step again. A legal hold's release runs it for the
 released documents ([the coded copy](clickhouse.md#the-coded-copy-of-document-vectors)).

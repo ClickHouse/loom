@@ -819,8 +819,8 @@ def ivf_scopes(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     held = {("served", 4), ("lost", 6)}
     asked: list[tuple[str, int]] = []
 
-    async def holds_generation(
-        org: str, namespace: str, cls: str, scope: str, *, generation: int
+    async def has_generation(
+        org: str, namespace: str, cls: str, scope: str, generation: int, **_: Any
     ) -> bool:
         assert (org, cls, scope) == ("acme", "documents", "")
         asked.append((namespace, generation))
@@ -828,7 +828,7 @@ def ivf_scopes(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(index_state, "build_states", build_states)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
-    monkeypatch.setattr(vector_centroids, "holds_generation", holds_generation)
+    monkeypatch.setattr(vector_centroids, "has_generation", has_generation)
     return SimpleNamespace(held=held, asked=asked)
 
 
@@ -879,7 +879,7 @@ def test_the_centroid_read_finds_a_generation_of_any_model_in_its_scope_alone() 
 
     def held(namespace: str, generation: int) -> list[dict[str, Any]]:
         params = {"org": "acme", "ns": namespace, "cls": "documents", "scope": "", "g": generation}
-        return clickhouse_local.run(setup, vector_centroids.HOLDS_GENERATION, params)
+        return clickhouse_local.run(setup, vector_centroids.HAS_GENERATION, params)
 
     assert held("docs", 4) == [{"held": 1}]
     assert held("docs", 6) == [] and held("other", 4) == []

@@ -16,7 +16,12 @@ from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.source_controls import utc_instant
-from server.knowledge.domain.source_profile import PROFILE_ROWS_MAX, PROFILE_RULE_KINDS
+from server.knowledge.domain.source_profile import (
+    PROFILE_KIND,
+    PROFILE_ROW_ID,
+    PROFILE_ROWS_MAX,
+    PROFILE_RULE_KINDS,
+)
 from server.knowledge.domain.source_rules import MAX_RULES, Rule
 from server.knowledge.domain.sources import KnowledgeSource
 
@@ -25,7 +30,9 @@ NIL_SOURCE_ID = "00000000-0000-0000-0000-000000000000"
 # Counts exclusion rules only: a `with_profile` read also returns profile rows, which no
 # cap bounds.
 _READ = 10_000  # not a setting: MAX_RULES per source, so 100 sources a statement
-_FLEET_READ = 100_000  # not a setting: one row per ruled source of the deployment
+# not a setting: one row per ruled source of the deployment, or per source of an org
+# whose profile declares a key kind
+_FLEET_READ = 100_000
 # The rows one profile read takes: a source may hold PROFILE_ROWS_MAX of them (each
 # extractor is a row) and most hold a few, so a page of sources still takes few reads.
 _PROFILE_READ = 40_000  # not a setting
@@ -96,6 +103,27 @@ async def profile_rows(
         )
         out += [dict(r) for r in rows]
     return out
+
+
+async def declared_key_kinds(
+    org: str, *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str, list[str]]]:
+    """(namespace, name, source_id, key kinds) of each source of the org whose live
+    profile row declares a key kind (`key_kinds`), with the source id that wrote the row:
+    one statement over the org's prefix of the table's key, which reads one row per such
+    source, at most `_FLEET_READ`."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_name, toString(source_id) AS source_id, "
+        "JSONExtract(value, 'key_kinds', 'Array(String)') AS key_kinds "
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        "AND kind = {kind:String} AND rule_id = {rule_id:String} AND state = 'active' "
+        f"AND notEmpty(key_kinds) LIMIT {_FLEET_READ}",
+        params={"org": org, "kind": PROFILE_KIND, "rule_id": PROFILE_ROW_ID},
+    )
+    return [
+        (str(r["namespace"]), str(r["source_name"]), str(r["source_id"]), list(r["key_kinds"]))
+        for r in rows
+    ]
 
 
 async def active_rule_ids(

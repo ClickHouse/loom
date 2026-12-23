@@ -950,8 +950,10 @@ def _forget_cached_settings(org: str, namespace: str) -> None:
     except Exception:  # noqa: BLE001 — the cache expires on its own
         pass
     from server.memory.app.proposals import invalidate_policy
+    from server.memory.app.protected_marks import forget_rule
 
     invalidate_policy(org, namespace)
+    forget_rule(org, namespace)
     for switch in capture_switches.SWITCHES:
         switch.forget(org, namespace)
     budget.forget(org, namespace)
@@ -1637,14 +1639,14 @@ _protected: Final[TtlCache[tuple[str, str], ProtectedCounts | None]] = TtlCache(
 async def _protected_counts(org: str, namespace: str) -> ProtectedCounts | None:
     """The memories `memory_protection` covers in the namespace; None when they are too
     many to count or the count failed."""
-    from server.memory.store import protected_reads
+    from server.memory.app import protected_marks
 
     held = _protected.get((org, namespace), MISS)
     if held is not MISS:
         return held
     try:
         with query_step_tag("protected_counts"):
-            counts = await protected_reads.counts(get_client(), org, namespace)
+            counts = await protected_marks.protected_counts(org, namespace)
     except Exception as e:  # noqa: BLE001 — the settings answer without the counts
         degradations.partial("namespace.get", "protected_counts_unread", e)
         return None

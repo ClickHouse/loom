@@ -1152,6 +1152,36 @@ def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
     )
 
 
+def _doctor_run_reads_durability_check(settings: Any) -> tuple[str, str, str]:
+    """The `run_reads_durability` doctor line: how a run's record of the namespaces it
+    read is stored. Its insert waits for a majority of the table's replicas, so on two
+    ClickHouse replicas one replica down refuses the reads of every bot that can write and
+    the `run.begin` of every run that is recorded."""
+    from server.core import pg
+    from server.memory.store import run_reads as run_reads_store
+    from server.observability.problems import RUN_READS_TWO_REPLICAS
+
+    name = "run_reads_durability"
+    if pg.enabled():
+        return (name, PASS, "the Postgres authority holds run reads")
+    try:
+        rows = _doctor_ch_query(
+            settings, f"{run_reads_store.REPLICA_SHAPE_SQL} FORMAT JSONEachRow", {"db": database()}
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return (name, WARN, f"could not read system tables: {e}")
+    engine = str(rows[0]["engine"]) if rows else ""
+    replicas = int(rows[0]["replicas"] or 0) if rows else 0
+    shape = run_reads_store.shape(engine, replicas)
+    if shape == "two_replicas":
+        return (name, WARN, RUN_READS_TWO_REPLICAS)
+    if shape == "quorum":
+        return (name, PASS, f"{replicas} replicas take a majority quorum")
+    if shape == "shared":
+        return (name, PASS, "a shared engine holds every acknowledged insert")
+    return (name, PASS, "one replica holds every acknowledged insert")
+
+
 def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
     """The doctor lines that read ClickHouse; skipped (`settings` None) when it
     did not answer."""
@@ -1168,6 +1198,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "trusted_proxies",
                     "keeper",
                     "replica_consistency",
+                    "run_reads_durability",
                     "block_number_columns",
                     "restore_backlog",
                     "repo_audience_config",
@@ -1190,6 +1221,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_trusted_proxies_check(settings),
         _doctor_keeper_check(settings),
         _doctor_replica_consistency_check(settings),
+        _doctor_run_reads_durability_check(settings),
         _doctor_block_columns_check(settings),
         _doctor_restore_backlog_check(settings),
         _doctor_repo_audience_check(settings),

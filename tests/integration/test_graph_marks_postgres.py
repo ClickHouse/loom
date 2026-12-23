@@ -100,7 +100,7 @@ async def test_a_postgres_only_write_retires_another_processs_memo(
     org, ns = _namespace()
     walks: list[int] = []
 
-    async def walk(inp: FactsTraverseInput, *, follow: Any) -> FactsTraverseOutput:
+    async def walk(inp: FactsTraverseInput, *, follow: Any, rmap: Any) -> FactsTraverseOutput:
         walks.append(1)
         return FactsTraverseOutput(seed=inp.seed_entity, nodes=[], truncated=False)
 
