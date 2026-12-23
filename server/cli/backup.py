@@ -181,7 +181,7 @@ def _digest(path: str) -> str:
     return hashlib.sha256(f"{kind}:{name}:{path}".encode()).hexdigest()
 
 
-def _actor() -> str:
+def cli_actor() -> str:
     return f"cli:{getpass.getuser()}"
 
 
@@ -398,7 +398,7 @@ class _Run:
             started_at=self.point,
             finished_at=finished,
             status=status,
-            actor=_actor(),
+            actor=cli_actor(),
             detail=dict(self.detail),
             **extra,
         )
@@ -470,7 +470,7 @@ async def _record_end(attempt: Attempt, error: str, finished: datetime, ch: Any)
             finished_at=finished,
             status="failed",
             base_point=attempt.base_point,
-            actor=_actor(),
+            actor=cli_actor(),
             detail={**attempt.detail, "error": error},
         ),
         ch=ch,

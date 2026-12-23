@@ -28,8 +28,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 
 from server.cli._ch import reads, run_connected
 from server.core.backup_groups import GROUPS, RestorableSet, duration_text
-from server.core.ch_errors import error_code
-from server.core.schema.preflight import CLUSTER_DOESNT_EXIST, floor_refusal, version_key
+from server.core.schema.preflight import floor_refusal, replica_rows, version_key
 
 # A restorable backup older than this does not cover an upgrade: past the compatibility
 # window a rollback is a restore of it.
@@ -42,16 +41,8 @@ MAX_GAP: Final = timedelta(hours=25)
 DEFAULT_SOAK_DAYS: Final = 7
 ROLLBACK_DOCS: Final = "docs/operations/upgrades.md#rollback"
 
-# Each replica's host name, release and seconds since it started; one row per replica of
-# LOOM_CH_CLUSTER, every one of which must answer.
-SEEN_SQL: Final = "SELECT hostName() AS h, version() AS v, uptime() AS u FROM {source}"
-# The `compatibility` each replica's stored profiles give Loom's user. A query sent through
-# clusterAllReplicas carries the sender's changed settings to every replica, so
-# getSetting('compatibility') would read the sender's value everywhere.
-PINS_SQL: Final = (
-    "SELECT hostName() AS h, profile_name, value AS c FROM {source} "
-    "WHERE setting_name = 'compatibility' AND profile_name IN {{profiles:Array(String)}}"
-)
+# A release as `version()` prints it: four numbers.
+RELEASE_NUMBERS: Final = 4
 
 
 class _Model(BaseModel):
@@ -218,9 +209,11 @@ def window_lines(
             )
             for s in bare
         ], 1
+    # A pin at the running line is kept too: `check` names the oldest running line, which
+    # an upgrade within one line leaves as it was.
     running = version_key(oldest.version)[:2]
     pinned = [
-        pins[s.host] for s in seen if pins.get(s.host) and version_key(pins[s.host])[:2] < running
+        pins[s.host] for s in seen if pins.get(s.host) and version_key(pins[s.host])[:2] <= running
     ]
     last = now - timedelta(seconds=min(s.uptime_s for s in seen))
     until = last + COMPATIBILITY_WINDOW
@@ -251,41 +244,29 @@ def window_lines(
 # -- reads ----------------------------------------------------------------------------------
 
 
-async def across_replicas(
-    ch: Any, sql: str, table: str, params: Mapping[str, Any] | None = None
-) -> list[dict[str, Any]]:
-    """`sql` over `table` on every replica of LOOM_CH_CLUSTER, each of which must answer;
-    a server without that cluster is one node."""
-    from server.settings import settings
-
-    if cluster := settings.ch_cluster:
-        source = f"clusterAllReplicas('{cluster}', {table})"
-        try:
-            rows: list[dict[str, Any]] = await ch.query_all(
-                sql.format(source=source) + " SETTINGS skip_unavailable_shards = 0", params
-            )
-            return rows
-        except Exception as e:
-            if error_code(e) != CLUSTER_DOESNT_EXIST:
-                raise
-    rows = await ch.query_all(sql.format(source=table), params)
-    return rows
-
-
 async def seen_now(ch: Any) -> list[Seen]:
-    rows = await across_replicas(ch, SEEN_SQL, "system.one")
+    """Each replica's host name, release and seconds since it started; every replica of
+    LOOM_CH_CLUSTER must answer."""
+    rows = await replica_rows(ch, "hostName() AS h, version() AS v, uptime() AS u")
     return [Seen(str(r["h"]), str(r["v"]), int(r["u"] or 0)) for r in rows]
 
 
 async def compatibility_pins(ch: Any) -> dict[str, str]:
     """Each replica's `compatibility` from the profiles Loom's user has on the connected
-    replica, the last of them that sets it; a replica with none is absent."""
+    replica, the last of them that sets it; a replica with none is absent. The stored
+    profiles are read: a query sent through clusterAllReplicas carries the sender's changed
+    settings to every replica, so getSetting('compatibility') would read the sender's value
+    everywhere."""
     row = await ch.query_one("SELECT currentProfiles() AS p")
     profiles = [str(p) for p in (row or {}).get("p") or ()]
     if not profiles:
         return {}
-    rows = await across_replicas(
-        ch, PINS_SQL, "system.settings_profile_elements", {"profiles": profiles}
+    rows = await replica_rows(
+        ch,
+        "hostName() AS h, profile_name, value AS c",
+        "system.settings_profile_elements",
+        "setting_name = 'compatibility' AND profile_name IN {profiles:Array(String)}",
+        {"profiles": profiles},
     )
     order = {p: i for i, p in enumerate(profiles)}
     pins: dict[str, tuple[int, str]] = {}
@@ -435,8 +416,12 @@ def _cmd_check(args: argparse.Namespace) -> int:
     from server.core import backup_points
 
     target = str(args.target)
-    if len(version_key(target)) < 2:
-        print(f"loom upgrade check: --target {target} is not a ClickHouse release", file=sys.stderr)
+    if len(version_key(target)) != RELEASE_NUMBERS:
+        print(
+            f"loom upgrade check: --target {target} is not a ClickHouse release as version() "
+            "prints it: give its four numbers, as soak-record prints them",
+            file=sys.stderr,
+        )
         return 2
     try:
         record = read_record(Path(args.soak_record))

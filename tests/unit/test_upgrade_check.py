@@ -177,6 +177,13 @@ def test_every_check_passing_names_the_compatibility_line_to_pin() -> None:
     assert "(`loom upgrade window`)" in lines[-1]
 
 
+def test_a_patch_upgrade_within_one_line_pins_that_line() -> None:
+    patch = "26.8.70.1"
+    lines, code = _check(target=patch, record=_record(_hourly(patch, 8)))
+    assert code == 0, _failed(lines)
+    assert "set compatibility = '26.8'" in lines[-1]
+
+
 def test_a_target_below_the_floor_is_refused() -> None:
     lines, code = _check(
         target="26.8.60.1", running=("26.8.50.1",), record=_record(_hourly("26.8.60.1", 8))
@@ -343,6 +350,17 @@ def test_the_command_exits_0_when_every_line_is_ok(
     assert out.startswith("soak period: 7 days\n") and "FAILED" not in out
 
 
+@pytest.mark.parametrize("target", ["26.9", "26.9.2", "26.9.2.7.1"])
+def test_a_target_that_is_not_four_numbers_exits_2(
+    target: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "soak.json"
+    path.write_text(_record(_hourly(TARGET, 8)).model_dump_json())
+    args = _main(["upgrade", "check", "--target", target, "--soak-record", str(path)])
+    assert args.func(args) == 2
+    assert "give its four numbers" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("text", ["{", '{"format": "loom-soak-record", "version": 1}', "[]"])
 def test_a_record_that_does_not_parse_exits_2(
     connected: list[_CH], tmp_path: Path, text: str, capsys: pytest.CaptureFixture[str]
@@ -448,6 +466,21 @@ def test_a_pin_lifted_inside_the_window_fails() -> None:
         "FAILED  compatibility was lifted inside the 24-hour window: a rollback is now a "
         "restore (docs/operations/upgrades.md#rollback)"
     ]
+
+
+def test_a_patch_upgrade_within_one_line_keeps_the_pin_check_named() -> None:
+    """`check` pins the oldest running line, which an upgrade within one line keeps: the
+    pin it asked for is kept, not taken for one lifted early."""
+    patch = "26.8.70.1"
+    seen = _replicas((patch, timedelta(hours=5)), (patch, timedelta(hours=2)))
+    lines, code = uc.window_lines(seen, {"ch-1": "26.8", "ch-2": "26.8"}, NOW)
+    assert code == 0 and lines[0].startswith("ok      keep compatibility = '26.8' until ")
+    later = _replicas((patch, timedelta(hours=30)), (patch, timedelta(hours=25)))
+    lines, code = uc.window_lines(later, {"ch-1": "26.8", "ch-2": "26.8"}, NOW)
+    assert (lines, code) == (
+        ["ok      lift compatibility now: after it a downgrade is a restore"],
+        0,
+    )
 
 
 def test_the_pin_is_read_from_the_stored_profiles_the_last_one_winning(

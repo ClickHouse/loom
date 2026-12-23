@@ -19,7 +19,7 @@ from server.core.usage_counters import RECALL_COUNT, usage_join
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 
 
-def _bucket_client_installed() -> bool:
+def bucket_client_installed() -> bool:
     """With a document bucket set, boto3 must be installed: an erasure or its
     census lists the bucket, and would otherwise stop partway on the import.
     Prints why and answers False when it is not."""
@@ -238,7 +238,7 @@ def _cmd_namespaces_gc(args: argparse.Namespace) -> int:
     themselves at the end of a run; this command is for the backlog and for
     runs that died before cleanup.
     """
-    if args.erase and not _bucket_client_installed():
+    if args.erase and not bucket_client_installed():
         return 2
     prefixes = (
         tuple(args.prefix) if args.prefix else (() if args.namespace else _gc_default_prefixes())
@@ -503,7 +503,7 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     """
     # Only a run that submits a saga needs the bucket client: a read-only one still
     # prints the table counts when a store cannot be read (`evidence_census`).
-    if (args.resume or args.erase) and not _bucket_client_installed():
+    if (args.resume or args.erase) and not bucket_client_installed():
         return 2
 
     async def _run(ch: Any) -> int:

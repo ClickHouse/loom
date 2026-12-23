@@ -891,7 +891,9 @@ def _probe_backups() -> dict[str, list[tuple[float, dict[str, str]]]]:
         result = client.query(sql)
         return [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
 
-    reading = backup_groups.restorable_set(backup_points.head_rows(rows(backup_points.RESTORABLE_SQL)))
+    reading = backup_groups.restorable_set(
+        backup_points.head_rows(rows(backup_points.RESTORABLE_SQL))
+    )
     series = backup_groups.age_series(reading, naive_utc_now())
     drill = backup_points.drill_of(rows(backup_points.LATEST_DRILL_SQL))
     series["restore_drill_failed"] = [] if drill is None else [(float(not drill.passed), {})]
@@ -911,7 +913,9 @@ def _probe_replicas() -> dict[str, list[tuple[float, dict[str, str]]]]:
     )
     if shape.kind == "unknown":
         return {"replicas_inactive": []}
-    inactive = 0 if shape.kind in ("single_server", "shared_storage") else shape.replicas - shape.active
+    inactive = (
+        0 if shape.kind in ("single_server", "shared_storage") else shape.replicas - shape.active
+    )
     return {"replicas_inactive": [(float(max(0, inactive)), {})]}
 
 

@@ -358,13 +358,6 @@ LITE: Final = (
 )
 
 
-def _span(t: timedelta) -> str:
-    seconds = max(0, int(t.total_seconds()))
-    if seconds < 3600:
-        return f"{seconds // 60}m"
-    return f"{seconds // 3600}h" if seconds < 48 * 3600 else f"{seconds // 86400}d"
-
-
 def duration_text(t: timedelta) -> str:
     """`45m`, `5h12m`, `4h`, `9d3h`: minutes below an hour, hours and minutes below two
     days, days and hours from there."""
@@ -396,12 +389,12 @@ def backups_check(reading: RestorableSet, now: datetime) -> tuple[CheckStatus, s
             repair,
         )
     ages = [
-        f"{g} {_span(now - reading.points[g])} ago"
+        f"{g} {duration_text(now - reading.points[g])} ago"
         if g in reading.points
         else f"{g}: no restorable point"
         for g in GROUPS
     ]
-    spans = ", ".join(_span(RECOVERY_POINT[g]) for g in GROUPS)
+    spans = ", ".join(duration_text(RECOVERY_POINT[g]) for g in GROUPS)
     detail = (
         f"restorable at migration head {reading.head}: {', '.join(ages)} (recovery points {spans})"
     )

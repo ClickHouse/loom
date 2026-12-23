@@ -1739,7 +1739,14 @@ before it starts and keeps that window:
    staging's own ClickHouse. Each run appends every replica's release and uptime to the
    file, naming each replica by a hash of its host name, and prints how long the release
    all of them run has soaked. The file is yours: Loom keeps no copy of it, and the command
-   refuses a file another deployment wrote. A CronJob does it on Kubernetes:
+   refuses a file another deployment wrote. It names the deployment by the id its
+   ClickHouse records at the first boot, which a restore of the governance backup brings
+   along: a staging seeded from production's backups records production's id, and the
+   check below refuses its record as production's own. Boot staging from an empty
+   ClickHouse, so it records an id of its own. A CronJob does it on Kubernetes. The chart
+   sets the ClickHouse address, login and cluster from its values, not in its Secret, so
+   the job sets them as staging's pods do; without `LOOM_CH_CLUSTER` it reads the replica
+   it connects to alone:
 
    ```yaml
    apiVersion: batch/v1
@@ -1759,6 +1766,19 @@ before it starts and keeps that window:
                - name: soak-record
                  image: <staging's Loom image>
                  command: [loom, upgrade, soak-record, --record, /soak/soak.json]
+                 env:
+                   - name: LOOM_INSTANCE_LABEL
+                     value: cron:soak-record
+                   - name: LOOM_CH_HOST
+                     value: <clickhouse.host>
+                   - name: LOOM_CH_PORT
+                     value: "<clickhouse.port>"
+                   - name: LOOM_CH_SECURE
+                     value: "<clickhouse.secure>"
+                   - name: LOOM_CH_USER
+                     value: <clickhouse.user>
+                   - name: LOOM_CH_CLUSTER
+                     value: <clickhouse.cluster>
                  envFrom:
                    - secretRef:
                        name: <staging's secret>
@@ -1777,9 +1797,10 @@ before it starts and keeps that window:
    loom upgrade check --target <release> --soak-record soak.json
    ```
 
-   It prints `soak period: 7 days` (`--soak-days N` sets another), then one `ok` or
-   `FAILED` line for each check, and exits 0 when every line is ok, 1 when one failed and 2
-   for a bad argument or a record it cannot read:
+   `<release>` is the four numbers `version()` prints, as `soak-record` prints them. It
+   prints `soak period: 7 days` (`--soak-days N` sets another), then one `ok` or `FAILED`
+   line for each check, and exits 0 when every line is ok, 1 when one failed and 2 for a bad
+   argument or a record it cannot read:
    - the target is at or above [the ClickHouse floor](#the-clickhouse-floor);
    - no replica runs a newer release than the target: a downgrade is a restore. When every
      replica already runs the target it answers `already running` and exits 0;

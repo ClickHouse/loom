@@ -59,6 +59,19 @@ async def test_all_historical_random_prefixes_end_including_retained_newer_live_
     assert world.retirement_rows and len(world.revokes) == 1
 
 
+async def test_a_cleanup_without_revoke_ends_each_connection_here_and_calls_no_provider(world):
+    """A restore drill's copy holds grants the deployment it was copied from still serves
+    on: its connections end locally, and no provider is asked to revoke or refresh one."""
+    account = world.rows[_KEY]
+    await connected_restore.restore_all(apply=True, ch=world, revoke=False)
+    assert not world.rows and not world.account_history and not world.source_history
+    assert world.retirement_rows
+    assert (
+        world.fences[accounts._fence_key(account.connection_id)].partition("/")[2].startswith("0")
+    )
+    assert world.revokes == world.refresh_requests == world.native_requests == []
+
+
 async def test_old_connected_history_retires_without_overwriting_foreign_shared_replacement(world):
     original = world.source
     assert original is not None

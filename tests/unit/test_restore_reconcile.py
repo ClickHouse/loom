@@ -696,8 +696,8 @@ def test_a_clickhouse_only_reconcile_ends_the_restored_connection_authority_firs
     monkeypatch.setattr(pg, "enabled", lambda: False)
     order: list[str] = []
 
-    async def cleanup(ch: Any, *, apply: bool, restored: Any) -> None:
-        assert restored is None
+    async def cleanup(ch: Any, *, apply: bool, restored: Any, revoke: bool) -> None:
+        assert restored is None and revoke
         order.append("cleanup")
         if fails:
             raise RuntimeError("provider unreachable")
@@ -919,7 +919,7 @@ def test_a_run_that_fails_or_is_refused_reports_its_recovery_target_not_met(
 
     points = journal_replay.parse_points([_now().isoformat()])
     report = journal_replay.new_report("clickhouse", points, apply=True, store="bucket")
-    cli_restore._end_report(report, None, [], code)
+    cli_restore.end_report(report, None, [], code)
     assert report.recovery_target_met is met
     assert ("recovery target: met" in capsys.readouterr().out) is met
 
@@ -2263,7 +2263,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
 ) -> None:
     _timed_steps(monkeypatch, ManualClock(t=100.0))
 
-    async def failing(ch: Any, *, apply: bool, restored: str) -> None:
+    async def failing(ch: Any, *, apply: bool, restored: str, revoke: bool) -> None:
         raise ValueError("a stored value")
 
     monkeypatch.setattr(cli_restore, "_restore_private_sources", failing)
@@ -2413,7 +2413,7 @@ def _reconcile_json(monkeypatch: pytest.MonkeyPatch, *, apply: bool) -> int:
     )
     asyncio.run(journal.append([genesis]))
     monkeypatch.setattr(governance_journal_store, "open_store", lambda **_: journal)
-    monkeypatch.setattr(hygiene, "_bucket_client_installed", lambda: True)
+    monkeypatch.setattr(hygiene, "bucket_client_installed", lambda: True)
     monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(_CH())))
     args = argparse.Namespace(
         restored="clickhouse",
@@ -2667,7 +2667,7 @@ def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
     async def none(*a: Any) -> list[Any]:
         return []
 
-    async def failing(ch: Any, *, apply: bool, restored: str) -> None:
+    async def failing(ch: Any, *, apply: bool, restored: str, revoke: bool) -> None:
         assert not apply and restored == "clickhouse"
         if raised == "refusal":
             # Connected restore's own refusal when a worker ran recently.
@@ -2708,7 +2708,7 @@ def test_apply_reports_a_private_source_failure_and_holds_publication(
     async def zero(*a: Any, **k: Any) -> int:
         return 0
 
-    async def failing(ch: Any, *, apply: bool, restored: str) -> None:
+    async def failing(ch: Any, *, apply: bool, restored: str, revoke: bool) -> None:
         assert apply and restored == "clickhouse"
         if raised == "refusal":
             raise RestoreRefused(await connected_restore.offline_refusal(_CH(live=1)))

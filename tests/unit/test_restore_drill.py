@@ -29,6 +29,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.observability import otel_probes
+from server.workers import pass_context
 from tests.unit import clickhouse_local
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -113,6 +114,10 @@ def test_a_drill_that_meets_every_condition_passes() -> None:
             "a ready vector index did not load its graphs or reads past the rescoring bound: "
             "its graph files did not restore with its parts",
         ),
+        (
+            {"errors": ["the index rebuild failed: RuntimeError"]},
+            "the index rebuild failed: RuntimeError",
+        ),
     ],
 )
 def test_each_failed_condition_is_one_reason(fields: dict[str, Any], reason: str) -> None:
@@ -165,7 +170,7 @@ class _Planes:
     def __init__(self, script: dict[str, list[list[IndexState]]]) -> None:
         self.script = script
         self.passes: dict[str, int] = dict.fromkeys(script, 0)
-        self.planes = {
+        self.planes: dict[str, Any] = {
             cls: SimpleNamespace(spec=SimpleNamespace(name=cls), store=None, hooks=None)
             for cls in script
         }
@@ -259,6 +264,141 @@ def test_a_failing_build_pass_ends_its_class(
     out = asyncio.run(restore_drill.rebuild(fake.planes, deadline=float("inf")))
     assert (out["documents"].rebuilt, out["documents"].failed) == (0, 0)
     assert "the documents build pass failed" in capsys.readouterr().out
+
+
+def test_each_build_pass_resumes_from_the_cursor_the_one_before_left(
+    monkeypatch: pytest.MonkeyPatch, no_wait: None
+) -> None:
+    """The hourly orphan sweep leaves its time as the cursor: a pass that resumed from
+    none would sweep on every pass of the drill."""
+    building = _state("a", vi.BUILDING, reset=3, built_for=3)
+    fake = _Planes(
+        {
+            "documents": [
+                [building],
+                [building],
+                [building],
+                [_state("a", vi.READY, reset=3, built_for=3)],
+            ]
+        }
+    )
+    resumed: list[str] = []
+
+    async def run_once(plane: Any) -> dict[str, int]:
+        resumed.append(pass_context.resume_cursor())
+        if not resumed[-1]:
+            pass_context.set_cursor("swept-at-1")
+        return await fake.run_once(plane)
+
+    async def rebuilt() -> tuple[dict[str, IndexRebuild], Any]:
+        out = await restore_drill.rebuild(fake.planes, deadline=float("inf"))
+        return out, pass_context.current()
+
+    monkeypatch.setattr(index_state, "build_states", fake.build_states)
+    monkeypatch.setattr(build, "run_once", run_once)
+    out, bound = asyncio.run(rebuilt())
+    assert out["documents"].rebuilt == 1 and bound is None
+    assert resumed == ["", "swept-at-1", "swept-at-1"]
+
+
+# -- the warm-up -----------------------------------------------------------------------------
+
+
+class _Store:
+    """A class's index store: one stored vector per scope, its graph load, its estimate."""
+
+    def __init__(self, *, estimate: int = 10, load_error: Exception | None = None) -> None:
+        self.estimate, self.load_error = estimate, load_error
+
+    async def sample(self, org: str, namespace: str, *, model: str, vectors: int) -> list[str]:
+        return ["key-1"]
+
+    async def load_probe(self, org: str, namespace: str, **_: Any) -> str:
+        if self.load_error is not None:
+            raise self.load_error
+        return ""
+
+    async def parts(self, org: str, namespace: str, *, model: str) -> dict[str, int]:
+        return {"estimate": self.estimate}
+
+
+def _warm_planes(store: _Store, model: Any = lambda: "model-1") -> dict[str, Any]:
+    return {
+        "documents": SimpleNamespace(
+            spec=SimpleNamespace(name="documents"), store=store, hooks=SimpleNamespace(model=model)
+        )
+    }
+
+
+@pytest.fixture
+def ready_scopes(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def build_states(_spec: Any) -> list[IndexState]:
+        return [
+            _state("docs", vi.READY, reset=1, built_for=1),
+            _state("off", vi.READY, reset=1, built_for=1, method=vi.BRUTE_FORCE),
+        ]
+
+    monkeypatch.setattr(index_state, "build_states", build_states)
+
+
+def test_the_warm_up_loads_each_ready_hnsw_scope_and_times_it(ready_scopes: None) -> None:
+    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(_Store())))
+    assert list(warm) == ["documents:acme/docs"] and graphs
+
+
+def test_a_graph_that_does_not_load_is_not_restored(
+    ready_scopes: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _Store(load_error=RuntimeError("no index files"))
+    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(store)))
+    assert warm == {} and not graphs
+    assert "the graphs of documents:acme/docs did not load" in capsys.readouterr().out
+
+
+def test_a_scope_that_reads_past_the_rescoring_bound_lost_its_graphs(ready_scopes: None) -> None:
+    store = _Store(estimate=vi.RESCORING_BOUND_ROWS)
+    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(store)))
+    assert list(warm) == ["documents:acme/docs"] and not graphs
+
+
+def _measured(monkeypatch: pytest.MonkeyPatch, by_class: dict[str, Any]) -> Any:
+    async def reconcile(*_a: Any, **_k: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(restore, "reconcile", reconcile)
+    monkeypatch.setattr(restore, "end_report", lambda *a: None)
+    journal: Any = SimpleNamespace(points=[SimpleNamespace(point=NOW)], report=None)
+    return asyncio.run(
+        restore_drill.measure(
+            None, journal, Path("unused"), deadline=float("inf"), by_class=by_class
+        )
+    )
+
+
+def test_a_warm_up_that_raises_is_a_finding_and_the_report_is_still_written(
+    monkeypatch: pytest.MonkeyPatch, ready_scopes: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_embedder() -> str:
+        raise RuntimeError("no embedder configured")
+
+    out = _measured(monkeypatch, _warm_planes(_Store(), model=no_embedder))
+    assert out.reconcile_exit == 0 and not out.graphs_restored
+    assert [e.split(":")[0] for e in out.errors] == ["the warm-up failed"]
+    assert "RuntimeError" in out.errors[0] and "no embedder" not in out.errors[0]
+    assert "the warm-up failed" in capsys.readouterr().err
+
+
+def test_a_rebuild_whose_states_do_not_read_is_a_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unreadable(_spec: Any) -> list[IndexState]:
+        raise RuntimeError("state table missing")
+
+    monkeypatch.setattr(index_state, "build_states", unreadable)
+    out = _measured(monkeypatch, _warm_planes(_Store()))
+    assert out.index_rebuild == {}
+    assert [e.split(":")[0] for e in out.errors] == [
+        "the index rebuild failed",
+        "the warm-up failed",
+    ]
 
 
 # -- record ----------------------------------------------------------------------------------
@@ -413,10 +553,11 @@ def drill_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             StepTime(step="restore", started="", seconds=100.0),
             StepTime(step="migrate", started="", seconds=5.0),
         ]
-        return seen.get("restore_code", 0)
+        return int(seen.get("restore_code", 0))
 
     async def reconcile(restored: str, point: datetime, **kwargs: Any) -> int:
         seen["reconcile"] = (restored, point, kwargs["apply"], kwargs["journal"].read_only)
+        seen["revoke"] = kwargs["revoke"]
         kwargs["steps"].append(StepTime(step="journal_census", started="", seconds=2.0))
         return 0
 
@@ -424,13 +565,9 @@ def drill_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["connections"] += 1
         return asyncio.run(go(object()))
 
-    async def nothing_serves() -> str:
-        return ""
-
     monkeypatch.setattr(backup, "restore_groups", restore_groups)
     monkeypatch.setattr(restore, "reconcile", reconcile)
     monkeypatch.setattr(restore_drill, "run_connected", run_connected)
-    monkeypatch.setattr(restore_drill, "_postgres_serves", nothing_serves)
     monkeypatch.setattr(restore_drill, "planes", dict)
     monkeypatch.setattr(journal_store, "configured", lambda: "")
     return seen
@@ -450,6 +587,9 @@ def test_run_restores_with_no_loop_then_runs_every_later_step_on_one_connection(
         True,
         True,
     )
+    # The copy's connected accounts end on the drill deployment alone: no provider revokes
+    # a grant production still serves on.
+    assert drill_env["revoke"] is False
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     report = DrillReport.model_validate_json(path.read_text())
     assert report.loom_version == __version__
@@ -510,3 +650,70 @@ def test_run_refuses_a_partial_or_unreadable_source_list(
     )
     assert args.func(args) == 2
     assert why in capsys.readouterr().err
+
+
+# -- a Postgres that serves ---------------------------------------------------------------
+
+
+@pytest.fixture
+def drill_postgres(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The drill under the Postgres authority, its leases table answering `state`."""
+    from server.core import leases, pg
+
+    state: dict[str, Any] = {"table": True, "live": 0, "error": None, "closed": 0}
+
+    async def fetchval(_sql: str, *_a: Any) -> Any:
+        if state["error"] is not None:
+            raise state["error"]
+        return state["table"]
+
+    async def live_rows(_prefix: str) -> int:
+        return int(state["live"])
+
+    async def close_pool() -> None:
+        state["closed"] += 1
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    monkeypatch.setattr(pg, "close_pool", close_pool)
+    monkeypatch.setattr(leases, "live_rows", live_rows)
+    return state
+
+
+def test_a_postgres_with_live_leases_is_a_running_deployments(
+    drill_postgres: dict[str, Any],
+) -> None:
+    assert restore_drill._postgres_serves() == ""
+    drill_postgres["live"] = 2
+    assert restore_drill._postgres_serves() == restore_drill.LIVE_LEASES
+    drill_postgres["table"] = False  # not migrated yet: no process holds a lease there
+    assert restore_drill._postgres_serves() == ""
+    drill_postgres["error"] = OSError("connection refused")
+    assert restore_drill._postgres_serves().startswith(
+        "the leases of LOOM_PG_DSN could not be read"
+    )
+    assert drill_postgres["closed"] == 4
+
+
+def test_a_serving_postgres_refuses_the_drill_before_the_restore(
+    drill_postgres: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from server.cli import hygiene
+
+    def restore_groups(*_a: Any, **_k: Any) -> int:
+        raise AssertionError("the restore ran against a serving Postgres")
+
+    drill_postgres["live"] = 1
+    monkeypatch.setattr(backup, "restore_groups", restore_groups)
+    monkeypatch.setattr(journal_store, "configured", lambda: "bucket")
+    monkeypatch.setattr(hygiene, "bucket_client_installed", lambda: True)
+    path = tmp_path / "drill.json"
+    args = argparse.Namespace(
+        capacity_class="10m", sources=[f"{g}={p}" for g, p in PATHS], report=str(path)
+    )
+    assert restore_drill._cmd_run(args) == 2
+    assert restore_drill.LIVE_LEASES in capsys.readouterr().err
+    assert not path.exists()

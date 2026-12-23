@@ -1426,7 +1426,9 @@ def _probe(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> dict[
     sql: list[str] = []
     no_drill = SimpleNamespace(column_names=["status", "finished_at", "detail"], result_rows=[])
     client = SimpleNamespace(
-        query=lambda q: sql.append(q) or (no_drill if q == backup_points.LATEST_DRILL_SQL else result)
+        query=lambda q: (
+            sql.append(q) or (no_drill if q == backup_points.LATEST_DRILL_SQL else result)
+        )
     )
     monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
     series = otel_probes._probe_backups()

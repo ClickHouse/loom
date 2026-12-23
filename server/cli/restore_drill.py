@@ -4,25 +4,31 @@ sized for (`backup_groups.RECOVERY_TIME`), and its record on production.
 
 `run` goes on a ClickHouse of its own, empty, with every worker off and no client on its
 address, whose `LOOM_CH_DATABASE` is production's (`RESTORE` finds each table under the
-name it was backed up with) and whose Keeper or `keeper_map_path_prefix` is its own. It
-reads production's `backup_destination`, governance journal store (read-only credentials)
-and sealing root. Steps, each timed:
+name it was backed up with) and whose Keeper or `keeper_map_path_prefix` is its own, as its
+Postgres and its document bucket are. It reads production's `backup_destination`,
+governance journal store (read-only credentials) and sealing root. Under the Postgres
+authority it refuses a Postgres whose leases a running process keeps, before the restore
+writes there. Steps, each timed:
 
 1. migrate and restore every group (`backup.restore_groups`), which refuses a target that
    holds a table, and KeeperMap paths a running deployment heartbeats on;
 2. reconcile from each group's point with the journal read only (`restore.reconcile`): the
-   drill never appends to production's journal;
+   drill never appends to production's journal, and it ends the copy's connected accounts
+   on the drill deployment alone, asking no provider to revoke a grant production still
+   serves on;
 3. build every vector index the reconcile left to build again, with the build passes run
    in this process, until each is ready or failed or the recovery time is spent;
 4. load each ready index's graphs once, as a replica's first search does, and check each
    still reads within the rescoring bound its build was called ready under (the graph files
    restored with its parts);
-5. the erasure residue census of every erasure the reconcile ran again.
+5. the erasure residue census the reconcile ran, which only a deployment with no Postgres
+   authority runs: under it the restored ClickHouse sits beside a Postgres that holds what
+   people wrote after an erasure, and a census would count that.
 
 The drill passes when the whole run, the rebuild included, fits the recovery time, the
-reconcile exits 0, the census finds nothing, every reset index is built again and every
-ready index kept its graphs. The report (owner-only) holds ids and timings only; `record`
-writes it, without the per-scope timings, as a `drill` row of production's
+reconcile exits 0, the census finds nothing, every reset index is built again, every ready
+index kept its graphs and no step raised. The report (owner-only) holds ids and timings
+only; `record` writes it, without the per-scope timings, as a `drill` row of production's
 `loom.backup_points`, which `loom doctor` and `LoomRestoreDrillFailed` read.
 """
 
@@ -58,6 +64,10 @@ CAPACITY_CLASSES: Final = get_args(CapacityClass)
 REBUILD_POLL_S: Final = 1.0
 # The most scopes whose warm-up time the report names one by one.
 WARM_SCOPES: Final = 10_000
+OWN_POSTGRES: Final = "give the drill a Postgres of its own, restored from production's"
+LIVE_LEASES: Final = (
+    f"Postgres holds live leases: LOOM_PG_DSN reaches a running deployment; {OWN_POSTGRES}"
+)
 
 
 class _Model(BaseModel):
@@ -102,6 +112,7 @@ class DrillReport(_Model):
     index_rebuild: dict[str, IndexRebuild]  # vector class -> its rebuild; {} with none reset
     graphs_restored: bool
     scopes_warm_s: dict[str, float] = Field(default_factory=dict, max_length=WARM_SCOPES)
+    errors: list[str] = []  # each step that raised: its error's type and code, never a value
     verdict: Literal["passed", "failed"]
     reasons: list[str] = []
 
@@ -135,7 +146,7 @@ def verdict(report: DrillReport) -> list[str]:
             "a ready vector index did not load its graphs or reads past the rescoring bound: "
             "its graph files did not restore with its parts"
         )
-    return reasons
+    return reasons + report.errors
 
 
 def _seconds(s: float) -> timedelta:
@@ -157,6 +168,7 @@ class Measured:
     scopes_warm_s: dict[str, float] = field(default_factory=dict)
     warm_up_s: float = 0.0
     graphs_restored: bool = True
+    errors: list[str] = field(default_factory=list)
 
 
 def planes() -> dict[str, Plane]:
@@ -186,11 +198,14 @@ def ended(state: IndexState) -> str:
 async def rebuild(by_class: Mapping[str, Plane], deadline: float) -> dict[str, IndexRebuild]:
     """Every `hnsw` scope whose index is not ready for its newest reset, built again by the
     class's build pass run in this process, until each is ready or failed or `deadline`
-    (monotonic) passes. One entry per class with a scope to build."""
+    (monotonic) passes. One entry per class with a scope to build. Each pass is bound as a
+    worker pass resuming from the cursor the class's previous pass left, so the hourly
+    orphan sweep runs hourly here too."""
     from server.core.ch import set_query_tag
     from server.core.vectors.index import build
     from server.core.vectors.index import domain as vi
     from server.core.vectors.index import state as index_state
+    from server.workers import pass_context
 
     pending: dict[str, set[tuple[str, str]]] = {}
     for cls, plane in by_class.items():
@@ -200,28 +215,34 @@ async def rebuild(by_class: Mapping[str, Plane], deadline: float) -> dict[str, I
     reset = {cls: len(scopes) for cls, scopes in pending.items()}
     counts: dict[str, Counter[str]] = {cls: Counter() for cls in pending}
     seconds: dict[str, float] = {}
+    cursors: dict[str, str] = {}
     start = time.monotonic()
-    while any(pending.values()) and time.monotonic() < deadline:
-        for cls, scopes in pending.items():
-            if not scopes:
-                continue
-            plane = by_class[cls]
-            set_query_tag(f"restore_drill.rebuild.{cls}")
-            try:
-                await build.run_once(plane)
-            except Exception as e:  # noqa: BLE001 — a failing pass ends the class's rebuild, a finding of the drill
-                print(f"loom restore-drill: the {cls} build pass failed: {error_with_code(e)}")
-                scopes.clear()
-                continue
-            for s in await index_state.build_states(plane.spec):
-                if (s.org, s.namespace) in scopes and (outcome := ended(s)):
-                    counts[cls][outcome] += 1
-                    scopes.discard((s.org, s.namespace))
-            if not scopes:
-                seconds[cls] = time.monotonic() - start
-        if any(pending.values()):
-            await asyncio.sleep(REBUILD_POLL_S)
-    set_query_tag("")
+    try:
+        while any(pending.values()) and time.monotonic() < deadline:
+            for cls, scopes in pending.items():
+                if not scopes:
+                    continue
+                plane = by_class[cls]
+                set_query_tag(f"restore_drill.rebuild.{cls}")
+                ctx = pass_context.begin(f"restore_drill.{cls}", resume_cursor=cursors.get(cls, ""))
+                try:
+                    await build.run_once(plane)
+                except Exception as e:  # noqa: BLE001 — a failing pass ends the class's rebuild, a finding of the drill
+                    print(f"loom restore-drill: the {cls} build pass failed: {error_with_code(e)}")
+                    scopes.clear()
+                    continue
+                cursors[cls] = ctx.cursor or ctx.resume_cursor
+                for s in await index_state.build_states(plane.spec):
+                    if (s.org, s.namespace) in scopes and (outcome := ended(s)):
+                        counts[cls][outcome] += 1
+                        scopes.discard((s.org, s.namespace))
+                if not scopes:
+                    seconds[cls] = time.monotonic() - start
+            if any(pending.values()):
+                await asyncio.sleep(REBUILD_POLL_S)
+    finally:
+        pass_context.clear()
+        set_query_tag("")
     return {
         cls: IndexRebuild(
             reset=reset[cls],
@@ -277,18 +298,39 @@ async def warm_up(by_class: Mapping[str, Plane]) -> tuple[dict[str, float], bool
     return warm, graphs
 
 
-async def _postgres_serves() -> str:
-    """Why the drill's Postgres reaches a running deployment, or ''. Under the Postgres
-    authority a reconcile writes there (its holds and index resets), so a Postgres whose
-    leases a process keeps is production's."""
+def _postgres_serves() -> str:
+    """Why the drill's Postgres may be a running deployment's, or ''. Under the Postgres
+    authority the restore's migrations and the reconcile write there, so it is read before
+    the restore, on a loop of its own: a Postgres whose leases a process keeps is a running
+    deployment's, one not migrated yet holds none, and one that cannot be read may serve."""
+    from server.cli._proc import run_interruptible
     from server.core import leases, pg
 
-    if pg.enabled() and await leases.live_rows(""):
+    if not pg.enabled():
+        return ""
+
+    async def _live() -> int:
+        try:
+            if not await pg.fetchval("SELECT to_regclass('loom.leases') IS NOT NULL"):
+                return 0
+            return await leases.live_rows("")
+        finally:
+            await pg.close_pool()
+
+    try:
+        live = run_interruptible(_live())
+    except Exception as e:  # noqa: BLE001 — a Postgres the drill cannot read may serve: it refuses
         return (
-            "loom restore-drill: Postgres holds live leases: LOOM_PG_DSN reaches a running "
-            "deployment. Give the drill a Postgres of its own, restored from production's"
+            f"the leases of LOOM_PG_DSN could not be read ({error_with_code(e)}), so it may "
+            f"reach a running deployment; {OWN_POSTGRES}"
         )
-    return ""
+    return LIVE_LEASES if live else ""
+
+
+def _failure(out: Measured, step: str, e: Exception) -> None:
+    """A step that raised, as a finding of the drill: printed, and a reason of its verdict."""
+    out.errors.append(f"{step} failed: {error_with_code(e)}")
+    print(f"loom restore-drill: {out.errors[-1]}", file=sys.stderr)
 
 
 async def measure(
@@ -299,14 +341,11 @@ async def measure(
     deadline: float,
     by_class: Mapping[str, Plane],
 ) -> Measured:
-    """The reconcile, the rebuild, the warm-up and the census, on one connection."""
+    """The reconcile, the rebuild, the warm-up and the census, on one connection. A step
+    that raises is a finding of the drill, and the steps after it still run."""
     from server.cli import journal_replay, restore
 
     out = Measured()
-    if why := await _postgres_serves():
-        print(why, file=sys.stderr)
-        out.reconcile_exit = 2
-        return out
     steps: list[StepTime] = []
     start = time.monotonic()
     try:
@@ -314,6 +353,8 @@ async def measure(
             "clickhouse",
             journal_replay.earliest(journal.points),
             apply=True,
+            # The copy's connected accounts hold the grants production still serves on.
+            revoke=False,
             ch=ch,
             steps=steps,
             journal=journal,
@@ -321,14 +362,21 @@ async def measure(
     except Exception as e:  # noqa: BLE001 — a reconcile that raises is the drill's finding, in its verdict
         print(f"loom restore-drill: the reconcile failed: {error_with_code(e)}", file=sys.stderr)
     finally:
-        restore._end_report(journal.report, reconcile_report, steps, out.reconcile_exit)
+        restore.end_report(journal.report, reconcile_report, steps, out.reconcile_exit)
     out.census_s = sum(s.seconds for s in steps if s.step == "journal_census")
     out.reconcile_s = time.monotonic() - start - out.census_s
     start = time.monotonic()
-    out.index_rebuild = await rebuild(by_class, deadline)
+    try:
+        out.index_rebuild = await rebuild(by_class, deadline)
+    except Exception as e:  # noqa: BLE001 — a rebuild that raises is the drill's finding, in its verdict
+        _failure(out, "the index rebuild", e)
     out.index_rebuild_s = time.monotonic() - start
     start = time.monotonic()
-    out.scopes_warm_s, out.graphs_restored = await warm_up(by_class)
+    try:
+        out.scopes_warm_s, out.graphs_restored = await warm_up(by_class)
+    except Exception as e:  # noqa: BLE001 — a warm-up that raises is the drill's finding, in its verdict
+        _failure(out, "the warm-up", e)
+        out.graphs_restored = False  # not seen restored
     out.warm_up_s = time.monotonic() - start
     return out
 
@@ -367,7 +415,7 @@ def run(capacity_class: CapacityClass, pairs: Sequence[tuple[str, str]], report_
         )
         return code
     points = {g: parse_path(p).replay_from.replace(tzinfo=UTC) for g, p in pairs}
-    group_points = journal_replay.parse_points([f"{g}={t.isoformat()}" for g, t in points.items()])
+    group_points = [journal_replay.GroupPoint(g, points[g]) for g in GROUPS]
     report = journal_replay.new_report(
         "clickhouse", group_points, apply=True, store=journal_store.configured()
     )
@@ -375,7 +423,7 @@ def run(capacity_class: CapacityClass, pairs: Sequence[tuple[str, str]], report_
         group_points, report, journal_store.open_store(read_only=True), read_only=True
     )
     reconcile_path = reconcile_report_path(report_path)
-    with restore._bulk_deadline(argparse.Namespace(dry_run=False, restored="clickhouse")):
+    with restore.bulk_deadline(dry_run=False, restored="clickhouse"):
         measured = run_connected(
             lambda ch: measure(ch, journal, reconcile_path, deadline=deadline, by_class=planes()),
             org_free=writes("reconciles and rebuilds the drill deployment's restored copy"),
@@ -405,6 +453,7 @@ def run(capacity_class: CapacityClass, pairs: Sequence[tuple[str, str]], report_
         index_rebuild=measured.index_rebuild,
         graphs_restored=measured.graphs_restored,
         scopes_warm_s=measured.scopes_warm_s,
+        errors=measured.errors,
         verdict="passed",
     )
     if reasons := verdict(drill):
@@ -506,7 +555,7 @@ def _add_restore_drill_parser(sub: Any) -> None:
 
 def _refusal(args: argparse.Namespace) -> tuple[list[tuple[str, str]], str]:
     """The (group, path) pairs, or why the drill may not start."""
-    from server.cli.hygiene import _bucket_client_installed
+    from server.cli.hygiene import bucket_client_installed
     from server.cli.restore_report import refusal
     from server.core import governance_journal_store as journal_store
 
@@ -534,8 +583,10 @@ def _refusal(args: argparse.Namespace) -> tuple[list[tuple[str, str]], str]:
             "the drill reconciles from the governance journal: set "
             "LOOM_GOVERNANCE_JOURNAL_STORE to production's store, with read-only credentials"
         )
-    if not _bucket_client_installed():
+    if not bucket_client_installed():
         return [], "an erasure the reconcile runs again lists the document bucket"
+    if why := _postgres_serves():
+        return [], why
     return pairs, ""
 
 
@@ -548,7 +599,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_record(args: argparse.Namespace) -> int:
-    from server.cli.backup import _actor
+    from server.cli.backup import cli_actor
     from server.core import backup_points
 
     path = Path(args.report)
@@ -557,7 +608,7 @@ def _cmd_record(args: argparse.Namespace) -> int:
     except ValueError as e:
         print(f"loom restore-drill record: {path}: {e}", file=sys.stderr)
         return 2
-    row = drill_row(report, actor=_actor())
+    row = drill_row(report, actor=cli_actor())
 
     async def _go(ch: Any) -> int:
         await backup_points.record(row, ch=ch)

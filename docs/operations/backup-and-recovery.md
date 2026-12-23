@@ -294,17 +294,24 @@ time runs from an empty ClickHouse to the last vector index the reconcile reset 
 again.
 
 The drill deployment holds a copy of production's data, erased people's rows included
-until the reconcile erases them again. Give it:
+until the reconcile erases them again. It writes to every store it is given but the two
+it reads, so none of these may be production's:
 
 - a ClickHouse of its own, empty, whose Keeper or `keeper_map_path_prefix` is its own, with
   `LOOM_CH_DATABASE` equal to production's: `RESTORE` finds each table under the name it
   was backed up with, and that name also gives it production's KeeperMap paths, which on a
   shared Keeper its migrate and rebuild would read and write;
-- production's `backup_destination`, governance journal store (with read-only credentials;
-  the drill never appends to it), sealing root and embedder;
 - under the Postgres authority, a Postgres of its own restored from production's to the
-  content backup's point: the drill refuses a Postgres whose leases a running process keeps;
-- every worker off (`LOOM_BACKGROUND_WORKERS=off`) and no client on its address.
+  content backup's point. Before the restore, whose migrations write there, the drill
+  refuses a Postgres whose leases a running process keeps, or whose leases it cannot read;
+- a document bucket of its own, or none: an erasure the reconcile runs again deletes the
+  scope's objects from the bucket it is given, which in production's bucket would take
+  what the person stored after the erasure.
+
+It reads production's `backup_destination` and governance journal store, each with
+read-only credentials (the drill never appends to the journal), and takes production's
+sealing root, which opens the journal's records, and embedder. Run it with every worker
+off (`LOOM_BACKGROUND_WORKERS=off`) and no client on its address.
 
 Then, on the drill deployment, with the paths `loom backup run` printed for each group:
 
@@ -320,17 +327,22 @@ It runs and times each step:
    which refuses a database that holds a table and KeeperMap paths a running deployment
    heartbeats on, so a drill never touches a deployment that serves;
 2. `loom reconcile --restored clickhouse` from each group's point with the governance
-   journal read only, its report written to `drill.json.reconcile.json`;
+   journal read only, its report written to `drill.json.reconcile.json`. It ends the
+   copy's connected accounts and crawl sources on the drill deployment alone, and asks no
+   provider to revoke a grant: production still serves on those grants;
 3. the build of every vector index the reconcile left to build again, by the build passes
    run in the command itself, until each is ready or failed or the recovery time is spent;
 4. the load of each ready index's graphs, as a replica's first search does, and a check that
    each still reads within the rescoring bound its build was called ready under: a part
    whose graph files did not restore is scanned whole;
-5. the erasure residue census of each erasure the reconcile ran again.
+5. on a deployment with no Postgres authority, the erasure residue census of each erasure
+   the reconcile ran again. Under the Postgres authority the reconcile runs no census, so
+   the drill reads none: the restored ClickHouse sits beside a Postgres that holds what
+   people wrote after an erasure, and a census would count it.
 
 The drill passes when the whole run fits the recovery time, the reconcile exits 0, the
-census finds no row, every reset index is ready again and every ready index kept its
-graphs. The report (`drill.json`, owner-only) holds each step's seconds, the rebuild per
+census finds no row, every reset index is ready again, every ready index kept its graphs
+and no step raised. The report (`drill.json`, owner-only) holds each step's seconds, the rebuild per
 vector class with the count of indexes the reconcile reset, ids and the verdict with a
 reason for each failed condition; it never holds a value. The command exits 0 when the
 drill passed and 1 when it failed. Tear the drill deployment down afterwards.
