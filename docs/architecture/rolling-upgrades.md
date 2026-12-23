@@ -15327,7 +15327,7 @@ in ClickHouse as before.
      that a labelled memory and document keep their label through a version write by each
      build.
 
-667. **A private chat channel in a source's answer, per viewer** (no migration; no stored
+672. **A private chat channel in a source's answer, per viewer** (no migration; no stored
      shape; wire change on `knowledge.source.list`, `.inspect` and `.update`). N shows a
      private channel of a chat source, in `channels` and in `items`, in full to a reader
      one of its copies' access lists admits, with `documents` counted over those copies;
@@ -15398,7 +15398,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `knowledge.source.list` and `inspect` to a platform admin and to the namespace's admin on
   the base build within what this build answers the same caller, channel by channel and
   field by field, this build shows that admin the channel by name, and neither build
-  shows a viewer the channel or its id (`private_channels_across`, rule 667; skipped
+  shows a viewer the channel or its id (`private_channels_across`, rule 672; skipped
   where the base build reads no private channel);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
