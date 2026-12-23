@@ -1426,10 +1426,13 @@ async def _rewrite_retrying(
     run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], d: LoadedDoc, p: Plan
 ) -> Rewritten:
     """The rewrite, and once more over a fresh head when the head moved since the load.
-    A fresh head with nothing to change is recorded in place of the one planned, with no
-    turn removed: a turn of the planned head it still holds is kept by its own match (a
-    name alone, say), not one the saga removed that came back, and the versions below it
-    go as below any recorded document."""
+    When the fresh head has nothing to change, the planned head is recorded again with no
+    turn removed: a turn of it the fresh head still holds is kept by its own match (a name
+    alone, say), not one the saga removed that came back. The record keeps the planned
+    head's revision, so a decision mined late from the fresh head, which stays, is not
+    purged (`speaker_decisions.late_edges` reads up to that revision); the versions below
+    the fresh head go as below any recorded document, and `_count_documents` counts the
+    document as one whose head moved past the record, with no turn removed."""
     r = await speaker_documents.rewrite_document(
         run.org, ns, d, p.m, p.retitle_at, erasure_id=run.erasure_id, actor=run.actor
     )
@@ -1441,7 +1444,7 @@ async def _rewrite_retrying(
     again = plan_document(run, ns, fresh, sel)
     if again is None or not again.writes():
         kept = again or Plan(m=_NO_MATCH, retitle_at=None, title_kept=False, new=p.new)
-        await run.record([("document", ns, fresh.source_uri, kept.value(fresh))])
+        await run.record([("document", ns, d.source_uri, kept.value(d))])
         return Rewritten(False, False, fresh.row.revision, 0, 0, False)
     await run.record([("document", ns, fresh.source_uri, again.value(fresh))])
     r = await speaker_documents.rewrite_document(

@@ -301,7 +301,7 @@ async def _recorded_planning(run: speaker_saga.SpeakerRun) -> None:
 
 async def test_a_late_edge_from_a_recorded_document_is_purged(world: World) -> None:
     late = (NS, "extractor", "-", "-", "late")
-    world.late[NS] = [late]
+    world.late[NS] = [(late, PLANNING, 2)]
     run = _run(world)
     await _recorded_planning(run)
     await speaker_saga.step_decisions(run)
@@ -956,7 +956,8 @@ async def test_the_census_counts_a_late_decision_of_two_pages_once(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(speaker_saga, "ITEM_PAGE", 1)
-    world.late[NS] = [(NS, "extractor", "-", "-", "late")]
+    late = (NS, "extractor", "-", "-", "late")
+    world.late[NS] = [(late, PLANNING, 2), (late, STANDUP, 2)]
     run = _run(world)
     rev = speaker_items.dumps({"rev": 2})
     await run.record([("document", NS, uri, rev) for uri in (PLANNING, STANDUP)])
@@ -1244,7 +1245,7 @@ async def test_late_and_read_back_decisions_outside_the_reach_are_counted_not_pu
 ) -> None:
     late_here, late_there = (NS, "extractor", "-", "-", "late"), ("ops", "x", "-", "-", "l2")
     back_here, back_there = (NS, "extractor", "-", "-", "back"), ("sales", "x", "-", "-", "b2")
-    world.late[NS] = [late_here, late_there]
+    world.late[NS] = [(late_here, PLANNING, 2), (late_there, PLANNING, 2)]
     world.logins = ("octo-ana",)
     cited: list[list[str]] = []
 
@@ -1930,7 +1931,9 @@ async def test_a_released_mirror_head_written_since_naming_the_person_by_name_al
 # since that names the person by a name alone, while the document's record still names
 # the turns the first plan removed: that head holds one of them byte for byte, which the
 # census counts as a removed turn back, so every resume reruns the rewrite, which keeps
-# the head again, and the saga never completes.
+# the head again, and the saga never completes. Or when the record names the kept head's
+# revision: a decision mined from that head, which stays, would read as one mined late
+# from a head the saga rewrote, and be purged whatever it quotes.
 async def test_a_mirror_head_written_during_the_rewrite_naming_the_person_by_name_alone_is_kept(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1953,15 +1956,21 @@ async def test_a_mirror_head_written_during_the_rewrite_naming_the_person_by_nam
         return await rewrite(org, ns, d, *args, **kw)
 
     monkeypatch.setattr(speaker_documents, "rewrite_document", written_since)
+    # A decision the extractor mines from the kept head once it is written.
+    mined = (MIRROR, "extractor", "-", "-", "from-the-kept-head")
+    world.late[MIRROR] = [(mined, PLANNING, named.row.revision)]
     world.preview()
     world.live_mirrors = {NS: MIRROR}
     run = _from_preview(world, names=["Ana Ruiz"], mirrors={MIRROR: "include"})
     await _all_steps(run)
     assert world.rewritten == []
     assert world.head(PLANNING, ns=MIRROR).text == named.text
-    assert world.recorded("document", MIRROR)[PLANNING]["removed"] == []
+    value = world.recorded("document", MIRROR)[PLANNING]
+    assert (value["rev"], value["removed"], value["turns"]) == (said.row.revision, [], 0)
     assert (MIRROR, PLANNING) not in world.versions
+    assert run.detail["mirror_lines"] == {MIRROR: 1}
     assert await _resume_until_clean(run) == [{}]
+    assert mined not in {k for keys in world.purged_keys for k in keys}
 
 
 # Fails when the release of a held mirror copy applies the choices made for the document

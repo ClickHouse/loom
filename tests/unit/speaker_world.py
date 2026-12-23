@@ -274,7 +274,8 @@ class World:
     holds: dict[tuple[str, str], tuple[int, ...]] = field(default_factory=dict)
     # address -> what find_decisions answers for that document
     quoting: dict[str, list[FoundDecision]] = field(default_factory=dict)
-    late: dict[str, list[MemoryKey]] = field(default_factory=dict)
+    # namespace -> the edges mined late there: (decision key, source_uri, doc_revision)
+    late: dict[str, list[tuple[MemoryKey, str, int]]] = field(default_factory=dict)
     # the store's clock, which stamps an edge's changed_at, and the cut late_edges read
     edge_now: datetime = WHEN
     late_since: list[datetime] = field(default_factory=list)
@@ -735,9 +736,19 @@ class World:
             w.stored_keys -= set(keys) - w.unconfirmed
             return sorted(set(keys) & w.unconfirmed)
 
-        async def late_edges(org: str, ns: str, revisions: Any, since: Any) -> list[MemoryKey]:
+        async def late_edges(
+            org: str, ns: str, revisions: Mapping[str, int], since: Any
+        ) -> list[MemoryKey]:
+            """As production reads them: an edge from a document of `revisions` at or below
+            the revision recorded there."""
             w.late_since.append(since)
-            return list(w.late.get(ns, []))
+            return sorted(
+                {
+                    k
+                    for k, uri, rev in w.late.get(ns, [])
+                    if uri in revisions and rev <= revisions[uri]
+                }
+            )
 
         async def edge_clock() -> datetime:
             return w.edge_now

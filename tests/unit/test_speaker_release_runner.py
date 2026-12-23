@@ -27,6 +27,7 @@ from server.core import governance_journal
 from server.erasure.app import hold_waits, speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
+from server.erasure.store import speaker_items
 from server.erasure.store.speaker_items import key_text
 from server.knowledge.app import removal_requests, speaker_documents
 from server.knowledge.app.removal_audit import address_sha256
@@ -290,6 +291,30 @@ async def test_a_held_document_deleted_as_the_release_rewrites_it_is_removed_at_
     assert world.gone[(NS, PLANNING)] == said and (NS, PLANNING) not in world.privacy
     assert await _release(world, PLANNING) == []
     assert world.privacy[(NS, PLANNING)] == said.row.doc_id and (NS, PLANNING) not in world.gone
+
+
+# Fails when the release finishes a held document purged whole as its rewrite ran: the
+# rewrite's second try found no head and answered as though nothing were left to do. The
+# next try reads the address with no head, and every row of the document the saga
+# recorded `erased` that is still stored goes.
+async def test_a_held_document_purged_as_the_release_rewrites_it_goes_headless_at_the_next_try(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    erased = speaker_items.dumps({"rev": 1, "deleted": False})
+    world.item_store[(sw.ERASURE_ID, "erased", NS, PLANNING)] = erased
+
+    async def purged_meanwhile(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        del world.live[(NS, PLANNING)]
+        world.below[(NS, PLANNING)] = 1  # a copy the source's purge left
+        return Rewritten(False, True, d.row.revision, 0, 0, False)
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", purged_meanwhile)
+    assert await _release(world, PLANNING) == [PLANNING]
+    assert f"purge_headless:{PLANNING}" not in world.calls
+    assert await _release(world, PLANNING) == []
+    assert f"purge_headless:{PLANNING}" in world.calls and world.below[(NS, PLANNING)] == 0
 
 
 # Fails when the release keeps a held deleted document whose head names the person in its
