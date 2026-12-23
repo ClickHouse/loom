@@ -11,6 +11,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { MANIFEST } from "./vocabulary-manifest.mjs";
+import { parseEndpoint } from "../lib/mcp-endpoint.mjs";
 import { switchesShown } from "./shown-notices.mjs";
 import {
   bookmarkBranch,
@@ -255,9 +256,11 @@ test("the plugin's own MCP entry is Claude Code's: its hooks run with CLAUDE_PLU
 });
 
 test("the startup instructions route code only for an owned plugin endpoint with a known coding roster", () => {
-  for (const toolset of ["coding", "coding+tracker", "tracker+coding", "tasks+coding"])
+  for (const toolset of ["coding", "coding+tracker", "tracker+coding", "tasks+coding", "coding+context"])
     assert.equal(instructionsRouteCode({ toolset, schemaProfile: "plugin" }), true, toolset);
-  for (const toolset of [null, "all", "core", "tracker", "readonly", "assistant", "core+tracker"])
+  const endpoint = parseEndpoint("https://loom.example/mcp?toolset=coding%2Bcontext&schema_profile=plugin");
+  assert.equal(instructionsRouteCode(endpoint), true);
+  for (const toolset of [null, "all", "core", "tracker", "readonly", "assistant", "core+tracker", "context"])
     assert.equal(instructionsRouteCode({ toolset, schemaProfile: "plugin" }), false, String(toolset));
   for (const schemaProfile of [null, "compact", "full"])
     assert.equal(instructionsRouteCode({ toolset: "coding", schemaProfile }), false, String(schemaProfile));

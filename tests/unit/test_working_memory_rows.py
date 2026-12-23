@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.memory.api.models_working_memory import (
     WorkingMemoryAppendInput,
     WorkingMemoryDeleteInput,
@@ -96,3 +97,22 @@ async def test_a_write_after_a_delete_starts_a_new_created_at(env) -> None:
     assert ch.rows[2]["created_at"] > ch.rows[0]["created_at"]
     # Each write stamps two above the top row it read, the tombstone included.
     assert [r["version"] for r in ch.rows] == [1, 3, 5]
+
+
+async def test_a_write_keeps_the_label_of_the_head_it_rewrites(env) -> None:
+    ch, _ = env
+    label = {
+        "input_namespaces": ["finance#7"],
+        "label_set_id": 9,
+        "reach_removed": ["hr#3:declassified"],
+        "derived_from_run": "run-1",
+    }
+    await wm.handle_working_memory_set(WorkingMemorySetInput(**_ID, content="a"))
+    assert {c: ch.rows[0][c] for c in label} == label_scope.head_defaults()
+    ch.rows[0].update(label)  # as a build that labels the block wrote it
+    await wm.handle_working_memory_append(WorkingMemoryAppendInput(**_ID, addition="b"))
+    await wm.handle_working_memory_delete(WorkingMemoryDeleteInput(**_ID))
+    assert [{c: r[c] for c in label} for r in ch.rows[1:]] == [label, label]
+    # A block written again after its delete is a new block.
+    await wm.handle_working_memory_set(WorkingMemorySetInput(**_ID, content="c"))
+    assert {c: ch.rows[3][c] for c in label} == label_scope.head_defaults()

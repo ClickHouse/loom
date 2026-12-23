@@ -17,6 +17,7 @@ from typing import Any, Literal, NamedTuple, cast
 from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
 from server.core.naming import declared_id, org_or_sentinel
+from server.operations.toolsets import named_toolset
 
 Transport = Literal["", "http", "mcp"]
 _declared: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
@@ -46,8 +47,12 @@ _ATTRIBUTES = {
     "benchmark_run_id": "loom.benchmark.run_id",
     "benchmark_case_id": "loom.benchmark.case_id",
     "benchmark_variant": "loom.benchmark.variant",
+    # The listing the call came from: a label for cost reports, never a grant.
+    "toolset": "loom.call.toolset",
 }
 _DECLARED = tuple(key for key in _ATTRIBUTES if key not in ("origin", "transport", "caller_type"))
+# The declared keys read as ids; a toolset is read as a listing name, whose `+` no id takes.
+_IDS = tuple(key for key in _DECLARED if key != "toolset")
 # What a nested bind keeps from the call it runs in.
 _INHERITED = ("transport", "prompt_id", "tool_call_id")
 # A caller cannot claim to be a worker: the server binds that origin itself.
@@ -61,7 +66,8 @@ _TOOL_OBSERVATION = {"langfuse.observation.type": "tool"}
 def parse(value: Any) -> dict[str, str]:
     """The caller metadata a request may declare, dropping anything malformed."""
     source = value if isinstance(value, dict) else {}
-    parsed = {key: declared_id(source.get(key)) for key in _DECLARED}
+    parsed = {key: declared_id(source.get(key)) for key in _IDS}
+    parsed["toolset"] = named_toolset(source.get("toolset"))
     caller = source.get("caller_type")
     if isinstance(caller, str) and caller in _CALLERS:
         parsed["caller_type"] = caller
@@ -166,15 +172,17 @@ def record_outcome(span: Any, value: str) -> None:
 
 @contextlib.contextmanager
 def mcp_call(
-    params: Mapping[str, Any], headers: Mapping[str, str], operation: str
+    params: Mapping[str, Any], headers: Mapping[str, str], operation: str, *, toolset: str
 ) -> Iterator[Any]:
+    """A `tools/call`'s span. ``toolset`` is the connection's listing, which names the
+    call over any header or `_meta` value: the URL decides what the client lists."""
     meta = params.get("_meta")
     meta = meta if isinstance(meta, dict) else {}
     values = _header_values(headers)
     supplied = meta.get("loom")
     if isinstance(supplied, dict):
         values.update(supplied)
-    with bind({**parse(values), "transport": "mcp"}):
+    with bind({**parse(values), "transport": "mcp", "toolset": toolset}):
         carrier = _trace_context(headers, meta)
         with _call_span("mcp.tool", carrier, operation, _TOOL_OBSERVATION) as span:
             yield span

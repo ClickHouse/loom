@@ -1333,7 +1333,8 @@ def test_the_agent_is_told_to_cite_only_what_the_citation_check_can_verify(
     # which returned sources a completed answer may cite.
     from server.assistant.app import service
 
-    instructions = service.current_definition().instructions
+    # As one line: where the text wraps is not what it says.
+    instructions = " ".join(service.current_definition().instructions.split())
     for form in (
         "[memory:<key>@v<version>]",
         "[doc:<source_uri>]",

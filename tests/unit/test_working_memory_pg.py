@@ -4,6 +4,7 @@ Postgres (server/memory/store/pg_working_memory.py)."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import lease_writes, pg, pg_code_repos
+from server.core import label_scope, lease_writes, pg, pg_code_repos
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_working_memory import (
@@ -119,8 +120,13 @@ class _Conn:
             }
             self.rows.setdefault(key, placeholder)
         elif sql == pg_working_memory._UPDATE:
-            content, char_limit, version = args[7:]
-            self.rows[key].update(content=content, char_limit=char_limit, version=version)
+            # Each column the statement sets, as Postgres sets it; every other column keeps
+            # its stored value.
+            for column, value in re.findall(r"(\w+) = ([^,]+)", sql.split(" WHERE ")[0]):
+                if value.startswith("$"):
+                    self.rows[key][column] = args[int(value[1:]) - 1]
+                else:
+                    self.rows[key][column] = AT if value == "now()" else value
         elif sql == pg_working_memory._DELETE:
             del self.rows[key]
         return ""
@@ -185,6 +191,26 @@ async def test_set_append_and_replace_are_one_transaction_with_no_lease(store: S
     await wm.handle_working_memory_replace(_input(WorkingMemoryReplaceInput, old="one", new="1"))
     assert _shapes(store) == write
     assert store.rows[KEY]["content"] == "1\ntwo"
+
+
+async def test_an_append_and_a_replace_keep_the_label_a_stored_block_carries(
+    store: Store,
+) -> None:
+    await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="one"))
+    # A later build labels the block; this build's writes set none of its label columns.
+    label = {
+        "input_namespaces": ["r#7"],
+        "label_set_id": 9,
+        "reach_removed": ["r#7:public"],
+        "derived_from_run": "run-1",
+    }
+    assert set(label) == set(label_scope.HEAD_COLUMNS)
+    store.rows[KEY].update(label)
+    await wm.handle_working_memory_append(_input(WorkingMemoryAppendInput, addition="two"))
+    await wm.handle_working_memory_replace(_input(WorkingMemoryReplaceInput, old="one", new="1"))
+    assert store.rows[KEY]["content"] == "1\ntwo"
+    assert {c: store.rows[KEY][c] for c in label} == label
+    assert not any(c in pg_working_memory._UPDATE for c in label)
 
 
 async def test_a_delete_removes_the_row_and_keeps_no_text(store: Store) -> None:
