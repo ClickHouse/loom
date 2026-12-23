@@ -8,9 +8,12 @@ again through their history across passes, and purges the decision last.
 
 A defect these fail on: a statement of `DECISION_PURGE_TABLES` the table refuses, an id
 of an earlier incarnation left in a table, an edge written `deleted` while a row of its
-key is readable, the history's mutation sent twice, and a purge that reaches another
-key. Under the Postgres authority also the heads, revisions, their unconfirmed markers
-and content keys, and the evidence the purge keeps (the `integration-postgres` job).
+key is readable, the history's mutation sent twice, a purge that reaches another key, a
+name only the purged rows held left in the entity alias map (two purges beside each
+other, two groups of one call, two writers' rows), and a name another decision holds
+taken out of it. Under the Postgres authority also the heads, revisions, their
+unconfirmed markers and content keys, and the evidence the purge keeps (the
+`integration-postgres` job).
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from server.core.ch import get_client
 from server.memory.app import decision_purge
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.integration import _lineage as lineage
+from tests.integration import _speakers
 from tests.integration._held_insert import HeldInsert
 from tests.integration._resources import unique_org
 
@@ -234,6 +238,156 @@ async def test_a_vector_send_held_over_a_purged_key_leaves_no_vector(org: str) -
             await conn.fetchval("SELECT count(*) FROM loom.content_deliveries WHERE org = $1", org)
             == 0
         )
+
+
+async def test_a_purged_decision_takes_the_names_only_it_held_out_of_the_alias_map(
+    org: str,
+) -> None:
+    """Ana's decision and Ben's both name Acme, and the namespace holds nothing else.
+    Purging Ana's leaves in the alias map, its blocking keys and the degree rows, every
+    version, only names Ben's rows hold, and each table keeps every one of them it held."""
+    ns = "decisions"
+    ana, _ = await _speakers.mined(
+        org,
+        ns,
+        ns,
+        URI,
+        scenario="export date",
+        speaker="Ana Ruiz",
+        words="We ship the Acme export on Friday.",
+        turn_id=1,
+    )
+    ben, _ = await _speakers.mined(
+        org,
+        ns,
+        ns,
+        URI,
+        scenario="demo date",
+        speaker="Ben Ortiz",
+        words="The Acme demo moves to Monday.",
+        turn_id=2,
+    )
+    await lineage.reached(org, ns, "ruiz")
+    bens = await lineage.projected_names(org, ns, ben, "ortiz")
+    assert "acme" in bens and not {"ruiz", "friday"} & bens
+    before = await lineage.alias_names(org, ns)
+    assert all({"ruiz", "friday", "acme"} <= held for held in before.values()), before
+
+    assert (await _purge(org, ns, ana))[-1] == 1
+    after = await lineage.alias_names(org, ns)
+    assert after == {table: held & bens for table, held in before.items()}
+
+
+async def _two_decisions_naming_zephyr(org: str, ns: str) -> tuple[str, str]:
+    """Two of Ana's decisions that name Zephyr, which no other row of the namespace holds,
+    once the name reaches every alias table: their keys."""
+    keys = [
+        (
+            await _speakers.mined(
+                org,
+                ns,
+                ns,
+                URI,
+                scenario=scenario,
+                speaker="Ana Ruiz",
+                words=words,
+                turn_id=turn,
+            )
+        )[0]
+        for turn, scenario, words in (
+            (1, "export date", "Zephyr ships the export on Friday."),
+            (2, "demo date", "The Zephyr demo moves to Monday."),
+        )
+    ]
+    await lineage.reached(org, ns, "zephyr")
+    return keys[0], keys[1]
+
+
+async def test_a_name_two_purges_beside_each_other_held_goes_after_their_deletes(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two purges take one of the two decisions each, the second whole between the first's
+    prune and its fence, so each prune before a fence sees the other's rows and keeps the
+    names. The first's prune after its deletes takes every name out."""
+    ns = "decisions"
+    first, second = await _two_decisions_naming_zephyr(org, ns)
+    fenced = decision_purge._fenced
+
+    async def second_purge_first(*args: Any, **kw: Any) -> bool:
+        monkeypatch.setattr(decision_purge, "_fenced", fenced)
+        assert (await _purge(org, ns, second))[-1] == 1
+        assert all("zephyr" in held for held in (await lineage.alias_names(org, ns)).values())
+        return await fenced(*args, **kw)
+
+    monkeypatch.setattr(decision_purge, "_fenced", second_purge_first)
+    assert (await _purge(org, ns, first))[-1] == 1
+    assert not any((after := await lineage.alias_names(org, ns)).values()), after
+
+
+async def test_a_name_two_groups_held_goes_while_the_first_groups_link_rows_wait(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One call purges the two decisions a group each, their link rows' mutations held
+    back. The first group's prunes keep the names the second's rows hold; the second's
+    takes them out, since a link row whose memory row is gone holds no name."""
+    ns = "decisions"
+    first, second = await _two_decisions_naming_zephyr(org, ns)
+    first_id = str((await lineage.rows(org, ns))[first]["memory_id"])
+
+    async def held_back(*args: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(decision_purge.store, "GROUP_KEYS", 1)
+    monkeypatch.setattr(decision_purge.store, "send_mutations", held_back)
+    keys = [(ns, EXTRACTOR_AGENT, "-", "-", key) for key in (first, second)]
+    await decision_purge.purge_decisions(org, keys, cause="retention", pass_id="p", vectors="now")
+    assert await _count(
+        "loom.entity_edge_rows",
+        "org = {org:String} AND namespace = {ns:String} AND toString(memory_id) = {id:String}",
+        {"org": org, "ns": ns, "id": first_id},
+    )
+    assert not any((after := await lineage.alias_names(org, ns)).values()), after
+
+
+async def test_a_name_two_writers_derived_rows_held_goes_with_both(org: str) -> None:
+    """agent-x's and agent-y's rows at one key both name Zephyr, which no other row holds.
+    The derived purge takes them a group a writer, and sends the mutations once both ran:
+    the second group's prune holds the first's link rows, whose memory row is gone, no
+    holder, whatever their writer."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.write import handle_memory_set
+
+    ns = "derived"
+    with lineage.as_person(org, [ns], "ana@example.com"):
+        for agent in ("agent-x", "agent-y"):
+            await handle_memory_set(
+                MemorySetInput(
+                    org=org,
+                    namespace=ns,
+                    agent=agent,
+                    memory_key="note:z",
+                    value="Zephyr ships the export on Friday.",
+                    entities=["Zephyr", "Friday"],
+                )
+            )
+    await lineage.projected(org, ns)
+    await lineage.reached(org, ns, "zephyr")
+    await _settle_jobs(org)
+    left = set(await decision_purge.derived_identities(org, ns, ["note:z"]))
+    assert {row[2] for row in left} == {"agent-x", "agent-y"}
+    await decision_purge.purge_derived(
+        org,
+        ns,
+        sorted(left),
+        kept=[],
+        cause="rolling_expired",
+        pass_id="p",
+        due_by=datetime.now(UTC),
+    )
+    # Both groups ran: no memory row is left, and the confirmation waits for the mutations.
+    scope = {"org": org, "ns": ns}
+    assert not await _count("loom.memory", "org = {org:String} AND namespace = {ns:String}", scope)
+    assert not any((after := await lineage.alias_names(org, ns)).values()), after
 
 
 async def _purge_both_incarnations(org: str) -> tuple[list[str], list[int]]:

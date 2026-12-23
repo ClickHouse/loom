@@ -70,6 +70,13 @@ from server.observability import degradations
 # A row a read serves: undeleted, and `active` or `conflicted`.
 SERVED_ROWS = f"tombstoned_at IS NULL AND {served_status_sql()}"
 
+# A row inside its time, as memory.search's fact leg reads it (`search.sql._live_window_where`):
+# not past its expiry (a TTL the sweep has not applied yet), even with `on_expire = 'demote'`,
+# nor its stated validity. `_CURRENT_SQL` differs: it serves a kind's demoted head past expiry.
+CURRENT_ROWS = (
+    "(expires_at IS NULL OR expires_at > now()) AND (valid_to IS NULL OR valid_to > now())"
+)
+
 # The order a read under the wildcard agent picks a key's row by (`get_by_key`,
 # `get_many_by_keys`; Postgres: `pg_memory.WILDCARD_KEY_ORDER`): a served row before
 # any other, then the newest.
@@ -882,8 +889,7 @@ async def served_key_rows(
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
              AND memory_key = {{key:String}}
         WHERE tombstoned_at IS NULL
-          AND (expires_at IS NULL OR expires_at > now())
-          AND (valid_to IS NULL OR valid_to > now())
+          AND {CURRENT_ROWS}
           AND {served_status_sql()}
           AND sensitivity != 'high'
           AND memory_type NOT IN {{unsearchable:Array(String)}}
@@ -1729,12 +1735,14 @@ async def find_related_by_entities(
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Return (source_entities, related_rows) for `memory.related`.
 
-    Two-step query: first fetch the source row's entities, then scan
-    the namespace for active rows that intersect the source entities,
-    ranked by overlap count desc. `groups` maps the source entities to the stored
-    names a row may share, one group per entity (its cluster in the namespace's
-    identity): a row shares a group once, whichever of its names it holds. Without it
-    each source entity is its own group.
+    Two-step query: first fetch the source row's entities, then scan the namespace for
+    the rows that intersect them, ranked by overlap count desc. The scan leaves out what
+    memory.search leaves out by default on status and time (`SERVED_ROWS`,
+    `CURRENT_ROWS`): a superseded, rejected, proposed or duplicate row, and one past its
+    `expires_at` or `valid_to`. `groups` maps the source entities to the stored names a
+    row may share, one group per entity (its cluster in the namespace's identity): a row
+    shares a group once, whichever of its names it holds. Without it each source entity
+    is its own group.
 
     Returns:
       - source_entities: the entity list on the source row (may be []
@@ -1813,7 +1821,8 @@ async def find_related_by_entities(
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {label_scope.namespaces_sql(label, related_params)}
-          AND tombstoned_at IS NULL
+          AND {SERVED_ROWS}
+          AND {CURRENT_ROWS}
           -- A 'high' row is readable by key only, not as a neighbour's excerpt.
           AND sensitivity != 'high'
           AND memory_key != {{key:String}}
@@ -2069,8 +2078,7 @@ async def list_by_namespace(
         # A fact on trial is served only when asked.
         where.append("status != 'proposed'")
     if not include_lapsed:
-        where.append("(expires_at IS NULL OR expires_at > now())")
-        where.append("(valid_to IS NULL OR valid_to > now())")
+        where.append(CURRENT_ROWS)
         where.append("NOT startsWith(redaction_reason, {anonymized:String})")
         params["anonymized"] = ANONYMIZED_REASON
     if standing_only:
