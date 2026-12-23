@@ -306,9 +306,9 @@
 "setting:tracker_test_signal_flip_rate" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:tracker_test_signal_min_runs" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:usage_fold_enabled" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
-"setting:vector_method_threshold_code" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
+"setting:vector_method_threshold_code" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:vector_method_threshold_conversations" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:vector_method_threshold_entities" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
-"setting:vector_method_threshold_memory" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
+"setting:vector_method_threshold_memory" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:vector_method_threshold_other" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:vector_method_threshold_tracker" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
