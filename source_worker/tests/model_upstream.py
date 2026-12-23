@@ -35,7 +35,6 @@ from loom_source_worker import sync
 from loom_source_worker.conformance.fake_loom import MemoryLoom
 from loom_source_worker.conformance.fake_upstream import (
     NO_FAULTS,
-    CallClass,
     Faults,
     FaultyCaller,
     FaultyTransport,
@@ -63,6 +62,8 @@ from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
 EXAMPLE = Path(__file__).parent / "fixtures" / "mapped" / "example"
+# Where `npm ci` installs the pinned MCP conformance suite in a checkout.
+SUITE_DIR = Path(__file__).resolve().parents[1] / "conformance-suite"
 START = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
 SCOPE = "scope-0001"  # the collection the example mapping lists
 PAGE_SIZE = 2  # the example mapping's `page_size`
@@ -347,15 +348,13 @@ class Stepped:
 @dataclass
 class ModelBackend:
     """`SyncBackend` whose every binding reads the model through `adapter`, behind the
-    turn's `faults`. `reader` is the last reader bound and `fired` the class of each
-    fault that failed one of its calls."""
+    turn's `faults`. `reader` is the last reader bound."""
 
     model: ModelUpstream
     adapter: Adapter
     scratch: Path
     faults: Faults = NO_FAULTS
     reader: Stepped | None = None
-    fired: list[CallClass] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self._origin = self.adapter.origin(self.model)
@@ -366,7 +365,6 @@ class ModelBackend:
             faulty = FaultyTransport(self._origin, self.faults)
         else:
             faulty = FaultyCaller(self._origin, self.faults)
-        self.fired = faulty.fired
         self.reader = Stepped(self.adapter.reader(self.model, faulty, self.scratch))
         return self.reader
 

@@ -18,16 +18,12 @@ _RETIRING: Final = frozenset({"gone", "absent"})
 
 @dataclass(frozen=True, slots=True)
 class Commit:
-    """One commit: the cursor it stored, whether that moved the cursor, the documents put
-    since the commit before, its observations, and for a turn's last commit its listing
-    and whether its absence check ran to its end."""
+    """One commit: the cursor it stored, the documents put since the commit before,
+    whether it ends its turn, and whether the turn's absence check ran to its end."""
 
     checkpoint: str
-    moved: bool
     put: tuple[str, ...]
-    observations: tuple[tuple[str, str], ...]
     done: bool
-    listing: str
     absence_checked: bool
 
 
@@ -36,8 +32,8 @@ class MemoryLoom:
     """`LoomOps` of one listed source, held in memory. Each claim answers one turn,
     `full` or changed-since, from the cursor the last commit stored; `stored` answers
     the held copies, `put` holds the copy, and a commit stores its cursor and retires
-    the copies its `gone` and `absent` observations name. The put of `fail_put` fails
-    once, as a channel that failed does."""
+    the copies its `gone` and `absent` observations name. Each put of `fail_put` fails,
+    as over a channel that is down, until it is cleared."""
 
     turn_ends_in_s: int
     full: bool = True
@@ -47,7 +43,7 @@ class MemoryLoom:
     held: dict[str, str] = field(default_factory=dict)  # document id -> revision
     commits: list[Commit] = field(default_factory=list)
     retired: list[str] = field(default_factory=list)
-    _put: list[str] = field(default_factory=list)
+    _put: list[str] = field(default_factory=list, init=False, repr=False)
 
     async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
         source = {
@@ -89,36 +85,28 @@ class MemoryLoom:
     async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
         document_id = arguments["document_id"]
         if document_id == self.fail_put:
-            self.fail_put = None
             raise LoomError("UNAVAILABLE")
         self.held[document_id] = arguments["revision"]
         self._put.append(document_id)
         return {"status": "stored"}
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        checkpoint = arguments["checkpoint"]
-        observations = tuple(
-            (one["document_id"], one["kind"]) for one in arguments.get("observations", ())
-        )
         retired = [
-            document_id
-            for document_id, kind in observations
-            if kind in _RETIRING and self.held.pop(document_id, None) is not None
+            one["document_id"]
+            for one in arguments.get("observations", ())
+            if one["kind"] in _RETIRING and self.held.pop(one["document_id"], None) is not None
         ]
         self.retired += retired
         self.commits.append(
             Commit(
-                checkpoint=checkpoint,
-                moved=checkpoint != self.checkpoint,
+                checkpoint=arguments["checkpoint"],
                 put=tuple(self._put),
-                observations=observations,
                 done=arguments.get("done", False),
-                listing=arguments.get("listing", ""),
                 absence_checked=arguments.get("absence_checked", False),
             )
         )
         self._put.clear()
-        self.checkpoint = checkpoint
+        self.checkpoint = arguments["checkpoint"]
         return {"status": "ok", "retired": len(retired)}
 
     async def renew(self, arguments: dict[str, Any]) -> dict[str, Any]:

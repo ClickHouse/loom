@@ -1,8 +1,9 @@
 """The MCP conformance suite runner. Unmarked: a stub suite command stands in for the
-suite, for what the runner passes it, what it reads of its exit, and how it ends a run
-past its time. Marked `mcp_suite`: the pinned suite itself against the model upstream's
-MCP server, directly with the baseline of what the model does not serve, and through
-the relay, which lets the read-only scenarios through and no tool call."""
+suite, for what the runner passes it, what it reads of its exit, where what it prints
+goes, and how it ends a run past its time or cancelled. Marked `mcp_suite`: the pinned
+suite itself against the model upstream's MCP server, directly with the baseline of what
+the model does not serve, and through the relay, which lets the read-only scenarios
+through and no tool call."""
 
 from __future__ import annotations
 
@@ -13,12 +14,11 @@ import os
 import shutil
 import socket
 import stat
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
 import pytest
 import uvicorn
-from conftest import SUITE_DIR
 from loom_source_worker.conformance import mcp_suite
 from loom_source_worker.conformance.harness import CheckResult
 from loom_source_worker.conformance.mcp_relay import relay
@@ -29,7 +29,7 @@ from loom_source_worker.conformance.mcp_suite import (
     run_suite,
 )
 from mcp.types import LATEST_PROTOCOL_VERSION
-from model_upstream import ModelUpstream, mcp_app
+from model_upstream import SUITE_DIR, ModelUpstream, mcp_app
 from starlette.applications import Starlette
 
 BASELINE = Path(__file__).parent / "fixtures" / "mcp_suite_baseline.yml"
@@ -100,22 +100,62 @@ async def test_the_first_run_that_exits_nonzero_fails_the_check(stub: Path, tmp_
     assert len(calls.read_text().splitlines()) == 1
 
 
+async def test_what_the_suite_prints_goes_to_the_output_file_alone(
+    stub: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _suite(stub, 'echo "tools-list: failed"\necho "the server said no" >&2\nexit 1')
+    output = tmp_path / "suite.log"
+    with caplog.at_level("DEBUG"):
+        result = await run_suite(
+            "http://127.0.0.1:1/mcp",
+            suite_dir=stub,
+            scenarios=LIVE_SCENARIOS,
+            baseline=None,
+            output=output,
+        )
+    assert result == CheckResult("mcp_conformance", "failed", "exit_1")
+    assert output.read_text() == "tools-list: failed\nthe server said no\n"
+    assert "failed" in caplog.text and "the server said no" not in caplog.text
+
+
+_SPAWNING = "sleep 60 &\necho $! > {started}\nwait"  # a suite that starts a child and waits
+
+
 async def test_a_run_past_its_time_is_killed_with_what_it_started(
     stub: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started = tmp_path / "started"
-    _suite(stub, f"sleep 60 &\necho $! > {started}\nwait")
+    _suite(stub, _SPAWNING.format(started=started))
     monkeypatch.setattr(mcp_suite, "SUITE_TIMEOUT_S", 1)
     result = await run_suite(
         "http://127.0.0.1:1/mcp", suite_dir=stub, scenarios=None, baseline=None
     )
     assert result == CheckResult("mcp_conformance", "failed", "timeout")
     child = int(started.read_text())
-    for _ in range(100):
-        if not _alive(child):
-            break
+    assert await _within_seconds(lambda: not _alive(child))
+
+
+async def test_a_cancelled_run_is_killed_with_what_it_started(stub: Path, tmp_path: Path) -> None:
+    started = tmp_path / "started"
+    _suite(stub, _SPAWNING.format(started=started))
+    running = asyncio.create_task(
+        run_suite("http://127.0.0.1:1/mcp", suite_dir=stub, scenarios=None, baseline=None)
+    )
+    assert await _within_seconds(lambda: started.exists() and started.read_text().endswith("\n"))
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    child = int(started.read_text())
+    assert await _within_seconds(lambda: not _alive(child))
+
+
+async def _within_seconds(holds: Callable[[], bool], seconds: float = 5) -> bool:
+    """Whether `holds` comes to hold within `seconds`."""
+    for _ in range(int(seconds / 0.05)):
+        if holds():
+            return True
         await asyncio.sleep(0.05)
-    assert not _alive(child)
+    return holds()
 
 
 def _alive(pid: int) -> bool:
@@ -133,6 +173,14 @@ def _alive(pid: int) -> bool:
 async def test_a_suite_that_cannot_run_is_not_run(
     stub: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    result = await run_suite(
+        "http://127.0.0.1:1/mcp", suite_dir=stub, scenarios=None, baseline=None
+    )
+    assert result == CheckResult("mcp_conformance", "not_run", "suite_missing")
+
+    # Installed but not executable.
+    (stub / SUITE_COMMAND).parent.mkdir(parents=True)
+    (stub / SUITE_COMMAND).write_text("#!/bin/sh\nexit 0\n")
     result = await run_suite(
         "http://127.0.0.1:1/mcp", suite_dir=stub, scenarios=None, baseline=None
     )

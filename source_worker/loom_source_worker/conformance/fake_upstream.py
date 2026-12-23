@@ -76,13 +76,11 @@ class FixtureMiss(Exception):
 
 
 class _Injector:
-    """Which of one reader's calls fail: each class's calls are counted from 0. `fired`
-    names the class of each call that failed, in order."""
+    """Which of one reader's calls fail: each class's calls are counted from 0."""
 
     def __init__(self, faults: Faults) -> None:
         self._faults = faults.items
         self._calls: dict[CallClass, int] = {}
-        self.fired: list[CallClass] = []
 
     def fault(self, names: Callable[[str], bool]) -> FaultKind | None:
         step = _STEP.get()
@@ -94,7 +92,6 @@ class _Injector:
             if fault.on == step and (
                 names(fault.target) if fault.target else fault.nth in (-1, nth)
             ):
-                self.fired.append(step)
                 return fault.kind
         return None
 
@@ -110,7 +107,6 @@ class FaultyTransport(httpx.AsyncBaseTransport):
 
     def __init__(self, inner: httpx.AsyncBaseTransport, faults: Faults) -> None:
         self._inner, self._injector = inner, _Injector(faults)
-        self.fired = self._injector.fired
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         url, body = request.url, await request.aread()
@@ -144,7 +140,6 @@ class FaultyCaller:
 
     def __init__(self, inner: ToolCaller, faults: Faults) -> None:
         self._inner, self._injector = inner, _Injector(faults)
-        self.fired = self._injector.fired
 
     async def list_tools(self) -> list[ToolDefinition]:
         return await self._inner.list_tools()

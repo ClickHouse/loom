@@ -17,8 +17,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "qualification"))
 
-SUITE_DIR = Path(__file__).resolve().parents[1] / "conformance-suite"
-
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "mcp_suite: runs the installed MCP conformance suite")
@@ -26,6 +24,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     from loom_source_worker.conformance.mcp_suite import SUITE_COMMAND
+    from model_upstream import SUITE_DIR
 
     if (SUITE_DIR / SUITE_COMMAND).is_file():
         return

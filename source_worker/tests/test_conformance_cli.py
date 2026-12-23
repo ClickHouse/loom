@@ -7,7 +7,9 @@ import contextlib
 import json
 import logging
 import os
+import stat
 import sys
+import tempfile
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any, Literal
@@ -428,14 +430,21 @@ def test_the_suite_runs_its_live_scenarios_through_the_relay(
             "suite_dir": tmp_path,
             "scenarios": LIVE_SCENARIOS,
             "baseline": None,
+            "output": None,
         }
     ]
     assert capsys.readouterr().out == "mcp_conformance passed\n"
 
+    # With --json, what the suite prints is kept in a new file only its owner reads.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     assert _qualify(monkeypatch, *arguments, "--json") == 0
     assert suite.relayed[-1] == ("https://mcp.example.com/mcp", "")
     out = capsys.readouterr().out
-    assert json.loads(out) == {"name": "mcp_conformance", "outcome": "passed", "reason": ""}
+    printed = json.loads(out)
+    output = Path(printed.pop("output"))
+    assert printed == {"name": "mcp_conformance", "outcome": "passed", "reason": ""}
+    assert suite.runs[-1]["output"] == output
+    assert output.parent == tmp_path and stat.S_IMODE(output.stat().st_mode) == 0o600
     assert _CANARY not in out
 
 
@@ -454,6 +463,23 @@ def test_a_suite_that_fails_or_cannot_run_exits_nonzero(
     arguments = ["--mcp-conformance", str(tmp_path), "--url", "https://mcp.example.com/mcp"]
     assert _qualify(monkeypatch, *arguments) == code
     assert capsys.readouterr().out == f"mcp_conformance {outcome} {reason}\n"
+
+
+def test_a_relay_that_cannot_listen_leaves_the_suite_not_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    suite = _Suite(monkeypatch, "passed")
+
+    @contextlib.asynccontextmanager
+    async def unbound(url: str, token: str = "") -> AsyncIterator[str]:
+        raise OSError("no address to listen on")
+        yield url
+
+    monkeypatch.setattr(mcp_relay, "relay", unbound)
+    arguments = ["--mcp-conformance", str(tmp_path), "--url", "https://mcp.example.com/mcp"]
+    assert _qualify(monkeypatch, *arguments) == 2
+    assert capsys.readouterr().out == "mcp_conformance not_run not_started\n"
+    assert suite.runs == []
 
 
 def test_the_suite_check_refuses_what_it_cannot_run_against(
@@ -481,6 +507,15 @@ def test_the_suite_check_refuses_what_it_cannot_run_against(
             "https://mcp.example.com/mcp",
             "--credential-file",
             str(tmp_path / "absent"),
+        ],
+        ["--mcp-conformance", suite_dir, "--url", "https://mcp.example.com/mcp", "--item", "a"],
+        [
+            "--mcp-conformance",
+            suite_dir,
+            "--url",
+            "https://mcp.example.com/mcp",
+            "--namespace",
+            "acme",
         ],
         ["--offline", "--profile", str(profile), "--url", "https://mcp.example.com/mcp"],
     ):

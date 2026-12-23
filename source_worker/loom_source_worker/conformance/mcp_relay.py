@@ -2,17 +2,21 @@
 runs its read-only scenarios through: the suite never holds the credential, and no
 request that could write reaches the upstream.
 
-The relay listens on a loopback address alone, at `/mcp`, for the run's life. Each POST
-body is read as one JSON-RPC message. A request whose method is outside RELAYED is
-answered `-32601` and never sent, and a notification or a response outside it is
-dropped: the suite's tool scenarios call tools by test names, and a real upstream may
-hold a tool of such a name that writes. The rest, and the session's GET and DELETE, go
-to the upstream by the rules of the worker's outbound MCP client: the endpoint's name is
-resolved to a public address at each request and the request is sent to that address,
-no redirect is followed, no proxy setting is read, and the credential is added as a
-bearer token. Only the protocol's own headers pass either way. An answer, an event
-stream included, is passed back as it arrives; a redirect, or an upstream that cannot be
-reached, is answered 502.
+The relay listens on a loopback address alone, at `/mcp`, for the run's life. It answers
+403 to a request whose `Host` is not its own address and port, as one from a browser page
+that rebinds its name to the loopback address is, and to one that carries an `Origin`,
+which a browser adds and the suite does not. Each POST body is read as one JSON-RPC
+message. A request whose method is outside RELAYED is answered `-32601` and never sent,
+and a notification or a response outside it is dropped: the suite's tool scenarios call
+tools by test names, and a real upstream may hold a tool of such a name that writes.
+What is sent on is the message the relay read, written again, so an upstream that parses
+a body another way (one with a repeated key, say) reads the method the relay checked.
+Requests go to the upstream, the session's GET and DELETE included, by the rules of the
+worker's outbound MCP client: the endpoint's name is resolved to a public address at
+each request and the request is sent to that address, no redirect is followed, no proxy
+setting is read, and the credential is added as a bearer token. Only the protocol's own
+headers pass either way. An answer, an event stream included, is passed back as it
+arrives; a redirect, or an upstream that cannot be reached, is answered 502.
 """
 
 from __future__ import annotations
@@ -110,16 +114,23 @@ def _refused(message: Any) -> Response | None:
     return Response(status_code=202)
 
 
-def _app(upstream: _Upstream) -> Starlette:
+def _app(upstream: _Upstream, netloc: str) -> Starlette:
+    """The relay's app, served at `netloc`, its address and port as a `Host` names them."""
+
     async def mcp(request: Request) -> Response:
+        if request.headers.get("host", "").lower() != netloc or "origin" in request.headers:
+            return Response(status_code=403)
         body = b""
         if request.method == "POST":
+            read = b""
             async for chunk in request.stream():
-                body += chunk
-                if len(body) > MAX_BODY_BYTES:
+                read += chunk
+                if len(read) > MAX_BODY_BYTES:
                     return Response(status_code=413)
             try:
-                message = json.loads(body)
+                message = json.loads(read)
+                # The upstream gets the message checked below, written again, not the bytes.
+                body = json.dumps(message, separators=(",", ":")).encode()
             except (ValueError, RecursionError):
                 return Response(status_code=400)
             if (refused := _refused(message)) is not None:
@@ -128,7 +139,7 @@ def _app(upstream: _Upstream) -> Starlette:
             answer = await upstream.send(request.method, dict(request.headers), body)
         except (_Unreachable, AddressResolutionError, httpx.HTTPError, OSError):
             return Response(status_code=502)
-        if answer.is_redirect or 300 <= answer.status_code < 400:
+        if 300 <= answer.status_code < 400:
             await answer.aclose()
             return Response(status_code=502)
         headers = {
@@ -175,20 +186,21 @@ async def relay(
         raise ValueError("the relay binds a loopback address")
     family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
     upstream = _Upstream(url, token, transport, resolve)
-    config = uvicorn.Config(
-        _app(upstream),
-        lifespan="off",
-        log_config=None,
-        access_log=False,
-        proxy_headers=False,
-        server_header=False,
-        http="h11",
-        timeout_graceful_shutdown=1,
-    )
-    server = _Server(config)
     with socket.socket(family, socket.SOCK_STREAM) as listener:
         listener.bind((host, 0))
         port = listener.getsockname()[1]
+        netloc = f"[{address}]:{port}" if address.version == 6 else f"{address}:{port}"
+        config = uvicorn.Config(
+            _app(upstream, netloc),
+            lifespan="off",
+            log_config=None,
+            access_log=False,
+            proxy_headers=False,
+            server_header=False,
+            http="h11",
+            timeout_graceful_shutdown=1,
+        )
+        server = _Server(config)
         serving = asyncio.create_task(server.serve(sockets=[listener]))
         try:
             async with asyncio.timeout(_STARTUP_S):
@@ -197,8 +209,7 @@ async def relay(
                         serving.result()
                         raise OSError("the relay stopped before it listened")
                     await asyncio.sleep(0.01)
-            netloc = f"[{host}]" if address.version == 6 else host
-            yield f"http://{netloc}:{port}/mcp"
+            yield f"http://{netloc}/mcp"
         finally:
             server.should_exit = True
             with contextlib.suppress(asyncio.CancelledError):

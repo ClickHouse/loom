@@ -420,9 +420,12 @@ loom-source-sync qualify --mcp-conformance source_worker/conformance-suite \
 ```
 
 The suite talks to a relay on a loopback address, which adds the token and sends on
-only the handshake, `ping` and `tools/list`, so no scenario calls a tool. The command
-prints `mcp_conformance passed`, or `failed` or `not_run` with a code, and exits 0, 1 or
-2 ([the MCP conformance suite](../architecture/source-contract.md#qualification)).
+only the handshake, `ping`, `tools/list` and the session's GET and DELETE, so no
+scenario calls a tool. The command prints `mcp_conformance passed`, or `failed` or
+`not_run` with a code, and exits 0, 1 or 2. With `--json` it also names, as `output`, a
+file only you may read that holds what the suite printed: the scenario that failed and
+why, which can quote the server
+([the MCP conformance suite](../architecture/source-contract.md#qualification)).
 
 The worker runs the same check on the source: once the source is assigned the
 profile's digest, Loom asks its turns to qualify until a report for that digest is

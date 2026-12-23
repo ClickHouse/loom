@@ -107,6 +107,38 @@ async def test_a_notification_or_reply_outside_them_is_dropped() -> None:
     assert upstream.methods == []
 
 
+async def test_the_upstream_reads_the_method_the_relay_checked() -> None:
+    # A repeated key: a parser that keeps the first one would read a tool call.
+    content = (
+        b'{"jsonrpc":"2.0","id":1,"method":"tools/call",'
+        b'"params":{"name":"delete_everything"},"method":"tools/list"}'
+    )
+    upstream = NotifyingUpstream(TOKEN)
+    seen = _Seen(upstream)
+    async with relay(ENDPOINT, TOKEN, transport=seen, resolve=_public) as url:
+        async with httpx.AsyncClient(trust_env=False) as client:
+            await client.post(url, content=content, headers=ACCEPT)
+    [sent] = seen.requests
+    assert b"tools/call" not in sent.content
+    assert json.loads(sent.content)["method"] == "tools/list"
+    assert upstream.methods == ["tools/list"]
+
+
+async def test_a_request_named_for_another_host_or_from_an_origin_is_refused() -> None:
+    upstream = NotifyingUpstream(TOKEN)
+    async with relay(ENDPOINT, TOKEN, transport=upstream, resolve=_public) as url:
+        port = httpx.URL(url).port
+        listing = _call("tools/list")
+        async with httpx.AsyncClient(trust_env=False) as client:
+            rebound = {**ACCEPT, "host": f"rebound.example.com:{port}"}
+            page = {**ACCEPT, "origin": "https://page.example.com"}
+            for headers in (rebound, page):
+                assert (await client.post(url, json=listing, headers=headers)).status_code == 403
+            assert (await client.get(url, headers=rebound)).status_code == 403
+            await client.post(url, json=listing, headers=ACCEPT)
+    assert upstream.methods == ["tools/list"] and upstream.http == []
+
+
 @pytest.mark.parametrize(
     ("content", "status"),
     [

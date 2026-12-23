@@ -57,6 +57,7 @@ async def test_a_failed_put_keeps_the_cursor_before_its_document(name: str, tmp_
     resumed = _ids(await _walk(adapter, model, tmp_path, loom.checkpoint or None))
     assert resumed == _ids(pages[1:])
 
+    loom.fail_put = None
     await turn(loom, backend)
     revisions = {adapter.prefix + one: adapter.revision(model, one) for one in model.order}
     assert loom.held == revisions

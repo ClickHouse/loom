@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -34,6 +34,7 @@ from ..sync_types import (
     MAX_FACETS,
     MAX_LINKS,
     NAME_SYNTAX,
+    LinkOut,
     Page,
     ReaderError,
     SourceReader,
@@ -41,7 +42,7 @@ from ..sync_types import (
     SyncDocument,
 )
 from .fake_upstream import FAULT_KINDS, NO_FAULTS, Fault, Faults, Recorded, during
-from .fixtures import FIXTURE_FILES_MAX, IDS_MAX, Expect, FixtureSet
+from .fixtures import FIXTURE_FILES_MAX, IDS_MAX, Expect, FixtureSet, LinkExpect
 
 if TYPE_CHECKING:
     from .harness import Subject
@@ -268,6 +269,8 @@ async def _concurrent(bench: Bench) -> str:
     writes = bench.expect.concurrent
     if writes is None:
         return ""
+    if not bench.expect.ids:
+        raise NoEvidence  # no recorded ids to find once each across the boundary
     first = await walk(bench, await bench.reader(writes.before), pages_max=1)
     if not first or not first[0].more:
         raise NoEvidence  # a listing of one page has no boundary to write across
@@ -505,7 +508,7 @@ async def link_pattern(bench: Bench) -> tuple[str, str]:
     return ("", "") if linked else ("no_links", bench.fixtures.name)
 
 
-def _link_pairs(links: Any) -> set[tuple[str, str]]:
+def _link_pairs(links: Iterable[LinkOut | LinkExpect]) -> set[tuple[str, str]]:
     return {(link.relation, link.to) for link in links}
 
 

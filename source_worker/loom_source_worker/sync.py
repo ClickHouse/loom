@@ -684,8 +684,7 @@ class _Turn:
                     )
                     self._qualification = report.wire()
                 return
-            # The steps read through this engine, which the harness they extend is
-            # loaded by, so they are imported once it is.
+            # Imported here: watermark imports this module.
             from .conformance.watermark import STEPS
 
             deadline = min(self._deadline, self._now() + harness.QUALIFY_BUDGET_S)

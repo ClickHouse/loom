@@ -39,26 +39,26 @@ class _Replayed:
 
 
 async def _watermark(bench: Bench) -> str:
-    """With `boundary_edited` and a walk of `e0` of two pages or more: sync turns against
-    a Loom held in memory. A turn over `e0` whose put of the second page's last document
-    fails stores the first page's checkpoint and no later one, so a fresh reader resumed
-    from what it stored lists the rest of the walk; a second turn goes on from there and
-    holds every recorded id (`watermark`). A changed-since turn over `e1` then puts
-    `boundary_edited`, edited at the newest second the first turns read (`skew`)."""
+    """With `boundary_edited`: sync turns against a Loom held in memory. When a walk of
+    `e0` has a second page, a turn over `e0` whose puts of that page's last document
+    fail stores the first page's checkpoint and no later one, so a fresh reader resumed
+    from what it stored lists the rest of the walk, and a second turn, the puts
+    restored, goes on from there. The turns over `e0` hold every recorded id
+    (`watermark`). A changed-since turn over `e1` then puts `boundary_edited`, edited at
+    the newest second the first turns read (`skew`)."""
     expect = bench.expect
     if expect.boundary_edited is None:
         return ""
     pages = await walk(bench, await bench.reader(0))
-    if len(pages) < 2 or not pages[1].items:
-        return ""
-    loop = asyncio.get_running_loop()
-    loom = MemoryLoom(
-        turn_ends_in_s=max(0, int(bench.deadline - loop.time())) + sync.COMMIT_RESERVE_S,
-        fail_put=pages[1].items[-1].id,
-    )
+    boundary = len(pages) > 1 and bool(pages[1].items)
+    loom = MemoryLoom(turn_ends_in_s=0, fail_put=pages[1].items[-1].id if boundary else None)
     limits = sync.SyncLimits(documents_per_turn=IDS_MAX)
+    loop = asyncio.get_running_loop()
 
     async def turn(epoch: int) -> None:
+        # The engine stops reading COMMIT_RESERVE_S before the claim ends: at the deadline.
+        remaining = max(0, int(bench.deadline - loop.time()))
+        loom.turn_ends_in_s = remaining + sync.COMMIT_RESERVE_S
         backend = _Replayed(bench, epoch)
         digests = [bench.subject.spec_digest]
         await sync.run_turn(
@@ -68,10 +68,12 @@ async def _watermark(bench: Bench) -> str:
             raise TimeoutError
 
     await turn(0)
-    rest = await walk(bench, await bench.reader(0), loom.checkpoint or None)
-    if ids_of(rest) != ids_of(pages[1:]):
-        return "watermark"
-    await turn(0)
+    if boundary:
+        rest = await walk(bench, await bench.reader(0), loom.checkpoint or None)
+        if ids_of(rest) != ids_of(pages[1:]):
+            return "watermark"
+        loom.fail_put = None
+        await turn(0)
     if not loom.held.keys() >= set(expect.ids):
         return "watermark"
     loom.full, done = False, len(loom.commits)

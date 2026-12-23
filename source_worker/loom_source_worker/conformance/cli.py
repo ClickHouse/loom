@@ -33,7 +33,9 @@ installed in DIR (`npm ci` in `source_worker/conformance-suite/`, which needs no
 against the MCP endpoint at the https `--url`, through a loopback relay that adds the
 bearer token `--credential-file` holds and sends no tool call (`mcp_relay`), and prints
 the check `mcp_conformance`: exit 0 when it passed, 1 when it failed, 2 for a usage
-error or a suite that could not run.
+error or a suite that could not run. With `--json`, what the suite printed, which names
+the scenario that failed and can carry the server's text, is kept in a new file only its
+owner may read, whose path the JSON names as `output`; without it, it is discarded.
 """
 
 from __future__ import annotations
@@ -42,7 +44,9 @@ import argparse
 import asyncio
 import dataclasses
 import json
+import os
 import sys
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple, NoReturn
@@ -62,7 +66,7 @@ from ..sync_types import Profiled, ReaderError, SyncDocument
 from .fake_upstream import NO_FAULTS, FixtureMiss
 from .fixtures import FixtureRefused, FixtureSet, fixtures_digest
 from .harness import QUALIFY_BUDGET_S, CapabilityResult, CheckResult, Stage, Subject, qualified
-from .mcp_suite import LIVE_SCENARIOS, run_suite
+from .mcp_suite import CHECK, LIVE_SCENARIOS, run_suite
 from .watermark import STEPS
 
 PROG = "loom-source-sync qualify"
@@ -247,10 +251,18 @@ def _counted(reader: Profiled) -> list[str]:
     return [f"  dropped fields: {counts.fields_dropped}; redactions: {redactions or 'none'}"]
 
 
+def _kept_output() -> Path:
+    """A new file, which only its owner may read, to keep what the suite prints."""
+    handle, name = tempfile.mkstemp(prefix="mcp-conformance-", suffix=".log")
+    os.close(handle)
+    return Path(name)
+
+
 def _mcp_conformance(args: argparse.Namespace) -> int:
     """`--mcp-conformance`: the suite's live scenarios against `--url` through the
     relay, printed as the check `mcp_conformance`."""
-    if args.url is None or args.profile is not None or args.mapping is not None:
+    named_a_spec = args.profile is not None or args.mapping is not None
+    if args.url is None or named_a_spec or args.namespace or args.item:
         return _usage("--mcp-conformance runs against --url URL alone")
     # Both load an HTTP server's modules: imported for this mode alone, so the sync
     # worker that registers `qualify` loads no listener.
@@ -266,15 +278,24 @@ def _mcp_conformance(args: argparse.Namespace) -> int:
     except OSError as e:
         return _usage(f"--credential-file: {e}")
 
-    async def checked() -> CheckResult:
+    async def checked(output: Path | None) -> CheckResult:
         async with relay(args.url, token) as relayed:
             return await run_suite(
-                relayed, suite_dir=args.mcp_conformance, scenarios=LIVE_SCENARIOS, baseline=None
+                relayed,
+                suite_dir=args.mcp_conformance,
+                scenarios=LIVE_SCENARIOS,
+                baseline=None,
+                output=output,
             )
 
-    check = asyncio.run(checked())
+    output = _kept_output() if args.json else None
+    try:
+        check = asyncio.run(checked(output))
+    except OSError:
+        # The relay could not listen, or the suite could not be started.
+        check = CheckResult(CHECK, "not_run", "not_started")
     if args.json:
-        print(json.dumps(dataclasses.asdict(check), sort_keys=True))
+        print(json.dumps({**dataclasses.asdict(check), "output": str(output)}, sort_keys=True))
     else:
         print(f"{check.name} {check.outcome} {check.reason}".rstrip())
     return {"passed": 0, "failed": 1}.get(check.outcome, 2)
