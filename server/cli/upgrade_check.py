@@ -39,6 +39,7 @@ COMPATIBILITY_WINDOW: Final = timedelta(hours=24)
 # Two soak observations further apart than this do not make one span: the hourly
 # schedule missed a day.
 MAX_GAP: Final = timedelta(hours=25)
+# not a setting: the default of `--soak-days`, which the operator passes to each check
 DEFAULT_SOAK_DAYS: Final = 7
 ROLLBACK_DOCS: Final = "docs/operations/upgrades.md#rollback"
 
