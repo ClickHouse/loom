@@ -34,6 +34,7 @@ from server.memory.domain.delete_marks import (
     TRACE_BODY_SQL,
     WITHDRAW_VERSION_TRACE,
 )
+from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
@@ -2119,7 +2120,7 @@ async def find_related_by_entities(
     }
     excerpts = await ch.query_all(
         f"""
-        SELECT memory_id, version, substring(value_preview, 1, 1200) AS content_excerpt
+        SELECT memory_id, version, value_preview
         FROM loom.memory
         WHERE org = {{org:String}}
           AND {label_scope.key_sql(label, excerpt_params)}
@@ -2128,7 +2129,11 @@ async def find_related_by_entities(
         """,
         params=excerpt_params,
     )
-    by_pair = {(str(e["memory_id"]), int(e["version"])): e["content_excerpt"] for e in excerpts}
+    # Cut as a search excerpt is (`build_excerpt`), after the preview's escapes are read back.
+    by_pair = {
+        (str(e["memory_id"]), int(e["version"])): build_excerpt(str(e["value_preview"] or ""))
+        for e in excerpts
+    }
     # A hit whose version the fetch did not return was merged away under a newer version
     # of its key, or erased, after the scan: it is left out, and the rest keep their order.
     hits: list[dict[str, Any]] = []
