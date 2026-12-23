@@ -1,5 +1,6 @@
 """The statements of the clean-up report (`memory.clean_up`): one for each group, the day
-since when an org's reads are kept, and the last day each listed memory was served.
+since when an org's reads are kept, and the last day each listed memory was served; and the
+namespaces the automatic clean-up runs in (`clean_up_namespaces`).
 
 A group's statement reads the head of each key in one pass over narrow columns, with no
 FINAL, and answers at most `LISTED_MAX` rows with the count of all it found. The answer is
@@ -8,10 +9,11 @@ them may not read, is in no group."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from server.core import org_registry, pg, pg_registry
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.clean_up import (
     KEPT_TYPES,
@@ -301,4 +303,44 @@ async def group_rows(
     return rows, int(found[0]["total"])
 
 
-__all__ = ["CLEANABLE", "LISTED_MAX", "group_rows", "kept_since"]
+# Valid in both dialects.
+_TURNED_ON = "active AND kind = 'memory' AND clean_up_auto != ''"
+
+
+async def clean_up_namespaces(
+    after: tuple[str, str],
+    *,
+    limit: int,
+    refused: Collection[str],
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, str]]:
+    """Up to `limit` namespaces with the automatic clean-up on, in every org, after the pair
+    `after`, by org and name: each as (org, namespace, the stored `clean_up_auto`). The
+    `refused` orgs' namespaces take no slot, nor under Postgres a deleted org's."""
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("org", "namespace", "clean_up_auto"),
+            f"{_TURNED_ON} AND (org, namespace) > ($1, $2)"
+            f" AND {org_registry.pg_refused_sql('namespaces.org', 3)}",
+            *after,
+            sorted(refused),
+            order=("org", "namespace"),
+            limit=limit,
+        )
+    else:
+        params: dict[str, Any] = {"o": after[0], "n": after[1], "lim": limit}
+        left_out = org_registry.ch_refused_sql("org", refused, params)
+        rows = await (ch or _default_client()).query_all(
+            f"""
+            SELECT org, namespace, clean_up_auto
+            FROM loom.namespaces FINAL
+            WHERE {_TURNED_ON} AND (org, namespace) > ({{o:String}}, {{n:String}}){left_out}
+            ORDER BY org, namespace
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
+    return [(str(r["org"]), str(r["namespace"]), str(r["clean_up_auto"])) for r in rows]
+
+
+__all__ = ["CLEANABLE", "LISTED_MAX", "clean_up_namespaces", "group_rows", "kept_since"]

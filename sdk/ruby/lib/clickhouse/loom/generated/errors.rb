@@ -1185,6 +1185,11 @@ module ClickHouse
       CODE = "RESTRICTED_NOT_OPEN"
     end
 
+    # `RETENTION_APPLIES`: HTTP 422. 422 — a `namespace.register` turns the automatic clean-up on (`clean_up_auto`) in a namespace that removes memories by age (its own `retention_days`, its org's default or `retention_memory_days`)…
+    class RetentionApplies < Error
+      CODE = "RETENTION_APPLIES"
+    end
+
     # `RETRY_BUDGET_EXHAUSTED`: HTTP 503. 503 — this server's retries to a model or embedding provider are past their share of its first attempts, so no retry was sent.
     class RetryBudgetExhausted < Error
       CODE = "RETRY_BUDGET_EXHAUSTED"
@@ -1853,6 +1858,7 @@ module ClickHouse
       "RESERVED_BLOB_KEY" => ReservedBlobKey,
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
+      "RETENTION_APPLIES" => RetentionApplies,
       "RETRY_BUDGET_EXHAUSTED" => RetryBudgetExhausted,
       "ROLE_CEILING" => RoleCeiling,
       "RULE_UNCHECKABLE" => RuleUncheckable,

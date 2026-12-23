@@ -44,6 +44,9 @@ VALUE_UPDATE = "value_update"
 KEPT_IN_REVIEW = "kept_in_review"
 # Not automatic: decision.record `supersedes` retires the decisions its caller names.
 DECISION_SUPERSEDES = "decision_supersedes"
+# The automatic clean-up expired it (`clean_up_pass`): no row stands in front of it.
+CLEAN_UP_MISLEADING = "clean_up_misleading"
+CLEAN_UP_UNUSED = "clean_up_unused"
 
 # A retirement a path refused: the rows it left live, each flagged for review beside the
 # row that would have retired it.
@@ -74,6 +77,8 @@ _ENTRY_FIELDS = (
     "applied_policy",
     "winner_capture_origin",
     "retired_capture_origin",
+    # Why the clean-up report listed the row, in its words and counts.
+    "detail",
 )
 
 
@@ -83,9 +88,9 @@ _KEPT_FIELDS = ("memory_id", "memory_key", "agent", "user_id", "session_id")
 
 def retired_entry(row: Mapping[str, Any] | Any, **extra: Any) -> dict[str, str]:
     """The audit entry for one retired row (a dict or a `MemoryRow`): ids, keys,
-    identity, the label (the conflict resolver's `update`) and the resolver's judge_*
-    fields. Any other field, the value and the row's own `confidence` first, is
-    dropped."""
+    identity, the label (the conflict resolver's `update`), the resolver's judge_*
+    fields and the clean-up's `detail`. Any other field, the value and the row's own
+    `confidence` first, is dropped."""
     src = dict(row) if isinstance(row, Mapping) else {f: getattr(row, f, "") for f in _ENTRY_FIELDS}
     src.update(extra)
     out: dict[str, str] = {}

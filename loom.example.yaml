@@ -5508,6 +5508,10 @@ settings:
   # Expired rows one sweep pass applies. [restart]
   # memory_expiry_sweep_batch_size: 500
 
+  # Seconds between passes of the automatic clean-up, which expires at most 50 memories
+  # a UTC day in each namespace that turned it on (`clean_up_auto`). [restart]
+  # memory_clean_up_interval_s: 86400
+
   # `demote` multiplies confidence by this factor, never below
   # `memory_expiry_demote_floor`. [restart]
   # memory_expiry_demote_factor: 0.5

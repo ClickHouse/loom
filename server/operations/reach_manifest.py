@@ -1465,7 +1465,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "memory.timeline": ("sdk_method",),
-    "memory.touch": ("sdk_method",),
+    "memory.touch": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.unlock": (
         "sdk_method",
         "dashboard",

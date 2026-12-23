@@ -167,7 +167,7 @@ async def apply(
     if memory_ids is not None and not memory_ids:
         return counts
     import server.memory.store as memory_repo
-    from server.memory.app.apply import _mirror
+    from server.memory.app.apply import mirror
 
     now = now or naive_utc_now()
     try:
@@ -229,7 +229,7 @@ async def apply(
         # The embeddings row is what search reads: mirror the same change, from the head
         # the write revised (`_mirror` skips a 'high' one, which keeps no vector).
         for head, change in mirrors:
-            await _mirror(head, **change)
+            await mirror(head, **change)
         log.info(
             "run retention (%s): %d rows acted on, %d retained for run %s in %s/%s",
             mode,

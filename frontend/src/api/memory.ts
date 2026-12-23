@@ -192,6 +192,15 @@ export async function restoreMemory(
   });
 }
 
+/** Clears the expiry of a memory that is not deleted yet; `touched` is false once it is. */
+export async function clearMemoryExpiry(
+  id: Identity,
+  key: string,
+  opts: { user_id: string; session_id: string },
+): Promise<{ touched: boolean }> {
+  return post("/v1/memory.touch", { ...id, ...opts, memory_key: key, clear_expiry: true });
+}
+
 export async function getMemory(
   id: Identity,
   key: string,

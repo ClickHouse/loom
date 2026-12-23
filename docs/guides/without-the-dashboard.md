@@ -944,6 +944,9 @@ definition_dispute: 1 waiting, settled by writer (memory.update_by_id)
 user_contradicted: 1 waiting, settled by writer (memory.update_by_id)
   Two or more people said in coding sessions that were served this memory that it is wrong, and it still holds the text they saw. A writer revises it, which clears the mark; if it still holds, an admin dismisses the corrections with memory.user_corrections.dismiss.
   settle one with `loom call memory.update_by_id --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
+misleading_memory: 1 waiting, settled by writer (memory.update_by_id)
+  Agents reported more than once that this memory misled them, and more often than it helped. A writer corrects it, expires it or, when it is right, verifies it; each takes it off this list.
+  read one with `loom memory prune --group misleading --namespace support` (it lists each memory with how often agents reported and used it; `--apply` expires them)
 evidence_changed: 1 waiting, settled by writer (memory.update_by_id)
   The fact cites a document whose title or text has changed since it was cited, or that was deleted. Read the document and save the fact's text, changed or not: the save stands behind the text as it is now.
   settle one with `loom call memory.update_by_id --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)

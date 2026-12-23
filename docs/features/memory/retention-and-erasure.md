@@ -2013,6 +2013,51 @@ why.
 A script does the same with `memory.apply`: send each row's `memory_key` and
 `version_text` in `target.rows` under the row's `agent`, `user_id` and `session_id`.
 
+### Automatic clean-up
+
+An admin can have Loom expire misleading memories on its own, once a day. The setting is
+the namespace's `clean_up_auto`:
+
+| Value                   | What the pass expires                                           |
+| ----------------------- | --------------------------------------------------------------- |
+| `''` (the default)      | nothing                                                         |
+| `misleading`            | memories of the `misleading` group                              |
+| `misleading_and_unused` | those first, then memories of the `unused` group, in one budget |
+
+```bash
+loom namespace set team clean_up_auto=misleading --apply
+```
+
+The pass (`memory_clean_up`, every `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` seconds, a day by
+default) expires at most 50 memories in a UTC day in each namespace. Of the memories the
+report lists it takes only those a machine captured: source class `extracted`, `observed` or
+`derived`, with no expiry of their own. A memory a person wrote or changed is left alone.
+It takes no memory twice: the version it writes carries the tag `clean-up:taken`, which only
+the server sets, so a memory you bring back stays.
+
+The audit row comes first. A `memory.auto_supersede` record with the reason
+`clean_up_misleading` or `clean_up_unused` names every memory of the turn with the report's
+words in `detail`, and nothing expires when that row cannot be written. A memory that changes
+between the record and its expiry is left as it is, and later passes leave it alone while the
+record is under 30 days old. The actor is `worker:memory_clean_up`.
+
+An expired memory leaves search and recall at once. Until the expiry sweep deletes it,
+`memory.statuses` and `memory.list` answer `expired: true` for it, and `memory.touch` with
+`clear_expiry: true` brings it back; after that `memory.restore` does, for 14 days. **Undo**
+in the Review queue's
+[Auto-resolved tab](./conflicts-and-refusal.md#the-auto-resolved-tab) picks the right one.
+`memory.list` with `deleted_only: true` lists the deleted memories and the expired ones
+together, newest first.
+
+A namespace that removes memories by age, by its own `retention_days`, its org's default or
+`LOOM_RETENTION_MEMORY_DAYS`, cannot turn the clean-up on: `namespace.register` answers 422
+`RETENTION_APPLIES`. Where a retention is set later, the pass leaves the namespace alone and
+counts it as `skipped_retention`. A restricted namespace is read only on a deployment that
+serves restricted namespaces, and each turn there is audited. The pass waits until every
+live server runs `374_private_notes_gate.sql`, since an older build can drop the tag.
+
+### Memories nobody reads
+
 `memory.health` (viewer) reports how many live rows nobody has read. A row is
 `silent` when it has no recall credit and no served read in the last
 `silent_after_days` (default 30, from 1 to 3650). `silent_share` is `silent` divided

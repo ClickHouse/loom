@@ -20,6 +20,8 @@ import {
   listUnsuperseded,
   auditInstant,
   restoreMemory,
+  clearMemoryExpiry,
+  CLEAN_UP_REASONS,
   isSingleUser,
   openConflicts,
   autoResolveReasonText,
@@ -2225,6 +2227,20 @@ function LearningsPanel({
  *  retired behind that memory (restored, deleted or retired behind another since). */
 type UndoOutcome = "restored" | "gone";
 
+/** How long a deleted memory can be restored. */
+const RESTORE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** What a memory the automatic clean-up expired shows, by its state now: nothing retired it,
+ *  so no Undo record tells. Null when that state is not known, since an Undo of a memory
+ *  that is live would clear an expiry someone set since. */
+function cleanUpState(r: AutoResolvedRow): UndoOutcome | "undo" | "too_late" | null {
+  if (!r.current) return null;
+  const { status, expired } = r.current;
+  if (expired) return "undo";
+  if (status === "deleted") return Date.now() - auditInstant(r.ts) < RESTORE_WINDOW_MS ? "undo" : "too_late";
+  return status === "active" || status === "conflicted" ? "restored" : "gone";
+}
+
 // One retirement record: a memory retired twice shows up once per record.
 const entryKey = (r: AutoResolvedRow) => `${r.memory_id}@${r.ts}>${r.superseded_by}`;
 
@@ -2369,18 +2385,22 @@ function AutoResolvedPanel() {
     if (busy.has(k)) return;
     setBusyFor(k, true);
     try {
-      const out = await restoreMemory(
-        { org: identity.org, namespace: identity.namespace, agent: r.agent },
-        r.memory_key,
-        { user_id: r.user_id, session_id: r.session_id, if_superseded_by: r.superseded_by },
-      );
+      const writer = { org: identity.org, namespace: identity.namespace, agent: r.agent };
+      const session = { user_id: r.user_id, session_id: r.session_id };
+      // An expired memory is live until the expiry sweep deletes it: clearing its expiry
+      // brings it back, and touches nothing once it is deleted.
+      const kept = r.current?.expired && (await clearMemoryExpiry(writer, r.memory_key, session)).touched;
+      const restored =
+        kept ||
+        (await restoreMemory(writer, r.memory_key, { ...session, if_superseded_by: r.superseded_by || undefined }))
+          .restored;
       if (!mounted.current) return;
-      setOutcome((m) => new Map(m).set(k, out.restored ? "restored" : "gone"));
-      const said = out.restored ? `Restored ${r.memory_key}` : `${r.memory_key} changed since; nothing undone`;
+      setOutcome((m) => new Map(m).set(k, restored ? "restored" : "gone"));
+      const said = restored ? `Restored ${r.memory_key}` : `${r.memory_key} changed since; nothing undone`;
       // A screen reader repeats nothing when the text does not change: a trailing non-breaking
       // space makes a second Undo of the same key read again.
       setAnnouncement((prev) => (prev === said ? `${said}\u00a0` : said));
-      if (out.restored) toast("Restored", "ok");
+      if (restored) toast("Restored", "ok");
     } catch (e) {
       if (mounted.current) toastError("Failed", e);
     } finally {
@@ -2389,9 +2409,13 @@ function AutoResolvedPanel() {
   };
 
   const status = (r: AutoResolvedRow) => {
-    const o = outcome.get(entryKey(r));
+    const cleanedUp = CLEAN_UP_REASONS.includes(r.reason);
+    const o = outcome.get(entryKey(r)) ?? (cleanedUp ? cleanUpState(r) : undefined);
     if (o === "gone") {
       return <span className="text-sm text-text-muted">Changed since</span>;
+    }
+    if (o === "too_late") {
+      return <span className="text-sm text-text-muted">Can no longer be restored</span>;
     }
     if (o === "restored" || undoneBefore(r)) {
       return (
@@ -2400,10 +2424,10 @@ function AutoResolvedPanel() {
         </span>
       );
     }
-    // Without the row it retired behind, an Undo could only be an unguarded restore.
-    if (!r.superseded_by) return null;
-    if (!known(r)) {
-      return <span className="text-sm text-text-muted">Checking…</span>;
+    if (o !== "undo") {
+      // Without the row it retired behind, an Undo could only be an unguarded restore.
+      if (!r.superseded_by) return null;
+      if (!known(r)) return <span className="text-sm text-text-muted">Checking…</span>;
     }
     return (
       <Unavailable reason={restoreReason}>
@@ -2440,7 +2464,7 @@ function AutoResolvedPanel() {
     <div>
       <p className="text-sm text-text-muted mb-3 max-w-2xl">
         Memories Loom retired on its own in the last 30 days. They no longer come back in recall, but history keeps
-        them. Undo brings one back.
+        them. Undo brings one back; one the automatic clean-up expired, for 14 days.
       </p>
       <p className="sr-only" aria-live="polite">
         {announcement}
@@ -2466,13 +2490,15 @@ function AutoResolvedPanel() {
               {
                 label: (
                   <span className="text-sm">
-                    {autoResolveReasonText(r.reason) ?? "Retired automatically"}
+                    {r.detail ?? autoResolveReasonText(r.reason) ?? "Retired automatically"}
                     {r.unconfirmed ? <span className="text-text-muted"> · may not have taken effect</span> : null}
                   </span>
                 ),
               },
               {
-                label: (
+                label: CLEAN_UP_REASONS.includes(r.reason) ? (
+                  <span className="text-sm text-text-muted">Nothing replaced it</span>
+                ) : (
                   <span className="block min-w-0 truncate font-mono text-xs">
                     {r.superseded_by_key || r.superseded_by || "—"}
                   </span>
