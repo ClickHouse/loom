@@ -174,7 +174,7 @@ def test_every_check_passing_names_the_compatibility_line_to_pin() -> None:
     backups = [line for line in lines if "backup: " in line]
     assert [b.split("backup: ")[1].split(" ")[0] for b in backups] == list(GROUPS)
     assert lines[-1].startswith("during the roll, set compatibility = '26.8' in the profile")
-    assert "(`loom upgrade window`)" in lines[-1]
+    assert f"(`loom upgrade window --from {RUNNING}`)" in lines[-1]
 
 
 def test_a_patch_upgrade_within_one_line_pins_that_line() -> None:
@@ -455,7 +455,7 @@ def test_past_the_window_the_pin_is_lifted() -> None:
         0,
     )
     lines, code = uc.window_lines(seen, {}, NOW)
-    assert code == 0 and "no compatibility pin" in lines[0]
+    assert code == 0 and "no compatibility pin keeps an older line" in lines[0]
 
 
 def test_a_pin_lifted_inside_the_window_fails() -> None:
@@ -469,18 +469,66 @@ def test_a_pin_lifted_inside_the_window_fails() -> None:
 
 
 def test_a_patch_upgrade_within_one_line_keeps_the_pin_check_named() -> None:
-    """`check` pins the oldest running line, which an upgrade within one line keeps: the
-    pin it asked for is kept, not taken for one lifted early."""
+    """`check` pins the oldest running line, which an upgrade within one line keeps: named
+    with --from, the pin it asked for is kept, not taken for one lifted early."""
     patch = "26.8.70.1"
+    pins = {"ch-1": "26.8", "ch-2": "26.8"}
     seen = _replicas((patch, timedelta(hours=5)), (patch, timedelta(hours=2)))
-    lines, code = uc.window_lines(seen, {"ch-1": "26.8", "ch-2": "26.8"}, NOW)
+    lines, code = uc.window_lines(seen, pins, NOW, RUNNING)
     assert code == 0 and lines[0].startswith("ok      keep compatibility = '26.8' until ")
     later = _replicas((patch, timedelta(hours=30)), (patch, timedelta(hours=25)))
-    lines, code = uc.window_lines(later, {"ch-1": "26.8", "ch-2": "26.8"}, NOW)
+    lines, code = uc.window_lines(later, pins, NOW, RUNNING)
     assert (lines, code) == (
         ["ok      lift compatibility now: after it a downgrade is a restore"],
         0,
     )
+
+
+def test_a_pin_at_the_running_line_keeps_no_older_line() -> None:
+    """Without --from, a pin at the running line cannot tell a patch upgrade from a roll
+    across lines whose pin was raised to the new one: it is never called a safe downgrade."""
+    seen = _replicas((TARGET, timedelta(hours=5)), (TARGET, timedelta(hours=2)))
+    lines, code = uc.window_lines(seen, {"ch-1": "26.9", "ch-2": "26.9"}, NOW)
+    assert code == 0
+    assert lines[0].startswith("ok      compatibility = '26.9' is the running line: it keeps a ")
+    assert "none across lines: after a roll from an older line a downgrade is a restore" in lines[0]
+    assert "loses nothing" not in lines[0]
+    later = _replicas((TARGET, timedelta(hours=30)), (TARGET, timedelta(hours=25)))
+    lines, code = uc.window_lines(later, {"ch-1": "26.9", "ch-2": "26.9"}, NOW)
+    assert code == 0 and "no compatibility pin keeps an older line" in lines[0]
+
+
+def test_a_pin_raised_to_the_new_line_after_a_roll_across_lines_fails() -> None:
+    """Rolled from 26.8 to 26.9 two hours ago, with the pin raised to 26.9: it pins
+    nothing, so parts may already use 26.9 formats and a downgrade is a restore."""
+    seen = _replicas((TARGET, timedelta(hours=5)), (TARGET, timedelta(hours=2)))
+    pins = {"ch-1": "26.9", "ch-2": "26.9"}
+    lines, code = uc.window_lines(seen, pins, NOW, RUNNING)
+    assert (lines, code) == (
+        [
+            "FAILED  compatibility was lifted inside the 24-hour window: a rollback is now a "
+            "restore (docs/operations/upgrades.md#rollback)"
+        ],
+        1,
+    )
+    lines, code = uc.window_lines(seen, {"ch-1": "26.8", "ch-2": "26.8"}, NOW, RUNNING)
+    assert code == 0 and lines[0].startswith("ok      keep compatibility = '26.8' until ")
+    # A pin between the line rolled from and the running one keeps no downgrade to it.
+    lines, code = uc.window_lines(seen, {"ch-1": "26.8", "ch-2": "26.8"}, NOW, "26.3.4.1")
+    assert code == 1
+
+
+@pytest.mark.parametrize(
+    ("rolled_from", "err"),
+    [("26.8", "give its four numbers"), ("26.10.1.1", "is newer than 26.9.2.7")],
+)
+def test_window_refuses_a_from_that_is_not_a_release_rolled_from(
+    connected: list[_CH], rolled_from: str, err: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    connected.append(_CH([("ch-1", TARGET, 100), ("ch-2", TARGET, 90)], []))
+    args = _main(["upgrade", "window", "--from", rolled_from])
+    assert args.func(args) == 2
+    assert err in capsys.readouterr().err
 
 
 def test_the_pin_is_read_from_the_stored_profiles_the_last_one_winning(

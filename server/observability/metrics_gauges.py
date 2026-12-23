@@ -489,8 +489,9 @@ def _register_index_cache_gauges(meter: Any, probe: Callable[[], CodeSeries] | N
 
 def _register_backup_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
     """Each table group's age from its newest restorable backup, and its recovery point,
-    which `LoomBackupOld` compares. No probe, no gauges; a group with no backup row has no
-    series. Cached one minute."""
+    which `LoomBackupOld` compares; and whether the newest restore drill failed, which
+    `LoomRestoreDrillFailed` reads. No probe, no gauges; a group with no backup row, or a
+    deployment with no drill row, has no series. Cached one minute."""
     if probe is None:
         return
     cache = _TTLCache(60.0, probe)

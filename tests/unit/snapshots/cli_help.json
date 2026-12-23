@@ -4219,7 +4219,7 @@
  ],
  "loom upgrade": [
   "usage: loom upgrade [-h] COMMAND ...",
-  "positional arguments: COMMAND soak-record On staging, hourly: append each replica's release and uptime to the soak record FILE (owner-only, replicas named by a hash), then print the span the release every replica runs has soaked. check On production, before upgrading ClickHouse: refuse a target below Loom's floor or below a running replica, without a restorable backup of every group from the last 24 hours, or without a staging soak of the target at least the soak period long. Exits 0 when every line is ok, 1 when one failed, 2 on a bad argument or record. window During and after a roll: check that every replica pins compatibility to the oldest running line while releases are mixed, and say until when to keep the pin (24 hours after the last replica started) and when to lift it.",
+  "positional arguments: COMMAND soak-record On staging, hourly: append each replica's release and uptime to the soak record FILE (owner-only, replicas named by a hash), then print the span the release every replica runs has soaked. check On production, before upgrading ClickHouse: refuse a target below Loom's floor or below a running replica, without a restorable backup of every group from the last 24 hours, or without a staging soak of the target at least the soak period long. Exits 0 when every line is ok, 1 when one failed, 2 on a bad argument or record. window During and after a roll: check that every replica pins compatibility to the oldest running line while releases are mixed, and say until when to keep the pin (24 hours after the last replica started) and when to lift it. Exits 0 when the pin is as it should be, 1 when it was lifted early or is missing, 2 on a bad argument.",
   "options: -h, --help show this help message and exit"
  ],
  "loom upgrade soak-record": [
@@ -4231,8 +4231,8 @@
   "options: -h, --help show this help message and exit --target VERSION the release to run --soak-record FILE the soak record staging wrote --soak-days N the soak period in days (default 7)"
  ],
  "loom upgrade window": [
-  "usage: loom upgrade window [-h]",
-  "options: -h, --help show this help message and exit"
+  "usage: loom upgrade window [-h] [--from VERSION]",
+  "options: -h, --help show this help message and exit --from VERSION the release the replicas ran before the roll, as check printed it: without it, a pin at the running line cannot be told from a pin lifted after a roll across lines"
  ],
  "loom authority": [
   "usage: loom authority [-h] {migrate} ...",

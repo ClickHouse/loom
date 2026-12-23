@@ -391,11 +391,21 @@ until it returns ([required receipts](../architecture/read-receipts.md#required-
 3. If the live replica is lost before the stopped one returns:
    1. Start the returning replica. Start one Loom process against it with
       `LOOM_BACKGROUND_WORKERS=off`, on an address no client uses.
-   2. On it, for each replicated table, run
-      `SYSTEM DROP REPLICA '<lost replica>' FROM TABLE <table>`, and wait until
-      `system.replication_queue` holds no fetch of a part only the lost replica had. The
-      replica refuses its own name, so a mistyped name fails rather than dropping the live
-      replica's metadata.
+   2. On it, for each Loom database, `LOOM_CH_DATABASE` and `LOOM_CH_TELEMETRY_DATABASE`,
+      drop the lost replica from every replicated table, then from the `Replicated` database
+      itself ([replicated MergeTree tables](deployment.md#replicated-mergetree-tables)):
+
+      ```sql
+      SYSTEM DROP REPLICA '<lost replica>' FROM DATABASE <database>;
+      SYSTEM DROP DATABASE REPLICA '<lost replica>' FROM SHARD '<shard>' FROM DATABASE <database>;
+      ```
+
+      Until the second runs, every DDL on that database, a migration's included, waits for
+      the lost replica until `distributed_ddl_task_timeout` and then fails, and the cluster
+      the database names, which Loom reads every replica through, still lists it. Wait until
+      `system.replication_queue` holds no fetch of a part only the lost replica had. Each
+      statement refuses the replica's own name, so a mistyped name fails rather than dropping
+      the live replica's metadata.
    3. Run `loom reconcile --restored clickhouse --point <time from step 1> --report r.json`,
       read the report, then run it again with `--apply`
       ([replaying the governance journal](backup-and-recovery.md#replaying-the-governance-journal)).
@@ -403,8 +413,13 @@ until it returns ([required receipts](../architecture/read-receipts.md#required-
       change committed after it and before the loss was not drained and is lost: issue it
       again from the checklist. Under the Postgres authority its outbox row is in Postgres
       and was replayed.
-   5. Once the reconcile exits 0, or 3 with the checklist done, start the workers and serve.
-   6. Add a new replica in place of the lost one.
+   5. Once the reconcile exits 0, or 3 with the checklist done, remove the lost host from the
+      cluster `LOOM_CH_CLUSTER` names in the ClickHouse configuration, then start the workers
+      and serve.
+   6. Add a new replica in place of the lost one: an empty ClickHouse, under the lost
+      replica's name or another, on which you create both Loom databases as on the first
+      install. Each takes its tables from the live replica, and each table its parts. Add it
+      to the `LOOM_CH_CLUSTER` cluster once `system.replicas` counts it active.
 
 The alert clears once every replica is active again.
 

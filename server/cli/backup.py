@@ -72,6 +72,8 @@ WAIT_S: Final = 600.0  # not a setting: a run that gives up runs again at its ne
 FOLD_ROUNDS: Final = 3
 BACKUP_ENDS: Final = frozenset({"BACKUP_CREATED", "BACKUP_FAILED"})
 RESTORE_ENDS: Final = frozenset({"RESTORED", "RESTORE_FAILED"})
+# What every reason `restore_refusal` gives starts with, as `parse_path`'s does.
+RESTORE_PREFIX: Final = "loom backup restore: "
 NO_DESTINATION: Final = (
     "LOOM_BACKUP_DESTINATION is not set: name a named collection on a bucket "
     "(s3:<collection>) or a backup disk (disk:<disk>)"
@@ -181,7 +183,8 @@ def _digest(path: str) -> str:
     return hashlib.sha256(f"{kind}:{name}:{path}".encode()).hexdigest()
 
 
-def cli_actor() -> str:
+def operator_actor() -> str:
+    """The operating-system user who ran the command, as a `loom.backup_points` row names it."""
     return f"cli:{getpass.getuser()}"
 
 
@@ -398,7 +401,7 @@ class _Run:
             started_at=self.point,
             finished_at=finished,
             status=status,
-            actor=cli_actor(),
+            actor=operator_actor(),
             detail=dict(self.detail),
             **extra,
         )
@@ -470,7 +473,7 @@ async def _record_end(attempt: Attempt, error: str, finished: datetime, ch: Any)
             finished_at=finished,
             status="failed",
             base_point=attempt.base_point,
-            actor=cli_actor(),
+            actor=operator_actor(),
             detail={**attempt.detail, "error": error},
         ),
         ch=ch,
@@ -701,8 +704,8 @@ def _cmd_restore(args: argparse.Namespace) -> int:
     return restore_groups(pairs, apply=not args.dry_run)
 
 
-def _refusal(pairs: Sequence[tuple[str, str]]) -> tuple[dict[Group, BackupPath], str]:
-    """The paths by group, or why they cannot be restored together."""
+def restore_refusal(pairs: Sequence[tuple[str, str]]) -> tuple[dict[Group, BackupPath], str]:
+    """The paths by group, or why they cannot be restored together, after `RESTORE_PREFIX`."""
     from server.core.paths import MIGRATIONS_DIR
     from server.core.schema.journal import migration_number
 
@@ -716,10 +719,10 @@ def _refusal(pairs: Sequence[tuple[str, str]]) -> tuple[dict[Group, BackupPath],
             return {}, str(e)
         if found.group != group:
             return {}, (
-                f"loom backup restore: --from {group}={path}: the path holds a {found.group} backup"
+                f"{RESTORE_PREFIX}--from {group}={path}: the path holds a {found.group} backup"
             )
         if found.group in parsed:
-            return {}, f"loom backup restore: --from names {group} twice"
+            return {}, f"{RESTORE_PREFIX}--from names {group} twice"
         parsed[found.group] = found
     heads: dict[int, list[str]] = {}
     for group, found in parsed.items():
@@ -727,7 +730,7 @@ def _refusal(pairs: Sequence[tuple[str, str]]) -> tuple[dict[Group, BackupPath],
     if len(heads) > 1:
         named = " and ".join(f"{h} ({', '.join(g)})" for h, g in sorted(heads.items()))
         return {}, (
-            f"loom backup restore: the paths carry migration heads {named}: restore paths of "
+            f"{RESTORE_PREFIX}the paths carry migration heads {named}: restore paths of "
             "one head. loom doctor names the newest head at which every group has a backup"
         )
     (head,) = heads
@@ -737,12 +740,12 @@ def _refusal(pairs: Sequence[tuple[str, str]]) -> tuple[dict[Group, BackupPath],
     newest = max(numbers)
     if head > newest:
         return {}, (
-            f"loom backup restore: the backup was taken at migration head {head}, newer than "
+            f"{RESTORE_PREFIX}the backup was taken at migration head {head}, newer than "
             f"this build's {newest}: restore with a Loom build whose migrations reach {head}"
         )
     if head not in numbers:
         return {}, (
-            f"loom backup restore: this build's migrations no longer hold {head}: restore "
+            f"{RESTORE_PREFIX}this build's migrations no longer hold {head}: restore "
             "with a Loom build that does"
         )
     return parsed, ""
@@ -815,7 +818,7 @@ def restore_groups(
     if not DESTINATION_RE.fullmatch(settings.backup_destination):
         print(f"loom backup restore: {NO_DESTINATION}", file=sys.stderr)
         return 2
-    parsed, refused = _refusal(pairs)
+    parsed, refused = restore_refusal(pairs)
     if refused:
         print(refused, file=sys.stderr)
         return 2

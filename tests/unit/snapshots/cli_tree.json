@@ -70795,7 +70795,8 @@
            "title": "options",
            "description": null,
            "dests": [
-            "help"
+            "help",
+            "rolled_from"
            ]
           }
          ],
@@ -70816,6 +70817,21 @@
            "required": false,
            "help": "show this help message and exit",
            "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "rolled_from",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the release the replicas ran before the roll, as check printed it: without it, a pin at the running line cannot be told from a pin lifted after a roll across lines",
+           "metavar": "VERSION"
           }
          ]
         }
@@ -70838,7 +70854,7 @@
         },
         {
          "dest": "window",
-         "help": "During and after a roll: check that every replica pins compatibility to the oldest running line while releases are mixed, and say until when to keep the pin (24 hours after the last replica started) and when to lift it.",
+         "help": "During and after a roll: check that every replica pins compatibility to the oldest running line while releases are mixed, and say until when to keep the pin (24 hours after the last replica started) and when to lift it. Exits 0 when the pin is as it should be, 1 when it was lifted early or is missing, 2 on a bad argument.",
          "metavar": "window"
         }
        ]

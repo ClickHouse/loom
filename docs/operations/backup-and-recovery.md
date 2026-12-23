@@ -331,18 +331,25 @@ It runs and times each step:
    copy's connected accounts and crawl sources on the drill deployment alone, and asks no
    provider to revoke a grant: production still serves on those grants;
 3. the build of every vector index the reconcile left to build again, by the build passes
-   run in the command itself, until each is ready or failed or the recovery time is spent;
+   run in the command itself, until each is ready or failed or the recovery time is spent.
+   A pass that fails, or that notes a failure such as an unread memory budget, ends its
+   vector class's rebuild, and the report names the step and the error type;
 4. the load of each ready index's graphs, as a replica's first search does, and a check that
    each still reads within the rescoring bound its build was called ready under: a part
-   whose graph files did not restore is scanned whole;
+   whose graph files did not restore is scanned whole. An index not reached within the
+   recovery time is counted as not loaded;
 5. on a deployment with no Postgres authority, the erasure residue census of each erasure
    the reconcile ran again. Under the Postgres authority the reconcile runs no census, so
    the drill reads none: the restored ClickHouse sits beside a Postgres that holds what
-   people wrote after an erasure, and a census would count it.
+   people wrote after an erasure, and a census would count it. No check of the removed
+   keys stands in for it: under that authority the reconcile applies only erasures (a
+   redaction or a clear is skipped, the memory it names being in Postgres), and an
+   erasure's record names a scope, not keys, so the check would be that same census of
+   the scope, counting the same Postgres rows.
 
 The drill passes when the whole run fits the recovery time, the reconcile exits 0, the
 census finds no row, every reset index is ready again, every ready index kept its graphs
-and no step raised. The report (`drill.json`, owner-only) holds each step's seconds, the rebuild per
+and no step failed. The report (`drill.json`, owner-only) holds each step's seconds, the rebuild per
 vector class with the count of indexes the reconcile reset, ids and the verdict with a
 reason for each failed condition; it never holds a value. The command exits 0 when the
 drill passed and 1 when it failed. Tear the drill deployment down afterwards.

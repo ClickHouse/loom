@@ -1813,7 +1813,8 @@ before it starts and keeps that window:
      observations more than 25 hours apart.
 
    On success it prints the `compatibility` value to pin: the line of the oldest release
-   the replicas run, such as `26.8`.
+   the replicas run, such as `26.8`, and that release, which `loom upgrade window --from`
+   takes.
 
 3. Set `compatibility` to that line in the settings profile of the user Loom connects as,
    on every replica, before the first one restarts on the new release. Set it in the
@@ -1821,11 +1822,16 @@ before it starts and keeps that window:
 4. Upgrade the replicas one at a time. While their releases differ, `loom upgrade window`
    fails for each replica whose profile lacks the pin. Parts written during the roll stay
    readable by both releases.
-5. Keep the pin for 24 hours after the last replica restarted: `loom upgrade window`
-   answers `keep compatibility = '<line>' until <time>`, and fails if the pin was lifted
-   inside the window, after which a rollback is a restore. Once it answers
-   `lift compatibility now`, remove the setting from the profile. A replica restarted on
-   the same release only moves the end of the window later.
+5. Keep the pin for 24 hours after the last replica restarted:
+   `loom upgrade window --from <release rolled from>` answers
+   `keep compatibility = '<line>' until <time>`, and fails if the pin was lifted, or raised
+   past the line rolled from, inside the window, after which a rollback is a restore. Once
+   it answers `lift compatibility now`, remove the setting from the profile. A replica
+   restarted on the same release only moves the end of the window later. Without `--from`,
+   a pin at the running line is not taken for a kept one: it keeps a downgrade within that
+   line, as after a patch upgrade, and none to an older line, so the command says so
+   rather than calling a downgrade safe. It exits 0 when the pin is as it should be, 1 when
+   it is missing or was lifted early, and 2 for a bad argument.
 
 On a managed ClickHouse service the provider sets the release, and none of these commands
 applies. Where the provider offers an earlier release channel, put staging on it, so staging

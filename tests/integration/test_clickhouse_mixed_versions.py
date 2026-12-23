@@ -5,8 +5,8 @@ quantized embeddings, a document's text-indexed chunks, a lightweight update's p
 and a merge of the chunks) reads the same on the other: every table of the backup groups
 holds the same rows on both, a search through the other finds the document, and a read
 there returns the patched values. After ch-1 restarts on ch-2's release the rows are
-unchanged and `loom upgrade window` keeps the pin. Skips without LOOM_CH_HOST_B, which
-`dev/clickhouse_mixed_pair.sh up` exports."""
+unchanged and `loom upgrade window --from <ch-1's old release>` keeps the pin. Skips
+without LOOM_CH_HOST_B, which `dev/clickhouse_mixed_pair.sh up` exports."""
 
 from __future__ import annotations
 
@@ -54,7 +54,6 @@ class Written:
     org: str
     namespace: str
     uri: str  # the document's
-    patched: bool  # whether the memories carry a patch part: lightweight updates are on
 
 
 def _query(stack: ReplicaStack, i: int, sql: str, **parameters: Any) -> list[tuple[Any, ...]]:
@@ -113,11 +112,18 @@ def _same_rows(stack: ReplicaStack, tables: list[str]) -> None:
     )
 
 
-def _lightweight_updates(stack: ReplicaStack, i: int) -> bool:
-    rows = _query(
-        stack, i, "SELECT value FROM system.settings WHERE name = 'enable_lightweight_update'"
-    )
-    return bool(rows) and str(rows[0][0]) == "1"
+def _patch_parts(stack: ReplicaStack, i: int) -> set[str]:
+    """The active patch parts of `loom.memory` on replica `i`."""
+    return {
+        str(name)
+        for (name,) in _query(
+            stack,
+            i,
+            "SELECT name FROM system.parts WHERE database = {db:String} AND table = 'memory'"
+            " AND active AND startsWith(name, 'patch-')",
+            db=stack.database,
+        )
+    }
 
 
 def _write(stack: ReplicaStack, i: int, url: str, label: str) -> Written:
@@ -146,13 +152,23 @@ def _write(stack: ReplicaStack, i: int, url: str, label: str) -> Written:
             },
         )
         assert r.status_code == 200, r.text[:300]
-    patched = _lightweight_updates(stack, i)
-    if patched:
+    # Lightweight updates on whatever the pin resets, and no merge on this replica folds
+    # the patch away before it is seen.
+    before = _patch_parts(stack, i)
+    _command(stack, i, "SYSTEM STOP MERGES loom.memory")
+    try:
         _command(
-            stack, i, "UPDATE loom.memory SET retention_days = 7 WHERE org = {org:String}", org=org
+            stack,
+            i,
+            "UPDATE loom.memory SET retention_days = 7 WHERE org = {org:String}"
+            " SETTINGS enable_lightweight_update = 1",
+            org=org,
         )
+        assert _patch_parts(stack, i) - before, "the lightweight update wrote no patch part"
+    finally:
+        _command(stack, i, "SYSTEM START MERGES loom.memory")
     _command(stack, i, f"OPTIMIZE TABLE {_MERGED} FINAL")
-    return Written(org, namespace, uri, patched)
+    return Written(org, namespace, uri)
 
 
 def _read(stack: ReplicaStack, i: int, url: str, w: Written) -> None:
@@ -173,15 +189,14 @@ def _read(stack: ReplicaStack, i: int, url: str, w: Written) -> None:
         )
     assert r.status_code == 200, r.text[:300]
     assert w.uri in {h["source_uri"] for h in r.json()["results"]}
-    if w.patched:
-        stamps = _query(
-            stack,
-            i,
-            "SELECT DISTINCT retention_days FROM loom.memory WHERE org = {org:String}"
-            " SETTINGS apply_patch_parts = 1",
-            org=w.org,
-        )
-        assert stamps == [(7,)]
+    stamps = _query(
+        stack,
+        i,
+        "SELECT DISTINCT retention_days FROM loom.memory WHERE org = {org:String}"
+        " SETTINGS apply_patch_parts = 1",
+        org=w.org,
+    )
+    assert stamps == [(7,)]
 
 
 def _rows_of(stack: ReplicaStack, i: int, orgs: list[str]) -> dict[str, tuple[Any, ...]]:
@@ -215,6 +230,7 @@ def test_each_replica_reads_what_the_other_release_wrote_and_the_roll_keeps_it(
     wrote reads otherwise on the other, or after the roll, or when `loom upgrade window`
     does not keep the pin inside the window."""
     stack, url_a, url_b = pair
+    rolled_from = _version(stack, 0)
     tables = _tables(stack)
     assert set(_WRITTEN) <= set(tables)
 
@@ -242,7 +258,7 @@ def test_each_replica_reads_what_the_other_release_wrote_and_the_roll_keeps_it(
     _read(stack, 0, url_a, from_b)
 
     window = subprocess.run(
-        [sys.executable, "-m", "server.cli", "upgrade", "window"],
+        [sys.executable, "-m", "server.cli", "upgrade", "window", "--from", rolled_from],
         cwd=ROOT,
         env={**os.environ, **stack.env},
         capture_output=True,
@@ -250,4 +266,4 @@ def test_each_replica_reads_what_the_other_release_wrote_and_the_roll_keeps_it(
         timeout=120,
     )
     assert window.returncode == 0, window.stdout + window.stderr[-2000:]
-    assert "keep compatibility" in window.stdout
+    assert f"keep compatibility = '{line_of(rolled_from)}'" in window.stdout

@@ -42,10 +42,11 @@ RECOVERY_POINT: Final[Mapping[Group, timedelta]] = {
     "memory": timedelta(hours=1),
     "content": timedelta(hours=24),
 }
-# How long a restore of every group may take, by the capacity class the deployment is
-# sized for: from an empty ClickHouse to the last reset vector index built again
-# (`loom restore-drill run` measures it).
-RECOVERY_TIME: Final[Mapping[str, timedelta]] = {
+# The capacity class a deployment is sized for: up to 10 or 100 million vectors.
+CapacityClass = Literal["10m", "100m"]
+# How long a restore of every group may take, by capacity class: from an empty ClickHouse
+# to the last reset vector index built again (`loom restore-drill run` measures it).
+RECOVERY_TIME: Final[Mapping[CapacityClass, timedelta]] = {
     "10m": timedelta(hours=4),
     "100m": timedelta(hours=24),
 }

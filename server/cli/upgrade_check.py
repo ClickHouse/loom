@@ -139,7 +139,7 @@ def check_lines(
     if all(version_key(v) == want for v in running):
         lines.append(_ok(f"already running {target}"))
         return lines, int(failed)
-    newest = max(running, key=version_key)
+    newest, oldest = max(running, key=version_key), min(running, key=version_key)
     if version_key(newest) > want:
         add(
             False,
@@ -147,7 +147,6 @@ def check_lines(
             f"forward only, and a downgrade is a restore ({ROLLBACK_DOCS})",
         )
     else:
-        oldest = min(running, key=version_key)
         add(True, f"forward: every replica runs {target} or an older release (oldest {oldest})")
     head = "none" if restorable.head is None else str(restorable.head)
     for group in GROUPS:
@@ -178,18 +177,19 @@ def check_lines(
     )
     if not failed:
         lines.append(
-            f"during the roll, set compatibility = '{line_of(min(running, key=version_key))}' "
-            "in the profile Loom's users read; keep it until 24 hours after the last replica "
-            f"runs {target} (`loom upgrade window`)"
+            f"during the roll, set compatibility = '{line_of(oldest)}' in the profile "
+            "Loom's users read; keep it until 24 hours after the last replica runs "
+            f"{target} (`loom upgrade window --from {oldest}`)"
         )
     return lines, int(failed)
 
 
 def window_lines(
-    seen: Sequence[Seen], pins: Mapping[str, str], now: datetime
+    seen: Sequence[Seen], pins: Mapping[str, str], now: datetime, rolled_from: str = ""
 ) -> tuple[list[str], int]:
     """What `loom upgrade window` prints, and its exit code. `pins` holds each replica's
-    `compatibility` by host, '' or absent for none; `now` is aware UTC."""
+    `compatibility` by host, '' or absent for none; `now` is aware UTC; `rolled_from` is
+    the release the replicas ran before the roll, '' when not named."""
     oldest = min(seen, key=lambda s: version_key(s.version))
     old_line = line_of(oldest.version)
     if len({line_of(s.version) for s in seen}) > 1:
@@ -209,20 +209,33 @@ def window_lines(
             )
             for s in bare
         ], 1
-    # A pin at the running line is kept too: `check` names the oldest running line, which
-    # an upgrade within one line leaves as it was.
     running = version_key(oldest.version)[:2]
-    pinned = [
-        pins[s.host] for s in seen if pins.get(s.host) and version_key(pins[s.host])[:2] <= running
-    ]
+    pinned = [version_key(pins.get(s.host, ""))[:2] for s in seen]
+    # A pin keeps a downgrade to the line rolled from or an older one. A pin at the running
+    # line keeps only a patch upgrade's, so without `rolled_from` it keeps no other line.
+    if rolled_from:
+        keeps = min(version_key(rolled_from)[:2], running)
+        kept = [p for p in pinned if p and p <= keeps]
+    else:
+        kept = [p for p in pinned if p and p < running]
     last = now - timedelta(seconds=min(s.uptime_s for s in seen))
     until = last + COMPATIBILITY_WINDOW
     if now < until:
-        if len(pinned) == len(seen):
+        if len(kept) == len(seen):
+            line = ".".join(map(str, max(kept)))
             return [
                 _ok(
-                    f"keep compatibility = '{pinned[0]}' until {_iso(until)}: a binary "
-                    "downgrade before then loses nothing"
+                    f"keep compatibility = '{line}' until {_iso(until)}: a binary downgrade "
+                    "before then loses nothing"
+                )
+            ], 0
+        if not rolled_from and all(p and p <= running for p in pinned):
+            return [
+                _ok(
+                    f"compatibility = '{old_line}' is the running line: it keeps a downgrade "
+                    f"within {old_line} until {_iso(until)}, and none across lines: after a "
+                    "roll from an older line a downgrade is a restore (name that release "
+                    "with --from to check the roll)"
                 )
             ], 0
         return [
@@ -231,12 +244,12 @@ def window_lines(
                 f"restore ({ROLLBACK_DOCS})"
             )
         ], 1
-    if pinned:
+    if kept:
         return [_ok("lift compatibility now: after it a downgrade is a restore")], 0
     return [
         _ok(
-            f"no compatibility pin, and the last replica started {duration_text(now - last)} "
-            "ago: a downgrade is a restore"
+            "no compatibility pin keeps an older line, and the last replica started "
+            f"{duration_text(now - last)} ago: a downgrade to an older line is a restore"
         )
     ], 0
 
@@ -352,7 +365,18 @@ def _add_upgrade_parser(sub: Any) -> None:
         "window",
         help="During and after a roll: check that every replica pins compatibility to the "
         "oldest running line while releases are mixed, and say until when to keep the pin "
-        "(24 hours after the last replica started) and when to lift it.",
+        "(24 hours after the last replica started) and when to lift it. Exits 0 when the "
+        "pin is as it should be, 1 when it was lifted early or is missing, 2 on a bad "
+        "argument.",
+    )
+    window.add_argument(
+        "--from",
+        dest="rolled_from",
+        default="",
+        metavar="VERSION",
+        help="the release the replicas ran before the roll, as check printed it: without "
+        "it, a pin at the running line cannot be told from a pin lifted after a roll "
+        "across lines",
     )
     window.set_defaults(func=_cmd_window)
 
@@ -412,16 +436,23 @@ def _cmd_soak_record(args: argparse.Namespace) -> int:
     return run_connected(_go, org_free=reads("reads each replica's release and uptime"))
 
 
+def _not_a_release(command: str, flag: str, value: str) -> bool:
+    """Whether `value` is not a release as `version()` prints it, said on stderr if so."""
+    if len(version_key(value)) == RELEASE_NUMBERS:
+        return False
+    print(
+        f"loom upgrade {command}: {flag} {value} is not a ClickHouse release as version() "
+        "prints it: give its four numbers, as soak-record prints them",
+        file=sys.stderr,
+    )
+    return True
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     from server.core import backup_points
 
     target = str(args.target)
-    if len(version_key(target)) != RELEASE_NUMBERS:
-        print(
-            f"loom upgrade check: --target {target} is not a ClickHouse release as version() "
-            "prints it: give its four numbers, as soak-record prints them",
-            file=sys.stderr,
-        )
+    if _not_a_release("check", "--target", target):
         return 2
     try:
         record = read_record(Path(args.soak_record))
@@ -445,9 +476,22 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return run_connected(_go, org_free=reads("checks a ClickHouse upgrade"))
 
 
-def _cmd_window(_args: argparse.Namespace) -> int:
+def _cmd_window(args: argparse.Namespace) -> int:
+    rolled_from = str(args.rolled_from)
+    if rolled_from and _not_a_release("window", "--from", rolled_from):
+        return 2
+
     async def _go(ch: Any) -> int:
-        lines, code = window_lines(await seen_now(ch), await compatibility_pins(ch), _now())
+        seen = await seen_now(ch)
+        oldest = min((s.version for s in seen), key=version_key)
+        if rolled_from and version_key(rolled_from) > version_key(oldest):
+            print(
+                f"loom upgrade window: --from {rolled_from} is newer than {oldest}, which a "
+                "replica runs: name the release the replicas ran before the roll",
+                file=sys.stderr,
+            )
+            return 2
+        lines, code = window_lines(seen, await compatibility_pins(ch), _now(), rolled_from)
         print(*lines, sep="\n")
         return code
 

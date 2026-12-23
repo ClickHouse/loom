@@ -23,11 +23,15 @@ writes there. Steps, each timed:
    restored with its parts);
 5. the erasure residue census the reconcile ran, which only a deployment with no Postgres
    authority runs: under it the restored ClickHouse sits beside a Postgres that holds what
-   people wrote after an erasure, and a census would count that.
+   people wrote after an erasure, and a census would count that. No check of the removed
+   keys stands in for it: under that authority the reconcile applies only erasures (a
+   redaction or a clear is skipped, the memory it names being in Postgres), and an
+   erasure's record names a scope, not keys, so the check would be that same census of the
+   scope, counting the same Postgres rows.
 
 The drill passes when the whole run, the rebuild included, fits the recovery time, the
 reconcile exits 0, the census finds nothing, every reset index is built again, every ready
-index kept its graphs and no step raised. The report (owner-only) holds ids and timings
+index kept its graphs and no step failed. The report (owner-only) holds ids and timings
 only; `record` writes it, without the per-scope timings, as a `drill` row of production's
 `loom.backup_points`, which `loom doctor` and `LoomRestoreDrillFailed` read.
 """
@@ -49,7 +53,13 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 
 from server import __version__
 from server.cli._ch import run_connected, writes
-from server.core.backup_groups import GROUPS, RECOVERY_TIME, duration_text, parse_path
+from server.core.backup_groups import (
+    GROUPS,
+    RECOVERY_TIME,
+    CapacityClass,
+    duration_text,
+    parse_path,
+)
 from server.core.error_summary import error_with_code
 
 if TYPE_CHECKING:
@@ -57,8 +67,8 @@ if TYPE_CHECKING:
     from server.cli.restore import StepTime
     from server.core.vectors.index.build import Plane
     from server.core.vectors.index.domain import IndexState
+    from server.workers.pass_context import PassContext
 
-CapacityClass = Literal["10m", "100m"]
 CAPACITY_CLASSES: Final = get_args(CapacityClass)
 # The pause between two build passes of the rebuild step, as the worker's own cadence.
 REBUILD_POLL_S: Final = 1.0
@@ -112,7 +122,8 @@ class DrillReport(_Model):
     index_rebuild: dict[str, IndexRebuild]  # vector class -> its rebuild; {} with none reset
     graphs_restored: bool
     scopes_warm_s: dict[str, float] = Field(default_factory=dict, max_length=WARM_SCOPES)
-    errors: list[str] = []  # each step that raised: its error's type and code, never a value
+    # each step that raised or noted a failure: its error's type and code, never a value
+    errors: list[str] = []
     verdict: Literal["passed", "failed"]
     reasons: list[str] = []
 
@@ -195,12 +206,27 @@ def ended(state: IndexState) -> str:
     return {vi.READY: "rebuilt", vi.FAILED: "failed"}.get(state.build, "")
 
 
-async def rebuild(by_class: Mapping[str, Plane], deadline: float) -> dict[str, IndexRebuild]:
+def noted(ctx: PassContext, outcome: Mapping[str, int]) -> str:
+    """The failures a build pass noted, '' for none: each one's step and error type, never
+    its text. A namespace whose build raised is noted in the pass's context and counted in
+    `outcome`; an unread memory budget is only noted."""
+    count = max(ctx.count, int(outcome.get("errors") or 0))
+    if not count:
+        return ""
+    kinds = sorted({f"{what or 'build'} {error}" for what, error, _ in ctx.failures})
+    return f"noted failures: {count}" + (f" ({', '.join(kinds)})" if kinds else "")
+
+
+async def rebuild(
+    by_class: Mapping[str, Plane], deadline: float, errors: list[str]
+) -> dict[str, IndexRebuild]:
     """Every `hnsw` scope whose index is not ready for its newest reset, built again by the
     class's build pass run in this process, until each is ready or failed or `deadline`
     (monotonic) passes. One entry per class with a scope to build. Each pass is bound as a
     worker pass resuming from the cursor the class's previous pass left, so the hourly
-    orphan sweep runs hourly here too."""
+    orphan sweep runs hourly here too. A pass that raises or notes a failure ends its
+    class's rebuild, its cause in `errors`: polling on would wait out the deadline, since
+    such a pass leaves its scopes as they were."""
     from server.core.ch import set_query_tag
     from server.core.vectors.index import build
     from server.core.vectors.index import domain as vi
@@ -226,16 +252,19 @@ async def rebuild(by_class: Mapping[str, Plane], deadline: float) -> dict[str, I
                 set_query_tag(f"restore_drill.rebuild.{cls}")
                 ctx = pass_context.begin(f"restore_drill.{cls}", resume_cursor=cursors.get(cls, ""))
                 try:
-                    await build.run_once(plane)
+                    outcome = await build.run_once(plane)
                 except Exception as e:  # noqa: BLE001 — a failing pass ends the class's rebuild, a finding of the drill
-                    print(f"loom restore-drill: the {cls} build pass failed: {error_with_code(e)}")
+                    _failure(errors, f"the {cls} build pass failed: {error_with_code(e)}")
                     scopes.clear()
-                    continue
-                cursors[cls] = ctx.cursor or ctx.resume_cursor
-                for s in await index_state.build_states(plane.spec):
-                    if (s.org, s.namespace) in scopes and (outcome := ended(s)):
-                        counts[cls][outcome] += 1
-                        scopes.discard((s.org, s.namespace))
+                else:
+                    cursors[cls] = ctx.cursor or ctx.resume_cursor
+                    for s in await index_state.build_states(plane.spec):
+                        if (s.org, s.namespace) in scopes and (end := ended(s)):
+                            counts[cls][end] += 1
+                            scopes.discard((s.org, s.namespace))
+                    if why := noted(ctx, outcome):
+                        _failure(errors, f"the {cls} build pass {why}")
+                        scopes.clear()
                 if not scopes:
                     seconds[cls] = time.monotonic() - start
             if any(pending.values()):
@@ -254,47 +283,62 @@ async def rebuild(by_class: Mapping[str, Plane], deadline: float) -> dict[str, I
     }
 
 
-async def warm_up(by_class: Mapping[str, Plane]) -> tuple[dict[str, float], bool]:
+async def warm_up(
+    by_class: Mapping[str, Plane], deadline: float, errors: list[str]
+) -> tuple[dict[str, float], bool]:
     """Each ready `hnsw` scope's graphs loaded through one candidate read with a stored
     vector, as a replica's first search loads them: seconds by `<class>:<org>/<namespace>`.
     And whether every one still reads within the rescoring bound its build was called
-    ready under: a part whose graph files did not restore is scanned whole."""
+    ready under: a part whose graph files did not restore is scanned whole. A scope not
+    reached by `deadline` (monotonic) is not loaded, and their count goes to `errors`."""
     from server.core.ch import set_query_tag
     from server.core.vectors.index import domain as vi
     from server.core.vectors.index import state as index_state
 
     warm: dict[str, float] = {}
     graphs = True
-    for cls, plane in by_class.items():
-        set_query_tag(f"restore_drill.warm_up.{cls}")
-        store, model = plane.store, plane.hooks.model()
-        for s in await index_state.build_states(plane.spec):
-            if s.method != vi.HNSW or s.build != vi.READY:
-                continue
-            scope = f"{cls}:{s.org}/{s.namespace}"
-            start = time.monotonic()
-            try:
-                for key in await store.sample(s.org, s.namespace, model=model, vectors=1):
-                    await store.load_probe(
-                        s.org,
-                        s.namespace,
-                        model=model,
-                        of=key,
-                        count=vi.CANDIDATE_COUNT,
-                        candidate_list=vi.SEARCH_CANDIDATE_LIST,
-                        seconds=vi.VERIFY_READ_SECONDS,
+    unloaded = 0
+    try:
+        for cls, plane in by_class.items():
+            set_query_tag(f"restore_drill.warm_up.{cls}")
+            store, model = plane.store, plane.hooks.model()
+            for s in await index_state.build_states(plane.spec):
+                if s.method != vi.HNSW or s.build != vi.READY:
+                    continue
+                if time.monotonic() >= deadline:
+                    unloaded += 1
+                    continue
+                scope = f"{cls}:{s.org}/{s.namespace}"
+                start = time.monotonic()
+                try:
+                    for key in await store.sample(s.org, s.namespace, model=model, vectors=1):
+                        await store.load_probe(
+                            s.org,
+                            s.namespace,
+                            model=model,
+                            of=key,
+                            count=vi.CANDIDATE_COUNT,
+                            candidate_list=vi.SEARCH_CANDIDATE_LIST,
+                            seconds=vi.VERIFY_READ_SECONDS,
+                        )
+                    parts = await store.parts(s.org, s.namespace, model=model)
+                except Exception as e:  # noqa: BLE001 — a graph that does not load is a finding of the drill
+                    print(
+                        f"loom restore-drill: the graphs of {scope} did not load: "
+                        f"{error_with_code(e)}"
                     )
-                parts = await store.parts(s.org, s.namespace, model=model)
-            except Exception as e:  # noqa: BLE001 — a graph that does not load is a finding of the drill
-                print(
-                    f"loom restore-drill: the graphs of {scope} did not load: {error_with_code(e)}"
-                )
-                graphs = False
-                continue
-            if len(warm) < WARM_SCOPES:
-                warm[scope] = round(time.monotonic() - start, 3)
-            graphs &= int(parts["estimate"]) < vi.RESCORING_BOUND_ROWS
-    set_query_tag("")
+                    graphs = False
+                    continue
+                if len(warm) < WARM_SCOPES:
+                    warm[scope] = round(time.monotonic() - start, 3)
+                graphs &= int(parts["estimate"]) < vi.RESCORING_BOUND_ROWS
+    finally:
+        set_query_tag("")
+    if unloaded:
+        _failure(
+            errors,
+            f"the warm-up stopped at the recovery time with ready indexes not loaded: {unloaded}",
+        )
     return warm, graphs
 
 
@@ -327,10 +371,11 @@ def _postgres_serves() -> str:
     return LIVE_LEASES if live else ""
 
 
-def _failure(out: Measured, step: str, e: Exception) -> None:
-    """A step that raised, as a finding of the drill: printed, and a reason of its verdict."""
-    out.errors.append(f"{step} failed: {error_with_code(e)}")
-    print(f"loom restore-drill: {out.errors[-1]}", file=sys.stderr)
+def _failure(errors: list[str], what: str) -> None:
+    """A step that raised or noted a failure, as a finding of the drill: printed, and a
+    reason of its verdict."""
+    errors.append(what)
+    print(f"loom restore-drill: {what}", file=sys.stderr)
 
 
 async def measure(
@@ -342,7 +387,8 @@ async def measure(
     by_class: Mapping[str, Plane],
 ) -> Measured:
     """The reconcile, the rebuild, the warm-up and the census, on one connection. A step
-    that raises is a finding of the drill, and the steps after it still run."""
+    that raises or notes a failure is a finding of the drill, and the steps after it still
+    run."""
     from server.cli import journal_replay, restore
 
     out = Measured()
@@ -360,22 +406,22 @@ async def measure(
             journal=journal,
         )
     except Exception as e:  # noqa: BLE001 — a reconcile that raises is the drill's finding, in its verdict
-        print(f"loom restore-drill: the reconcile failed: {error_with_code(e)}", file=sys.stderr)
+        _failure(out.errors, f"the reconcile failed: {error_with_code(e)}")
     finally:
         restore.end_report(journal.report, reconcile_report, steps, out.reconcile_exit)
     out.census_s = sum(s.seconds for s in steps if s.step == "journal_census")
     out.reconcile_s = time.monotonic() - start - out.census_s
     start = time.monotonic()
     try:
-        out.index_rebuild = await rebuild(by_class, deadline)
+        out.index_rebuild = await rebuild(by_class, deadline, out.errors)
     except Exception as e:  # noqa: BLE001 — a rebuild that raises is the drill's finding, in its verdict
-        _failure(out, "the index rebuild", e)
+        _failure(out.errors, f"the index rebuild failed: {error_with_code(e)}")
     out.index_rebuild_s = time.monotonic() - start
     start = time.monotonic()
     try:
-        out.scopes_warm_s, out.graphs_restored = await warm_up(by_class)
+        out.scopes_warm_s, out.graphs_restored = await warm_up(by_class, deadline, out.errors)
     except Exception as e:  # noqa: BLE001 — a warm-up that raises is the drill's finding, in its verdict
-        _failure(out, "the warm-up", e)
+        _failure(out.errors, f"the warm-up failed: {error_with_code(e)}")
         out.graphs_restored = False  # not seen restored
     out.warm_up_s = time.monotonic() - start
     return out
@@ -554,7 +600,9 @@ def _add_restore_drill_parser(sub: Any) -> None:
 
 
 def _refusal(args: argparse.Namespace) -> tuple[list[tuple[str, str]], str]:
-    """The (group, path) pairs, or why the drill may not start."""
+    """The (group, path) pairs, or why the drill may not start: before anything is
+    restored, the paths pass every check of `loom backup restore`'s, and name every group."""
+    from server.cli.backup import RESTORE_PREFIX, restore_refusal
     from server.cli.hygiene import bucket_client_installed
     from server.cli.restore_report import refusal
     from server.core import governance_journal_store as journal_store
@@ -567,11 +615,9 @@ def _refusal(args: argparse.Namespace) -> tuple[list[tuple[str, str]], str]:
                 f"--from {source}: name a group (governance, memory or content), then = and "
                 "the path loom backup run printed"
             )
-        try:
-            parse_path(path)
-        except ValueError as e:
-            return [], str(e)
         pairs.append((group, path))
+    if why := restore_refusal(pairs)[1]:
+        return [], why.removeprefix(RESTORE_PREFIX)
     if sorted(g for g, _ in pairs) != sorted(GROUPS):
         return [], "a drill restores every group: name --from once for each of " + ", ".join(GROUPS)
     report = Path(args.report)
@@ -599,7 +645,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_record(args: argparse.Namespace) -> int:
-    from server.cli.backup import cli_actor
+    from server.cli.backup import operator_actor
     from server.core import backup_points
 
     path = Path(args.report)
@@ -608,7 +654,7 @@ def _cmd_record(args: argparse.Namespace) -> int:
     except ValueError as e:
         print(f"loom restore-drill record: {path}: {e}", file=sys.stderr)
         return 2
-    row = drill_row(report, actor=cli_actor())
+    row = drill_row(report, actor=operator_actor())
 
     async def _go(ch: Any) -> int:
         await backup_points.record(row, ch=ch)

@@ -24,6 +24,8 @@ from server.cli.restore_drill import DrillReport, DrillTimings, IndexRebuild, dr
 from server.core import backup_points
 from server.core import governance_journal_store as journal_store
 from server.core.backup_groups import GROUPS, RECOVERY_TIME, backup_path
+from server.core.paths import MIGRATIONS_DIR
+from server.core.schema.journal import migration_number
 from server.core.vectors.index import build
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -34,7 +36,8 @@ from tests.unit import clickhouse_local
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 POINT = datetime(2026, 6, 1, 8, 0)
-HEAD = 356
+# The build's newest migration: a path at a head this build lacks is refused.
+HEAD = max(n for f in MIGRATIONS_DIR.glob("*.sql") if (n := migration_number(f.name)) is not None)
 PATHS = [(g, backup_path(g, POINT, HEAD, None, retake=False)) for g in GROUPS]
 
 
@@ -219,7 +222,7 @@ def test_the_rebuild_reports_each_class_it_built_again(
     fake = _Planes(script)
     monkeypatch.setattr(index_state, "build_states", fake.build_states)
     monkeypatch.setattr(build, "run_once", fake.run_once)
-    out = asyncio.run(restore_drill.rebuild(fake.planes, deadline=float("inf")))
+    out = asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), []))
     assert {cls: (r.reset, r.rebuilt, r.failed) for cls, r in out.items()} == {
         "documents": (2, 1, 1),
         "memory": (1, 1, 0),
@@ -233,7 +236,7 @@ def test_nothing_reset_reports_no_class_and_no_rebuild_time(
     fake = _Planes({"documents": [[_state("a", vi.READY, reset=3, built_for=3)]], "memory": [[]]})
     monkeypatch.setattr(index_state, "build_states", fake.build_states)
     monkeypatch.setattr(build, "run_once", fake.run_once)
-    assert asyncio.run(restore_drill.rebuild(fake.planes, deadline=float("inf"))) == {}
+    assert asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), [])) == {}
     assert fake.passes == {"documents": 0, "memory": 0}
 
 
@@ -243,7 +246,7 @@ def test_a_rebuild_stops_at_the_deadline_leaving_the_rest_not_rebuilt(
     fake = _Planes({"documents": [[_state("a", vi.BUILDING, reset=3, built_for=3)]]})
     monkeypatch.setattr(index_state, "build_states", fake.build_states)
     monkeypatch.setattr(build, "run_once", fake.run_once)
-    out = asyncio.run(restore_drill.rebuild(fake.planes, deadline=0.0))
+    out = asyncio.run(restore_drill.rebuild(fake.planes, 0.0, []))
     assert out["documents"].model_dump(exclude={"seconds"}) == {
         "reset": 1,
         "rebuilt": 0,
@@ -257,13 +260,75 @@ def test_a_failing_build_pass_ends_its_class(
     fake = _Planes({"documents": [[_state("a", vi.BUILDING, reset=3, built_for=3)]]})
 
     async def failing(_plane: Any) -> dict[str, int]:
-        raise RuntimeError("no budget")
+        raise RuntimeError("no budget for acme")
 
     monkeypatch.setattr(index_state, "build_states", fake.build_states)
     monkeypatch.setattr(build, "run_once", failing)
-    out = asyncio.run(restore_drill.rebuild(fake.planes, deadline=float("inf")))
+    errors: list[str] = []
+    out = asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), errors))
     assert (out["documents"].rebuilt, out["documents"].failed) == (0, 0)
-    assert "the documents build pass failed" in capsys.readouterr().out
+    assert [e.split(":")[0] for e in errors] == ["the documents build pass failed"]
+    assert "RuntimeError" in errors[0] and "acme" not in errors[0]
+    assert "the documents build pass failed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("noted", "outcome", "error"),
+    [
+        (
+            [(RuntimeError("budget of acme unread"), "vector index budget")],
+            {},
+            "the documents build pass noted failures: 1 (vector index budget RuntimeError)",
+        ),
+        (
+            [(OSError("acme/b"), "vector index build"), (OSError("acme/c"), "vector index build")],
+            {"errors": 2},
+            "the documents build pass noted failures: 2 (vector index build OSError)",
+        ),
+        ([], {"errors": 1}, "the documents build pass noted failures: 1"),
+    ],
+)
+def test_a_pass_that_notes_a_failure_ends_its_class_and_says_why(
+    noted: list[tuple[Exception, str]],
+    outcome: dict[str, int],
+    error: str,
+    monkeypatch: pytest.MonkeyPatch,
+    no_wait: None,
+) -> None:
+    """An unread memory budget or a namespace's failed build is noted, not raised: such a
+    pass begins no build, so the class's rebuild ends rather than polling to the deadline."""
+    fake = _Planes(
+        {
+            "documents": [
+                [
+                    _state("a", vi.BUILDING, reset=3, built_for=3),
+                    _state("b", vi.BUILDING, reset=3, built_for=3),
+                ],
+                [
+                    _state("a", vi.READY, reset=3, built_for=3),
+                    _state("b", vi.BUILDING, reset=3, built_for=3),
+                ],
+            ]
+        }
+    )
+
+    async def run_once(plane: Any) -> dict[str, int]:
+        for e, what in noted:
+            pass_context.note_failure(e, what)
+        await fake.run_once(plane)
+        return outcome
+
+    monkeypatch.setattr(index_state, "build_states", fake.build_states)
+    monkeypatch.setattr(build, "run_once", run_once)
+    errors: list[str] = []
+    out = asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), errors))
+    assert fake.passes == {"documents": 1}
+    assert (out["documents"].reset, out["documents"].rebuilt) == (2, 1)
+    assert errors == [error]
+    report = _report(
+        index_rebuild=out, index_resets=2, errors=errors, timings=_timings(index_rebuild_s=1.0)
+    )
+    assert restore_drill.verdict(report) == ["documents: 1 of 2 reset scopes not rebuilt", error]
 
 
 def test_each_build_pass_resumes_from_the_cursor_the_one_before_left(
@@ -291,7 +356,7 @@ def test_each_build_pass_resumes_from_the_cursor_the_one_before_left(
         return await fake.run_once(plane)
 
     async def rebuilt() -> tuple[dict[str, IndexRebuild], Any]:
-        out = await restore_drill.rebuild(fake.planes, deadline=float("inf"))
+        out = await restore_drill.rebuild(fake.planes, float("inf"), [])
         return out, pass_context.current()
 
     monkeypatch.setattr(index_state, "build_states", fake.build_states)
@@ -342,7 +407,7 @@ def ready_scopes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_warm_up_loads_each_ready_hnsw_scope_and_times_it(ready_scopes: None) -> None:
-    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(_Store())))
+    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(_Store()), float("inf"), []))
     assert list(warm) == ["documents:acme/docs"] and graphs
 
 
@@ -350,19 +415,48 @@ def test_a_graph_that_does_not_load_is_not_restored(
     ready_scopes: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     store = _Store(load_error=RuntimeError("no index files"))
-    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(store)))
+    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(store), float("inf"), []))
     assert warm == {} and not graphs
     assert "the graphs of documents:acme/docs did not load" in capsys.readouterr().out
 
 
 def test_a_scope_that_reads_past_the_rescoring_bound_lost_its_graphs(ready_scopes: None) -> None:
     store = _Store(estimate=vi.RESCORING_BOUND_ROWS)
-    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(store)))
+    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(store), float("inf"), []))
     assert list(warm) == ["documents:acme/docs"] and not graphs
 
 
-def _measured(monkeypatch: pytest.MonkeyPatch, by_class: dict[str, Any]) -> Any:
+def test_the_warm_up_stops_at_the_deadline_counting_what_it_did_not_load(
+    ready_scopes: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    errors: list[str] = []
+    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(_Store()), 0.0, errors))
+    assert warm == {} and graphs
+    assert errors == ["the warm-up stopped at the recovery time with ready indexes not loaded: 1"]
+    assert errors[0] in capsys.readouterr().err
+    assert restore_drill.verdict(_report(scopes_warm_s=warm, errors=errors)) == errors
+
+
+def test_a_warm_up_that_raises_leaves_no_query_tag(ready_scopes: None) -> None:
+    from server.core.ch import current_query_tag
+
+    def no_embedder() -> str:
+        raise RuntimeError("no embedder configured")
+
+    async def warm() -> str:
+        with pytest.raises(RuntimeError):
+            await restore_drill.warm_up(_warm_planes(_Store(), model=no_embedder), 1e18, [])
+        return current_query_tag()
+
+    assert asyncio.run(warm()) == ""
+
+
+def _measured(
+    monkeypatch: pytest.MonkeyPatch, by_class: dict[str, Any], *, reconcile_error: bool = False
+) -> Any:
     async def reconcile(*_a: Any, **_k: Any) -> int:
+        if reconcile_error:
+            raise RuntimeError("journal of acme unreadable")
         return 0
 
     monkeypatch.setattr(restore, "reconcile", reconcile)
@@ -386,6 +480,16 @@ def test_a_warm_up_that_raises_is_a_finding_and_the_report_is_still_written(
     assert [e.split(":")[0] for e in out.errors] == ["the warm-up failed"]
     assert "RuntimeError" in out.errors[0] and "no embedder" not in out.errors[0]
     assert "the warm-up failed" in capsys.readouterr().err
+
+
+def test_a_reconcile_that_raises_is_a_finding_with_its_cause(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = _measured(monkeypatch, {}, reconcile_error=True)
+    assert out.reconcile_exit == 1
+    assert [e.split(":")[0] for e in out.errors] == ["the reconcile failed"]
+    assert "RuntimeError" in out.errors[0] and "acme" not in out.errors[0]
+    assert "the reconcile failed" in capsys.readouterr().err
 
 
 def test_a_rebuild_whose_states_do_not_read_is_a_finding(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -623,7 +727,21 @@ def test_run_refuses_inside_an_event_loop(tmp_path: Path) -> None:
     [
         (["--from", f"governance={PATHS[0][1]}"], "a drill restores every group"),
         (["--from", "staging=x"], "name a group"),
-        ([*(f"--from={g}={p}" for g, p in PATHS[:2]), "--from", "content=nope"], "is not a path"),
+        (
+            [*(f"--from={g}={p}" for g, p in PATHS[:2]), "--from", "content=nope"],
+            "loom restore-drill run: nope is not a path loom backup run wrote",
+        ),
+        (
+            [f"--from={g}={p}" for g, p in (PATHS[0], PATHS[1], ("content", PATHS[1][1]))],
+            f"--from content={PATHS[1][1]}: the path holds a memory backup",
+        ),
+        (
+            [
+                *(f"--from={g}={p}" for g, p in PATHS[:2]),
+                f"--from=content={backup_path('content', POINT, HEAD - 1, None, retake=False)}",
+            ],
+            f"the paths carry migration heads {HEAD - 1} (content) and {HEAD} (governance, memory)",
+        ),
         ([f"--from={g}={p}" for g, p in PATHS], "LOOM_GOVERNANCE_JOURNAL_STORE"),
     ],
 )
@@ -649,7 +767,8 @@ def test_run_refuses_a_partial_or_unreadable_source_list(
         ]
     )
     assert args.func(args) == 2
-    assert why in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert why in err and "loom backup restore" not in err
 
 
 # -- a Postgres that serves ---------------------------------------------------------------
