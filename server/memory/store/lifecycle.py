@@ -1056,10 +1056,10 @@ async def downgrade_consolidated_dependents(
     review queue sees that it now says something its evidence no longer supports. Each is
     judged on its head as the authority holds it and written over a head that still cites
     the sources judged: a copy since (a lock, a touch) is written over, above it; a
-    summary rebuilt from other sources is left. Under Postgres a batch whose head moved
-    since its read (a delete of another of its sources, judging it at once) is read and
-    judged again. Returns (tombstoned, downgraded), the rows written. Best effort; the
-    caller never fails on it."""
+    summary rebuilt from other sources is left. A batch whose head turned protected since
+    its read, or under Postgres moved (a delete of another of its sources, judging it at
+    once), is read and judged again. Returns (tombstoned, downgraded), the rows written.
+    Best effort; the caller never fails on it."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0
@@ -1078,7 +1078,8 @@ async def _judge_dependents(
     org: str, namespace: str, source_key: str, done: set[IdentityKey], *, ch: _CHClient
 ) -> tuple[set[IdentityKey], set[IdentityKey], bool]:
     """One round of `downgrade_consolidated_dependents` over the summaries not `done`:
-    the keys tombstoned, the keys downgraded, and whether a moved head refused a batch.
+    the keys tombstoned, the keys downgraded, and whether a moved or newly protected head
+    refused a batch.
     A summary is judged by its key: a namespace restored into itself holds one memory id
     under two keys."""
     found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
@@ -1135,7 +1136,8 @@ async def _write_dependents(
     hashes), so neither carries text a redaction of another version may be purging.
     Under Postgres an embedded downgrade owes its search document until ClickHouse holds
     it, else a lane sends a stub of it. Best effort: the keys written, and whether the
-    batch was refused because a head moved since its read (Postgres)."""
+    batch was refused because a head moved since its read (Postgres) or turned protected,
+    so another round may write the rest."""
     if not keys:
         return set(), False
     written: set[IdentityKey] = set()
@@ -1189,7 +1191,7 @@ async def _write_dependents(
                 documented=documented,
                 on_commit=on_commit,
             )
-    except pg_memory.AdmissionContendedError:
+    except (pg_memory.AdmissionContendedError, MemoryProtectedError):
         return set(), True
     except Exception as e:  # noqa: BLE001 — a source's delete never fails on its summaries
         if not committed:
@@ -1338,6 +1340,7 @@ async def _tombstone_ch_heads(
     Returns (memory rows, vector rows) tombstoned and the protected heads left."""
     total = vectors = protected = 0
     after: tuple[str, str, str, str] | None = None
+    rereads = 0  # passes over one page in a row that cleared nothing of it
     while True:
         set_query_tag("memory.clear")
         # Asked a page: a rule turned on meanwhile holds for the rest of the clear.
@@ -1385,6 +1388,11 @@ async def _tombstone_ch_heads(
                 except (pg_memory.AdmissionContendedError, MemoryProtectedError):
                     # Re-page at the original cutoff: a new value, lock or protected row is
                     # not ours to erase.
+                    rereads = 0 if cleared else rereads + 1
+                    if rereads >= settings.pg_admission_rounds:
+                        raise pg_memory.AdmissionContendedError(
+                            "the memories in scope kept changing"
+                        ) from None
                     break
                 heads = await memory_rows_by_identity_keys(
                     [identity_key(r) for r in block],
@@ -1420,7 +1428,7 @@ async def _tombstone_ch_heads(
                 )
             else:
                 protected += len(page) - len(read)
-                after = key_in_namespace(page[-1])
+                after, rereads = key_in_namespace(page[-1]), 0
         finally:
             # Once a page, for its experiments that stopped counting as evidence.
             await _hear_evidence(

@@ -1847,7 +1847,9 @@ def _no_review_rule_read(request: pytest.FixtureRequest) -> Iterator[None]:
     from server.memory.domain.review_policy import NamespaceRules
     from server.memory.store import review_gate
 
-    async def _all_off(_ch: object, _org: str, namespaces: Any) -> dict[str, NamespaceRules]:
+    async def _all_off(
+        _ch: object, _org: str, namespaces: Any, *, current: bool = True
+    ) -> dict[str, NamespaceRules]:
         return dict.fromkeys(namespaces, NamespaceRules())
 
     before = review_gate.read

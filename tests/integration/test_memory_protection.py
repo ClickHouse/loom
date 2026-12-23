@@ -15,18 +15,35 @@ LOOM_CH_HOST.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
 from server.core.datetimes import naive_utc_now
+from server.identity.api.models import NamespaceRollbackInput, NamespaceSnapshotOutput
+from server.identity.app.namespace_rollback import handle_namespace_rollback
 from server.memory.api.models_bulk import MemoryBulkSetInput
-from server.memory.app import bulk_set, decision_review, pipeline
+from server.memory.api.models_crud import MemoryTouchInput
+from server.memory.api.models_import import MemoryImportInput
+from server.memory.app import (
+    blacklist_sweep,
+    bulk_set,
+    decision_review,
+    handlers,
+    memory_import,
+    pipeline,
+    snapshot_rows,
+)
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import protection
-from server.memory.store import MemoryRow, protection_gate, reads
+from server.memory.store import MemoryRow, lifecycle, protection_gate, reads
+from server.observability import metrics
+from server.operations.base import Role
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._eventually import wait_until
@@ -559,6 +576,197 @@ def test_rule_turned_on_during_a_bulk_write(
     assert out.skipped_protected == [KEY]
     assert [w.conflict_verdict for w in out.written if w.memory_key == KEY] == ["memory_protected"]
     assert (team.head(pinned).value, team.head(plain).value) == (TEXT, OTHER)
+
+
+SLOW = "Refunds are slow."
+
+
+def _edit_both(team: _Team) -> None:
+    """Each memory of `pair` gets another text, the pinned one from the person who pinned it."""
+    team.call("ann", "memory.update", memory_key=KEY, value=OTHER)
+    team.call("bot", "memory.update", memory_key=PLAIN, value=SLOW)
+
+
+def test_rollback_keeps_and_counts_a_protected_key(team: _Team, pair: tuple[str, str]) -> None:
+    pinned, plain = pair
+    back = {"as_of": datetime.now(UTC).isoformat(), "dry_run": False}
+    _edit_both(team)
+    # A page of one is not short for the key it could not change.
+    plan = team.call("bot", "namespace.rollback", **{**back, "dry_run": True, "max_keys": 1})
+    assert (plan["reinstate"], plan["skipped_protected"], plan["truncated"]) == (1, 1, False)
+    out = team.call("bot", "namespace.rollback", **back)
+    assert (out["reinstate"], out["skipped_protected"]) == (1, 1), out
+    assert (team.head(pinned).value, team.head(plain).value) == (OTHER, "The office dog is Mog.")
+    out = team.call("ann", "namespace.rollback", **back)
+    assert out["skipped_protected"] == 0, out
+    assert team.head(pinned).value == TEXT
+
+
+def test_restore_keeps_and_counts_a_protected_key(team: _Team, pair: tuple[str, str]) -> None:
+    pinned, plain = pair
+    payload = team.call("bot", "namespace.snapshot")
+    _edit_both(team)
+    out = team.call("bot", "namespace.restore", target_namespace=NS, payload=payload)
+    assert (out["restored"], out["counts"]["skipped_protected"]) == (True, 1), out
+    assert (team.head(pinned).value, team.head(plain).value) == (OTHER, "The office dog is Mog.")
+
+
+@pytest.mark.usefixtures("as_agent")
+def test_import_lists_a_key_a_person_pinned_after_it_read_the_keys(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key that held a memory at that read is skipped as `revised` and never written."""
+    entries = [{"value": TEXT}]
+    [first] = team.call("bot", "memory.import", agent=AGENT, entries=entries)["results"]
+    team.call("ann", "memory.pin", **_note(OTHER, memory_key=first["key"]))
+    entries.append({"value": SLOW})
+    monkeypatch.setattr(memory_import, "skip_reasons", lambda *_: {})
+    batch = MemoryImportInput(org=team.org, namespace=NS, agent=AGENT, entries=entries)
+    out = _in_process.run(lambda: memory_import.handle_memory_import(batch))
+    assert out.skipped_protected == [first["key"]]
+    assert [(r.outcome, r.reason) for r in out.results] == [
+        ("refused", "memory_protected"),
+        ("written", ""),
+    ]
+
+
+def test_curated_import_keeps_and_counts_a_protected_section(team: _Team) -> None:
+    def doc(refunds: str, dog: str) -> str:
+        return f"## Refunds\n\n{refunds}\n\n## Dog\n\n{dog}\n"
+
+    def verdicts(who: str, content: str) -> tuple[dict[str, str], list[str]]:
+        out = team.call(who, "memory.import_curated", content=content)
+        return {r["memory_key"]: r["verdict"] for r in out["rows"]}, out["skipped_protected"]
+
+    written = {"refunds": "written", "dog": "written"}
+    assert verdicts("bot", doc(TEXT, "The dog is Mog.")) == (written, [])
+    row = team.call("ann", "memory.get", agent="-", memory_key="refunds")
+    pin = {k: row[k] for k in ("value", "memory_type", "tags")}
+    team.call("ann", "memory.pin", agent="-", memory_key="refunds", **pin)
+    kept = {"refunds": "rejected_protected", "dog": "written"}
+    assert verdicts("bot", doc(OTHER, "The dog is Rex.")) == (kept, ["refunds"])
+    assert team.head(row["memory_id"]).value == TEXT
+
+
+def test_touch_of_many_keys_keeps_and_lists_a_protected_one(
+    team: _Team, pair: tuple[str, str]
+) -> None:
+    pinned, plain = pair
+    ends = {"agent": AGENT, "ttl_seconds": 3600}
+    out = team.call("bot", "memory.touch", memory_keys=[KEY, PLAIN], **ends)
+    assert {r["memory_key"]: r["touched"] for r in out["results"]} == {KEY: False, PLAIN: True}
+    assert out["skipped_protected"] == [KEY], out
+    assert team.head(pinned).expires_at is None and team.head(plain).expires_at is not None
+    team.refused(pinned, "expire", team.post("bot", "memory.touch", memory_key=KEY, **ends))
+
+
+@pytest.fixture
+def turned_on_late(as_agent: None, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The rule reads off to each operation until a commit refuses one: a person turned it on
+    between that read and the commit. Holds the refused actions."""
+    refused: list[str] = []
+    of, record = protection_gate.of, metrics.record_memory_protected
+
+    async def late(*args: Any, **more: Any) -> protection.Protection:
+        return await of(*args, **more) if refused else protection.NONE
+
+    def recorded(*, op: str, action: str, outcome: str, n: int = 1) -> None:
+        if outcome == "refused":
+            refused.append(action)
+        record(op=op, action=action, outcome=outcome, n=n)
+
+    monkeypatch.setattr(protection_gate, "of", late)
+    monkeypatch.setattr(metrics, "record_memory_protected", recorded)
+    return refused
+
+
+async def _sweep(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:
+    swept = await blacklist_sweep.sweep_pattern(
+        org=team.org,
+        namespace=NS,
+        pattern_id="late",
+        pattern="refunds",
+        pattern_type="substring",
+        scope="namespace",
+    )
+    assert (swept.error, swept.tombstoned) == ("", 1)
+    return swept.protected
+
+
+async def _clear(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:
+    cleared = await lifecycle.bulk_tombstone_scope(org=team.org, namespace=NS, agent=AGENT)
+    return cleared["skipped_protected"]
+
+
+async def _rollback(team: _Team, as_of: datetime, _: NamespaceSnapshotOutput) -> int:
+    bot = AuthInfo(
+        subject="release-bot",
+        org=team.org,
+        namespaces=(NS,),
+        roles=(Role.ADMIN,),
+        is_service_account=True,
+    )
+    set_current_auth(bot)  # the audit row names the caller
+    back = NamespaceRollbackInput(org=team.org, namespace=NS, as_of=as_of, dry_run=False)
+    out = await handle_namespace_rollback(back)
+    assert (out.reinstate, out.skipped_no_head) == (1, 0)
+    return out.skipped_protected
+
+
+async def _restore(team: _Team, _: datetime, taken: NamespaceSnapshotOutput) -> int:
+    rows = snapshot_rows.restore_rows(
+        taken.memories,
+        org=team.org,
+        target_namespace=NS,
+        rebind_agent=None,
+        version_base=time.time_ns(),
+        actor="",
+    )
+    _pending, left = await snapshot_rows.insert_version_rows(
+        snapshot_rows.checked_rows(rows), ch=_in_process.get_client()
+    )
+    return left
+
+
+async def _touch(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:
+    keys = MemoryTouchInput(
+        org=team.org, namespace=NS, agent=AGENT, memory_keys=[KEY, PLAIN], ttl_seconds=3600
+    )
+    return len((await handlers.handle_memory_touch(keys)).skipped_protected)
+
+
+@pytest.mark.parametrize("change", [_sweep, _clear, _rollback, _restore, _touch])
+def test_rule_turned_on_before_a_bulk_commit(
+    team: _Team,
+    pair: tuple[str, str],
+    turned_on_late: list[str],
+    change: Callable[[_Team, datetime, NamespaceSnapshotOutput], Awaitable[int]],
+) -> None:
+    """The commit refuses the whole batch for the pinned memory. The batch is judged again
+    without it, and the other memory is changed."""
+    pinned, plain = pair
+    as_of = datetime.now(UTC)
+    taken = NamespaceSnapshotOutput(**team.call("bot", "namespace.snapshot"))
+    _edit_both(team)
+    before = team.head(pinned), team.head(plain)
+    assert _in_process.run(lambda: change(team, as_of, taken)) == 1
+    assert len(turned_on_late) == 1
+    assert team.head(pinned) == before[0]
+    assert _gone(team, plain) or team.head(plain).version > before[1].version
+
+
+def test_a_pinned_summary_whose_sources_are_gone_is_flagged(
+    team: _Team, turned_on_late: list[str]
+) -> None:
+    built = {"tags": ["consolidated", "src:gone"]}
+    pinned = team.set("ann", pinned=True, **built)["memory_id"]
+    plain = team.set("bot", SLOW, memory_key=PLAIN, **built)["memory_id"]
+    judged = _in_process.run(
+        lambda: lifecycle.downgrade_consolidated_dependents(team.org, NS, "gone")
+    )
+    assert (judged, turned_on_late) == ((1, 1), ["delete"])
+    assert _gone(team, plain)
+    assert team.head(pinned).status == "conflicted"
 
 
 def test_rows_say_protected(team: _Team, pair: tuple[str, str]) -> None:

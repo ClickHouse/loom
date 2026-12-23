@@ -26,6 +26,7 @@ still serves matching.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import logging
 from collections.abc import Callable
@@ -116,33 +117,38 @@ class _Tombstoner:
         return f"{SWEEP_REASON_PREFIX}{self.pattern_id}"[:512]
 
     async def tombstone(self, ids: set[tuple[str, str]]) -> None:
-        import server.memory.store as memory_repo
         from server.memory.app.drops import record_drop
 
         for ns, group in itertools.groupby(sorted(ids), key=itemgetter(0)):
-            leaves = await protection_gate.skipper(self.org, ns, "delete", ch=self.ch)
-
-            def stays(
-                head: MemoryRow, ns: str = ns, leaves: Callable[[MemoryRow], bool] = leaves
-            ) -> bool:
-                if self.skip(head):
-                    return True
-                if left := leaves(head):
-                    self.protected.add((ns, str(head.memory_id)))
-                return left
-
-            done = await memory_repo.tombstone_cascade_by_ids(
-                self.org,
-                [mid for _, mid in group],
-                when=self.when,
-                update=lambda _e: {"expire_reason": self.reason},
-                ch=self.ch,
-                namespace=ns,
-                skip=stays,
+            done = await protection_gate.rejudged(
+                functools.partial(self._tombstone_in, ns, [mid for _, mid in group])
             )
             await webhooks.announce([("memory.tombstoned", change) for change in done])
             record_drop(self.org, ns, "blacklist.sweep", f"pattern:{self.pattern_id}", n=len(done))
             self.landed.extend((ns, str(change["memory_id"])) for change in done)
+
+    async def _tombstone_in(self, ns: str, ids: list[str]) -> list[dict[str, Any]]:
+        """One pass over the matches of a namespace: the rows it tombstoned."""
+        import server.memory.store as memory_repo
+
+        leaves = await protection_gate.skipper(self.org, ns, "delete", ch=self.ch)
+
+        def stays(head: MemoryRow) -> bool:
+            if self.skip(head):
+                return True
+            if left := leaves(head):
+                self.protected.add((ns, str(head.memory_id)))
+            return left
+
+        return await memory_repo.tombstone_cascade_by_ids(
+            self.org,
+            ids,
+            when=self.when,
+            update=lambda _e: {"expire_reason": self.reason},
+            ch=self.ch,
+            namespace=ns,
+            skip=stays,
+        )
 
 
 async def sweep_pattern(

@@ -181,9 +181,11 @@ Under the Postgres authority no TTL deletes memory, and the sweep acts on every 
 row.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
-new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. `memory.sweep_expired`
-(admin) runs one sweep for a namespace on demand, with `dry_run`. An edit to other fields
-keeps a live expiry.
+new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. With `memory_keys`, an agent's
+touch leaves each [protected memory](conflicts-and-refusal.md#protected-memories) it would
+end sooner, and lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one
+sweep for a namespace on demand, with `dry_run`. An edit to other fields keeps a live
+expiry.
 
 `memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
 expires the previewed rows. Its dry run marks each row that is pinned, verified or carries

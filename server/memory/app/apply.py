@@ -484,7 +484,7 @@ async def _delete(row: Any, ident: dict[str, str], base: dict[str, Any]) -> Appl
 async def apply_one(row: Any, input: Any, *, leaves: Callable[[Any], bool]) -> ApplyRow:
     """Apply `input.action` to one resolved row through the single-row
     handlers, each held to `row.version`, translating a refusal into a row status.
-    `leaves` is the call's `protection_gate.skipper`."""
+    `leaves` is the call's `protection_gate.skipper` (`PROTECTED_FROM`)."""
     from server.memory.app.handlers import handle_memory_touch
     from server.memory.app.lock import handle_memory_lock
 
@@ -504,7 +504,7 @@ async def apply_one(row: Any, input: Any, *, leaves: Callable[[Any], bool]) -> A
             status="refused",
             detail=f"locked {mode}: {row.lock_reason or 'no reason recorded'}",
         )
-    if input.action in PROTECTED_FROM and leaves(row):
+    if leaves(row):
         return ApplyRow(**base, status="refused", detail=protection.REASON)
     # A demote row that would be written, is written or needs no change states the
     # confidence before and after; every other row states neither.

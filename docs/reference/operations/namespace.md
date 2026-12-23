@@ -725,7 +725,7 @@ Return every memory head in a namespace to the version it had at `as_of`.
 | `skipped_no_head` | `int` | Keys with history at as_of but no live row (hard-deleted): left alone. |
 | `skipped_already_gone` | `int` | Keys created after as_of that are already tombstoned. |
 | `skipped_protected` | `int` | Keys left as they are: a person pinned or verified the memory, and the namespace's `memory_protection` lets only a person's own call change one. |
-| `truncated` | `bool` | More keys differ than max_keys; call again (or narrow memory_keys). |
+| `truncated` | `bool` | More keys that can change differ than max_keys; call again (or narrow memory_keys). |
 | `sample` | `list[dict[str, Any]]` | Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`). |
 | `applied_at` | `datetime \| None` | When the rollback was written; None on a dry run or when no key differed. |
 | `held` | `list[ChecksHeld]` | Up to 50 reinstated keys a required regression suite holds, in plan order, each as the 409 `CHECKS_REQUIRED` lists it; `content_sha256` is '' for a row graded `high`. |

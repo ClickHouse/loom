@@ -8,8 +8,9 @@ session-scoped and not embedded.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
@@ -85,7 +86,7 @@ from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
 from server.memory.app.upstream import RowUpstream, upstream_changes
 from server.memory.app.write import handle_memory_set
-from server.memory.domain import fact_scope
+from server.memory.domain import fact_scope, protection
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import delete_version_trace
@@ -2099,9 +2100,11 @@ def _touch_rows(
     wanted: list[str],
     by_key: dict[str, Any],
     new_expires_at: datetime | None,
+    leaves: Callable[[Any], bool] | None,
 ) -> tuple[list[dict[str, Any]], list[Any], dict[str, int]]:
-    """One version row for each wanted key that has a head: the rows, the head each is
-    built from, in the same order, and the version each key is written at."""
+    """One version row for each wanted key that has a head, less those `leaves` keeps from
+    ending sooner: the rows, the head each is built from, in the same order, and the version
+    each key is written at."""
     import server.memory.store as memory_repo
 
     touch_rows: list[dict[str, Any]] = []
@@ -2112,14 +2115,17 @@ def _touch_rows(
         if existing is None:
             continue
         version = version_over(existing)
-        versions[key] = version
         # Mirror every persisted column; only the touch deltas override.
         overrides: dict[str, Any] = {"version": version, "expires_at": new_expires_at}
         if input.on_expire:
             overrides["on_expire"] = input.on_expire
         if input.expire_reason:
             overrides["expire_reason"] = input.expire_reason[:512]
-        touch_rows.append(memory_repo.build_memory_version_row(existing, **overrides))
+        row = memory_repo.build_memory_version_row(existing, **overrides)
+        if leaves and protection.refused_change(row, existing) and leaves(existing):
+            continue
+        versions[key] = version
+        touch_rows.append(row)
         touched.append(existing)
     return touch_rows, touched, versions
 
@@ -2132,16 +2138,26 @@ async def handle_memory_touch(
     expires_at. Cheaper than a full set, and it leaves entities, conflict
     state and reinforcement untouched. `memory_keys` does the same for many
     keys of one identity in one read, one insert and one batched embedding
-    re-emit.
+    re-emit, and leaves a memory the namespace's protection keeps from ending sooner,
+    which a touch of that one key is refused.
 
     `expected_version`, for a call with one `memory_key`, is the head its caller
     resolved: the touch is written only over that version (409 when the key's live
     head is another or gone, and the insert is exact), so an expiry built from a head
     never lands above a write its caller did not see."""
-    import server.memory.store as memory_repo
-
     if expected_version is not None and input.memory_keys:
         raise ValueError("`expected_version` names the head of one `memory_key`")
+    if input.memory_keys:
+        return await protection_gate.rejudged(functools.partial(_touch, input))
+    return await _touch(input, expected_version=expected_version)
+
+
+async def _touch(
+    input: MemoryTouchInput, *, expected_version: int | None = None
+) -> MemoryTouchOutput:
+    """One pass of `handle_memory_touch`."""
+    import server.memory.store as memory_repo
+
     ch = get_client()
     ident = memory_repo.Identity(
         org=input.org,
@@ -2153,7 +2169,9 @@ async def handle_memory_touch(
     # The caller's user's rows only, as memory.delete reads them: under `*` another user's
     # newer row of a key does not take the new expiry.
     scope = user_scope(input.user_id)
+    leaves = None
     if input.memory_keys:
+        leaves = await protection_gate.skipper(input.org, input.namespace, "expire", ch=ch)
         wanted = list(dict.fromkeys(k for k in input.memory_keys if k))
         rows = (
             await memory_repo.get_many_by_keys(ident, wanted, ch=ch, strong=True, scope=scope)
@@ -2184,7 +2202,7 @@ async def handle_memory_touch(
     if not input.clear_expiry:
         new_expires_at = datetime.now(UTC) + timedelta(seconds=input.ttl_seconds or 0)
     naive_expiry = new_expires_at.replace(tzinfo=None) if new_expires_at else None
-    touch_rows, touched, versions = _touch_rows(input, wanted, by_key, new_expires_at)
+    touch_rows, touched, versions = _touch_rows(input, wanted, by_key, new_expires_at, leaves)
     if touch_rows:
 
         def revived() -> None:
@@ -2258,6 +2276,7 @@ async def handle_memory_touch(
         expires_at=naive_expiry if versions else None,
         results=results,
         touched_count=len(versions),
+        skipped_protected=[k for k in wanted if k in by_key and k not in versions],
     )
 
 

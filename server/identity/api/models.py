@@ -1119,7 +1119,7 @@ class NamespaceRollbackOutput(BaseModel):
     # Keys left as they are: a person pinned or verified the memory, and the namespace's
     # `memory_protection` lets only a person's own call change one.
     skipped_protected: int = 0
-    # More keys differ than max_keys; call again (or narrow memory_keys).
+    # More keys that can change differ than max_keys; call again (or narrow memory_keys).
     truncated: bool = False
     # Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`).
     sample: list[dict[str, Any]] = Field(default_factory=list)

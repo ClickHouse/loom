@@ -20417,6 +20417,7 @@ export interface MemoryTouchOutput {
   expires_at?: string | null;
   results?: MemoryTouchResult[];
   touched_count?: number;
+  skipped_protected?: string[];
 }
 
 export interface MemoryUnlockInput {

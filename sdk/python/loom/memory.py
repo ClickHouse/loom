@@ -1473,8 +1473,10 @@ class MemoryClient:
         confidence down) or anonymize (replace the value with a marker).
 
         Returns {"touched": bool, "version": int|None, "expires_at": str|None};
-        with `memory_keys`, also "results" (one per key) and "touched_count".
-        `touched=False` means the key doesn't exist (or is tombstoned).
+        with `memory_keys`, also "results" (one per key), "touched_count" and
+        "skipped_protected" (the keys only a person may end sooner).
+        `touched=False` means the key doesn't exist (or is tombstoned), or is one
+        of those.
         """
         payload = self._identity(user_id, session_id)
         if memory_keys:

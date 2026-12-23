@@ -103,10 +103,9 @@ async def handle_namespace_rollback(
         now=now,
         ch=ch,
     )
-    truncated = len(rows) > input.max_keys
-    plan, protected = await memory_rollback.without_protected(
-        input.org, input.namespace, svc.plan_rollback(rows[: input.max_keys]), ch=ch
-    )
+    # The protected keys come last: a page that reaches one holds every key that can change.
+    truncated = len(rows) > input.max_keys and not rows[input.max_keys].get("protected_now")
+    plan = svc.plan_rollback(rows[: input.max_keys])
     sample = [a.as_dict() for a in (plan.reinstate + plan.remove)[:_SAMPLE]]
     # Read with the plan, before the first write: a rollback with a held key writes nothing.
     held = await memory_rollback.held_by_suite(input.org, input.namespace, plan, ch=ch)
@@ -119,7 +118,7 @@ async def handle_namespace_rollback(
         remove=len(plan.remove),
         skipped_no_head=plan.skipped_no_head,
         skipped_already_gone=plan.skipped_already_gone,
-        skipped_protected=protected,
+        skipped_protected=plan.skipped_protected,
         truncated=truncated,
         sample=sample,
         held=[
@@ -161,16 +160,19 @@ async def handle_namespace_rollback(
                     "version_at": version_at,
                     "reinstate": applied.reinstated,
                     "remove": applied.removed,
-                    "skipped_protected": protected,
+                    "skipped_protected": plan.skipped_protected
+                    + applied.reinstate_protected
+                    + applied.remove_protected,
                     # False: an error stopped it after these landed.
                     "completed": completed,
                     "truncated": truncated,
                     "memory_keys": input.memory_keys or [],
                 },
             )
-    # A key erased, or deleted, since the plan was left as the plan leaves one.
-    out.skipped_no_head += out.reinstate - applied.reinstated
-    out.skipped_already_gone += out.remove - applied.removed
+    # A key erased, deleted or protected since the plan was left as the plan leaves one.
+    out.skipped_no_head += out.reinstate - applied.reinstated - applied.reinstate_protected
+    out.skipped_already_gone += out.remove - applied.removed - applied.remove_protected
+    out.skipped_protected += applied.reinstate_protected + applied.remove_protected
     out.reinstate, out.remove = applied.reinstated, applied.removed
     out.applied_at = applied_at
     return out

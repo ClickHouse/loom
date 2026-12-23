@@ -1414,6 +1414,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_crud:MemoryStatus.superseded_by": "id",
     "server.memory.api.models_crud:MemorySweepExpiredOutput.failures": "error",
     "server.memory.api.models_crud:MemorySweepExpiredOutput.sample": "id",
+    "server.memory.api.models_crud:MemoryTouchOutput.skipped_protected": "id",
     "server.memory.api.models_crud:MemoryUpdateByIdOutput.conflict_verdict": "enum",
     "server.memory.api.models_crud:MemoryUpdateByIdOutput.duplicate_of": "id",
     "server.memory.api.models_crud:MemoryUpdateByIdOutput.idempotent_replay": "enum",

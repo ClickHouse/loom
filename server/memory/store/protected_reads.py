@@ -23,7 +23,8 @@ async def guarded(org: str, namespaces: Collection[str]) -> set[str]:
     """Which of `namespaces` have the protection on, each answer kept 30 seconds."""
     unread = [n for n in namespaces if _rules.get((org, n)) is None]
     if unread:
-        for namespace, rules in (await review_gate.read(_default_client(), org, unread)).items():
+        found = await review_gate.read(_default_client(), org, unread, current=False)
+        for namespace, rules in found.items():
             _rules.put((org, namespace), protection.rule_on(rules.protection))
     return {n for n in namespaces if _rules.get((org, n))}
 

@@ -2282,6 +2282,11 @@ fn memory_touch() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.touch:touched_count"
     );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.touch:skipped_protected"
+    );
 }
 #[test]
 fn memory_lock() {

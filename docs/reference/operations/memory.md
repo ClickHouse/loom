@@ -3326,6 +3326,7 @@ Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear
 | `expires_at` | `datetime \| None` | The new expiry of the touched rows; None when cleared or none touched. |
 | `results` | `list[MemoryTouchResult]` | With `memory_keys`, one row per asked key. |
 | `touched_count` | `int` | With `memory_keys`, how many keys were touched; 0 for one key. |
+| `skipped_protected` | `list[str]` | With `memory_keys`, the keys left as they are: the new expiry would end a memory a person pinned or verified sooner, which the namespace's `memory_protection` lets only a person's own call do. |
 
 ## `memory.unlock`
 

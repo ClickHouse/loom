@@ -4,8 +4,8 @@ a person's own call: the store cannot read the request's token."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from typing import Any
 
 from server.core.ch import current_query_tag
@@ -13,6 +13,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import protection
 from server.memory.domain.proposal_review import row_field
 from server.memory.domain.protection import Action, MemoryProtectedError, Protection
+from server.memory.store import pg_memory
 from server.observability import metrics
 from server.settings import settings
 
@@ -73,8 +74,8 @@ async def refuse_early(heads: Iterable[Any], action: Action) -> None:
         if (held := protection.held_by(head)) and await of(
             str(row_field(head, "org")), str(row_field(head, "namespace"))
         ):
-            with counting_refusals():
-                raise protection.refusal(head, held, action)
+            metrics.record_memory_protected(op=_op(), action=action, outcome="refused")
+            raise protection.refusal(head, held, action)
 
 
 async def skipper(
@@ -93,6 +94,17 @@ async def skipper(
         return True
 
     return leaves
+
+
+async def rejudged[T](write: Callable[[], Awaitable[T]]) -> T:
+    """`write`, one batch of an operation over many memories: it reads its heads and the rule,
+    leaves the rows the rule protects and commits the rest whole. A commit refused for a row
+    protected since runs it again, which leaves that row too, at most
+    LOOM_PG_ADMISSION_ROUNDS times in all; past them, 503 ADMISSION_CONTENDED."""
+    for _ in range(settings.pg_admission_rounds):
+        with suppress(MemoryProtectedError):
+            return await write()
+    raise pg_memory.AdmissionContendedError("memories of the batch kept turning protected")
 
 
 def count_skipped(action: Action, n: int = 1) -> None:

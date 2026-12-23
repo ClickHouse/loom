@@ -3,6 +3,7 @@ row (wire models in server/memory/api/models_crud.py)."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
@@ -46,8 +47,11 @@ async def handle_memory_apply(inp: MemoryApplyInput) -> MemoryApplyOutput:
     from server.memory.app.apply import PROTECTED_FROM, apply_named, apply_one, resolve
 
     rows, truncated = await resolve(inp)
-    leaves = await protection_gate.skipper(
-        inp.org, inp.namespace, PROTECTED_FROM.get(inp.action, "retire")
+    change = PROTECTED_FROM.get(inp.action)
+    leaves: Callable[[Any], bool] = (
+        await protection_gate.skipper(inp.org, inp.namespace, change)
+        if change
+        else lambda _row: False
     )
     out = MemoryApplyOutput(
         action=inp.action,

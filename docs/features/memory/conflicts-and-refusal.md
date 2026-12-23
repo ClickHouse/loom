@@ -252,10 +252,10 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
 - **A call over many memories goes on.** It leaves each protected memory as it is and
   counts it in `skipped_protected`: `memory.apply` (the row answers `refused` with the
   detail `memory_protected`), `memory.clear`, `blacklist.add` with `sweep`,
-  `blacklist.sweep` and `conflicts.bulk_accept`. `memory.bulk_set`, `memory.import`,
-  `memory.import_curated` and `memory.set_from_messages` list the keys there.
-  `namespace.rollback` and a restore into an existing namespace keep the protected
-  memories as they are.
+  `blacklist.sweep`, `conflicts.bulk_accept`, `namespace.rollback` and, in its `counts`,
+  a restore into an existing namespace. `memory.bulk_set`, `memory.import`,
+  `memory.import_curated`, `memory.set_from_messages` and a `memory.touch` of
+  `memory_keys` list the keys there; a touch of one `memory_key` is refused.
 - **Workers leave it too**: consolidation, the conflict resolver, the retirement of an
   older row of a key and a request to forget said in a conversation.
 - **Erasure, redaction, retention and a memory's own expiry date still remove it**, and so
@@ -263,7 +263,7 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
   sweep still labels one that holds a secret `high`.
 - **Reads say so.** `memory.get`, `memory.bulk_get`, `memory.list` and `memory.search`
   carry `protected: true` on such a row, whoever reads, within 30 seconds of a change of
-  the rule.
+  the rule. A read that cannot learn the rule in 200 ms answers without the mark.
 
 A person who administers the namespace turns it on and off on their own call, with
 `loom namespace set <namespace> memory_protection=people --apply` or

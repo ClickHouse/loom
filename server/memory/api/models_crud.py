@@ -1111,7 +1111,8 @@ class MemoryTouchInput(_Identity):
 
 class MemoryTouchResult(BaseModel):
     memory_key: str
-    touched: bool  # False when the key doesn't exist (or is tombstoned)
+    # False when the key doesn't exist (or is tombstoned), or is one of `skipped_protected`.
+    touched: bool
     version: int | None = None
     expires_at: datetime | None = None
 
@@ -1127,6 +1128,10 @@ class MemoryTouchOutput(BaseModel):
     results: list[MemoryTouchResult] = Field(default_factory=list)
     # With `memory_keys`, how many keys were touched; 0 for one key.
     touched_count: int = 0
+    # With `memory_keys`, the keys left as they are: the new expiry would end a memory a
+    # person pinned or verified sooner, which the namespace's `memory_protection` lets only
+    # a person's own call do. A call for one key answers 423 LOCKED instead.
+    skipped_protected: list[str] = Field(default_factory=list)
 
 
 class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):

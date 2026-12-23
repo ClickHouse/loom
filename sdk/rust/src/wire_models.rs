@@ -107240,6 +107240,8 @@ pub struct MemoryTouchOutput {
     pub results: Vec<MemoryTouchResult>,
     #[serde(default = "default_memory_touch_output_touched_count")]
     pub touched_count: Integer,
+    #[serde(default = "default_memory_touch_output_skipped_protected")]
+    pub skipped_protected: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160706,6 +160708,9 @@ fn default_memory_touch_output_results() -> Vec<MemoryTouchResult> {
 }
 fn default_memory_touch_output_touched_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_touch_output_skipped_protected() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_unlock_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")

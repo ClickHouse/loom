@@ -209,9 +209,7 @@ async def _restore_payload(
             actor=writer_actor(),
         )
     )
-    rows, protected = await memory_snapshot.without_protected(
-        input.org, input.target_namespace, rows, ch=get_client()
-    )
+    rows, protected = await memory_snapshot.without_protected(rows, ch=get_client())
     await blacklist_guard.enforce_rows(rows)
     # Its batches commit one by one: a restore past the org's memories limit is refused
     # whole here, counting each key whose last restored row is live as a new head.
@@ -370,7 +368,7 @@ async def handle_namespace_restore(
 
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
-    pending = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else False
+    pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, 0)
 
     await _restore_types(ch, input, now)
 
@@ -401,7 +399,7 @@ async def handle_namespace_restore(
         "grants": payload.grant_count,
         "erased_skipped": erased,
     }
-    if protected:
+    if protected := protected + late:
         counts["skipped_protected"] = protected
     if reserved := len(payload.grants) - len(grants):
         counts["grants_public_reserved"] = reserved
