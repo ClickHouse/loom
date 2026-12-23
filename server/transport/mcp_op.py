@@ -246,12 +246,11 @@ def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = 
     kind = "op" if writes else "read op"  # a read-only connection routes reads only
     if read_surface:
         # compact keeps about the first 280 characters: the routing, the help call and the
-        # example
+        # example, which a first line past 224 characters pushes out
         return (
-            f"Run a Loom {kind} by its dotted name. Count documents matching text with "
-            "insights.query doc_sets, and items by facet value with knowledge.query. "
-            "Issues and releases are read with loom_search and "
-            'loom_fetch. Unsure? {"op": "help", "query": "<words>"} lists ops.\n'
+            f"Run a Loom {kind} by its dotted name. Count text matches with insights.query "
+            "doc_sets, facet values with knowledge.query. Read issues and releases with "
+            'loom_search and loom_fetch. Help: {"op": "help", "query": "<words>"}.\n'
             'Example: {"op": "knowledge.catalog", "arguments": {}}. Prefer a listed tool when '
             f"one fits. {EMPTY_RESULT_RULE}"
         )

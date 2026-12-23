@@ -124,6 +124,7 @@ if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
     from server.knowledge.api.models_live_search import KnowledgeLiveHit
     from server.knowledge.app.knowledge_search import SearchRequest
+    from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.knowledge.app.source_access import ReadPlan
 
 log = logging.getLogger(__name__)
@@ -1247,13 +1248,12 @@ async def _listed_on(
     `recheck_permissions` included, over the scope the caller reads now (a named set's
     readable names, `named`, checked once for the page), and its cursor is the next
     page's. When it does not run the listing keeps its cursor, and the facet counts the
-    first call asked for are read alone (`knowledge_search.counted_alone`). When it fails
+    first call asked for are read alone (`_counted_alone`). When it fails
     the listing ends there, its coverage naming the leg that failed: a next page from the
     same cursor would repeat the failure, and the caller searches again. A source the
     first call named that is gone selects nothing (`build_plan`'s `continued`) and
     changes the scope's digest. Nothing is read for a first call that searched no
     documents, whose note holds neither a cursor nor a scope."""
-    from server.knowledge.app.knowledge_search import counted_alone
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.memory.app.loom_search.fanout import SERVED_APPLIED, search_sections
     from server.memory.app.loom_search.plan import build_plan
@@ -1281,12 +1281,26 @@ async def _listed_on(
         # `coverage`.
         counted = Counted(section.pop("facet_counts", None))
         applied = tuple(payload.get(SERVED_APPLIED, []))
-    elif asked.facet_counts and isinstance(prepared, RepoSearchRequest) and read is not None:
-        counted = await counted_alone(prepared.base, read)
+    elif asked.facet_counts and plan.knowledge is not None:
+        counted = await _counted_alone(*plan.knowledge)
     changed = None
     if isinstance(prepared, RepoSearchRequest) and read is not None:
         changed = await _changed(prepared.base, read, note)
     return _ListedOn(note, section, coverage, changed, applied, counted)
+
+
+async def _counted_alone(prepared: RepoSearchRequest | Exception, read: ReadPlan) -> Counted:
+    """The facet counts of a listing's page whose knowledge section does not run, read
+    with no search over the section's scope `prepared` under its source access `read`
+    (`knowledge_search.counted_alone`). A scope that could not be prepared leaves them
+    unread, and its error's code is the reason of their `unavailable` leg."""
+    from server.knowledge.app.knowledge_search import counted_alone
+
+    if isinstance(prepared, Exception):
+        return Counted(
+            leg=LegCoverage(leg="facet_counts", state="unavailable", reason=error_code(prepared))
+        )
+    return await counted_alone(prepared.base, read)
 
 
 def _joined(served: dict[str, Any], listed: dict[str, Any]) -> dict[str, Any]:

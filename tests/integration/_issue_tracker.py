@@ -30,8 +30,11 @@ CHANGE = "changes/7.md"
 # A change of the namespace the reader cannot read.
 HIDDEN_CHANGE = "changes/9.md"
 ISSUE_BASE = "https://tracker.example.com/acme/issues/"
-# The kind and the name of the issues' source.
+# The kind of the issues' source: a seeded source's own (`seed_source`), whose items are
+# file-store items of the shape `_synced` writes (`id`, `name`, `modifiedTime`). A listing
+# filters by it as by any kind.
 ISSUE_KIND = "gdrive"
+# The name of the issues' source.
 SOURCE = "tickets"
 
 

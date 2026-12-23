@@ -16,7 +16,7 @@ import pytest
 
 from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core.errors import LimitExceededError
+from server.core.errors import CursorFiltersChangedError, LimitExceededError
 from server.core.read_envelope import Coverage, LegCoverage, ReplyBudget, bind_budget
 from server.knowledge.api.models_facets import FacetFieldCounts, FacetValueCount
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -619,6 +619,33 @@ async def test_a_page_answers_the_counts_of_the_filter_set_at_its_top_level(
     refs = [_ref(f"doc://{n}") for n in "abc"]
     _counted_at_the_top(await parked.search_query_recent_page(_call(), _counting(refs)))
     assert listing.searched == 0 and alone == [(listing.request.base, listing.read)]
+
+
+async def test_a_page_whose_scope_cannot_be_prepared_names_its_counts_unavailable(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """When the refs fill `top_k` and the knowledge section's scope could not be prepared,
+    as for a cursor made under other facets, the page serves its refs, answers no counts
+    and names the leg `facet_counts` `unavailable` with the error's code. Fails when such
+    a page drops the counts with no leg to say why, or reads them over no scope."""
+    from server.knowledge.app import knowledge_search
+
+    async def counted_alone(request: Any, read: Any) -> facet_reads.Counted:
+        raise AssertionError("counted over a scope that was not prepared")
+
+    monkeypatch.setattr(knowledge_search, "counted_alone", counted_alone)
+    listing = _Listing(monkeypatch)
+    listing.request = CursorFiltersChangedError("the cursor was made for other filters")
+    refs = [_ref(f"doc://{n}") for n in "abc"]
+    page = await parked.search_query_recent_page(_call(), _counting(refs))
+    assert page is not None and len(page.knowledge["results"]) == 3
+    assert page.facet_counts is None and page.set_changed is None
+    assert page.coverage is not None and page.coverage.facet_counts_scope is None
+    counting = [leg for leg in page.coverage.legs if leg.leg == "facet_counts"]
+    assert [(leg.state, leg.reason) for leg in counting] == [
+        ("unavailable", "CURSOR_FILTERS_CHANGED")
+    ]
+    assert listing.searched == 0
 
 
 async def test_a_version_4_page_is_read_by_its_principal_alone(
