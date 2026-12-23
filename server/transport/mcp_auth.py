@@ -15,7 +15,7 @@ from server.auth import authz, bot_flags
 from server.auth.authz import ActedForRefused, may_act_in_org
 from server.auth.context import caller_org
 from server.auth.fanout import knowledge_search_reads_collections
-from server.code.app.source import resolve_code_source
+from server.code.app.source import resolve_code_source, unbound_connection
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
     ORG_REFUSED,
@@ -284,7 +284,7 @@ async def _plane_namespace(
         # is offered the names near its own, else the connection's own repository, which
         # `names` leaves out where it is restricted or closed, for its members too.
         near = nr.suggest(ns, names, fill=not code_read)
-        if code_read and not near:
+        if code_read and not near and not unbound_connection():
             source = await resolve_code_source(org, "", auth)
             if source.basis == "scope" and source.namespace not in unchecked | kept:
                 near = [source.namespace]

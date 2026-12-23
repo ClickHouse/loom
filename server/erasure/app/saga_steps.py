@@ -74,7 +74,7 @@ from server.erasure.store.mutations import (
 )
 from server.erasure.store.predicates import CONSENT_NS, CONSENT_PERSON
 from server.identity.app import ontology_refs
-from server.knowledge.app import ingest_jobs, source_claims
+from server.knowledge.app import ingest_jobs, source_claims, vector_copy_backfill
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_frozen_sources, retire_sources_of
@@ -1355,12 +1355,15 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
     none, keeping only the keys of its detail the next training reads
     (`methods.GENERATION_RETRAIN_KEYS`), so reads scan the copy as one cluster until the
     build serves a generation trained on the rows left, and that training keeps the ids
-    the copy's rows are filed under. The delete takes no legal hold's filter: a centroid
-    belongs to no document, so a release runner, whose filter keeps every other
-    statement to its documents' rows, deletes them too."""
+    the copy's rows are filed under. Each copy's row that names a generation the copy
+    back-fill trained forgets it before the `generation` rows go
+    (`vector_copy_backfill.forget_clusters`). The delete takes no legal hold's filter: a
+    centroid belongs to no document, so a release runner, whose filter keeps every
+    other statement to its documents' rows, deletes them too."""
     if not namespaces:
         return
     keep = set(namespaces)
+    await vector_copy_backfill.forget_clusters(org, keep, actor=_INDEX_RESET_ACTOR)
     rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org)
     for row in rows:
         if row["value"] and row["namespace"] in keep:
@@ -1380,6 +1383,17 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
         await memory_steps.delete_document_centroids(org, sorted(keep))
 
 
+async def _wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
+    """Wait until no batch or training of the copy back-fill in these namespaces, or in
+    any of the org for None, can still write: a batch that read a chunk row before
+    `chunks.supersede` ended would write its copy row back after the delete, and a
+    training that sampled it would write centroids the erasure did not see. The
+    back-fill records each one's start on the namespace's `copy/documents` row first."""
+    wait_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
+    if wait_s > 0:
+        await sleep(wait_s)
+
+
 async def _step_delete_chunk_ivf_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
@@ -1389,11 +1403,13 @@ async def _step_delete_chunk_ivf_by_user(
     is not complete, so a centroid can be a vector of the user's that no copy row
     holds, and `chunks.supersede` deleted those chunk rows, while the document rows stay
     until `documents.tombstone`. A saga that stops between the two deletes finds the
-    namespaces again by those rows. It first waits out every fill of the org: one that
-    read the user's chunk rows before `chunks.supersede` ended has then committed, so
-    the namespaces read next hold its rows. A saga that stopped inside the step finds
-    its namespaces by their drop still to come."""
+    namespaces again by those rows. It first waits out every fill of the org, the index
+    builds' and the copy back-fill's: one that read the user's chunk rows before
+    `chunks.supersede` ended has then committed, so the namespaces read next hold its
+    rows, and a training that sampled them has written its centroids. A saga that
+    stopped inside the step finds its namespaces by their drop still to come."""
     await _wait_out_fill(DOCUMENT_INDEX, org, None, sleep)
+    await _wait_out_copy_fill(org, None, sleep)
     namespaces = sorted(
         {
             *await memory_steps.namespaces_of_user_documents(org, user_id),
@@ -1411,15 +1427,17 @@ async def _step_delete_chunk_ivf_by_user(
 async def _step_delete_chunk_ivf_by_ns(
     org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
-    """The namespace's vector copy rows (`_delete_copy`). Under a legal hold's filter,
-    where the step keeps the held documents' rows or a release runner deletes the
-    released ones', the namespace's centroids go first, with each `generation` row that
-    names one (`_forget_centroids`): they hold the vectors of the documents the step
-    deletes, a release runner runs no `vector_centroids.delete`, which is no document
-    step, and the build trains again from the rows the holds keep. With no filter,
-    `vector_centroids.delete` deletes the centroids and `chunk_vectors.drop` the state
-    rows."""
+    """The namespace's vector copy rows (`_delete_copy`), once no batch of the copy
+    back-fill begun before `chunks.supersede` ended can write one back. Under a legal
+    hold's filter, where the step keeps the held documents' rows or a release runner
+    deletes the released ones', the namespace's centroids go first, with each
+    `generation` row that names one (`_forget_centroids`): they hold the vectors of the
+    documents the step deletes, a release runner runs no `vector_centroids.delete`,
+    which is no document step, and the build trains again from the rows the holds keep.
+    With no filter, `vector_centroids.delete` deletes the centroids and
+    `chunk_vectors.drop` the state rows."""
     names = namespaces_of(namespace)
+    await _wait_out_copy_fill(org, names, sleep)
 
     async def delete() -> int:
         if current_doc_filter() is not None:
@@ -1436,7 +1454,7 @@ async def _wait_out_terms_fill(org: str, namespaces: Sequence[str] | None, sleep
     The worker records each fill statement's start before it sends it, and a statement
     that starts later reads no erased chunk. Nothing, unless a namespace filled inside
     the fence."""
-    wait_s = await memory_steps.chunk_terms_fill_wait_seconds(org, namespaces)
+    wait_s = await memory_steps.fill_wait_seconds(memory_steps.TERMS_FILL, org, namespaces)
     if wait_s > 0:
         await sleep(wait_s)
 

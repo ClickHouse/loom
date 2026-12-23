@@ -67,6 +67,15 @@ row per address after a merge, so an older version is not lasting evidence: a ho
 preserves what the address holds when it is placed, and the text of a rewrite made before
 the hold is already gone.
 
+Under the Postgres authority a read by address (the refusal of a delete, a move, a retag or
+a retirement, a sync turn's retirements, the attribution opt-out, a person's erasure, its
+preview and its purge of the decisions just mined from a held document,
+`speaker_saga.after_mined`) also counts the
+`source:<name>` tags of the head committed in Postgres at the address, published to
+ClickHouse or not, live or deleted (`legal_holds.held_documents`,
+`legal_holds.assert_not_held`): such a read takes a document as held when either head
+carries a held source's tag.
+
 A write that would drop a held document's `source:<name>` tag (`knowledge.add`,
 `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`,
 and a `knowledge.move` whose copy replaces a deleted document at its destination) is
@@ -211,13 +220,22 @@ rolling documents' older versions. Its originals step deletes an original or ext
 artifact of the versions it purged only when no live document, open upload or open job
 needs it and no stored version of a document under an active hold of the namespace names
 it: the head, an older version whose row is stored, or the head of a deleted document
-(`legal_holds.held_originals`). A purge in a mirror reads the holds of the namespace the
-mirror belongs to, after its registry row. The read sits next to the delete and is made
-only for the originals nothing else needs: one keyed read of the holds where none is
-active, with no read of documents, and one statement over the namespace's stored versions
-where one is. An original no held document names goes in a held namespace too. A kept
-original keeps its catalog row, its upload records and its bytes, and nothing is written
-for it.
+(`legal_holds.held_originals`).
+Under the Postgres authority the step also keeps an original that a stored version names at
+an address whose head committed in Postgres, published to ClickHouse or not, carries a held
+source's tag.
+For the hashes its statement over the held documents leaves it reads the holds (one keyed read)
+and nothing more where they name no source. Where they name one it reads the addresses of the
+namespace whose stored versions name one of those hashes (one statement over the namespace's
+stored versions), then the heads committed in Postgres at those addresses (a keyed read, one
+statement per slice of the addresses). It reads nothing more where the statement leaves no hash.
+A purge in a mirror reads the holds of the namespace the mirror belongs to, after its registry
+row, which it reads once. The read sits next to the delete and is made only for the originals
+nothing else needs: one keyed read of the holds where none is active, with no read of documents,
+and one statement over the namespace's stored versions where one is and, under the Postgres
+authority, the reads above for the hashes the statement leaves. An original no held document
+names goes in a held namespace too. A kept original keeps its catalog row, its upload records
+and its bytes, and nothing is written for it.
 
 A released hold keeps no original at this step, which reads active holds only. Where a
 person's erasure waits on the held document, its release runner purges the document's

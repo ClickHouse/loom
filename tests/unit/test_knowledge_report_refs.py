@@ -206,7 +206,9 @@ def records(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
 
     async def latest(org: str, namespace: str, report_id: str) -> dict[str, Any] | None:
         asked.append(("report", org, namespace, report_id))
-        return {"version": 4, "reporter": "bob"} if report_id == "rep1" else None
+        if report_id != "rep1":
+            return None
+        return {"namespace": namespace, "version": 4, "reporter": "bob", "reach_removed": []}
 
     async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRow | None:
         asked.append(("memory", org, namespace, memory_id))

@@ -14,6 +14,7 @@ from server.core.errors import (
     KnownAsOfInFutureError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.memory.api.models_temporal import MemoryChange, MemoryChangesInput
 from server.memory.app import changes
 from server.memory.app.past_time import Fence, HistoryStart
@@ -563,6 +564,7 @@ def test_the_statement_binds_every_value() -> None:
     sql, params = _changes(
         query,
         scope=WHOLE_NAMESPACE,
+        label=LabelScope(targets=("ns'x",)),
         after=("a'x", "u'x", "s'x", "k'x"),
         up_to=("a'y", "u'y", "s'y", "k'y"),
     )
@@ -573,8 +575,12 @@ def test_the_statement_binds_every_value() -> None:
         assert value in bound, value
     assert "k'y" in bound
     assert "FROM loom.memory_versions FINAL" in sql
-    # The aggregate and its narrow pass, each with the keys the fence drops.
-    assert sql.count("org = {org:String} AND namespace = {ns:String}") == 4
+    # The aggregate, its narrow pass and the keys the fence drops read the namespace by
+    # its names alone; the aggregate judges by their label columns the version each bound
+    # resolves to, the deletes and the versions in the window.
+    assert sql.count("namespace IN {lk_n:Array(String)}") == 4
+    assert sql.count("(namespace = {ls_t0:String})") == 4
+    assert "HAVING versions_in_window > 0 AND after.4" in sql
     assert sql.count("has(tags, 'consolidated')") == 2
 
 
@@ -597,11 +603,13 @@ def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> N
         "since_ns": 11,
         "until_ns": _VERSION,
     }
-    plain, _ = _changes(ChangeQuery(**asked), scope=WHOLE_NAMESPACE, after=None)
+    label = LabelScope(targets=("n",))
+    plain, _ = _changes(ChangeQuery(**asked), scope=WHOLE_NAMESPACE, label=label, after=None)
     assert "AS head" not in plain and "after_born" not in plain
     kept, _ = _changes(
         ChangeQuery(**asked, retention_days=30, now_s=1_900_000_123),
         scope=WHOLE_NAMESPACE,
+        label=label,
         after=None,
     )
     for sql in (plain, kept):
@@ -635,7 +643,7 @@ async def test_the_history_start_statements_leave_out_what_the_fence_drops() -> 
             assert ("lower(user_id) NOT IN {fenced:Array(String)}" in sent.sql) is bool(fenced)
             assert ("has(tags, 'consolidated')" in sent.sql) is bool(fenced)
             assert sent.params.get("fenced") == (fenced or None)
-            assert (sent.params["org"], sent.params["ns"]) == ("o", "ns")
+            assert (sent.params["org"], sent.params["lk_n"]) == ("o", ["ns"])
 
 
 def _page_rows(names: list[str], kind: str = "added") -> list[dict[str, Any]]:

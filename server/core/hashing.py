@@ -1,6 +1,6 @@
 """Canonical SHA-256 helpers for memory value hashes.
 
-- `sha256_value`: the hash of a Python value.
+- `sha256_value`: the hash of a Python value, over its `canonical_json` text.
 - `sha256_value_json`: the hash of an already-serialized JSON string.
 - `StringRuns`: `sha256_value` of runs of one list of strings, for the refusal check.
 - `served_content_sha256`: the hash memory.get serves for a decoded value, which every
@@ -38,11 +38,15 @@ def sha256_b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
 
 
+def canonical_json(value: Any) -> str:
+    """`json.dumps(value, sort_keys=True, compact)`: the text `sha256_value` hashes, for a
+    caller that also needs its length or compares it."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
 def sha256_value(value: Any) -> str:
-    """Hash of `json.dumps(value, sort_keys=True, compact)`."""
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"),
-    ).hexdigest()
+    """Hash of `canonical_json(value)`."""
+    return sha256_text(canonical_json(value))
 
 
 class StringRuns:

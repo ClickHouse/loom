@@ -1020,9 +1020,9 @@ keep the fake LLM.
   (`cache.ephemeral.dataSourceRef`). The variable moves every alias, `bge-small` too, so
   a pod set this way fetches `bge-small` instead of using the copy the image carries;
   leave it at `/app/models` to embed with `bge-small` and no network. The files come from
-  `huggingface.co` directly, with no mirror setting. A file it answers 429 or 503 for is
-  asked for twice more, after its `Retry-After` (at most 10 s), else after 1 s and 2 s;
-  any other error fails the fetch at once.
+  `huggingface.co` directly, with no mirror setting. A file it or its gateway answers 429,
+  502, 503 or 504 for is asked for twice more, after its `Retry-After` (at most 10 s),
+  else after 1 s and 2 s; any other error fails the fetch at once.
 - **Local reranker.** `LOOM_LOCAL_RERANKERS` lists the `builtin:local` aliases the
   deployment serves: `jina-v1-tiny` by default, `jina-v1-tiny,jina-v1-turbo` for both, or
   none when empty. A request or namespace naming another gets a 422 naming the setting,

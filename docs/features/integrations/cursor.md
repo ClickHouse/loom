@@ -95,7 +95,9 @@ Use a project MCP entry to bind code tools to this checkout's indexed repository
 The global `~/.cursor/mcp.json` is shared by every workspace; a static repository scope
 there would send other checkouts to the same index. Cursor merges the project and global
 files, with the project entry taking priority when both use the same server name
-([Cursor configuration](https://cursor.com/help/customization/mcp)).
+([Cursor configuration](https://cursor.com/help/customization/mcp)). What the header
+changes, and the entry for other clients, is in
+[Bind a client to a repository](mcp-clients.md#bind-a-client-to-a-repository).
 
 1. In your signed-in Loom dashboard, open **Settings → Tokens → New token**. Select
    **Only what you choose** and include the repository. Include a memory namespace too

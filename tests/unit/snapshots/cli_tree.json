@@ -50581,7 +50581,7 @@
             "inspect": {
              "prog": "loom knowledge source inspect",
              "usage": null,
-             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of its namespace, its recent retirements, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions, its link profile and, to an admin of its namespace, its recent retirements, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -50940,6 +50940,7 @@
                 "rule_json",
                 "follow_store",
                 "dry_run",
+                "profile_file",
                 "no_mining",
                 "backfill_days",
                 "members_notified",
@@ -51353,6 +51354,21 @@
               },
               {
                "option_strings": [
+                "--profile-file"
+               ],
+               "dest": "profile_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A JSON file of source-profile keys to change (not the loom login profile), stored with the source by a namespace admin; a refused profile stores no source; - reads it from stdin",
+               "metavar": "FILE"
+              },
+              {
+               "option_strings": [
                 "--no-mining"
                ],
                "dest": "no_mining",
@@ -51524,7 +51540,7 @@
             "update": {
              "prog": "loom knowledge source update",
              "usage": null,
-             "description": null,
+             "description": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; or preview and apply a change of its link profile (knowledge.source.update).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -51586,7 +51602,11 @@
                 "burst",
                 "class_rps",
                 "no_rate_budget",
-                "recheck_after_s"
+                "recheck_after_s",
+                "profile_file",
+                "dry_run",
+                "apply",
+                "json"
                ]
               }
              ],
@@ -51603,6 +51623,13 @@
                "dests": [
                 "paused",
                 "paused"
+               ]
+              },
+              {
+               "required": false,
+               "dests": [
+                "dry_run",
+                "apply"
                ]
               }
              ],
@@ -52288,6 +52315,66 @@
                "required": false,
                "help": "A shared or connected source whose copies are read per item: once a copy's access list is older than this, a read asks the source before serving it and withholds it when the source gives no answer; 0 turns it off. Given alone.",
                "metavar": "SECONDS"
+              },
+              {
+               "option_strings": [
+                "--profile-file"
+               ],
+               "dest": "profile_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A JSON file of source-profile keys to change (not the loom login profile); previews the change over the source's stored items unless --apply, and goes with no other change; - reads it from stdin",
+               "metavar": "FILE"
+              },
+              {
+               "option_strings": [
+                "--dry-run"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "With --profile-file: preview the change and write nothing (the default)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--apply"
+               ],
+               "dest": "apply",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "With --profile-file: write the change; a namespace admin's",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "With --profile-file: print the answer as JSON",
+               "metavar": null
               }
              ]
             },
@@ -57066,7 +57153,7 @@
             },
             {
              "dest": "inspect",
-             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of its namespace, its recent retirements, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions, its link profile and, to an admin of its namespace, its recent retirements, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
              "metavar": "inspect"
             },
             {
@@ -57081,7 +57168,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; or set the age past which its copies are rechecked live (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; or preview and apply a change of its link profile (knowledge.source.update).",
              "metavar": "update"
             },
             {
@@ -57570,7 +57657,7 @@
            "choices_help": [
             {
              "dest": "status",
-             "help": "Print the namespace's method, the state of its index, the measured trade between the two methods and each vector class's default method (knowledge.vector_search_status).",
+             "help": "Print the namespace's method, the state of its index, the back-fill of its coded copy, the measured trade between the two methods and each vector class's default method (knowledge.vector_search_status).",
              "metavar": "status"
             },
             {

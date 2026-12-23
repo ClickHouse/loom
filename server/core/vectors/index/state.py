@@ -160,6 +160,15 @@ def read_slots_sql(t: str) -> str:
     )
 
 
+def models_holding_sql(t: str) -> str:
+    """The org, namespace and detail's `model` of every row of the bound slot of the
+    state table `t` that holds the bound value."""
+    return (
+        "SELECT org, namespace, JSONExtractString(detail, 'model') AS model "
+        f"FROM {t} FINAL WHERE slot = {{slot:String}} AND value = {{value:String}}"
+    )
+
+
 @functools.cache
 def _write_slot_sql(t: str, slot: str) -> str:
     return write_layered_sql(t, writable_slot(slot))
@@ -185,7 +194,8 @@ class StateSql(NamedTuple):
     """The statements on one state table."""
 
     # The newest row of every slot of the org's namespaces: at most three per namespace
-    # whose method was ever set.
+    # whose method was ever set. Each with its detail's `model` and `total`, which a
+    # search reads of a coded copy (`slot_vectors`).
     state: str
     # The namespace's `method` row, newer than the one it holds. Its writer writes a
     # `reset` of the namespace before a row that says `hnsw`.
@@ -264,7 +274,8 @@ def sql(spec: IndexSpec) -> StateSql:
     )
     return StateSql(
         state=(
-            f"SELECT namespace, slot, value, detail, written_at FROM {t} FINAL "
+            "SELECT namespace, slot, value, detail, JSONExtractString(detail, 'model') AS model, "
+            f"JSONExtractUInt(detail, 'total') AS total, written_at FROM {t} FINAL "
             "WHERE org = {org:String}"
         ),
         write_method=(
@@ -349,8 +360,9 @@ def in_postgres(spec: IndexSpec) -> bool:
 async def read_state(
     spec: IndexSpec, org: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The newest row of every slot of the org's namespaces; from Postgres, each one's
-    namespace, slot and value alone."""
+    """The newest row of every slot of the org's namespaces, each with the `model` and
+    `total` of its detail; from Postgres, each one's namespace, slot, value, and the
+    `reason`, `model` and `total` of its detail."""
     if in_postgres(spec):
         return await pg_state.read_state(org)
     return await (ch or _default_client()).query_all(sql(spec).state, params={"org": org})
@@ -575,6 +587,22 @@ async def read_slots(
     return [{**r, "detail": _detail_of(r["detail"]), "age_ms": int(r["age_ms"])} for r in rows]
 
 
+async def models_holding(
+    spec: IndexSpec, slot: str, value: str, *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """The org, namespace and detail's `model` ('' with none) of every `slot` row of the
+    deployment that holds `value`, read now: rows in one state, with nothing else of
+    their detail."""
+    if in_postgres(spec):
+        rows = await pg_state.models_holding(slot, value)
+    else:
+        with own_write_reads():
+            rows = await (ch or _default_client()).query_all(
+                models_holding_sql(spec.state_table), params={"slot": slot, "value": value}
+            )
+    return [(str(r["org"]), str(r["namespace"]), str(r["model"] or "")) for r in rows]
+
+
 def _detail_of(raw: Any) -> dict[str, Any]:
     """A row's detail as a dict, whichever store gave it; `{}` for one that is not an
     object."""
@@ -646,6 +674,14 @@ async def clear_slots(
 # --- The cached state of an org ---
 
 
+class SlotVectors(NamedTuple):
+    """What a state row's detail says of the vectors it covers: their model, and the
+    `total` of their rows it records (a coded copy's; 0 for a row that records none)."""
+
+    model: str
+    total: int
+
+
 @dataclass(frozen=True)
 class _State:
     """What one read of an org's state holds."""
@@ -662,6 +698,19 @@ class _State:
         return {
             (str(r.get("namespace") or ""), str(r.get("slot") or "")): slot_value(r)
             for r in self.rows
+        }
+
+    @functools.cached_property
+    def vectors(self) -> dict[tuple[str, str], SlotVectors]:
+        """What each `(namespace, slot)` row's detail says of its vectors, where it names
+        their model, built at the first lookup of this read: both stores' reads select
+        it beside the value."""
+        return {
+            (str(r.get("namespace") or ""), str(r.get("slot") or "")): SlotVectors(
+                str(model), int(r.get("total") or 0)
+            )
+            for r in self.rows
+            if (model := r.get("model"))
         }
 
 
@@ -763,6 +812,14 @@ async def slot_values(spec: IndexSpec, org: str) -> dict[tuple[str, str], str] |
     state that turns anything on."""
     state = await _state(spec, org)
     return None if state is None else state.values
+
+
+async def slot_vectors(spec: IndexSpec, org: str) -> dict[tuple[str, str], SlotVectors] | None:
+    """What the detail of each `(namespace, slot)` row of `org`'s state says of its
+    vectors, where it names their model, from the read `slot_values` keeps; None when
+    the state cannot be read."""
+    state = await _state(spec, org)
+    return None if state is None else state.vectors
 
 
 async def indexed_namespaces(spec: IndexSpec, org: str) -> frozenset[str]:
