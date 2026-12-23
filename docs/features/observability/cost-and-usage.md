@@ -257,7 +257,13 @@ What the measures leave out:
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
   reused for calls of the same operation in the org counts the statements of all of them
   in each of their rows.
-- **Index memory** reads the build rows, not a process's memory.
+- **Index memory** reads the build rows, not a process's memory. For a namespace whose
+  documents graph is ready, it equals the `memory_bytes` that
+  `knowledge.vector_search_status` reports for the documents class's namespace-wide
+  scope: both read the same build row. A graph still being built, and every graph while
+  `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` is `0`, counts nothing here, though the status
+  shows the bytes its build recorded. Memories' graphs count from their own build rows
+  the same way; the status reports no loaded bytes for the memory class.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/cost.summary" \
