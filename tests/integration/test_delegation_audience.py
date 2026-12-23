@@ -177,7 +177,8 @@ async def test_a_consent_bound_to_a_group_ends_and_refuses_the_persons_group_con
     bound to the group, at the revocation list's refresh rather than at its expiry; the
     person-assertion exchange then reads her consent from the store
     (`consent.binding_consent`) and answers her, byte for byte, as it answers bob, whom no
-    group consent covers. Her own consent's code redeems a token bound to the group."""
+    group consent covers. Her own consent's code redeems a token bound to the group, which
+    the revocation leaves standing."""
     from server.auth import consent, revocation
 
     w = world
@@ -196,7 +197,11 @@ async def test_a_consent_bound_to_a_group_ends_and_refuses_the_persons_group_con
     bound, uncovered = [await _member_exchange(w, bot, key, email) for email in (w.ada, w.bob)]
     assert _refused(bound) == (400, "invalid_grant", "delegation_required")
     assert bound.content == uncovered.content, (bound.text, uncovered.text)
-    assert _bound(await _redeem(w, bot, key, code)) == f"group:{group}"
+    own = await _redeem(w, bot, key, code)
+    assert _bound(own) == f"group:{group}"
+    # Her own consent's token names no opt-out id among its parents: the revocation spares it.
+    bearer = {"Authorization": f"Bearer {own.json()['access_token']}"}
+    assert (await w.client.get("/v1/whoami", headers=bearer)).status_code == 200
 
 
 async def test_a_consent_without_audiences_refuses_a_binding_and_reads_as_the_person(

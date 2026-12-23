@@ -1065,35 +1065,42 @@ _BINDING_CONSENT = consent.binding_consent  # the members fixture stands in for 
 
 
 def test_a_binding_consent_that_cannot_be_read_answers_503_and_reads_no_group(
-    bed: Bed, members: Members, monkeypatch: pytest.MonkeyPatch
+    bed: Bed, members: Members, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when an unread binding consent is taken for none: a group consent would then
-    read, unbound, for a person whose own consent binds audiences. The failed read is
-    ConsentUnavailable, the OAuth 503 a client retries on; no token is minted and no
-    group is read."""
+    read, unbound, for a person whose own consent binds audiences. The real read over a
+    store that fails is ConsentUnavailable (`consent.unavailable` logs it as it raises),
+    the OAuth 503 a client retries on; no token is minted and no group is read."""
 
     class Away:
         async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
             raise RuntimeError("ClickHouse away")
 
-    raised: list[type[BaseException]] = []
-
-    async def binding_consent(org: str, bot: str, spellings: list[str]) -> consent.Consent | None:
-        try:
-            return await _BINDING_CONSENT(org, bot, spellings)
-        except Exception as e:
-            raised.append(type(e))
-            raise
-
-    monkeypatch.setattr(consent, "binding_consent", binding_consent)
+    monkeypatch.setattr(consent, "binding_consent", _BINDING_CONSENT)
     monkeypatch.setattr(ch, "get_client", Away)
-    r = _member_exchange(bed, _person(bed.key))
+    with caplog.at_level("WARNING", logger="server.auth.consent"):
+        r = _member_exchange(bed, _person(bed.key))
     assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable"), r.text
-    assert r.headers["Retry-After"]
-    assert "access_token" not in r.json()
-    assert raised == [consent.ConsentUnavailable]
+    assert r.headers["Retry-After"] and "access_token" not in r.json()
+    assert "read the consent failed: RuntimeError" in caplog.text
     assert members.asked == [] and bed.audit == []
     assert bed.outcomes == ["unavailable"]
+
+
+def test_a_member_whose_group_consent_tokens_are_revoked_gets_the_one_refusal(
+    bed: Bed, members: Members, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the exchange mints a group-consent token the revocation list refuses on
+    every request: for 15 minutes after a person approves a consent that binds audiences,
+    their opt-out id is revoked (`_end_group_reads`), revoking that consent included. The
+    answer is the one a person no group consent covers gets, counted `inactive`."""
+    revoked = consent.opt_out_id("acme", "helpdesk", "ada")
+    monkeypatch.setattr(revocation, "is_revoked", lambda key, **_: key == revoked)
+    emails = ("ada@example.com", "bob@example.com")
+    refused, uncovered = (_member_exchange(bed, _person(bed.key, e)) for e in emails)
+    assert (refused.status_code, refused.json()["reason"]) == (400, "delegation_required")
+    assert refused.content == uncovered.content
+    assert bed.outcomes == ["inactive", "not_member"] and bed.audit == []
 
 
 @pytest.mark.parametrize(

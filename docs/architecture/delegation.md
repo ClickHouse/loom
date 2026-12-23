@@ -249,14 +249,16 @@ says nothing of the person's membership. The approval of such a consent first re
 person's opt-out id, a parent of every group-consent token issued for them, as an opt-out
 does, outright until past the end of every token issued before it: a group-consent token
 the bot already holds for the person is refused at each replica's next revocation list
-refresh, not left to read unbound until it expires. A revocation that cannot be written
-fails the approval before the consent is recorded. Until the revocation lapses, 15
-minutes and the token leeway after the approval, every group-consent token for the
-person is refused, including one issued after they revoke that consent or after an
-approval that failed once the revocation was written: the revocation errs toward refusing.
-The bound audience is read from the token, not the consent row, so a consent the person
-approves again with other audiences binds the next token; one issued before lives out its
-few minutes.
+refresh, not left to read unbound until it expires. The revocation comes before the
+approval spends its link, so one that cannot be written, or a directory that cannot be
+read for the person's canonical subject, answers a 503 the person retries with the same
+link. Until the revocation lapses, 15 minutes and the token leeway after the approval,
+every group-consent token for the person is refused, and the person-assertion exchange
+answers them `delegation_required` (counted `inactive`) wherever the revocation list
+holds it, even after they revoke that consent or after an approval that failed once the
+revocation was written: the revocation errs toward refusing. The bound audience is read
+from the token, not the consent row, so a consent the person approves again with other
+audiences binds the next token; one issued before lives out its few minutes.
 
 Before a person consents, a bot registered with `delegation: consented` can still read
 for them with its own token under the person's audience (`user:<person>`), within the

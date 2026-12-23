@@ -697,12 +697,13 @@ token that reads as one person from `agent.delegation`, a `DelegationClient`:
   it exchanges a person assertion for a `person` that is an address, which an org admin's
   group consent answers for a member of the group. Otherwise, or when no group consent
   covers the person, it raises `DelegationRequired` (an `AuthInvalid`) whose
-  `consent_link` the bot shows that person alone. For a consent that lapsed, the link asks
-  for the audiences it bound, and for a person assertion refused because the person's own
-  consent binds audiences, for those; otherwise it asks for `audience` when it was asked.
-  `audience` binds the token to one of the audiences the consent names, needed when it
-  names several; a group consent binds none. `client_state` rides through the approval
-  to the return URL.
+  `consent_link` the bot shows that person alone. When the grant's consent lapsed and
+  `audience` was asked or `person` is no address, the link asks for the audiences that
+  consent bound, or for `audience` alone when those make it too long for a sign-in. When a
+  person assertion was refused, it asks for the audiences the person's own live consent
+  binds, if any. Otherwise it asks for `audience` when it was asked. `audience` binds the
+  token to one of the audiences the consent names, needed when it names several; a group
+  consent binds none. `client_state` rides through the approval to the return URL.
 - `await agent.delegation.consent_link(person, *, audiences=(), client_state="")` answers a
   consent link for `person`; `audiences` (`group:<id>`, `everyone`, `public`) binds every
   token of the consent to one of them

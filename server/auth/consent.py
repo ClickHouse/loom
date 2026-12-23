@@ -55,7 +55,7 @@ them from the signed link, and every token issued under it is bound to one of th
 with none, a group consent's included, binds nothing: the token reads as the person, and
 each request may narrow it. A renewal never changes a consent's audiences. No group consent
 reads for a person while their own consent binds audiences (`binding_consent`), and its
-approval revokes the group-consent tokens issued for them before it (`_end_group_tokens`).
+approval revokes the group-consent tokens issued for them before it (`_end_group_reads`).
 
 The link, the code and the refresh grant are artifacts signed by the keyring for audiences
 of their own (`jwt.sign_artifact`), which `verify_token` refuses as bearers. A consent is rows of
@@ -712,21 +712,14 @@ async def record(
     """Record the person's consent for the bot on `roles`, each namespace at the role shown
     on it, binding its tokens to one of `audiences` (none: unbound), lasting `days`: a new
     version of the person's live consent, which keeps its id, or else a new consent. The
-    person approves it, so the row names no approver of its own. A consent that binds
-    audiences first revokes the bot's group-consent tokens for the person
-    (`_end_group_tokens`): no group consent reads for them while it is live
-    (`exchange_for_member`), and none issued before it reads past the revocation list's
-    next refresh. Then the row, then its widening record; `announce` writes the audit row.
-    The read and the write hold the pair's claim, so two approvals at once write versions
-    of one consent. `seen` hears the consent, whether it renews one, and how far its write
-    got, even when a claim's bound cuts the change off (`_write`)."""
+    person approves it, so the row names no approver of its own. The row, then its
+    widening record; `announce` writes the audit row. The read and the write hold the
+    pair's claim, so two approvals at once write versions of one consent. `seen` hears the
+    consent, whether it renews one, and how far its write got, even when a claim's bound
+    cuts the change off (`_write`)."""
     async with consent_change(org, bot, person):
         current = await live(org, bot, person)
         now = as_aware_utc(naive_utc_now_ms())  # what the DateTime64(3) column keeps
-        if audiences:
-            with unavailable("read who the person is"):
-                member = await aliases.canonical_subject(org, person)
-            await _end_group_tokens(org, bot, member, now=now, reason="delegation_bound")
         consent = Consent(
             org=org,
             bot=bot,
@@ -911,6 +904,18 @@ async def _end_group_tokens(org: str, bot: str, person: str, *, now: datetime, r
         await revocation.revoke(
             opt_out_id(org, bot, person), expires_at=until, reason=reason, revoked_by=person
         )
+
+
+async def _end_group_reads(org: str, bot: str, person: str) -> None:
+    """Before `person`'s consent to `bot` that binds audiences is recorded, end the bot's
+    group-consent tokens for them (`_end_group_tokens`, under their canonical subject, as
+    `exchange_for_member` mints them): no group consent reads for them while that consent
+    is live (`binding_consent`), and none issued before it reads past the revocation
+    list's next refresh. ConsentUnavailable when the directory cannot be read or the
+    revocation cannot be written."""
+    with unavailable("read who the person is"):
+        member = await aliases.canonical_subject(org, person)
+    await _end_group_tokens(org, bot, member, now=datetime.now(UTC), reason="delegation_bound")
 
 
 async def admin_live(org: str, bot: str, group: str) -> list[Consent]:
@@ -1555,15 +1560,18 @@ async def approve(
     then `shown(bot)`, the namespaces and roles the person was shown (`offered`, never
     empty). Then, under the bot's claim, which its save and its disable hold too: the bot
     read again (`returning_bot`), those namespaces cut to the ones it still holds a live
-    role on (NothingOffered for none), the link's nonce spent once, the consent on exactly
-    those, each at the role shown, binding the audiences the signed link names, never any a
-    form sends. Then, with the claim let go, the audit row, written whenever the consent
-    landed, a cancellation's included, and the redirect to the bot with a code and its
-    state. A renewal link is LinkInvalid here: it approves a renewal (`approve_renewal`).
+    role on (NothingOffered for none), the bot's group-consent tokens for the person ended
+    when the link names audiences (`_end_group_reads`), the link's nonce spent once, the
+    consent on exactly those namespaces, each at the role shown, binding the audiences the
+    signed link names, never any a form sends. Then, with the claim let go, the audit row,
+    written whenever the consent landed, a cancellation's included, and the redirect to the
+    bot with a code and its state. A renewal link is LinkInvalid here: it approves a renewal
+    (`approve_renewal`).
 
-    Nothing is spent while no code can be signed. Past the spend, failures are answered
-    as `_approval` says, and a code that cannot be signed is BotNotTold, not retryable
-    either, since the link is spent."""
+    Nothing is spent while no code can be signed, or while those tokens cannot be ended: a
+    resend of the link retries. Past the spend, failures are answered as `_approval` says,
+    and a code that cannot be signed is BotNotTold, not retryable either, since the link is
+    spent."""
     if state.renew_of:
         raise LinkInvalid("a renewal link renews a consent; it approves no new one")
     now = datetime.now(UTC)
@@ -1588,6 +1596,8 @@ async def approve(
                     f"bot {state.bot!r} holds none of the namespaces you were shown any more"
                 )
             keyring.signing_key()  # unread, stale or keyless: refused before any spend
+            if state.audiences:
+                await _end_group_reads(org, state.bot, person)
             await _spend_link(state)
             seen.spent = True
             await record(
@@ -1988,6 +1998,9 @@ async def exchange_for_member(
     the bot binds audiences gets that `delegation_required` answer too, with a link that
     asks for those audiences, before their groups are read: a group consent's token would
     read wider than they consented to, and the answer says nothing of their membership.
+    So does a member whose group-consent tokens this process's revocation list holds
+    revoked, after a consent of theirs that binds audiences was approved: a token minted
+    then would be refused on every request until that revocation lapses.
     `since` was taken before anything was read; `jkt`, when given, the DPoP key the token
     is bound to."""
     from server.auth import login
@@ -2026,6 +2039,10 @@ async def exchange_for_member(
             raise required("not_member")
         if coverage.consent is None:
             raise required("opted_out")
+        # A bound consent's approval revoked their tokens (`_end_group_reads`): every one
+        # minted now would be refused until that revocation lapses.
+        if revocation.is_revoked(opt_out_id(org, bot, person)):
+            raise required("inactive")
         try:
             ns_roles = await _checked_roles(m, coverage.consent, since, member=person)
         except machines.Refused:
