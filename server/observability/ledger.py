@@ -340,7 +340,7 @@ def _request_args(
     whether the row keeps no hash of the call's text from the answer
     (`_TEXT_HASH_RESULT`): when it withholds a text by its mark (`event_args.WITHHELD_KEY`),
     or when a restricted namespace's redaction left out a text such a mark withholds."""
-    from server.observability.event_args import WITHHELD_KEY, project_args, withholds_text
+    from server.observability.event_args import WITHHELD_KEY, project_args, withheld_keys
     from server.operations.registry import OPERATIONS_BY_NAME
 
     if not raw_args:
@@ -353,11 +353,15 @@ def _request_args(
     redacted = redact_args(
         judged, str(identity.get("org") or ""), str(identity.get("namespace") or "")
     )
+    # `redact_args` answers a call it redacts with a copy. The marks read the call as sent:
+    # a field withheld with a text the redaction removed (a write's `relations`, with its
+    # `value`) leaves too, so the row's digest is the same whatever that text holds.
+    if redacted is not judged and redacted is not None and model is not None:
+        held = withheld_keys(judged, model)
+        args = project_args({k: v for k, v in redacted.items() if k not in held}, model)
+        return args, bool(held)
     args = project_args(redacted or {}, model)
-    if WITHHELD_KEY in args:
-        return args, True
-    # `redact_args` answers a call it redacts with a copy.
-    return args, redacted is not judged and model is not None and withholds_text(judged, model)
+    return args, WITHHELD_KEY in args
 
 
 def emit_agent_event(

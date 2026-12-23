@@ -24,11 +24,12 @@ import hashlib
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
-from types import SimpleNamespace
-from typing import Annotated, Any
+from enum import Enum
+from types import SimpleNamespace, UnionType
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 import pytest
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 
 from server.core import ch as ch_core
 from server.core.hashing import sha256_value
@@ -364,13 +365,24 @@ def test_each_shape_sent_is_one_its_field_accepts(op_name: str, field: str, kind
         accepts.validate_python(_shaped(op_name, field, text))
 
 
+@pytest.mark.parametrize("restricted", [False, True], ids=["open", "restricted"])
 @pytest.mark.parametrize(("op_name", "field", "kind"), _WITHHELD, ids=_WITHHELD_IDS)
 def test_the_row_of_a_call_is_the_same_whatever_its_withheld_text_holds(
-    stored: Stored, op_name: str, field: str, kind: str
+    stored: Stored,
+    monkeypatch: pytest.MonkeyPatch,
+    op_name: str,
+    field: str,
+    kind: str,
+    restricted: bool,
 ) -> None:
     """Fails when the row of a call whose marked field holds a PIN differs with the PIN,
     keeps a digest of the PIN's text or of the call, or names the field other than by its
-    length; or when a mark that withholds only high text withholds a plain one."""
+    length; or when a mark that withholds only high text withholds a plain one. In a
+    restricted namespace, whose redaction removes every text first and keeps no length,
+    fails when the row differs with the PIN or keeps a digest of it: a field withheld with
+    a text the redaction removed (a write's `relations`) must leave too."""
+    if restricted:
+        monkeypatch.setattr(namespace_classification, "is_restricted_cached", lambda o, n: True)
 
     def sent(text: str) -> dict[str, Any]:
         # A field withheld with the value is sent beside it.
@@ -383,7 +395,10 @@ def test_the_row_of_a_call_is_the_same_whatever_its_withheld_text_holds(
     row = stored(op_name, body("4471"))
     assert row == stored(op_name, body("9052"))
     assert _confirmed(row, body) == []
-    assert field not in row and field in _withheld_lengths(row)
+    assert field not in row
+    if restricted:
+        return
+    assert field in _withheld_lengths(row)
     plain = [stored(op_name, sent(text)) for text in _PLAIN]
     if kind == "always":
         assert plain[0] == plain[1] and WITHHELD_KEY in plain[0]
@@ -540,30 +555,118 @@ def test_an_outcome_is_kept_as_a_word_only_where_the_op_declares_one(stored: Sto
     assert "outcome" not in record and "outcome" in _withheld_lengths(record)
 
 
+def _placeholder(annotation: Any) -> Any:
+    """A value of `annotation`'s type for a field a test does not care about."""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        return _placeholder(get_args(annotation)[0])
+    if origin is Literal:
+        return get_args(annotation)[0]
+    if origin in (Union, UnionType):
+        return _placeholder(next(a for a in get_args(annotation) if a is not type(None)))
+    if origin in (list, tuple, set, frozenset):
+        return []
+    if origin is dict:
+        return {}
+    if isinstance(annotation, type):
+        if issubclass(annotation, BaseModel):
+            return _built(annotation, {})
+        if issubclass(annotation, Enum):
+            return next(iter(annotation))
+        if issubclass(annotation, datetime):
+            return datetime(2026, 1, 1, tzinfo=UTC)
+        for kind, value in ((bool, False), (int, 1), (float, 1.0)):
+            if issubclass(annotation, kind):
+                return value
+    return "x"
+
+
+def _built(model: type[BaseModel], given: dict[str, Any]) -> BaseModel:
+    """An instance of `model` holding `given` and a placeholder in every other field it
+    needs, unvalidated: what an audit subject builder reads from an input or an answer."""
+    needed = {
+        name: _placeholder(info.annotation)
+        for name, info in model.model_fields.items()
+        if info.is_required() and name not in given
+    }
+    return model.model_construct(**needed, **given)
+
+
+def _audit_subject_of(op_name: str, given: dict[str, Any], sha: str) -> dict[str, Any]:
+    """The audit subject a call of `op_name` holding `given` gets, by the builder the op
+    declares or else `audit.input_subject`, over an answer whose every field named for a
+    SHA-256 holds `sha` (a review's hashes before and after)."""
+    op = OPERATIONS_BY_NAME[op_name]
+    assert op.audit, op_name
+    inp = _built(op.input_model, {**_SCOPE, **given})
+    if op.audit_subject is None:
+        return input_subject(inp)
+    hashes = {name: sha for name in op.output_model.model_fields if name.endswith("sha256")}
+    return op.audit_subject(inp, _built(op.output_model, hashes).model_dump(mode="json"))
+
+
+def _holds(subject: dict[str, Any], sha: str) -> bool:
+    """Whether `subject` holds `sha`, or the hash of it as a value or a text."""
+    text = json.dumps(subject, default=str)
+    return any(
+        h in text for h in (sha, sha256_value(sha), hashlib.sha256(sha.encode()).hexdigest())
+    )
+
+
 # An input of each op whose audit row is built from it, with a PIN in one marked field.
 _AUDITED: list[tuple[str, str, dict[str, Any]]] = [
     ("decision.record", "scenario", {"category": "c", "reasoning": "r", "outcome": "o"}),
     ("decision.review", "fields", {"memory_id": "m1", "action": "correct"}),
+    ("knowledge.update_metadata", "title", {"source_uri": "notes/door.md"}),
     ("memory.import_curated", "content", {}),
     ("memory.move", "value", {"from_key": "a", "to_key": "b"}),
+    ("namespace.restore", "payload", {"target_namespace": "dst"}),
 ]
 
 
 @pytest.mark.parametrize(("op_name", "field", "rest"), _AUDITED, ids=[a[0] for a in _AUDITED])
-def test_an_audit_row_keeps_only_the_length_of_a_marked_field(
+def test_an_audit_row_keeps_nothing_of_a_marked_field_but_its_length(
     op_name: str, field: str, rest: dict[str, Any]
 ) -> None:
-    """Fails when the audit subject built from an input keeps a hash of a field the op
-    marks `LedgerWithheld`, a nested model's included: any viewer of the namespace reads
+    """Fails when the audit subject of a call, by the path the op takes, keeps the text of
+    a field the op marks `LedgerWithheld`, a hash of it or the hash its answer states of
+    it (`decision.review`'s `sha256_before`): any viewer of the namespace reads
     `audit.list`."""
     text = _SECRET.format(pin="4471")
     sent = _shaped(op_name, field, text)
-    model = OPERATIONS_BY_NAME[op_name].input_model
-    subject = input_subject(model(org="acme", namespace="team", agent="a", **rest, **{field: sent}))
-    # A model's fields are shaped with no hash: its text keeps its length alone.
-    shaped = subject[field] if isinstance(sent, str) else subject[field]["outcome"]
-    assert shaped == {"chars": len(text)}
-    assert sha256_value(text) not in json.dumps(subject) and text not in json.dumps(subject)
+    if not isinstance(sent, str):
+        model = OPERATIONS_BY_NAME[op_name].input_model.model_fields[field].annotation
+        sent = TypeAdapter(model).validate_python(sent)
+    subject = _audit_subject_of(op_name, {**rest, field: sent}, sha256_value(text))
+    assert subject and text not in json.dumps(subject, default=str)
+    assert not _holds(subject, sha256_value(text))
+    if OPERATIONS_BY_NAME[op_name].audit_subject is None and isinstance(sent, str):
+        assert subject[field] == {"chars": len(text)}
+
+
+_AUDITED_HASHES = sorted(
+    (op.name, name)
+    for op in ALL_OPERATIONS
+    if op.audit
+    for name in op.input_model.model_fields
+    if name.endswith("sha256")
+)
+
+
+@pytest.mark.parametrize(
+    ("op_name", "field"), _AUDITED_HASHES, ids=[":".join(a) for a in _AUDITED_HASHES]
+)
+def test_an_audit_row_keeps_no_hash_an_argument_or_the_answer_names(
+    op_name: str, field: str
+) -> None:
+    """Fails when the audit subject of an audited op keeps an argument named for a SHA-256
+    (`memory.verify`'s `if_match_sha256`, `memory.proposal_decide`'s `approved_sha256`), a
+    hash of it, or a hash its answer states (`decision.review`'s, a suite result's
+    `content_sha256`): each is the hash of a stored text, which a viewer tests guesses
+    against through `audit.list`."""
+    sha = sha256_value(_SECRET.format(pin="4471"))
+    subject = _audit_subject_of(op_name, {field: sha}, sha)
+    assert subject and not _holds(subject, sha)
 
 
 def test_a_receipt_keeps_no_hash_of_a_high_row() -> None:

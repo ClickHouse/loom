@@ -600,7 +600,6 @@ def test_every_identifier_key_is_kept_or_left_out_of_a_row_no_check_placed() -> 
         "observation_date",
         "valid_at",
         # Digests and notes of stored content.
-        "content_sha256",
         "sql_digest",
         "extract_prompt_keys",
         "advisories",

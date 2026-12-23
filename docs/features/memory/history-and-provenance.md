@@ -731,8 +731,9 @@ same 409. Both 404s carry the `memory_id`. A repeat writes no record and finishe
 write an earlier attempt left undone. A mark always beats a later write by the decision
 extractor; any other write after a review's record (a person's edit, another path's
 reject) wins over it. The audit row (`decision.review`) names the decision, the action,
-the hashes, the record, whether the caller took part, and for a withdraw whether it
-reopened the decision as an admin; never the reason, the note or a field's text.
+the record, whether the caller took part, and for a withdraw whether it reopened the
+decision as an admin; never the reason, the note, a field's text or the decision's
+hashes, which the review's record keeps.
 
 | Surface        | Confirm, correct, mark wrong or withdraw                                                                                                                                |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1156,8 +1157,8 @@ The four operations are not MCP tools of the default listings; call them by name
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
 (key, id, content hash, actor, source class, verdict; never the value, and no content
-hash of a `high` row). Hourly
-checkpoints chain the log. See [audit](../observability/audit.md).
+hash of a `high` row). Hourly checkpoints chain the log. See
+[audit](../observability/audit.md).
 
 ## Limits
 

@@ -890,13 +890,15 @@ def _read(
     return kept, withheld
 
 
-def withholds_text(raw: dict[Any, Any], model: type[BaseModel]) -> bool:
-    """Whether the row of a call of an op whose input model is `model`, sent `raw`,
-    withholds a field by its `LedgerWithheld` mark."""
+def withheld_keys(raw: dict[Any, Any], model: type[BaseModel]) -> frozenset[Any]:
+    """The keys the row of a call of an op whose input model is `model`, sent `raw`,
+    withholds by their `LedgerWithheld` mark: read from the call as sent, so a field
+    withheld `along` one that a restricted namespace's redaction removes is named too. Every
+    marked key `raw` holds when the call cannot be read."""
     try:
-        return bool(_read(raw, model)[1])
-    except Exception:  # noqa: BLE001 — a call that cannot be read is taken to withhold one
-        return True
+        return frozenset(_read(raw, model)[1])
+    except Exception:  # noqa: BLE001 — a call that cannot be read withholds every marked key
+        return frozenset(key for key, _ in _ledger_withheld(model) if key in raw)
 
 
 def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, Any]:
@@ -1941,7 +1943,7 @@ __all__ = [
     "project_args",
     "project_result",
     "read_args",
-    "withholds_text",
     "request_work_columns",
     "request_work_stage_columns",
+    "withheld_keys",
 ]

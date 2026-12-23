@@ -156,8 +156,7 @@ message. There are two ways through:
 
 Every write that creates or changes memory leaves one hash-only row in the audit log (key,
 id, content hash, actor, source class, verdict; never the value, and no content hash of a
-`high` row). See
-[audit](../observability/audit.md).
+`high` row). See [audit](../observability/audit.md).
 
 ### The review rule
 

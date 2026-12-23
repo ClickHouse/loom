@@ -464,7 +464,9 @@ def _shape(
     for name, value in dumped.items():
         field = fields.get(name)
         annotation = field.annotation if field is not None else None
-        withheld = field is not None and _withholds(field)
+        # A field named for a SHA-256 (`if_match_sha256`, `approved_sha256`) holds a hash
+        # of a stored text, which a reader who guesses the text computes too.
+        withheld = names_a_hash(name) or (field is not None and _withholds(field))
         # A nested model is shaped field by field, a withheld one with no hash; a free-form
         # dict (a record's fields) has no model and is hashed whole below.
         nested = _nested_model(annotation)
@@ -491,6 +493,23 @@ def _shape(
     return subject
 
 
+def names_a_hash(name: str) -> bool:
+    """Whether a field's name says it holds a SHA-256 (`if_match_sha256`, `preview_sha256`):
+    a subject keeps such a value as its length alone (`hashes_as_lengths`)."""
+    return name.endswith("sha256")
+
+
+def hashes_as_lengths(subject: dict[str, Any]) -> dict[str, Any]:
+    """`subject` with each non-empty value under a name that `names_a_hash` as its length
+    alone, for a subject an op builds from its input itself."""
+    return {
+        key: {"chars": _chars(value)}
+        if names_a_hash(key) and value not in (None, "", [], {})
+        else value
+        for key, value in subject.items()
+    }
+
+
 def _withholds(field: FieldInfo) -> bool:
     """Whether the op marks the field `LedgerWithheld`: text a secret's screen or the `high`
     tier can keep from a reader of the audit log, which any viewer of the namespace has."""
@@ -504,7 +523,8 @@ def input_subject(input_obj: BaseModel) -> dict[str, Any]:
     Every other value (a free-form dict included) becomes its SHA-256 and length, but in a
     field marked `LedgerWithheld`, whatever was sent: there it becomes its length alone,
     and so does the field itself unless it holds a model, since an unkeyed hash of a short
-    secret confirms a guess of it."""
+    secret confirms a guess of it. A field named for a SHA-256 (`names_a_hash`) keeps its
+    length alone too: it holds such a hash already."""
     return _shape(type(input_obj), input_obj.model_dump(mode="json"))
 
 

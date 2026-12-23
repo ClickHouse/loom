@@ -145,9 +145,8 @@ def _always(value: Any, call: Mapping[Any, Any]) -> bool:
 
 
 # not a setting: the characters of a marked text a mark's check reads, at the ledger row
-# and, with a policy on, at the gate, both on the event loop. A check reads a 4 KiB turn in
-# about 2 ms as prose and 9 ms as escaped JSON, the worst shape (16 KiB: 7 and 34 ms). A
-# longer text is withheld unread.
+# and, with a policy on, at the gate, both on the event loop, where a check's time grows
+# with the text's length. A longer text is withheld unread.
 WITHHELD_READ_CHARS = 4 * 1024
 
 # The mark of a field the ledger row keeps only the length of, whatever it holds.
