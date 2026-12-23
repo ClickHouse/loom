@@ -2,17 +2,20 @@
 (`server.knowledge.app.store_check`, `server.knowledge.domain.store_check`): the verdict
 on one store answer, the series a stored transcript belongs to, the slices of a check and
 of a follow sweep, the lanes per credential and their pacing on a virtual clock, the
-pass's discovery, cursor and behind mark, and the state row. Zoom, the state rows, the
-stored transcripts and the removal records are in-memory fakes."""
+pass's discovery, cursor and behind mark, the state row, and on clickhouse-local the
+copies a check reads. Zoom, the state rows, the stored transcripts and the removal
+records are otherwise in-memory fakes."""
 
 from __future__ import annotations
 
 import asyncio
 import heapq
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, TypeVar
 
 import pytest
@@ -24,7 +27,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app import store_check as app
 from server.knowledge.domain import store_check as check
 from server.knowledge.domain.removals import Decided
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.domain.store_check import (
     FOLLOW_FLOOR,
     PACE_S,
@@ -38,6 +41,7 @@ from server.knowledge.store import store_check as check_store
 from server.knowledge.store.store_check import CheckRow, StoredCheck, Transcript
 from server.observability import metrics
 from server.workers import pass_context, registry
+from tests.unit import clickhouse_local
 
 ORG = "acme"
 NS = "legal"
@@ -1054,3 +1058,64 @@ def test_the_pace_key_is_per_credential_and_never_the_credential() -> None:
         mp.setattr(source_ops, "credential_of", lambda src, warn=True: "secret-json")
         ka, kb = app.pace_key(a), app.pace_key(b)
     assert ka == kb and len(ka) == 16 and "secret" not in ka
+
+
+# the copies a check reads, on clickhouse-local
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_check_reads_cloud_transcripts_and_leaves_meeting_transcripts_and_summaries(
+    tmp_path: Path,
+) -> None:
+    """A copy read from a meeting transcript has no cloud recording for the store to answer
+    about, and a summary retires with its transcript: neither is read, so neither is ever
+    found missing."""
+    meetings = "https://api.zoom.us/v2/meetings"
+    start = "2026-12-01T10:00:00+00:00"
+
+    def copy(uri: str, uuid: str, ingested_format: str, revision: str) -> dict[str, Any]:
+        metadata = {
+            "ingested_from": uuid,
+            "ingested_format": ingested_format,
+            "source_revision": revision,
+        }
+        return {
+            "org": ORG,
+            "namespace": NS,
+            "source_uri": uri,
+            "content": "x",
+            "tags": ["source:calls"],
+            "metadata": json.dumps(metadata),
+            "version": 1,
+            "actor": SYNC_WORKER_ACTOR,
+        }
+
+    cloud = f"{meetings}/rec1/recordings"
+    rows = [
+        copy(cloud, "rec1", "transcript", start),
+        copy(f"{meetings}/rec2/recordings", "rec2", "transcript", f"{start}#meeting"),
+        copy(f"{meetings}/rec1/meeting_summary", "rec1/summary", "meeting_summary", start),
+    ]
+
+    async def scenario() -> tuple[list[Transcript], list[Transcript]]:
+        ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
+        await ch.insert("loom.documents", rows)
+        page = await check_store.stored_transcripts(
+            ORG,
+            NS,
+            "source:calls",
+            after="",
+            recent_after=None,
+            ch=ch,  # type: ignore[arg-type]
+        )
+        at = await check_store.transcripts_at(
+            ORG,
+            NS,
+            "source:calls",
+            [r["source_uri"] for r in rows],
+            ch=ch,  # type: ignore[arg-type]
+        )
+        return page, at
+
+    page, at = asyncio.run(scenario())
+    assert [t.uri for t in page] == [t.uri for t in at] == [cloud]

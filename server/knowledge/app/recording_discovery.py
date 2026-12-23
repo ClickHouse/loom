@@ -17,10 +17,13 @@ changed. A full sync request is served by the first full walk that begins after 
 turn that finishes it starts the next walk from the newest window, so requests made
 closer together than a walk lasts never keep it from its oldest windows.
 
-With `summaries` on, each user's window also lists the user's meeting summaries
-(`recording.user_summaries`): a summary of a listed meeting is read when its revision is
-not the stored summary's, and one of a meeting the recordings listing does not name lists
-that meeting as an instance with no cloud transcript, read from its meeting transcript.
+With `summaries` on and the credential's scopes for them, each user's window also lists
+the user's meeting summaries (`recording.user_summaries`): a summary of a listed meeting
+is read when its revision is not the stored summary's, and one of a meeting the
+recordings listing does not name lists that meeting as an instance with no cloud
+transcript, read from its meeting transcript, when the source reads meeting transcripts.
+A summaries listing the store refuses leaves the turn incomplete and keeps the user's
+recordings.
 
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
@@ -56,9 +59,9 @@ from server.knowledge.app.recording_summaries import summary_address, summary_re
 from server.knowledge.app.source_sync_recording import (
     ZoomDiscussionSource,
     fetch_and_write,
-    follow_summary,
     listing_item,
     listing_meta,
+    summary_step,
 )
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.recording_scope import (
@@ -115,10 +118,14 @@ class _Walk:
         detail: dict[str, Any],
         result: sync.TurnResult,
         now: datetime,
-        token: str,
+        source: ZoomDiscussionSource,
     ) -> None:
-        self.src, self.result, self.now, self.token = src, result, now, token
-        self.summaries = rs.summaries
+        self.src, self.result, self.now = src, result, now
+        self.token = source.session.token
+        # Each user's summaries are listed, and a meeting they alone name is listed when it
+        # can be read from its meeting transcript.
+        self.summaries = source.summaries
+        self.summary_meetings = source.meeting_transcripts
         cursor = recording_scope.decoded(detail.get("window_cursor"))
         # A full sync request no walk has taken: an incremental listing gives way to a walk
         # that serves it, and a running walk hands over to one when it ends.
@@ -284,7 +291,7 @@ async def _turn(
     result: sync.TurnResult,
     source: ZoomDiscussionSource,
 ) -> None:
-    walk = _Walk(src, rs, detail, result, _now(), source.session.token)
+    walk = _Walk(src, rs, detail, result, _now(), source)
     sync.start_waits(result, detail)
     stored = await sync.stored_copies_with_room(src, result) if walk.full else {}
     # A full listing writes each user's window once it is listed, against the copies it
@@ -373,7 +380,7 @@ async def _write(
             del source.listed[f["id"]]
         if not handled:
             return False
-        await follow_summary(src, source, f, meta, stored, result)
+        await summary_step(src, source, f, meta, stored, result)
     return True
 
 
@@ -387,17 +394,8 @@ async def _listed(
         return []  # the store did not know the user earlier in this full listing
     try:
         listing = await _walk_window(recording.user_recordings, user, walk.windows[w], walk)
-        summaries = (
-            await _walk_window(recording.user_summaries, user, walk.windows[w], walk)
-            if walk.summaries
-            else None
-        )
     except recording.RateLimited:
-        scope = upstream_draw.current()
-        until = sync_health.paused_text(scope.paused_until if scope is not None else None)
-        result.fail(
-            "rate_limited", RATE_LIMITED_TEXT.format(until=until or "the store allows more")
-        )
+        _rate_limited(result)
         return None
     except recording.PageTokenExpired:
         result.fail("page_token_expired", PAGE_TOKEN_TEXT)
@@ -412,7 +410,7 @@ async def _listed(
     except recording.VendorError as e:
         result.fail("failed", sync.client_error(e))
         return None
-    if listing.cut or (summaries is not None and summaries.cut):
+    if listing.cut:
         result.mark(sync.TurnMark.INCOMPLETE_RESULT)
     entries = []
     for entry in listing.meetings:
@@ -420,8 +418,11 @@ async def _listed(
             result.unconverted_for("no_address")
         else:
             entries.append(f)
-    if summaries is not None:
-        entries += _with_summaries(entries, summaries.summaries, key)
+    if walk.summaries:
+        summaries = await _summaries_listed(src, walk, key, user, w)
+        if summaries is None:
+            return None
+        entries += _with_summaries(entries, summaries, key, add=walk.summary_meetings)
     log.debug(
         "recording discovery %s: window %d user %s listed %d meetings",
         src.source_id,
@@ -430,6 +431,38 @@ async def _listed(
         len(entries),
     )
     return entries
+
+
+def _rate_limited(result: sync.TurnResult) -> None:
+    """The turn fails on the store's rate limit, naming when its account's sources go on."""
+    scope = upstream_draw.current()
+    until = sync_health.paused_text(scope.paused_until if scope is not None else None)
+    result.fail("rate_limited", RATE_LIMITED_TEXT.format(until=until or "the store allows more"))
+
+
+async def _summaries_listed(
+    src: KnowledgeSource, walk: _Walk, key: str, user: str, w: int
+) -> list[recording.ListedSummary] | None:
+    """One user's meeting summaries of a window; None when the store's rate limit ends the
+    turn. Any other refusal leaves the turn incomplete and lists none, so the user's
+    recordings are still written."""
+    try:
+        listing = await _walk_window(recording.user_summaries, user, walk.windows[w], walk)
+    except recording.RateLimited:
+        _rate_limited(walk.result)
+        return None
+    except (recording.PageTokenExpired, recording.UserGone, recording.VendorError) as e:
+        log.info(
+            "recording discovery %s: the summaries of user %s were not listed: %s",
+            src.source_id,
+            key,
+            type(e).__name__,
+        )
+        walk.result.mark(sync.TurnMark.INCOMPLETE_RESULT)
+        return []
+    if listing.cut:
+        walk.result.mark(sync.TurnMark.INCOMPLETE_RESULT)
+    return listing.summaries
 
 
 async def _walk_window[L](
@@ -450,17 +483,23 @@ async def _walk_window[L](
 
 
 def _with_summaries(
-    entries: list[dict[str, Any]], summaries: Sequence[recording.ListedSummary], key: str
+    entries: list[dict[str, Any]],
+    summaries: Sequence[recording.ListedSummary],
+    key: str,
+    *,
+    add: bool,
 ) -> list[dict[str, Any]]:
     """Mark each listed meeting whose summary a summaries listing names with the summary's
-    revision (`summary_revision`, '' when the store gave no change time), and answer the
-    meetings it names that the recordings listing does not, as entries with no cloud
-    transcript file."""
+    revision (`summary_revision`, '' when the store gave no change time), and, with
+    `add`, answer the meetings it names that the recordings listing does not, as entries
+    with no cloud transcript file."""
     listed = {f["id"]: f for f in entries}
     added: list[dict[str, Any]] = []
     for summary in summaries:
         f = listed.get(summary.meeting_uuid)
         if f is None:
+            if not add:
+                continue
             f = listing_item(
                 summary.meeting_uuid,
                 summary.meeting_id,

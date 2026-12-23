@@ -4805,12 +4805,17 @@ give and the command that adds the source with the flag, and writes nothing.
   `recordings`. A summary is machine-authored (`author_kind` `bot`), of class `derived`,
   and `derived_from` its transcript at the revision it was read after; it is never mined
   for decisions, and it retires with its transcript: a privacy removal, a rule or
-  retention takes both, and a turn retires each summary whose transcript is gone. The
+  retention takes both, and each turn of a source with summaries on, or a full turn of
+  one that still holds a summary, retires each summary whose transcript is gone. A new
+  summary takes room under the source's document bound as a new transcript does. The
   credential needs `meeting:read:summary:admin`, and a source read by scope also
-  `meeting:read:list_summaries:admin` (or the scopes without `:admin`); with them a
-  scope's walk lists each person's summaries beside their recordings, one more request
-  for each person's window. Turning summaries on for a source read by scope needs a new
-  notice. `false` (the default) asks the store for no summary.
+  `meeting:read:list_summaries:admin` (or the scopes without `:admin`); without them no
+  summary is asked for. With them a scope's walk lists each person's summaries beside
+  their recordings, one more request for each person's window, and a meeting only the
+  summaries name is read from its meeting transcript when `transcripts` is `all` and the
+  credential holds its scope. A summaries listing the store refuses leaves the turn
+  incomplete and keeps the person's recordings. Turning summaries on for a source read
+  by scope needs a new notice. `false` (the default) asks the store for no summary.
 
 The namespace's [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out)
 applies to a meeting transcript as to every recording copy: an opted-out person's turns
@@ -4929,7 +4934,9 @@ not anyone watches, in up to 6 hours for 10,000 transcripts. A transcript counts
 deleted only on Zoom's word: Zoom answers that the recording or its transcript file is
 gone while the meeting's series is still visible to the source's credential. A refused
 request, a rate limit, a server error or a meeting the credential no longer sees is no
-evidence, and the transcript stays.
+evidence, and the transcript stays. A meeting transcript made without a cloud recording
+and a meeting's summary are not asked about: Zoom's recording answer says nothing of the
+first, and the second goes with its transcript.
 
 `store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
 carries the check's state, for namespace admins only:

@@ -40,6 +40,7 @@ from server.clients._vendor import (
     exchange_token,
     get_capped,
 )
+from server.core.datetimes import parse_iso_aware
 
 _ZOOM_TOKEN_URL = "https://zoom.us/oauth/token"
 _ZOOM_URL = "https://api.zoom.us/v2"
@@ -91,16 +92,6 @@ def lacking(scopes: frozenset[str], feature: tuple[str, ...]) -> str:
     """The scope a credential lacks for `feature` (one of the scope tuples above), named
     by its first; '' when it holds any of them."""
     return "" if scopes.intersection(feature) else feature[0]
-
-
-def _time(raw: object) -> datetime | None:
-    """A store time (`2026-01-02T10:00:00Z`) as an aware datetime; None for anything
-    else."""
-    try:
-        at = datetime.fromisoformat(str(raw or "").replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return at if at.tzinfo is not None else None
 
 
 def _credential(credential: str, fields: tuple[str, ...], what: str) -> dict[str, str]:
@@ -232,20 +223,19 @@ async def _user_pages(
     user: str,
     resource: str,
     *,
+    key: str,
     start: date,
     end: date,
     max_pages: int,
     page_size: int,
     span_url: str,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """A user's rows of `resource` (`recordings` listing `meetings`, `meeting_summaries`
-    listing `summaries`) for the days `start` to `end`, page after page until the chain
-    ends or `max_pages` were read, and whether the bound cut it. PageTokenExpired for a
-    400 on a request that carried a page token, UserGone for a 404 on the first page;
-    every other answer raises as the vendor client does. The tokens live only in this
-    call."""
+    """A user's rows of `resource`, each page's list under `key`, for the days `start`
+    to `end`, page after page until the chain ends or `max_pages` were read, and whether
+    the bound cut it. PageTokenExpired for a 400 on a request that carried a page token,
+    UserGone for a 404 on the first page; every other answer raises as the vendor client
+    does. The tokens live only in this call."""
     url = f"{_ZOOM_URL}/users/{quote(user, safe='')}/{resource}"
-    key = "meetings" if resource == "recordings" else "summaries"
     params: dict[str, Any] = {
         "from": start.isoformat(),
         "to": end.isoformat(),
@@ -282,6 +272,7 @@ async def user_recordings(
         token,
         user,
         "recordings",
+        key="meetings",
         start=start,
         end=end,
         max_pages=max_pages,
@@ -300,6 +291,7 @@ async def user_summaries(
         token,
         user,
         "meeting_summaries",
+        key="summaries",
         start=start,
         end=end,
         max_pages=max_pages,
@@ -312,7 +304,7 @@ async def user_summaries(
             str(r.get("meeting_id") or ""),
             str(r.get("meeting_topic") or ""),
             str(r.get("meeting_start_time") or ""),
-            _time(r.get("summary_last_modified_time")),
+            parse_iso_aware(r.get("summary_last_modified_time")),
         )
         for r in rows
     ]
@@ -448,7 +440,7 @@ async def meeting_transcript(token: str, uuid: str) -> MeetingTranscript:
     if data.get("can_download") is True and url:
         return Ready(
             url,
-            _time(data.get("transcript_created_time")),
+            parse_iso_aware(data.get("transcript_created_time")),
             str(data.get("meeting_topic") or ""),
         )
     reason = str(data.get("download_restriction_reason") or "")
@@ -483,7 +475,7 @@ async def summary(token: str, uuid: str) -> Summary | None:
     markdown = str(data.get("summary_content") or "")
     if not markdown.strip():
         return None
-    return Summary(uuid, _time(data.get("summary_last_modified_time")), markdown)
+    return Summary(uuid, parse_iso_aware(data.get("summary_last_modified_time")), markdown)
 
 
 def zoom_share_link(url: str) -> str:

@@ -2456,6 +2456,24 @@ async def _source_full(src: KnowledgeSource, turn: TurnResult) -> bool:
     return turn.room <= 0
 
 
+async def room_for_new(src: KnowledgeSource, turn: TurnResult) -> bool:
+    """Whether a new copy a kind writes beside an item `sync_item` handled (a meeting's
+    summary) fits under the source's bound, as a new item must (`_source_full`); one that
+    does not is counted `held` and waits for room, unfetched. A copy then written takes
+    its room (`took_room`)."""
+    if await _source_full(src, turn):
+        turn.held += 1
+        return False
+    return True
+
+
+def took_room(turn: TurnResult) -> None:
+    """A new copy written beside an item takes one of the turn's room, as a new item
+    `sync_item` writes does (`_written`)."""
+    if turn.room is not _Unread.UNREAD:
+        turn.room -= 1
+
+
 def start_waits(turn: TurnResult, detail: dict[str, Any]) -> None:
     """The turn's file waits, from the stored ones, and the upstream hold the last turn
     recorded (`TurnResult.upstream_hold`, `_stored_hold`), which a renewal at this turn's
@@ -5076,6 +5094,7 @@ __all__ = [
     "require_current",
     "retire",
     "retire_absent",
+    "room_for_new",
     "run_sync",
     "source_uri_of",
     "stamp_of",
@@ -5083,6 +5102,7 @@ __all__ = [
     "stored_copies_with_room",
     "sync_file",
     "sync_item",
+    "took_room",
     "turn_holds",
     "unchanged_copy",
     "valid_stamp",

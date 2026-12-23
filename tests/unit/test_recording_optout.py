@@ -31,6 +31,7 @@ from tests.unit.test_knowledge_source_recordings import (  # noqa: F401
     _ago,
     _source,
     _Stores,
+    _zoom_recording,
     stores,
 )
 from tests.unit.test_knowledge_source_sync import (  # noqa: F401
@@ -183,23 +184,25 @@ def store(world: _World, monkeypatch: pytest.MonkeyPatch) -> RecordingStore:  # 
     return s
 
 
+def _team_calls() -> KnowledgeSource:
+    return KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="team-calls",
+        kind="recording",
+        source_id="id-team-calls",
+        config={"provider": "zoom", "scope": "users", "users": [ADA], "summaries": True},
+        credential_enc=seal("knowledge_sources.credential", ZOOM_KEY),
+    )
+
+
 def test_a_two_file_meeting_found_by_user_reads_a_listed_person_as_participant(
     world: _World,  # noqa: F811
     store: RecordingStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     lists = _Lists(monkeypatch)
-    world.sources = [
-        KnowledgeSource(
-            org=ORG,
-            namespace=NS,
-            name="team-calls",
-            kind="recording",
-            source_id="id-team-calls",
-            config={"provider": "zoom", "scope": "users", "users": [ADA], "summaries": True},
-            credential_enc=seal("knowledge_sources.credential", ZOOM_KEY),
-        )
-    ]
+    world.sources = [_team_calls()]
     started = _ago(30)
     meeting = store.meeting("m-1", started)
     first = meeting["recording_files"][0]
@@ -222,3 +225,52 @@ def test_a_two_file_meeting_found_by_user_reads_a_listed_person_as_participant(
     assert store.asked("meeting_summary") == []
     assert _detail(world, "team-calls")["summary_withheld"] == 1
     assert lists.reads == 1
+
+
+# a listed person who was in the meeting and never spoke
+
+
+def test_a_listed_person_who_never_spoke_keeps_a_listed_summary_withheld_on_later_turns(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The relabel leaves no trace of a listed participant who never spoke in the stored
+    map, so a later turn that reads the summary listing judges the meeting by the
+    participants the store gives now."""
+    _Lists(monkeypatch)
+    world.sources = [_team_calls()]
+    started = _ago(30)
+    store.add_meeting(ADA, store.meeting("m-1", started))
+    store.add_summary(ADA, "m-1", started, "## Decisions\n\nKeep the hash join.")
+    store.texts = {"m-1": VTT_TWO}  # Ben alone speaks; Ana was there
+    asyncio.run(source_sync.run_sync())
+    uri = "https://api.zoom.us/v2/meetings/m-1/recordings"
+    tm = world.turn_maps[uri]
+    assert [t.speaker for t in tm.turns] == ["Ben Ode"]
+    assert [p.name for p in tm.participants] == ["Ben Ode"]
+    assert _detail(world, "team-calls")["summary_withheld"] == 1
+    for full in (False, True):
+        asyncio.run(source_sync.run_sync(full=full))
+        assert _detail(world, "team-calls")["summary_withheld"] == 1
+    assert list(world.docs) == [uri]
+    assert store.asked("meeting_summary") == []
+
+
+def test_a_listed_person_who_never_spoke_keeps_the_summary_withheld_on_a_full_turn(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Lists(monkeypatch)
+    world.sources = [_listed_source(stores, summaries=True)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(5)}]
+    stores.recordings = {"rec1": _zoom_recording()}
+    stores.participants["rec1"] = [PEOPLE]
+    stores.vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nBen Ode: The planner pass moves later.\n"
+    stores.summaries["rec1"] = {"summary_content": "## Decisions\n\nKeep the hash join."}
+    asyncio.run(source_sync.run_sync())
+    asyncio.run(source_sync.run_sync(full=True))
+    assert list(world.docs) == ["https://api.zoom.us/v2/meetings/rec1/recordings"]
+    assert _detail(world, "calls")["summary_withheld"] == 1
+    assert not any(r.url.path.endswith("/meeting_summary") for r in stores.requests)

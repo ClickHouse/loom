@@ -392,7 +392,8 @@ A crawl source's count holds its directory and delegation calls as well as the s
 A `recording` source read by scope (`recording_users`) sends the token exchange and one
 listing of the days since its last listing for each person it reads, so its count is one
 more than its people: at three people a pass polls 75 such sources, and at 500 people one
-turn holds 501 requests.
+turn holds 501 requests. With `summaries` on, each person's window also sends the
+summaries listing.
 A `slack` source's count is its token check, one page of the app's channels and one page
 of the channel's last three UTC days (leg 1); the token check has no documented rate.
 A `github` source's count is the installation's token, one page of the repositories the

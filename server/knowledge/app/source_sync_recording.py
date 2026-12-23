@@ -354,13 +354,25 @@ class ZoomDiscussionSource:
         self.src = src
         self.session = session
         self.recording_links = recording_links
-        # The source's options; a config this build does not read takes the defaults.
+        # The source's options; a config this build does not read (one the turn backfill
+        # reads a stored transcript of) takes the defaults.
         self.scope = recording_scope.stored_or_none(src.config) or recording_scope.RecordingScope(
             "zoom"
         )
+        # The options the credential cannot serve, each with the scope it lacks: such an
+        # option asks the store nothing.
+        self.missing_scopes = missing_scopes(session.scopes, self.scope)
+        lacking = {m["feature"] for m in self.missing_scopes}
+        self.meeting_transcripts = (
+            self.scope.transcripts == "all" and "meeting_transcripts" not in lacking
+        )
+        self.summaries = self.scope.summaries and "summaries" not in lacking
         self.listed: dict[str, dict[str, Any]] = {}  # the listing's raw items, by id
         self.lost: list[str] = []  # the configured ids the account cannot read
         self.files_skipped = 0  # instances written from their first file alone
+        # The map each instance written this turn was rendered from, before the opt-out
+        # relabel, until its summary step (`summary_step`).
+        self.written_maps: dict[str, TurnMap] = {}
 
     async def list_items(self, since: datetime | None) -> list[ItemMeta]:
         """Every listed instance (all of ZOOM_LISTING_DAYS when `since` is None, else
@@ -406,9 +418,7 @@ class ZoomDiscussionSource:
         holds no meeting-transcript scope (probe, check, list and inspect name the scope);
         else NoTranscript while the store makes it, with `no_data` when it says none will
         come, and MeetingTranscriptGone when it was deleted or trashed."""
-        if self.scope.transcripts == "cloud" or recording.lacking(
-            self.session.scopes, recording.MEETING_TRANSCRIPT_SCOPES
-        ):
+        if not self.meeting_transcripts:
             raise NoTranscript(uuid)
         match await recording.meeting_transcript(self.session.token, uuid):
             case recording.Ready() as ready:
@@ -563,10 +573,10 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     except recording.VendorError as e:
         result.fail("failed", sync.client_error(e))
         return result
-    result.kind_state["participants"] = participants_state(session)._asdict()
-    result.kind_state["missing_scopes"] = missing_scopes(session.scopes, rs)
-    result.kind_state |= dict.fromkeys(recording_summaries.COUNTS, 0)
     source = ZoomDiscussionSource(src, session, recording_links=links)
+    result.kind_state["participants"] = participants_state(session)._asdict()
+    result.kind_state["missing_scopes"] = source.missing_scopes
+    result.kind_state |= dict.fromkeys(recording_summaries.COUNTS, 0)
     if rs.scope == "ids":
         await _listed_turn(src, state, detail, run, result, source)
     else:
@@ -578,7 +588,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result.kind_state["transcript_files_skipped"] = source.files_skipped
     result.kind_state["no_transcript"] = result.reasons.get("no_transcript", 0)
     # The summaries whose transcript a person's delete or a retirement took.
-    await recording_summaries.sweep_orphans(src, run, result)
+    await recording_summaries.sweep_orphans(src, run, result, summaries=rs.summaries)
     # A turn the store stopped (its rate limit, a refused token) asks it nothing more.
     if links and not applied["applied"] and result.status not in _STORE_STOPPED:
         result.kind_state["links"] = await _links_on_leg(src, source, applied, run)
@@ -637,7 +647,7 @@ async def _listed_turn(
         )
         if not await sync.sync_item(src, f, f["uri"], prior, run, result, write, meta=meta):
             break
-        await follow_summary(src, source, f, meta, stored, result)
+        await summary_step(src, source, f, meta, stored, result)
 
 
 async def _links_first(
@@ -750,13 +760,13 @@ async def fetch_and_write(
     except Exception as e:  # noqa: BLE001 — one transcript's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return sync.wait(f, result, failures.failed_reason("write_failed", e), type(e).__name__)
-    if written and source.scope.summaries:
+    if written and source.summaries:
         # The map before the opt-out relabel, so a covered person who never spoke counts.
-        await _write_summary(src, source, f, described, result, turn_map=item.turn_map)
+        source.written_maps[f["id"]] = item.turn_map
     return sync.counted(result, written)
 
 
-async def follow_summary(
+async def summary_step(
     src: KnowledgeSource,
     source: ZoomDiscussionSource,
     f: Mapping[str, Any],
@@ -764,11 +774,18 @@ async def follow_summary(
     stored: Mapping[str, Mapping[str, str]],
     result: sync.TurnResult,
 ) -> None:
-    """The summary of a listed instance whose transcript copy is stored at its revision, so
-    the pass read nothing of it (`fetch_and_write` reads the summary of a transcript it
-    writes): read when a dated listing names the summary at another revision than the
-    stored summary's, or on a full turn when no summary is stored."""
-    if not source.scope.summaries or result.status in _STORE_STOPPED:
+    """The summary step of a listed instance, once the pass handled it, so a new summary
+    takes its room under the source's bound after its transcript. The summary of a
+    transcript the pass just wrote is judged on the map it was written from. That of a
+    transcript stored at its revision is read when a dated listing names it at another
+    revision than the stored summary's, or on a full turn when none is stored."""
+    if not source.summaries:
+        return
+    written_map = source.written_maps.pop(f["id"], None)
+    if result.status in _STORE_STOPPED:
+        return
+    if written_map is not None:
+        await _write_summary(src, source, f, meta, result, turn_map=written_map)
         return
     prior = stored.get(f["id"])
     if prior is None or (prior["source_revision"], prior["source_uri"]) != (
@@ -796,23 +813,27 @@ async def _write_summary(
     turn_map: TurnMap | None = None,
     known: str | None = None,
 ) -> None:
-    """`recording_summaries.write_summary` of one instance. A summary never undoes its
-    transcript's write: a rate limit fails the turn, so the next request is not sent,
-    and any other failure is logged and read again on a later turn."""
+    """`recording_summaries.write_summary` of one instance: with no `turn_map`, its stored
+    map is judged with the instance's participants read from the store now, since the
+    opt-out relabel took covered ones out of it. A summary never undoes its transcript's
+    write: a rate limit fails the turn, so the next request is not sent, and any other
+    failure, participants that cannot be read included, is logged and read again on a
+    later turn."""
     if meta.starts_at is None:
         return  # no start to date or title the summary by
-    topic = meta.topic or _topic((f.get("recording") or {}).get("topic"))
+    uuid = str(f["id"])
     try:
+        people = () if turn_map is not None else (await source._participants(uuid))[0]
         await recording_summaries.write_summary(
             src,
             source.session.token,
-            str(f["id"]),
+            uuid,
             str(f["uri"]),
             meeting_id=meta.meeting_id,
             start=meta.starts_at,
-            topic=topic,
             turn=result,
             turn_map=turn_map,
+            people=people,
             known=known,
         )
     except recording.RateLimited:
@@ -979,7 +1000,6 @@ __all__ = [
     "ZoomDiscussionSource",
     "ZoomRecording",
     "fetch_and_write",
-    "follow_summary",
     "links_stored",
     "list_recordings",
     "listing_item",
@@ -987,6 +1007,7 @@ __all__ = [
     "missing_scopes",
     "open_session",
     "participants_state",
+    "summary_step",
     "transcript_completed_at",
     "turn",
 ]

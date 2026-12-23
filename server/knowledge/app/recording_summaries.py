@@ -7,8 +7,9 @@ copy is live: as a machine-authored derived document (`author_kind` `bot`, class
 `derived`) whose `derived_from` names the transcript at the revision read after the
 transcript's write. It is never mined (`source_sync.UNMINED_FORMATS`), and it retires with
 its transcript: a privacy removal of the transcript takes it
-(`document_removals.privacy_remove`), and every recording turn ends by retiring the
-summaries whose transcript holds no live copy (`sweep_orphans`).
+(`document_removals.privacy_remove`), and a recording turn ends by retiring the summaries
+whose transcript holds no live copy (`sweep_orphans`). A new summary takes room under the
+source's document bound as a new transcript does.
 
 A meeting that names a person on the namespace's attribution opt-out list has no summary
 written, since a summary is free text the relabel cannot rewrite: the list is the one
@@ -20,6 +21,8 @@ summary's text nor the list is logged.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from server.clients import recording
@@ -29,7 +32,7 @@ from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.app import attribution_optout, discussion_writes
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain.attribution_optout import OptOut
-from server.knowledge.domain.discussion import ItemMeta, TurnMap
+from server.knowledge.domain.discussion import ItemMeta, Participant, TurnMap
 from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.sources import KnowledgeSource, home
 from server.knowledge.domain.transcripts import OPTED_OUT_LABEL
@@ -68,15 +71,18 @@ def transcript_address(summary_uri: str) -> str | None:
     return _swapped(summary_uri, SUMMARY_SEGMENT, TRANSCRIPT_SEGMENT)
 
 
-def covered(optout: OptOut, turn_map: TurnMap) -> bool:
-    """Whether a meeting's map names a person on the opt-out list: a turn or participant
-    the relabel rewrites (`attribution_optout.relabel`), or a turn an earlier write
-    relabelled already. Decided at write time and never stored."""
+def covered(optout: OptOut, turn_map: TurnMap, people: Sequence[Participant] = ()) -> bool:
+    """Whether a meeting names a person on the opt-out list: a turn or participant of its
+    map the relabel rewrites (`attribution_optout.relabel`), a turn an earlier write
+    relabelled already, or one of `people`, its participants as the store gives them now
+    (a stored map keeps none the relabel took out, a covered one who never spoke
+    included). Decided at write time and never stored."""
     if any(t.speaker == OPTED_OUT_LABEL for t in turn_map.turns):
         return True
     if optout.empty():
         return False
-    matched = match_turn_map(optout.person(), turn_map, "", selected=None)
+    judged = replace(turn_map, participants=(*turn_map.participants, *people))
+    matched = match_turn_map(optout.person(), judged, "", selected=None)
     return bool(matched.turn_ids or matched.participants)
 
 
@@ -95,6 +101,15 @@ def summary_revision(at: datetime) -> str:
     return at.astimezone(UTC).replace(microsecond=0).isoformat()
 
 
+async def _withheld(src: KnowledgeSource, turn_map: TurnMap, people: Sequence[Participant]) -> bool:
+    """`covered` against the list the turn's transcript writes apply; True when the list
+    cannot be read, so nothing is copied that it may cover."""
+    try:
+        return covered(await discussion_writes.turn_optout(src), turn_map, people)
+    except attribution_optout.OptOutUnreadable:
+        return True
+
+
 def _count(turn: sync.TurnResult, key: str) -> None:
     turn.kind_state[key] = turn.kind_state.get(key, 0) + 1
 
@@ -107,23 +122,25 @@ async def write_summary(
     *,
     meeting_id: str,
     start: datetime,
-    topic: str,
     turn: sync.TurnResult,
     turn_map: TurnMap | None = None,
+    people: Sequence[Participant] = (),
     known: str | None = None,
 ) -> None:
     """Copy the summary of the meeting instance `uuid` beside its live transcript copy at
-    `transcript_uri`. `turn_map`: the map the transcript was just written from, before
-    the opt-out relabel; None reads the stored one. `known`: the summary's revision as a
-    listing gave it (`summary_revision`), so a stored summary at it is left with no
-    request.
+    `transcript_uri`, titled by the map's topic. `turn_map`: the map the transcript was
+    just written from, before the opt-out relabel; None reads the stored one, judged
+    with `people`, the instance's participants as the store gives them now. `known`: the
+    summary's revision as a listing gave it (`summary_revision`), so a stored summary at
+    it is left with no request.
 
     In order: no live transcript copy writes nothing; a stored summary at `known` is
     left; a meeting the opt-out list covers, or whose map cannot be read, counts
-    `summary_withheld` and asks the store nothing; a summary the store does not have
-    counts `summary_gone` and keeps a stored copy (only evidence of its deletion retires
-    it); a stored copy at the summary's revision is left; else the summary is written,
-    counted `summaries_written`."""
+    `summary_withheld` and asks the store nothing; a new summary past the source's
+    document bound waits for room, counted `held` (`sync.room_for_new`); a summary the
+    store does not have counts `summary_gone` and keeps a stored copy (only evidence of
+    its deletion retires it); a stored copy at the summary's revision is left; else the
+    summary is written, counted `summaries_written`."""
     address = summary_address(transcript_uri)
     if address is None:
         return
@@ -145,12 +162,11 @@ async def write_summary(
             src.org, [(namespace, transcript_uri, revision)]
         )
         turn_map = found.get((namespace, transcript_uri, revision))
-    try:
-        withheld = turn_map is None or covered(await discussion_writes.turn_optout(src), turn_map)
-    except attribution_optout.OptOutUnreadable:
-        withheld = True  # fail closed: nothing is copied that the list may cover
-    if withheld:
+    if turn_map is None or await _withheld(src, turn_map, people):
         _count(turn, "summary_withheld")
+        return
+    new = stored is None
+    if new and not await sync.room_for_new(src, turn):
         return
     found_summary = await recording.summary(token, uuid)
     if found_summary is None:
@@ -159,6 +175,7 @@ async def write_summary(
     changed = summary_revision(found_summary.modified_at or start)
     if stored == changed:
         return
+    topic = turn_map.topic
     title = f"Summary: {topic or f'Meeting {meeting_id}'} · {start:%Y-%m-%d %H:%M} UTC"
     item = {
         "id": f"{uuid}/summary",
@@ -193,16 +210,26 @@ async def write_summary(
     )
     if written:
         _count(turn, "summaries_written")
+        if new:
+            sync.took_room(turn)
 
 
-async def sweep_orphans(src: KnowledgeSource, run: sync.Pass, turn: sync.TurnResult) -> int:
+async def sweep_orphans(
+    src: KnowledgeSource, run: sync.Pass, turn: sync.TurnResult, *, summaries: bool
+) -> None:
     """Retire up to ORPHANS_PER_TURN of the source's summaries whose transcript address
     holds no live copy (a person's delete, a retirement): the store's answer, looked up
-    at the turn's end. Answers how many were retired."""
+    at the turn's end. Asked with `summaries` on, else only by a turn that read every
+    copy and found a summary among them, so a source that never had summaries sends no
+    statement for them."""
+    if not summaries and not any(
+        d.get("ingested_format") == SUMMARY_FORMAT for d in turn.copies or ()
+    ):
+        return
     namespace, tag = home(src)
     orphans = await store.summary_orphans(src.org, namespace, tag, limit=ORPHANS_PER_TURN)
     if not orphans:
-        return 0
+        return
     done = await sync.retire_page(
         src, orphans, cause="store_retired", decided=Decided("lookup"), pass_id=run.pass_id
     )
@@ -210,7 +237,6 @@ async def sweep_orphans(src: KnowledgeSource, run: sync.Pass, turn: sync.TurnRes
     log.info(
         "recording source %s: %d summaries retired with their transcript", src.source_id, len(done)
     )
-    return len(done)
 
 
 __all__ = [

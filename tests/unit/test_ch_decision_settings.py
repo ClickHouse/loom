@@ -121,6 +121,7 @@ from server.knowledge.app import (
     source_search,
     vector_ivf_maintenance,
 )
+from server.knowledge.app import document_removals as removals_app
 from server.knowledge.app import legal_holds as legal_holds_app
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import Withheld
@@ -1190,6 +1191,8 @@ _REVOCATION = revocation_queue.Revocation(
 _ASSIGNED = KnowledgeSource(
     "acme", "docs", "notes", "gdrive", "s1", credential_mode="worker", worker_subject="agent:w"
 )
+# A recording source, whose transcripts' removals take their summaries.
+_CALLS = KnowledgeSource("acme", "docs", "calls", "recording", "s2")
 _SPEC = "a" * 64
 _HANDLE = "lh_t5m2k0_" + "0" * 32
 _REDUCTION = live_reduce.resolve(
@@ -1903,6 +1906,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", "docs", "source:notes", ch=c
     ),  # type: ignore[arg-type]
     "source item count": lambda c: source_store.count_items("acme", "docs", "source:pages", ch=c),  # type: ignore[arg-type]
+    # The summaries a recording turn retires, and those a transcript's removal takes.
+    "summaries whose transcript is gone": lambda c: source_store.summary_orphans(
+        "acme",
+        "docs",
+        "source:calls",
+        limit=500,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "summaries a transcript's removal takes": lambda c: removals_app._summaries_of(
+        "acme", "docs", _CALLS, ["https://api.example.com/v2/meetings/m1/recordings"]
+    ),
     "source container counts": lambda c: source_store.container_counts(
         "acme", "docs", "source:tracker", ch=c
     ),  # type: ignore[arg-type]

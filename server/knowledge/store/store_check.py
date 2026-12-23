@@ -1,7 +1,7 @@
 """The statements of a recording source's store check and follow-the-store sweeps
 (docs/architecture/source-governance.md, "Follow-the-store"): its state row, the
-deployment-wide read of every such row, and the page of stored transcripts a slice asks
-the store about.
+deployment-wide read of every such row, and the page of stored cloud transcripts a slice
+asks the store about.
 
 The state row is one `loom.code_index_state` row per source,
 `knowledge_source_store_check:<name>` (`domain.store_check`), its value the source id it
@@ -121,10 +121,17 @@ async def check_rows(*, ch: _CHClient | None = None) -> list[CheckRow]:
     ]
 
 
+# The copies the store is asked about: a cloud recording's transcript. A meeting
+# transcript (its revision ends `#meeting`) has no cloud recording to ask for, and a
+# meeting's summary retires with its transcript.
+_ASKED = (
+    "AND JSONExtractString(metadata, 'ingested_format') != 'meeting_summary' "
+    "AND NOT endsWith(JSONExtractString(metadata, 'source_revision'), '#meeting') "
+)
 _TRANSCRIPT_COLUMNS = (
     "SELECT source_uri, title, JSONExtractString(metadata, 'ingested_from') AS uuid, "
     "JSONExtractString(metadata, 'source_meeting_id') AS meeting_id, "
-    f"{ITEM_TIME_SQL} AS item_time {OWN_COPIES} "
+    f"{ITEM_TIME_SQL} AS item_time {OWN_COPIES} {_ASKED}"
 )
 
 
@@ -149,8 +156,8 @@ async def transcripts_at(
     *,
     ch: _CHClient | None = None,
 ) -> list[Transcript]:
-    """The source's live copies at `uris`, in address order: one statement for each list
-    of addresses a parameter carries."""
+    """The source's live cloud transcripts at `uris` (`_ASKED`), in address order: one
+    statement for each list of addresses a parameter carries."""
     client = ch or _default_client()
     out: list[Transcript] = []
     for part in ch_params.chunks(sorted(set(uris))):
@@ -173,8 +180,8 @@ async def stored_transcripts(
     limit: int = PAGE,
     ch: _CHClient | None = None,
 ) -> list[Transcript]:
-    """The source's live copies after the address `after`, in address order; with
-    `recent_after`, only those whose item time is at or after it."""
+    """The source's live cloud transcripts (`_ASKED`) after the address `after`, in
+    address order; with `recent_after`, only those whose item time is at or after it."""
     rows = await (ch or _default_client()).query_all(
         _TRANSCRIPT_COLUMNS + "AND source_uri > {after:String} "
         "AND ({recent_after:Nullable(DateTime64(3, 'UTC'))} IS NULL "

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from server.core.ch import decision_reads
 from server.core.datetimes import utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.logging_config import log_value
@@ -351,14 +352,16 @@ async def _summaries_of(
     org: str, namespace: str, source: KnowledgeSource, uris: Sequence[str]
 ) -> list[str]:
     """The live summary copies (`recording_summaries.summary_address`) of the recording
-    transcripts at `uris` that `uris` does not name: one read of the source's copies."""
+    transcripts at `uris` that `uris` does not name: one read of the source's copies, a
+    decision statement, since its answer is removed."""
     from server.knowledge.app.recording_summaries import summary_address  # it reaches the sync
 
     named = set(uris)
     summaries = {a for u in uris if (a := summary_address(u)) is not None and a not in named}
     if not summaries:
         return []
-    live = await source_store.copies_at(org, namespace, home(source)[1], sorted(summaries))
+    with decision_reads():
+        live = await source_store.copies_at(org, namespace, home(source)[1], sorted(summaries))
     return sorted(live)
 
 
