@@ -89,27 +89,39 @@ def _connected(
 
 def _failed(e: Exception) -> int | None:
     """What a subcommand prints on stderr and exits with for `e`: a refusal's reason, with
-    its cause on the next line, and REFUSED; a ClickHouse failure on one line and FAILED;
-    None for any other error, which is raised. ClickHouse's text goes through `error_line`,
-    which cuts out each `BY '<password>'` after an IDENTIFIED: a syntax error quotes the
-    statement as sent, a CREATE USER or ALTER USER with the password drawn for it among
-    them."""
+    its cause on the next line, and REFUSED; a store's failure on one line and FAILED; None
+    for any other error, which is raised, and for a shutdown that failed after the command's
+    work returned (`retirement.unfinished`), which `_dispatch` reports with its remedy. The
+    text goes through `error_line`, whose `cut_passwords` cuts the password a quoted
+    statement holds: a syntax error quotes a CREATE USER or ALTER USER as sent."""
+    import asyncpg
     from clickhouse_connect.driver.exceptions import DatabaseError
 
     from server.core.ch_errors import error_line
     from server.core.errors import BACKEND_NOT_NOW
+    from server.core.pg import PostgresRefusedError, PostgresUnavailableError
+    from server.core.retirement import unfinished
     from server.insights.app.sql_access import AccessRefused
 
+    if unfinished(e):
+        return None
     if isinstance(e, AccessRefused):
         print(f"  ✗ {e}", file=sys.stderr)
         if e.__cause__ is not None:
             # The operator ran the command: the cause is theirs to read.
             print(f"    {error_line(e.__cause__)}", file=sys.stderr)
         return REFUSED
-    if isinstance(e, (DatabaseError, *BACKEND_NOT_NOW)):
-        print(f"  ✗ ClickHouse failed the command: {error_line(e)}", file=sys.stderr)
-        return FAILED
-    return None
+    if isinstance(e, DatabaseError):
+        line = f"ClickHouse failed the command: {error_line(e)}"
+    elif isinstance(e, asyncpg.PostgresError | PostgresRefusedError):
+        line = f"Postgres failed the command: {error_line(e)}"
+    elif isinstance(e, (*BACKEND_NOT_NOW, PostgresUnavailableError)):
+        # Loom's own words, which name the store that could not answer.
+        line = error_line(e)
+    else:
+        return None
+    print(f"  ✗ {line}", file=sys.stderr)
+    return FAILED
 
 
 def _cmd_grant(args: argparse.Namespace) -> int:
@@ -129,7 +141,7 @@ def _cmd_grant(args: argparse.Namespace) -> int:
             orgs=None if args.all else (args.org,),
             org_free=writes("a grant of every org's views") if args.all else None,
         )
-    except Exception as e:  # re-raised unless a refusal or a ClickHouse failure (`_failed`)
+    except Exception as e:  # re-raised unless a refusal or a store's failure (`_failed`)
         if (code := _failed(e)) is None:
             raise
         return code
@@ -149,7 +161,7 @@ def _cmd_revoke(args: argparse.Namespace) -> int:
         done = _connected(
             lambda ch: revoke(args.user, ch=ch), org_free=revokes("drops a SQL user by name")
         )
-    except Exception as e:  # re-raised unless a refusal or a ClickHouse failure (`_failed`)
+    except Exception as e:  # re-raised unless a refusal or a store's failure (`_failed`)
         if (code := _failed(e)) is None:
             raise
         return code
@@ -169,7 +181,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
     status = 0
     try:
         rows, views = _connected(lambda ch: listed(ch=ch), org_free=reads("lists the SQL users"))
-    except Exception as e:  # re-raised unless a ClickHouse failure (`_failed`)
+    except Exception as e:  # re-raised unless a store's failure (`_failed`)
         if (code := _failed(e)) is None:
             raise
         return code

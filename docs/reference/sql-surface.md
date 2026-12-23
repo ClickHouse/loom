@@ -417,12 +417,14 @@ loom sql-access revoke --user acme_bi
   refused, the views are already set and the command exits 2. It refuses a name already
   taken by a ClickHouse user that is on neither profile, and Loom's own users
   (`LOOM_CH_USER`, the reader user, `loom_analyst`, `default`).
-- A statement ClickHouse fails ends `grant`, `revoke` or `list` with one line on stderr,
-  ClickHouse's error code and the first line of its message, and exit status 1. A refusal
-  whose cause is ClickHouse's error prints that error the same way on the line after the
-  reason, and exits 2. A syntax error quotes the statement as sent, so the line has each
-  `BY '<password>'` after an `IDENTIFIED` cut out: a `CREATE USER` or `ALTER USER` that
-  fails never prints the password it carried.
+- A statement ClickHouse or Postgres fails, or a store that cannot answer, ends `grant`,
+  `revoke` or `list` with one line on stderr and exit status 1: ClickHouse's error code and
+  the first line of its message, Postgres's message, or Loom's words naming the store. A
+  refusal whose cause is such an error prints it the same way on the line after the reason,
+  and exits 2. A syntax error quotes the statement as sent, so the line goes through
+  `cut_passwords` (`server/core/ch_errors.py`): a `CREATE USER` or `ALTER USER` that fails
+  never prints the password it carried. A shutdown that fails after the command's work
+  returned is `loom`'s own line, which names the retirement to run.
 - Drop a user with `revoke`, not with `DROP USER`: its scope rows stay granted until
   `revoke` writes them again, and a later user of the same name with `SELECT` on the views
   would read them.

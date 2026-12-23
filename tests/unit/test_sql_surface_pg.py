@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch as core_ch
 from server.core import pg
@@ -1022,6 +1023,23 @@ async def test_a_collection_statement_quoted_in_its_failure_shows_no_password(
     assert "the SQL surface admits no row" in caplog.text
     assert app.closed() == reason
     assert ch.executed()[-2:] == surface_pg.closed_sql("loom")
+
+
+async def test_a_close_that_fails_after_a_quoted_failure_chains_no_password(
+    postgres: dict[str, Any],
+) -> None:
+    """The views are closed after the failure is quoted, not while it is handled: a close
+    that fails then raises alone, and its traceback carries no statement of the setup."""
+    import traceback
+
+    ch = _fresh()
+    ch.quoted = ("CREATE NAMED COLLECTION",)
+    ch.denied = (surface_pg.closed_sql("loom")[0],)
+    with pytest.raises(DatabaseError) as raised:
+        await app.point(ch, rotate=True)
+    assert "Not enough privileges" in str(raised.value)
+    assert raised.value.__context__ is None
+    assert "drawn" not in "".join(traceback.format_exception(raised.value))
 
 
 def _analyst_compute(

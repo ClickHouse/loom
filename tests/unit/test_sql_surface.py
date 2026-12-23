@@ -1082,3 +1082,88 @@ def test_the_cause_of_a_refusal_is_one_line_without_a_password(
     reason, cause = err.splitlines()
     assert "grant did not finish" in reason
     assert cause.strip().startswith("Code: 62.") and "BY '…'" in cause and "Aa1-" not in err
+
+
+def _grant_args(**extra: object) -> Any:
+    import argparse
+
+    return argparse.Namespace(
+        user="acme_bi", org="o", namespaces="a", all=False, rotate=False, views=None, **extra
+    )
+
+
+def _network_error() -> Exception:
+    return server_error("Connection reset by peer. (NETWORK_ERROR)", 210)
+
+
+def _unavailable() -> Exception:
+    from server.core.errors import BackendUnavailableError
+
+    return BackendUnavailableError("ClickHouse is unavailable; check /v1/health")
+
+
+@pytest.mark.parametrize("error", [_network_error, _unavailable], ids=["clickhouse", "unavailable"])
+def test_a_failed_shutdown_after_the_work_is_the_dispatchers_line(
+    error: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The grant's work returned and the participant's shutdown failed: `_dispatch` says so
+    and names the retirement, never that the grant failed."""
+    from server.cli import sql_access as cli
+    from server.cli.dispatch import _dispatch
+    from server.core.retirement import UNFINISHED
+    from server.insights.app import provider_command
+
+    def unfinished(work: Any, **_declared: object) -> Any:
+        failure = error()
+        failure.add_note(UNFINISHED)
+        raise failure
+
+    monkeypatch.setattr(cli, "_connected", unfinished)
+    monkeypatch.setattr(provider_command, "participant_proof", lambda: "a host proof")
+    assert _dispatch(_grant_args(cmd="sql-access", func=cli._cmd_grant)) == 1
+    (line,) = capsys.readouterr().err.strip().splitlines()
+    assert line.startswith("✗ the command returned, but its shutdown did not complete (")
+    assert "loom participant retire --participant" in line
+
+
+def _store_failures() -> list[tuple[Exception, str]]:
+    import asyncpg
+
+    from server.core.errors import BackendTimeoutError
+    from server.core.pg import PgPoolBusyError, PostgresUnavailableError
+
+    return [
+        (_unavailable(), "✗ ClickHouse is unavailable; check /v1/health"),
+        (
+            BackendTimeoutError("ClickHouse write statement exceeded 60 s"),
+            "✗ ClickHouse write statement exceeded 60 s",
+        ),
+        (
+            PgPoolBusyError("every pooled Postgres connection of this process is in use"),
+            "✗ every pooled Postgres connection of this process is in use",
+        ),
+        (PostgresUnavailableError("Postgres did not answer"), "✗ Postgres did not answer"),
+        (
+            asyncpg.InsufficientPrivilegeError("permission denied for table sql_access"),
+            "✗ Postgres failed the command: permission denied for table sql_access",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("command", ["grant", "revoke", "list"])
+def test_a_store_that_could_not_answer_is_one_line_in_the_stores_words(
+    command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Loom's own words for a ClickHouse or a Postgres that could not answer name the store;
+    a statement Postgres refused is Postgres's, not ClickHouse's."""
+    from server.cli import sql_access as cli
+
+    for error, shown in _store_failures():
+
+        def fails(work: Any, _error: Exception = error, **_declared: object) -> Any:
+            raise _error
+
+        monkeypatch.setattr(cli, "_connected", fails)
+        assert getattr(cli, f"_cmd_{command}")(_grant_args()) == cli.FAILED
+        out, err = capsys.readouterr()
+        assert err.strip().splitlines() == [shown] and not out
