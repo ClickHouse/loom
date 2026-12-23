@@ -219,9 +219,8 @@ Rules:
   service never trips another's breaker.
 - Registered sources (`loom.qa_sources`) are re-read every
   `LOOM_TRACKER_SOURCES_REFRESH_SECONDS` (60); a write in the same process refreshes at
-  once. A process applies its reads in the order they started, so a read that began
-  before a write is never applied over the refresh that followed it. A read that waits
-  for the one before it has the time of one read for the wait and its own statement.
+  once. A read that began before a write is never applied over the refresh that followed
+  that write.
 - A server's connection to a source follows what it last read: after a rotated
   credential or a changed address, its next read of the source connects again, and the
   connection to a removed source is closed. A connection that is replaced or closed ends
