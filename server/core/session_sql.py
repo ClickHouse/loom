@@ -1,0 +1,72 @@
+"""How a statement finds the rows of one coding session, and whose of them it reads.
+
+A row names its session in `session_id`, or names only one of the session's runs: a hook's
+or an SDK's call and a worker's row can hold the run alone. Both labels are the caller's to
+send, so a label finds rows and opens none: every read here binds the namespaces the caller
+reads, and outside those it administers it takes the caller's own rows alone (`seen`)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final
+
+# The window a session is read in.
+WINDOW: Final = "ts >= {since:DateTime} AND ts < {until:DateTime}"
+# Each branch of a read of the session's rows; an OR of two columns would use no bloom index.
+BY_SESSION: Final = "session_id = {sid:String}"
+BY_RUN: Final = "session_id != {sid:String} AND run_id IN {runs:Array(String)}"
+
+
+@dataclass(frozen=True, slots=True)
+class SessionRows:
+    """One session's rows, as the caller may read them."""
+
+    org: str
+    session_id: str
+    runs: tuple[str, ...]  # the runs that began in the session
+    namespaces: tuple[str, ...]  # those the caller reads
+    admin: tuple[str, ...]  # those of them where it reads everyone's rows
+    own_subjects: tuple[str, ...]  # the caller's own, in lower case
+    since: datetime
+    until: datetime
+
+    def params(self) -> dict[str, Any]:
+        """What `labelled` and `seen` bind."""
+        return {
+            "org": self.org,
+            "sid": self.session_id,
+            "runs": list(self.runs),
+            "ns": list(self.namespaces),
+            "admin": list(self.admin),
+            "own_subjects": list(self.own_subjects),
+            "since": self.since,
+            "until": self.until,
+        }
+
+
+def own(column: str) -> str:
+    """The rows whose `column`, a token's bare subject, is the caller's."""
+    return f"lowerUTF8({column}) IN {{own_subjects:Array(String)}}"
+
+
+def seen(column: str) -> str:
+    """The rows the caller may read: every one of a namespace it administers, else its own."""
+    return f"(namespace IN {{admin:Array(String)}} OR {own(column)})"
+
+
+def labelled(select: str, table: str, where: str, *, connections: bool = False) -> str:
+    """The session's rows of `table` that hold `where`, each once: those that name the
+    session, then those that name one of its runs instead. `connections` adds the background
+    rows that name no session but the implicit run of an MCP connection (`{conns}`)."""
+    head = (
+        f"SELECT {select} FROM {table} WHERE org = {{org:String}}"
+        f" AND namespace IN {{ns:Array(String)}} AND {WINDOW} AND {where}"
+    )
+    branches = [f"{head} AND {BY_SESSION}", f"{head} AND {BY_RUN}"]
+    if connections:
+        branches.append(
+            f"{head} AND kind = 'worker' AND session_id IN ('', '-')"
+            " AND run_id IN {conns:Array(String)}"
+        )
+    return " UNION ALL ".join(branches)

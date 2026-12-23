@@ -192,6 +192,24 @@ async def inheriting_tokens(org: str, person: str, limit: int) -> list[str]:
     return [str(r["sa_subject"]) for r in rows]
 
 
+async def personal_tokens(org: str, persons: Sequence[str], kind: str, limit: int) -> list[str]:
+    """The subjects of the tokens of `kind` made in `org` under one of the lower-case
+    spellings `persons`, revoked ones too, newest first."""
+    await mode_steps.ready(STEP)
+    if pg.unstorable([org]):
+        return []
+    rows = await pg.fetch(
+        "SELECT sa_subject FROM loom.service_accounts WHERE org = $1 "
+        "AND created_by_folded = ANY($2::text[]) AND kind = $3 "
+        "ORDER BY created_at DESC LIMIT $4",
+        org,
+        pg.storable(list(persons)),
+        kind,
+        limit,
+    )
+    return [str(r["sa_subject"]) for r in rows]
+
+
 async def agent_signup_tokens(org: str, namespace: str, client: str, prefix: str) -> set[str]:
     """The subjects of the tokens agent sign-up made for `namespace`."""
     await mode_steps.ready(STEP)

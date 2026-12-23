@@ -758,7 +758,9 @@ name.
 one item's revisions with the reads of each
 ([the op that reads an item's revisions](#the-op-that-reads-an-items-revisions)), and
 `audit.reads` lists the receipts of the namespaces its caller administers
-([the op that lists receipts](#the-op-that-lists-receipts)); every other question is
+([the op that lists receipts](#the-op-that-lists-receipts)), and `session.receipt` lists
+the memories one coding session was served
+([the op that reads a session](#the-op-that-reads-a-session)); every other question is
 answered with SQL. Bound every statement by time: an item that is read often has many rows, and a
 run's rows sit in every namespace it read.
 
@@ -1596,6 +1598,48 @@ groups by the set of the two revisions each label was served.
   `knowledge.suites.results` takes, and nothing to any other caller. The hashes never
   reach the answer.
 
+### The op that reads a session
+
+`session.receipt` reads what one coding session was served, beside what it cost
+([one session's receipt](../features/observability/cost-and-usage.md#one-sessions-receipt)).
+The handler is `server/insights/app/session_receipt.py`.
+
+- **A label finds rows and opens none.** A client sends its session's id, so anyone can send
+  another's. The namespaces that hold rows of the session are found first, org-wide, by its
+  receipts, its ledger rows and its runs. Of those the caller keeps the ones it reads that
+  are not another person's own place (`session_reach`: `readable_among`, then
+  `others_places`). Every later statement binds these names and the condition
+  `namespace IN {admin} OR lowerUTF8(actor) IN {own_subjects}` (`seen` in
+  `server/core/session_sql.py`): all rows where the caller is admin, its own elsewhere.
+- **Turns, runs and background rows name no person.** They count only in a namespace the
+  caller administers or has a request row or a receipt of its own in, so a label sent on a
+  call opens no one's spend. When no namespace is left, the answer is that of a session that
+  does not exist.
+- **Two branches find the rows**: `session_id = {sid}`, and `run_id IN {runs}` for the rows
+  that name only a run that began in the session. They are joined with `UNION ALL`, since an
+  `OR` over two columns uses neither bloom index, and the second leaves out the first's rows,
+  so a row counts once.
+- **One serving is one memory in one answer.** The statement (`session_servings`) groups by
+  namespace, key and request, so a memory two legs of one search noted is one serving, and
+  lists the first 5,000 in time order.
+- **What became of a memory is read now.** `heads_at_keys` reads the heads of the served keys
+  inside the caller's label scope, and `since_of` (`server/memory/domain/session_memory.py`)
+  compares text hashes: a pin or a verification writes a version and changes no text. A
+  receipt with no hash is `current` at the same version and unknown at another.
+- **The session's reports are read from the usage events** of its runs, not from the runs'
+  rows, which never name a private note. A serving takes one outcome, the strongest reported
+  of `misled`, `used` and `likely_used`, on the newest serving before the report.
+- **The private store is not read**, so an answer that carried a mirror's text is in no
+  receipt.
+- **Reading a session leaves no receipt and no usage event.** Its own ledger rows, and those
+  of `code.session_timeline`, name the session looked at, so the statements leave out both
+  ops: a look at an unknown id never makes the session exist.
+- **The two halves are read side by side** inside what is left of the op's latency budget, 800 ms
+  unless an operator changes it. One that fails leaves the other. The whole receipt is cached for 30
+  seconds per caller, reach, session and window; a later page checks the reach again.
+
+`session.list` counts a page's servings with `served_counts`, by the session's id alone.
+
 ## Cost
 
 - **On the request's path**, a note is a dictionary write (a row whose stored hash is
@@ -2368,7 +2412,9 @@ on an insert only, so the rows already stored stay, and a rollback keeps it.
 - `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what
   every count of served reads shares; `revision_pairs`, `revision_counts`, `run_tally`: the
   statements `run.revision_runs` runs over the record; `run_comparison` and `runs_cost`:
-  the runs of two revisions and what they cost, for `run.compare_revisions`; `broad_readers`: the readers of every memory key
+  the runs of two revisions and what they cost, for `run.compare_revisions`;
+  `receipt_namespaces`, `session_servings` and `served_counts`: what a coding session was
+  served; `broad_readers`: the readers of every memory key
   of a namespace, for the `pin` section of `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers, and

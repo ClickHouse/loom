@@ -1033,6 +1033,8 @@ Fields for every `session` op: [operations/session.md](operations/session.md).
 | [`session.brief_get`](operations/session.md#sessionbrief_get) | Load a brief: by `brief_key`, else the newest brief a given session wrote (`from_session`), else the newest for `project`. | viewer | read | no |  |
 | [`session.brief_list`](operations/session.md#sessionbrief_list) | List the session briefs in this namespace, newest first: key, revision, age, agent and goal, one line each. | viewer | read | no |  |
 | [`session.brief_save`](operations/session.md#sessionbrief_save) | Revise (or start) one brief. | writer | idempotent | no | yes |
+| [`session.list`](operations/session.md#sessionlist) | The coding sessions you may see, latest activity first: your own, or with a namespace you administer everyone's there. | viewer | read | hidden |  |
+| [`session.receipt`](operations/session.md#sessionreceipt) | What one coding session cost and what memory it was served: every session in a namespace you administer, your own elsewhere. | viewer | read | hidden |  |
 
 ### skill
 

@@ -651,6 +651,11 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
     "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
+    "session.list": "a person's list of their coding sessions; nothing to call",
+    "session.receipt": (
+        "a person's receipt of one coding session, its cost and the memories it was served; "
+        "nothing to call"
+    ),
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
     ),

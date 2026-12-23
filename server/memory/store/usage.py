@@ -13,17 +13,18 @@ import asyncio
 import itertools
 import logging
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import label_scope, pg
 from server.core.ch_writes import async_insert_settings, encodable_row
-from server.core.datetimes import UNIX_EPOCH, naive_utc_now, to_naive_utc
+from server.core.datetimes import UNIX_EPOCH, as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.key_range import key_range_where
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.memory.domain.session_memory import OUTCOMES, Signal
 from server.memory.store import pg_memory
 from server.settings import settings
 
@@ -586,3 +587,41 @@ async def usage_slice_totals(
         """,
         params=params,
     )
+
+
+async def session_signals(
+    org: str,
+    namespaces: Sequence[str],
+    memory_ids: Sequence[str],
+    runs: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[Signal]:
+    """What `runs` reported of `memory_ids` that still counts, each with its newest time.
+    From the events, not from the runs' rows, which never name a private note."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""
+        SELECT namespace AS ns, toString(memory_id) AS mid, event_type AS outcome,
+               max(credited_at) AS at
+        FROM loom.memory_usage_events
+        WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
+          AND memory_id IN {{mids:Array(UUID)}} AND run_id IN {{runs:Array(String)}}
+          AND event_type IN {{outcomes:Array(String)}} AND {USAGE_WINDOW}
+        GROUP BY ns, mid, outcome
+        HAVING sum(event_count) > 0
+        LIMIT 20000
+        """,
+        {
+            "org": org,
+            "ns": list(namespaces),
+            "mids": sorted(set(memory_ids)),
+            "runs": list(runs),
+            "outcomes": list(OUTCOMES),
+            **usage_window_params(),
+        },
+        "mids",
+    )
+    return [
+        Signal(str(r["ns"]), str(r["mid"]), str(r["outcome"]), as_aware_utc(r["at"])) for r in rows
+    ]
