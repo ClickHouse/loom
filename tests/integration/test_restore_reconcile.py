@@ -1766,7 +1766,8 @@ async def test_the_replays_read_takes_the_heads_of_its_scope_that_its_erasure_co
         ),
         (elsewhere, "kept"): (_owed_head(org, elsewhere, "kept", user, **old), True, False),
     }
-    in_the_other_org = _owed_head(other_org, ns, "kept", user, **old)
+    # At an address of its own, so a read that answers another org's head shows it.
+    in_the_other_org = _owed_head(other_org, ns, "in-the-other-org", user, **old)
     orgs = [org, other_org]
     try:
         async with pg.transaction() as conn:
