@@ -3241,7 +3241,9 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("include_turns", ""),
             ("kinds", ""),
             ("lifecycle", ""),
+            ("linked_to", ""),
             ("machine_authored", ""),
+            ("not_linked", ""),
             ("page", ""),
             ("recheck_permissions", ""),
             ("reply_chars", ""),
@@ -3405,9 +3407,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("include_turns", ""),
             ("kinds", ""),
             ("lifecycle", ""),
+            ("linked_to", ""),
             ("live_deadline_ms", ""),
             ("match", ""),
             ("namespaces", ""),
+            ("not_linked", ""),
             ("order", ""),
             ("recheck_permissions", ""),
             ("reply_chars", ""),
@@ -9395,6 +9399,140 @@ pub enum KnowledgeSearchInputDate {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum LinkedToDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LinkedToAuthority {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinkedTo {
+    pub address: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespace: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub relations: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub direction: Option<LinkedToDirection>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub authority: Option<LinkedToAuthority>,
+}
+impl LinkedTo {
+    pub fn new(address: impl Into<String>) -> Self {
+        Self {
+            address: address.into(),
+            namespace: None,
+            relations: None,
+            direction: None,
+            authority: None,
+        }
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(Some(namespace.into()));
+        self
+    }
+    pub fn namespace_null(mut self) -> Self {
+        self.namespace = Some(None);
+        self
+    }
+    pub fn relations(mut self, relations: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.relations = Some(Some(relations.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn relations_null(mut self) -> Self {
+        self.relations = Some(None);
+        self
+    }
+    pub fn direction(mut self, direction: LinkedToDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+    pub fn authority(mut self, authority: LinkedToAuthority) -> Self {
+        self.authority = Some(authority);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NotLinkedDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NotLinkedAuthority {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NotLinked {
+    pub relations: Vec<String>,
+    pub direction: NotLinkedDirection,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub authority: Option<NotLinkedAuthority>,
+}
+impl NotLinked {
+    pub fn new(
+        relations: impl IntoIterator<Item = impl Into<String>>,
+        direction: NotLinkedDirection,
+    ) -> Self {
+        Self {
+            relations: relations.into_iter().map(Into::into).collect(),
+            direction,
+            authority: None,
+        }
+    }
+    pub fn authority(mut self, authority: NotLinkedAuthority) -> Self {
+        self.authority = Some(authority);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeSearchInputNamespaceScope {
     #[serde(rename = "this")]
     This,
@@ -9695,6 +9833,18 @@ pub struct KnowledgeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub linked_to: Option<Option<LinkedTo>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub not_linked: Option<Option<NotLinked>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub top_k: Option<Integer>,
@@ -9957,6 +10107,8 @@ impl KnowledgeSearchInput {
             date: None,
             sources: None,
             kinds: None,
+            linked_to: None,
+            not_linked: None,
             top_k: None,
             namespace_scope: None,
             namespaces: None,
@@ -10077,6 +10229,22 @@ impl KnowledgeSearchInput {
     }
     pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.kinds = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn linked_to(mut self, linked_to: LinkedTo) -> Self {
+        self.linked_to = Some(Some(linked_to));
+        self
+    }
+    pub fn linked_to_null(mut self) -> Self {
+        self.linked_to = Some(None);
+        self
+    }
+    pub fn not_linked(mut self, not_linked: NotLinked) -> Self {
+        self.not_linked = Some(Some(not_linked));
+        self
+    }
+    pub fn not_linked_null(mut self) -> Self {
+        self.not_linked = Some(None);
         self
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
@@ -128992,6 +129160,18 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub linked_to: Option<Option<LinkedTo>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub not_linked: Option<Option<NotLinked>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub order: Option<Option<SearchInputOrder>>,
     #[serde(
         default,
@@ -129227,6 +129407,8 @@ impl SearchInput {
             date: None,
             sources: None,
             kinds: None,
+            linked_to: None,
+            not_linked: None,
             order: None,
             recipe: None,
             bodies: None,
@@ -129405,6 +129587,22 @@ impl SearchInput {
     }
     pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.kinds = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn linked_to(mut self, linked_to: LinkedTo) -> Self {
+        self.linked_to = Some(Some(linked_to));
+        self
+    }
+    pub fn linked_to_null(mut self) -> Self {
+        self.linked_to = Some(None);
+        self
+    }
+    pub fn not_linked(mut self, not_linked: NotLinked) -> Self {
+        self.not_linked = Some(Some(not_linked));
+        self
+    }
+    pub fn not_linked_null(mut self) -> Self {
+        self.not_linked = Some(None);
         self
     }
     pub fn order(mut self, order: SearchInputOrder) -> Self {

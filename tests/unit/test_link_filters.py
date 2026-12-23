@@ -22,7 +22,8 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_links import LinkedTo, NotLinked
 from server.knowledge.app import item_links_read, knowledge_search, link_filters
 from server.knowledge.app.copy_freshness import Withheld
-from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, SeedRef
+from server.knowledge.app.item_links_read import EVERY_EXTRACTOR
+from server.knowledge.app.knowledge_search import SearchScope
 from server.knowledge.app.link_filters import (
     NARROW,
     WITNESS_CANDIDATES,
@@ -106,9 +107,9 @@ class FilterWorld(LinkWorld):
         for (ns, uri), head in sorted(self.heads.items()):
             if ns not in f.namespaces or head.deleted or (ns, uri) <= after:
                 continue
-            if left_out.hides(ns, uri):
+            if left_out.hides_address(ns, uri, tags=head.tags):
                 continue
-            if f.source_tags and not set(head.tags) & set(f.source_tags):
+            if f.source_homes and not {(ns, tag) for tag in head.tags} & set(f.source_homes):
                 continue
             if f.tags is not None and not _tags_pass(f.tags, head.tags):
                 continue
@@ -320,8 +321,8 @@ async def test_a_link_a_downgraded_extractor_asserts_is_no_strong_link(
     world.link(FIX, FIX, ISSUE, relation="fixes", asserter="extractor:issue-refs@1")
     scope_for = item_links_read.scope_for
 
-    async def downgrading(*args: Any) -> Any:
-        return dataclasses.replace(await scope_for(*args), downgraded=EVERY_EXTRACTOR)
+    async def downgrading(*args: Any, **kw: Any) -> Any:
+        return dataclasses.replace(await scope_for(*args, **kw), downgraded=EVERY_EXTRACTOR)
 
     monkeypatch.setattr(item_links_read, "scope_for", downgrading)
 
@@ -342,7 +343,9 @@ async def test_not_linked_reads_the_candidates_the_search_keeps(world: FilterWor
     world.doc("docs/x.md", tags=("state:closed",))  # no tracker issue, fixed
     for target in ("issues/1.md", "issues/3.md", "docs/x.md"):
         world.link(FIX, FIX, target, relation="fixes")
-    tracker = SourceSelection(sources=(), tags=("source:tracker",), namespaces=frozenset({"pub"}))
+    tracker = SourceSelection(
+        sources=(), homes=(("pub", "source:tracker"),), namespaces=frozenset({"pub"})
+    )
 
     got = await search(selection=tracker, tags=["state:closed"], not_linked=NO_FIX)
 
@@ -350,7 +353,7 @@ async def test_not_linked_reads_the_candidates_the_search_keeps(world: FilterWor
     [(candidates, after, n)] = world.candidate_reads
     assert candidates == CandidateFilter(
         namespaces=("pub",),
-        source_tags=("source:tracker",),
+        source_homes=(("pub", "source:tracker"),),
         tags=TagFilter(("state:closed",), "exact_any"),
     )
     assert (after, n) == (("", ""), WITNESS_CANDIDATES)
@@ -552,10 +555,10 @@ async def test_a_search_called_directly_refuses_before_it_reads(
     for i in range(WITNESS_PAGES_MAX * WITNESS_CANDIDATES + 1):
         world.doc(f"docs/{i:05d}.md")
 
-    async def read_scope(input: KnowledgeSearchInput) -> tuple[list[str], list[str], None]:
-        return ["pub"], [], None
+    async def resolve_scope(input: KnowledgeSearchInput, **_: Any) -> SearchScope:
+        return SearchScope(("pub",), ())
 
-    monkeypatch.setattr(knowledge_search, "_read_scope", read_scope)
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve_scope)
     monkeypatch.setattr(knowledge_search, "_scoped_for_caller", lambda input: input)
     sent = KnowledgeSearchInput(org=ORG, namespace="pub", query="release notes", not_linked=NO_FIX)
 
@@ -620,12 +623,3 @@ async def test_before_the_link_store_exists_no_document_is_linked(world: FilterW
     assert await search(linked_to={"address": ISSUE}, not_linked=NO_FIX) == LinkFilterTerms((), ())
     assert await search(not_linked=NO_FIX) == LinkFilterTerms()
     assert world.pages == [] and world.candidate_reads == []
-
-
-def test_seeds_sharing_a_key_are_read_in_separate_rounds() -> None:
-    a = SeedRef("pub", "drive/notes", "drive/notes", "pub", (1, 2))
-    b = SeedRef("acl-1", f"drive/notes#{SID}", "drive/notes", "pub", (1,))
-    c = SeedRef("pub", "docs/x.md", "docs/x.md", "pub", (3,))
-    d = SeedRef("pub", "docs/y.md", "docs/y.md", "pub", (2, 4))
-
-    assert link_filters._rounds([a, b, c, d]) == [[a, c], [b, d]]

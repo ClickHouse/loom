@@ -148,8 +148,9 @@ async def test_the_owned_alias_read_uses_the_owner_prefix(tmp_path: Path) -> Non
     aliases = [alias(owner, owner.replace("docs", "old"), owner) for owner in owners]
     ch.insert_part("loom.address_aliases", aliases)
     ch.reads.clear()
-    found = await store.owned_alias_addresses(ORG, [("pub", owners[1_500])], ch=ch)
-    assert found == {("pub", owners[1_500]): ["kb://old/1500.md"]}
+    owner = owners[1_500]
+    found = await store.owned_alias_addresses(ORG, {("pub", owner): [owner]}, ch=ch)
+    assert found == {("pub", owner): ["kb://old/1500.md"]}
     [(columns, condition, _, (read, total))] = _primary_keys(ch)
     assert columns[:3] == ["org", "namespace", "owner_uri"]
     assert "owner_uri" in condition and read == 1 < total

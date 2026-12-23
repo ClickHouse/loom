@@ -18,7 +18,7 @@ it. A later page of the search reads the links of the documents it serves again 
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from server.auth.machines import fleet_at_cached
@@ -30,6 +30,7 @@ from server.identity.domain.relations import RelationIndex
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_links import LinkedTo, NotLinked
 from server.knowledge.app import copy_freshness, item_links_read
+from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.item_links_read import Address, LinkScope, SeedRef
 from server.knowledge.app.readable import readable_named
 from server.knowledge.app.source_filter import SourceSelection
@@ -217,8 +218,8 @@ def _candidates(
         uri_prefixes=tuple(input.uri_prefix),
         dated=None if created else window,
         created=window if created else None,
-        # An unset date compares these kinds by their creation (`created_date_kinds`).
-        created_kinds=created_date_kinds() if input.date is None else (),
+        # The kinds an unset date compares by their creation, as the legs do.
+        created_kinds=created_date_kinds() if window is not None and input.date is None else (),
     )
 
 
@@ -236,9 +237,10 @@ async def _not_linked(
     never leaves out part of what it should."""
     terms = item_links_read.authority_terms(scope, nl.authority)
     held = await copy_freshness.withheld(scope.org, candidates.namespaces)
-    # Stamps unread now may be read by a leg later, which then serves those copies: they
-    # stay candidates.
-    past_bound = replace(held, unread=frozenset())
+    # Only the copies of sources past the bound are left out. Stamps or withhold cards
+    # unread now may be read by a leg later, which then serves those documents: they stay
+    # candidates, as a native withhold's documents do, which only cost a link read more.
+    past_bound = Withheld(pairs=held.pairs)
     holding: set[Address] = set()
     for rows in await _candidate_pages(scope.org, candidates, past_bound.sql):
         holding |= await _holding(scope, rows, pairs, terms, nl.direction)

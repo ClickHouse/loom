@@ -244,7 +244,7 @@ async def build_plan(
     refused here. The link filters are compiled before the knowledge scope is prepared
     (`compile_links`), so a filter they refuse refuses the request."""
     from server.knowledge.app import past_time as knowledge_past
-    from server.knowledge.app.knowledge_search import compile_links, resolve_scope
+    from server.knowledge.app.knowledge_search import resolve_scope
 
     if served is None:
         # A page continues its first call's order: the order rule refuses none.
@@ -338,12 +338,7 @@ async def build_plan(
     knowledge = None
     if reads and "knowledge" in sections and not input.reviewed_only and instants is None:
         with named_scope(input.org, names):
-            if input.linked_to is not None or input.not_linked is not None:
-                # Refused here, outside the scope's preparation, whose error only the
-                # knowledge section would report; the search reads the scope resolved here.
-                scope = scope or await resolve_scope(know_input)
-                await compile_links(know_input, scope=scope)
-            knowledge = await _prepare_knowledge(know_input, repo_namespace, scope)
+            knowledge = await _linked_knowledge(know_input, repo_namespace, scope)
     live_deadline_s, live_applied = _live_deadline(
         input.live_deadline_ms if "live" in sections else None
     )
@@ -532,6 +527,20 @@ def knowledge_input(
         recheck_permissions=recheck_permissions,
         **{name: getattr(input, name) for name in PASSTHROUGH},
     )
+
+
+async def _linked_knowledge(
+    input: KnowledgeSearchInput, repo_namespace: str, scope: SearchScope | None
+) -> tuple[repo_docs.RepoSearchRequest | Exception, ReadPlan]:
+    """`_prepare_knowledge`, with `input`'s link filters compiled onto it first, outside
+    the preparation, whose error only the knowledge section would report: a filter they
+    refuse refuses the request. The search reads the scope they were compiled over."""
+    from server.knowledge.app.knowledge_search import compile_links, link_filtered, resolve_scope
+
+    if link_filtered(input):
+        scope = scope or await resolve_scope(input)
+        await compile_links(input, scope=scope)
+    return await _prepare_knowledge(input, repo_namespace, scope)
 
 
 async def _prepare_knowledge(

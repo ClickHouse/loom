@@ -12426,6 +12426,8 @@ type KnowledgeSearchInput struct {
 	Date               Optional[string]        `json:"date,omitempty"`
 	Sources            *[]string               `json:"sources,omitempty"`
 	Kinds              *[]string               `json:"kinds,omitempty"`
+	LinkedTo           Optional[LinkedTo]      `json:"linked_to,omitempty"`
+	NotLinked          Optional[NotLinked]     `json:"not_linked,omitempty"`
 	TopK               *int64                  `json:"top_k,omitempty"`
 	NamespaceScope     *string                 `json:"namespace_scope,omitempty"`
 	Namespaces         *[]string               `json:"namespaces,omitempty"`
@@ -14547,6 +14549,15 @@ type LinkedRun struct {
 	Requirements Optional[[]LinkedRequirement] `json:"requirements,omitempty"`
 	Checks       Optional[[]CheckSummaryView]  `json:"checks,omitempty"`
 	Decisions    Optional[[]DecisionRow]       `json:"decisions,omitempty"`
+}
+
+// LinkedTo is a model used by Loom operations.
+type LinkedTo struct {
+	Address   string             `json:"address"`
+	Namespace Optional[string]   `json:"namespace,omitempty"`
+	Relations Optional[[]string] `json:"relations,omitempty"`
+	Direction *string            `json:"direction,omitempty"`
+	Authority *string            `json:"authority,omitempty"`
 }
 
 // LinksRequest is a model used by Loom operations.
@@ -20590,6 +20601,13 @@ type NodeCut struct {
 	Next      NextCall        `json:"next"`
 }
 
+// NotLinked is a model used by Loom operations.
+type NotLinked struct {
+	Relations []string `json:"relations"`
+	Direction string   `json:"direction"`
+	Authority *string  `json:"authority,omitempty"`
+}
+
 // NotLive is a model used by Loom operations.
 type NotLive struct {
 	Key          string           `json:"key"`
@@ -24701,6 +24719,8 @@ type SearchInput struct {
 	Date               Optional[string]        `json:"date,omitempty"`
 	Sources            *[]string               `json:"sources,omitempty"`
 	Kinds              *[]string               `json:"kinds,omitempty"`
+	LinkedTo           Optional[LinkedTo]      `json:"linked_to,omitempty"`
+	NotLinked          Optional[NotLinked]     `json:"not_linked,omitempty"`
 	Order              Optional[string]        `json:"order,omitempty"`
 	Recipe             *string                 `json:"recipe,omitempty"`
 	Bodies             Optional[string]        `json:"bodies,omitempty"`

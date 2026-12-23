@@ -57,6 +57,13 @@ SETUP = [
     _doc("notes/d.md", **{DATE_KEY: "2026-01-01T00:00:00Z"}),
     _doc("notes/e.md", **{CREATED_KEY: "2026-06-01T00:00:00Z"}),
     _doc("notes/f.md", **{CREATED_KEY: "2026-01-01T00:00:00Z"}),
+    # a meeting's copy: finished in June, of a meeting held in January
+    _doc(
+        "meetings/m.md",
+        ns="rec",
+        source_kind="recording",
+        **{DATE_KEY: "2026-06-01T00:00:00Z", CREATED_KEY: "2026-01-01T00:00:00Z"},
+    ),
     _doc("docs/g.md", ns="team"),
     _doc(COPY, ns="team"),
     _doc("docs/h.md", org="other"),
@@ -99,9 +106,11 @@ async def test_live_documents_of_the_namespaces_in_key_order_past_a_position() -
 
 
 async def test_the_filters_a_document_row_answers() -> None:
-    assert await read(CandidateFilter(("pub",), source_tags=("source:tracker",))) == pub(
-        "docs/a.md"
-    )
+    tracker = ("pub", "source:tracker")
+    assert await read(CandidateFilter(("pub",), source_homes=(tracker,))) == pub("docs/a.md")
+    # a source's tag counts only in the namespace that holds its documents
+    elsewhere = CandidateFilter(("pub",), source_homes=(("team", "source:tracker"),))
+    assert await read(elsewhere) == []
     closed = TagFilter(("state:closed",), "exact_any")
     assert await read(CandidateFilter(("pub",), tags=closed)) == pub("docs/a.md", "docs/b.md")
     not_closed = TagFilter((), "exact_any", ("state:closed",))
@@ -120,6 +129,11 @@ async def test_a_date_filter_keeps_a_document_its_source_dates_not() -> None:
     )
     created = CandidateFilter(("pub",), created=DateRange(since=march))
     assert await read(created) == pub("docs/a.md", "docs/b.md", "notes/d.md", "notes/e.md")
+    # an unset date compares a meeting's copy by when the meeting was held
+    before = DateRange(until=march)
+    assert await read(CandidateFilter(("rec",), dated=before)) == []
+    kinds = CandidateFilter(("rec",), dated=before, created_kinds=("recording",))
+    assert await read(kinds) == [("rec", "meetings/m.md")]
 
 
 async def test_the_copies_the_request_withholds_are_no_candidates() -> None:

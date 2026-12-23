@@ -60,8 +60,8 @@ from server.knowledge.app.knowledge_search import (
     _as_search_hits,
     compile_links,
     dressed_hits,
-    query_words,
     link_filtered,
+    query_words,
     scoped_query,
 )
 from server.knowledge.app.readable import readable_subset

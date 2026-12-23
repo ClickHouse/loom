@@ -15,6 +15,7 @@ from server.core import ch_params
 from server.core.errors import ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search, search
+from server.knowledge.app.knowledge_search import SearchScope
 from server.knowledge.app.link_filters import LinkFilterTerms
 from server.knowledge.app.search import HybridSearchQuery, _common_where, filtered, hybrid_search
 from server.settings import settings
@@ -205,7 +206,7 @@ async def test_the_repositorys_documents_do_not_join_a_link_filtered_search(
 
     asked: list[str] = []
 
-    async def resolve_search(inp: KnowledgeSearchInput) -> Any:
+    async def resolve_search(inp: KnowledgeSearchInput, **_: Any) -> Any:
         asked.append(inp.namespace)
         return SimpleNamespace(namespaces=(inp.namespace,))
 
@@ -230,11 +231,11 @@ async def test_a_search_compiles_its_link_filters_once(monkeypatch: pytest.Monke
         compiled.append(list(namespaces))
         return LinkFilterTerms((("ns", "issues/1.md"),))
 
-    async def read_scope(input: KnowledgeSearchInput) -> tuple[list[str], list[str], None]:
-        return ["ns", "team"], [], None
+    async def resolve_scope(input: KnowledgeSearchInput, **_: Any) -> SearchScope:
+        return SearchScope(("ns", "team"), ())
 
     monkeypatch.setattr(link_filters, "compile_link_filters", compile_link_filters)
-    monkeypatch.setattr(knowledge_search, "_read_scope", read_scope)
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve_scope)
     monkeypatch.setattr(knowledge_search, "_scoped_for_caller", lambda input: input)
     sent = _input(linked_to={"address": "issues/1.md"})
     await knowledge_search.compile_links(sent)
@@ -260,15 +261,15 @@ async def test_a_search_compiles_onto_its_input_for_the_glossarys_pass(
         compiled.append(list(namespaces))
         return LinkFilterTerms(None, (("ns", "issues/2.md"),))
 
-    async def read_scope(input: KnowledgeSearchInput) -> tuple[list[str], list[str], None]:
-        return ["ns"], [], None
+    async def resolve_scope(input: KnowledgeSearchInput, **_: Any) -> SearchScope:
+        return SearchScope(("ns",), ())
 
     async def checked(input: KnowledgeSearchInput, *, gaps: bool) -> Any:
         request = await knowledge_search.resolve_search(input)
         return SimpleNamespace(output=request.input, proofs=None, sources=None)
 
     monkeypatch.setattr(link_filters, "compile_link_filters", compile_link_filters)
-    monkeypatch.setattr(knowledge_search, "_read_scope", read_scope)
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve_scope)
     monkeypatch.setattr(knowledge_search, "_scoped_for_caller", lambda input: input)
     monkeypatch.setattr(knowledge_search, "checked_knowledge_search", checked)
     monkeypatch.setattr(knowledge_search.source_publication, "retain", lambda proofs: None)
@@ -301,8 +302,8 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
         compiled.append(sorted(among))
         return LinkFilterTerms(None, (("ns", "issues/2.md"),))
 
-    async def read_scope(input: KnowledgeSearchInput) -> tuple[list[str], list[str], None]:
-        return ["ns"], [], None
+    async def resolve_scope(input: KnowledgeSearchInput, **_: Any) -> SearchScope:
+        return SearchScope(("ns",), ())
 
     async def readable(org: str, namespace: str, namespaces: list[str]) -> set[str]:
         return set(namespaces)
@@ -331,7 +332,7 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
         return hits
 
     monkeypatch.setattr(link_filters, "compile_link_filters", compile_link_filters)
-    monkeypatch.setattr(knowledge_search, "_read_scope", read_scope)
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve_scope)
     monkeypatch.setattr(knowledge_search, "_scoped_for_caller", lambda input: input)
     monkeypatch.setattr(parked_reads, "readable_subset", readable)
     monkeypatch.setattr(parked_reads.search, "_where", where)
