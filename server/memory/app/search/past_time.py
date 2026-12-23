@@ -720,7 +720,7 @@ async def _stored_vectors(
     """Gives each of `hits` that only the words leg returned the distance of its text's
     stored vector, when the text has one: the vector leg ranked it past its limit. The
     hit is then found by its `vector` (`matched_on`) at that similarity, as one the leg
-    returned, and keeps its place; a hit left `words` has no vector of its text, which
+    returned, and keeps its place; a hit left `words` has no measured similarity, which
     the precision floor reads (`answer_first.found_by_words`). One read of each kind,
     of the served hits alone."""
     words = [h for h in hits if h.matched_on == "words"]
@@ -732,7 +732,7 @@ async def _stored_vectors(
         for h in words
         if h._row_identity is not None and h._row_identity != store.SHARED_IDENTITY
     ]
-    pairs = [(h.memory_key, int(h.version or 0)) for h in shared]
+    pairs = [(h.memory_key, h.version) for h in shared]
     org, namespace = input.org, input.namespace
     found: list[Candidate] = []
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH), tenant_slots.vector_scan(org):

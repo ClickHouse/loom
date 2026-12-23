@@ -524,8 +524,8 @@ def test_precision_floor_holds_foreign_rows_to_a_margin(monkeypatch):
 
 
 def test_precision_floor_keeps_a_past_time_hit_its_words_matched():
-    # A version at another time whose text has no stored vector is found by its words:
-    # its similarity is 0.
+    # A version at another time with no measured similarity is found by its words: its
+    # similarity is 0.
     p = _payload(
         {"memory_key": "words", "namespace": "z", "similarity": 0.0, "matched_on": "words"},
         {"memory_key": "vector", "namespace": "z", "similarity": 0.1, "matched_on": "vector"},

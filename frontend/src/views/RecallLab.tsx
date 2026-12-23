@@ -356,8 +356,8 @@ const ASK_HEADERS = [
 
 // What matched a hit of a search at another time, in the badge's words and its tooltip's.
 const MATCHED_ON: Record<string, { text: string; tip: string }> = {
-  vector: { text: "by meaning", tip: "matched by the stored vector of a text unchanged since" },
-  words: { text: "by words", tip: "matched by the words of the text held then" },
+  vector: { text: "by meaning", tip: "scored by the stored vector of a text unchanged since" },
+  words: { text: "by words", tip: "found by the words of the text held then, with no similarity measured" },
 };
 
 // The agent a namespace's shared copies are held under.

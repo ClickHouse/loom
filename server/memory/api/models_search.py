@@ -903,8 +903,9 @@ class _MemorySearchHit(
     superseded_at: str | None = None
     # The fields below ride only on a hit of a search at another time, where
     # `version`, `status` and `source_class` describe the version served.
-    # How the version was found: by its stored `vector` (text unchanged since) or by
-    # the `words` of its text.
+    # How the hit's similarity was measured: `vector`, by the stored vector of its text
+    # (unchanged since), whichever leg returned it; `words`, not at all (the text has no
+    # stored vector, or the search ranked no vector), the hit found by its words.
     matched_on: Literal["vector", "words"] | None = None
     # When the version served was committed.
     recorded_at: datetime | None = None
