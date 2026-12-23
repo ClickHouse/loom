@@ -67,6 +67,7 @@ _DOCUMENTED: Mapping[str, Declared] = MappingProxyType(
     {
         "conversations.info": Declared(50 / 60, burst=1),
         "conversations.history": Declared(50 / 60, burst=1),
+        "conversations.list": Declared(20 / 60, burst=1),
         "conversations.members": Declared(100 / 60, burst=1),
         "conversations.replies": Declared(50 / 60, burst=1),
         "users.conversations": Declared(50 / 60, burst=1),
@@ -304,6 +305,22 @@ async def app_channels(
     body, _ = await _call(token, "users.conversations", params)
     found = [_channel(c, member=True) for c in body.get("channels") or [] if isinstance(c, dict)]
     return found, _next_cursor("users.conversations", body, cursor)
+
+
+async def public_channels(token: str, *, cursor: str = "") -> tuple[list[ChannelInfo], str]:
+    """One page of the workspace's public channels, archived ones left out, each with
+    whether the app is in it, and the cursor of the next page ('' at the end). Nothing
+    joins a channel: the stored token may not (`ALLOWED_SCOPES`)."""
+    params: dict[str, Any] = {"types": "public_channel", "exclude_archived": "true", "limit": 1000}
+    if cursor:
+        params["cursor"] = cursor
+    body, _ = await _call(token, "conversations.list", params)
+    found = [
+        _channel(c, member=bool(c.get("is_member")))
+        for c in body.get("channels") or []
+        if isinstance(c, dict)
+    ]
+    return found, _next_cursor("conversations.list", body, cursor)
 
 
 async def channel_members(token: str, channel: str, *, cursor: str = "") -> tuple[list[str], str]:
@@ -565,6 +582,7 @@ __all__ = [
     "history",
     "lookup_by_email",
     "parse_credential",
+    "public_channels",
     "replies",
     "user_info",
     "workspace_members",

@@ -4711,7 +4711,7 @@
           "maximum": 5000,
           "minimum": 1,
           "type": "integer",
-          "description": "The channels one Slack follow item reads or waits on; past it the rest are named (follow_capped) and not read, the copies of one read before kept."
+          "description": "The channels one Slack source's follow and propose items read, wait on or offer together. The follow item's read channels take their places first, then the ones read from offers, then the follow item's waiting ones: past it the rest are named (follow_capped) and not read, the copies of one read before kept. Offers take what is left: the rest are counted and not offered, and a confirmed one waits for a place."
         },
         "knowledge_source_governance_behind_interval_seconds": {
           "default": 30,

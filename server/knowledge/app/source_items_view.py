@@ -12,7 +12,9 @@ over every copy; a followed channel whose copies a source of private channels do
 keep (waiting for its notice, left out by the follow limit before it was read, read by an
 older source, stopped) is private. The items and the follow block name channels too: a
 channel item is projected as its channel is, and the follow item and the channel names of
-the follow block of a source of private channels go only to an admin.
+the follow block of a source of private channels go only to an admin. A channel a propose
+item offered, until a turn reads it, goes only to an admin of the namespace or a platform
+admin, by name and state alone: an offer is an admin's to confirm.
 
 A mirrored source's counts live in its namespace's mirror. They are read as the catalogue
 reads them (`catalog.read_mirrored`): once the request's mirror plan is prepared, which
@@ -49,6 +51,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     channel_items,
     private_slack,
+    propose_item,
 )
 from server.knowledge.store.catalog import ShownStat
 from server.observability import degradations
@@ -60,13 +63,15 @@ class ItemsView:
     """What one caller is shown of one chat source's channels, by channel id: how much of
     each (`visibility`; a channel it does not hold is hidden), the copies of each it may
     count (`documents`), the listing state of a mirrored source's access lists ('' for
-    another source), and whether its follow item and follow block may name channels and
-    patterns (`shows_follow_names`)."""
+    another source), whether its follow item and follow block may name channels and
+    patterns (`shows_follow_names`), and whether it is shown the channels a propose item
+    offered and their count (`proposals`)."""
 
     visibility: Mapping[str, Visibility]
     documents: Mapping[str, int]
     listing_state: str
     shows_follow_names: bool
+    proposals: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,13 +81,15 @@ class Seen:
     namespace (`admin_of`, by source id), the op whose answer it is (which names a
     degraded read), the mirror plan that judged its counts, and each source's copies per
     channel key that it may count (`catalog.may_count`), by source id, absent for one
-    whose copies were not counted or could not be read."""
+    whose copies were not counted or could not be read, and whether it is shown the
+    channels a propose item offered (`proposals`)."""
 
     platform_admin: bool
     admin_of: frozenset[str]
     op: str
     plan: ReadPlan | None = None
     counts: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    proposals: bool = False
 
     def view(self, src: KnowledgeSource, channels: Sequence[KnowledgeSourceChannel]) -> ItemsView:
         """What the caller is shown of `src`'s `channels`, as `channels_answer` built them."""
@@ -95,6 +102,11 @@ class Seen:
         visibility: dict[str, Visibility] = {}
         documents: dict[str, int] = {}
         for c in channels:
+            if c.origin == slack_follow.PROPOSE and c.follow in slack_follow.UNREAD_OFFER_STATES:
+                # No copy yet, and an admin's to confirm, waiting for its notice again
+                # included: its name and state alone.
+                visibility[c.id] = "name_only" if self.proposals else "hidden"
+                continue
             copies = None if counts is None else counts.get(CHANNEL_ITEM + c.id, 0)
             private = private_item(mirrored=mirrored, private_source=private_source, held=_held(c))
             shown = visibility[c.id] = visible_item(private, mirrored, bool(copies), viewer)
@@ -107,6 +119,7 @@ class Seen:
             shows_follow_names=(
                 not private_source or viewer.namespace_admin or viewer.platform_admin
             ),
+            proposals=self.proposals,
         )
 
 
@@ -116,24 +129,28 @@ async def read(
     sources: Sequence[KnowledgeSource],
     *,
     admin: Callable[[KnowledgeSource], Awaitable[bool]],
+    admin_role: Callable[[KnowledgeSource], Awaitable[bool]],
     plan: ReadPlan | None = None,
     op: str,
 ) -> Seen:
     """What the caller may see of the channels of the chat sources among `sources`, all of
     `namespace`: whether it reads as a platform admin, which of them it reads as an admin
     of the namespace (`admin`, asked of each source of private channels, the one kind it
-    changes anything for), and their copies counted per channel. A mirrored source's
-    counts are judged by `plan`, prepared here when the caller holds none. `op` names a
-    degraded read."""
+    changes anything for), whether it is shown the offers of a propose item (`admin_role`,
+    the admin grant alone, asked only of a source that holds one), and their copies
+    counted per channel. A mirrored source's counts are judged by `plan`, prepared here
+    when the caller holds none. `op` names a degraded read."""
     chat = [s for s in sources if s.kind == CHAT_KIND]
     platform_admin = settings.auth_actually_required() and authz.is_platform_admin(current_auth())
     admin_of = frozenset([s.source_id for s in chat if private_slack(s) and await admin(s)])
     if not chat:
         return Seen(platform_admin, admin_of, op, plan)
+    proposing = next((s for s in chat if propose_item(s.items) is not None), None)
+    proposals = proposing is not None and (platform_admin or await admin_role(proposing))
     if plan is None and any(s.access != NAMESPACE_ACCESS for s in chat):
         plan = await source_access.prepare(org, [namespace])
     counts = await _counts(org, namespace, chat, platform_admin, plan, op=op)
-    return Seen(platform_admin, admin_of, op, plan, counts)
+    return Seen(platform_admin, admin_of, op, plan, counts, proposals)
 
 
 async def update_view(
@@ -151,7 +168,17 @@ async def update_view(
             return True
         return source_access.admin_reads_listing(current_auth(), s) and mark_mirrored()
 
-    seen = await read(src.org, src.namespace, [src], admin=admin, op="knowledge.source.update")
+    async def admin_role(s: KnowledgeSource) -> bool:
+        return True  # the update itself asked for the namespace's admin grant
+
+    seen = await read(
+        src.org,
+        src.namespace,
+        [src],
+        admin=admin,
+        admin_role=admin_role,
+        op="knowledge.source.update",
+    )
     return seen.view(src, channels)
 
 

@@ -5,10 +5,15 @@ import { fmtInt, listTimeTitle } from "../../lib/format";
 import {
   CHANNEL_PAGE,
   channelLabel,
+  confirmable,
+  OFFER_NOTE,
+  offeredChannel,
+  SETTLE_UNOFFERED,
   SETTLE_WITHOUT_READING,
   WAITING_HEADING,
   waitingChannels,
   waitingCountLine,
+  type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
 } from "../../lib/knowledgeSources";
 import { SectionHeading } from "../../components/ui";
@@ -22,12 +27,19 @@ export function selectedLine(n: number): string {
   return `${fmtInt(n)} selected`;
 }
 
+/** A confirmed offer's line: the step left before it is read. */
+export function awaitingLine(c: Pick<KnowledgeSourceChannel, "hint">): string {
+  return c.hint ? `Confirmed; ${c.hint}` : "Confirmed; add the app to the channel";
+}
+
 /**
- * A Slack source's channels its follow item found that wait for their notice, for the
- * place's administrator: each with its id and since when it waits, a checkbox each, in
- * pages of CHANNEL_PAGE, with Select all over every page, how many are chosen and
- * Confirm…, which opens the notice and the statement. How to settle a channel without
- * reading it is said under the heading. The dialog outlives the list: a run that confirmed
+ * A Slack source's channels its follow item found that wait for their notice, and those
+ * its propose item offered, for the place's administrator: each with its id and since
+ * when it waits or was offered, a checkbox each, in pages of CHANNEL_PAGE, with Select all
+ * over every page, how many are chosen and Confirm…, which opens the notice and the
+ * statement. A confirmed offer is listed with the step left and no checkbox. How to settle
+ * a channel without reading it is said under the heading, for followed channels and for
+ * offers, each when the list holds one. The dialog outlives the list: a run that confirmed
  * every channel shows its outcome until Done.
  */
 export function WaitingChannels({
@@ -51,13 +63,21 @@ export function WaitingChannels({
   const headingId = useId();
   const opener = useRef<HTMLButtonElement>(null);
   const waiting = waitingChannels(detail);
+  // The rows a confirmation takes: all but the confirmed offers waiting for the app.
+  const choosable = waiting.filter(confirmable);
+  // How to settle a channel without reading it goes by who found it: the follow item's
+  // way, the propose item's, or both for a list that holds both.
+  const settle = [
+    ...(waiting.every(offeredChannel) ? [] : [SETTLE_WITHOUT_READING]),
+    ...(waiting.some(offeredChannel) ? [OFFER_NOTE, SETTLE_UNOFFERED] : []),
+  ];
   const [page, setPage] = useState(0);
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
   const pages = Math.max(1, Math.ceil(waiting.length / CHANNEL_PAGE));
   // A reload that leaves fewer channels keeps the page in range, and the choice to what
   // still waits.
-  const ids = waiting.map((c) => c.id).join(" ");
+  const ids = choosable.map((c) => c.id).join(" ");
   useEffect(() => {
     const still = new Set(ids.split(" "));
     setChosen((was) => new Set([...was].filter((id) => still.has(id))));
@@ -66,7 +86,7 @@ export function WaitingChannels({
     if (page >= pages) setPage(pages - 1);
   }, [page, pages]);
   const listed = waiting.slice(page * CHANNEL_PAGE, (page + 1) * CHANNEL_PAGE);
-  const all = chosen.size === waiting.length;
+  const all = chosen.size === choosable.length;
   const toggle = (id: string) =>
     setChosen((was) => {
       const next = new Set(was);
@@ -90,26 +110,32 @@ export function WaitingChannels({
         <section aria-labelledby={headingId} className="space-y-2">
           <SectionHeading label={WAITING_HEADING} level={4} count={waiting.length} id={headingId} focusable />
           <p className="text-xs text-text-muted">
-            Nothing of these channels is read until you post the source's notice in each and confirm it.{" "}
-            {SETTLE_WITHOUT_READING}
+            {[
+              "Nothing of these channels is read until you post the source's notice in each and confirm it.",
+              ...settle,
+            ].join(" ")}
           </p>
-          <div className="flex flex-wrap items-center gap-3 text-sm">
-            <Checkbox
-              label={`Select all (${fmtInt(waiting.length)})`}
-              checked={all ? true : chosen.size > 0 ? "indeterminate" : false}
-              onCheckedChange={() => setChosen(all ? new Set() : new Set(waiting.map((c) => c.id)))}
-            />
-            <span role="status" className="text-xs text-text-muted">
-              {selectedLine(chosen.size)}
-            </span>
-          </div>
+          {choosable.length > 0 && (
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <Checkbox
+                label={`Select all (${fmtInt(choosable.length)})`}
+                checked={all ? true : chosen.size > 0 ? "indeterminate" : false}
+                onCheckedChange={() => setChosen(all ? new Set() : new Set(choosable.map((c) => c.id)))}
+              />
+              <span role="status" className="text-xs text-text-muted">
+                {selectedLine(chosen.size)}
+              </span>
+            </div>
+          )}
           <ul className="divide-y divide-border text-sm">
             {listed.map((c) => (
               <li key={c.id} className="py-1.5">
-                <Checkbox label={channelLabel(c)} checked={chosen.has(c.id)} onCheckedChange={() => toggle(c.id)} />
-                {c.pending_since && (
-                  <div className="pl-6 text-xs text-text-muted">Waiting since {listTimeTitle(c.pending_since)}</div>
+                {confirmable(c) ? (
+                  <Checkbox label={channelLabel(c)} checked={chosen.has(c.id)} onCheckedChange={() => toggle(c.id)} />
+                ) : (
+                  <div className="break-words">{channelLabel(c)}</div>
                 )}
+                <div className={`${confirmable(c) ? "pl-6 " : ""}text-xs text-text-muted`}>{rowNote(c)}</div>
               </li>
             ))}
           </ul>
@@ -131,7 +157,7 @@ export function WaitingChannels({
               </Button>
             </nav>
           )}
-          {!expired && (
+          {!expired && choosable.length > 0 && (
             <Button
               ref={opener}
               type="primary"
@@ -152,7 +178,7 @@ export function WaitingChannels({
             source={detail.name}
             notice={detail.notice ?? ""}
             days={detail.backfill_days ?? 0}
-            channels={waiting.filter((c) => chosen.has(c.id))}
+            channels={choosable.filter((c) => chosen.has(c.id))}
             onChanged={onChanged}
             onClose={() => setConfirming(false)}
             onCloseAutoFocus={(e) => {
@@ -164,6 +190,14 @@ export function WaitingChannels({
       )}
     </>
   );
+}
+
+/** Under a waiting channel: since when it waits for its notice, since when it was offered,
+ *  or, confirmed, the step left. */
+function rowNote(c: KnowledgeSourceChannel): string {
+  if (c.follow === "awaiting_member") return awaitingLine(c);
+  if (c.follow === "proposed") return c.proposed_since ? `Proposed since ${listTimeTitle(c.proposed_since)}` : "";
+  return c.pending_since ? `Waiting since ${listTimeTitle(c.pending_since)}` : "";
 }
 
 /** What a reader below the place's administrator is shown of the waiting channels: their

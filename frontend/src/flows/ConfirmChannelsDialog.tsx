@@ -1,7 +1,8 @@
 /**
- * Confirm the notice of a Slack source's channels that wait for it: the notice with Copy
- * notice and the person's statement that they posted it in each chosen channel, the
- * chosen channels, and Confirm, which sends them in batches of at most
+ * Confirm the notice of a Slack source's channels that wait for it and of those its
+ * propose item offered: the notice with Copy notice and the person's statement that they
+ * posted it in each chosen channel, the chosen channels, in two groups when offers are
+ * among them, and Confirm, which sends them in batches of at most
  * MAX_CONFIRM_CHANNELS, one after another, each naming the notice's SHA-256. A notice that
  * changed stops before the next batch and shows the new text; a channel another admin
  * confirmed meanwhile leaves the selection, and the rest stay chosen.
@@ -18,6 +19,9 @@ import {
   channelLabel,
   channelName,
   MAX_CONFIRM_CHANNELS,
+  OFFER_NOTE,
+  offeredChannel,
+  SETTLE_UNOFFERED,
   SETTLE_WITHOUT_READING,
   SOURCE_FIELD_LABELS,
   type KnowledgeSourceChannel,
@@ -37,6 +41,10 @@ export function batchLine(batch: number, of: number): string {
 function refusedFor(e: unknown, reason: string): e is ApiError {
   return e instanceof ApiError && e.code === "BAD_CONFIG" && e.detail.reason === reason;
 }
+
+/** The groups of the chosen channels when offers are among them. */
+export const WAITING_GROUP = "Waiting for their notice";
+export const PROPOSED_GROUP = "Proposed";
 
 /** The ids of a refusal's `channels`, which name the channels no longer waiting. */
 function namedIds(e: ApiError): string[] {
@@ -92,6 +100,19 @@ export function ConfirmChannelsDialog({
   }, [page, pages]);
   const listed = remaining.slice(page * CHANNEL_PAGE, (page + 1) * CHANNEL_PAGE);
   const done = remaining.length === 0;
+  // Offers among the chosen: the rows are shown in two groups by state, under the one
+  // notice; what an offer needs and how to settle one go by who found it.
+  const offers = remaining.some(offeredChannel);
+  const settle = [
+    ...(remaining.every(offeredChannel) ? [] : [SETTLE_WITHOUT_READING]),
+    ...(offers ? [SETTLE_UNOFFERED] : []),
+  ];
+  const groups = remaining.some((c) => c.follow === "proposed")
+    ? [
+        { label: WAITING_GROUP, rows: listed.filter((c) => c.follow !== "proposed") },
+        { label: PROPOSED_GROUP, rows: listed.filter((c) => c.follow === "proposed") },
+      ].filter((g) => g.rows.length > 0)
+    : [{ label: "", rows: listed }];
 
   const confirm = async () => {
     if (running.current || expired || !ticked || !shown || done) return;
@@ -175,7 +196,7 @@ export function ConfirmChannelsDialog({
       }}
       onCloseAutoFocus={onCloseAutoFocus}
       title="Confirm channels"
-      description={`Post the notice in each channel below, then confirm: Loom reads each confirmed channel of ${source} from now.`}
+      description={`Post the notice in each channel below, then confirm: Loom reads each confirmed channel of ${source} from now.${offers ? ` ${OFFER_NOTE}` : ""}`}
       footer={
         done ? (
           <Button type="primary" htmlType="button" onClick={onClose}>
@@ -214,16 +235,30 @@ export function ConfirmChannelsDialog({
             disabled={busy}
           />
           <section aria-label="Channels to confirm" className="space-y-1 text-sm">
-            <ul className="divide-y divide-border">
-              {listed.map((c) => (
-                <li key={c.id} className="py-1">
-                  <span className="break-words">{channelLabel(c)}</span>
-                  {c.pending_since && (
-                    <span className="text-xs text-text-muted"> · waiting since {listTimeTitle(c.pending_since)}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
+            {groups.map((g) => (
+              <div key={g.label}>
+                {g.label && <h4 className="text-xs font-medium">{g.label}</h4>}
+                <ul className="divide-y divide-border">
+                  {g.rows.map((c) => (
+                    <li key={c.id} className="py-1">
+                      <span className="break-words">{channelLabel(c)}</span>
+                      {c.pending_since && (
+                        <span className="text-xs text-text-muted">
+                          {" "}
+                          · waiting since {listTimeTitle(c.pending_since)}
+                        </span>
+                      )}
+                      {c.follow === "proposed" && c.proposed_since && (
+                        <span className="text-xs text-text-muted">
+                          {" "}
+                          · proposed since {listTimeTitle(c.proposed_since)}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
             {pages > 1 && (
               <nav aria-label="Pages of channels to confirm" className="flex items-center gap-2 text-xs">
                 <Button
@@ -247,7 +282,7 @@ export function ConfirmChannelsDialog({
                 </Button>
               </nav>
             )}
-            <p className="text-xs text-text-muted">{SETTLE_WITHOUT_READING}</p>
+            <p className="text-xs text-text-muted">{settle.join(" ")}</p>
           </section>
         </>
       )}
