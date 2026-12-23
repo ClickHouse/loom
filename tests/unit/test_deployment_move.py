@@ -1288,6 +1288,7 @@ def test_a_move_that_keeps_the_clickhouse_refuses_a_pre_copy_pass(
     source, target = _side(dm.CLICKHOUSE, "a"), _side(dm.POSTGRES, "a", "postgres://t")
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
+    monkeypatch.setattr(dm, "check_not_moved_away", lambda side: None)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
     monkeypatch.setattr(dm, "check_no_absorb", lambda side: None)
     args = type("Args", (), {"apply": False, "allow_live": True})()
@@ -1460,6 +1461,41 @@ def test_a_release_keeps_where_the_move_went_and_when(
     for kept in ("move_id", "target", "from_shape", "to_shape", "started_at"):
         assert released[kept] == there.rows[0][kept]
     assert released["updated_at"] > there.rows[0]["updated_at"]
+
+
+@pytest.mark.parametrize("shape", [dm.CLICKHOUSE, dm.LITE])
+def test_a_move_refuses_stores_a_move_or_an_absorb_left_behind(
+    monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """Stores a finished move or an absorb fenced refuse a move as they refuse a boot,
+    naming where the deployment went and the release, before the target is read: no
+    process of them beats, so the check that the source stopped passes, and a second move
+    would land another copy that serves. Stores released since move. Fails when `_sides`
+    does not read the source's record."""
+
+    class TargetRead(Exception):
+        pass
+
+    def target(args: Any, src: Any) -> Any:
+        raise TargetRead
+
+    source = _side(shape)
+    at = dm.datetime(2030, 1, 2, 3, 4, 5)  # naive UTC, as the client reads a DateTime64
+    there = _MoveStore({"role": "source", "state": "moved", "updated_at": at})
+    _stores(monkeypatch, source, there, _MoveStore())
+    monkeypatch.setattr(type(settings), "jwt_secret_is_dev_default", lambda self: False)
+    monkeypatch.setattr(dm, "source_side", lambda: source)
+    monkeypatch.setattr(dm, "target_side", target)
+    release = (
+        moved_away.lite_release(settings.chdb_path) if shape == dm.LITE else moved_away.RELEASE
+    )
+    with pytest.raises(dm.MoveRefused) as refused:
+        dm._sides(argparse.Namespace(to_postgres=None))
+    assert str(refused.value) == moved_away.refusal(_MOVE_ROW["target"], at, release)
+    assert "new:8443/loom at 2030-01-02T03:04:05.000Z: these stores hold" in str(refused.value)
+    there.rows[0]["state"] = "released"
+    with pytest.raises(TargetRead):
+        dm._sides(argparse.Namespace(to_postgres=None))
 
 
 class _Moves:
@@ -1761,6 +1797,7 @@ def test_a_move_refuses_while_an_absorb_begun_here_has_not_landed(
     source, target = _side(dm.CLICKHOUSE, "a"), _side(dm.CLICKHOUSE, "b")
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
+    monkeypatch.setattr(dm, "check_not_moved_away", lambda side: None)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
     args = SimpleNamespace(apply=False, allow_live=False)
     with pytest.raises(MoveRefused) as refused:

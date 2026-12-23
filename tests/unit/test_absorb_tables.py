@@ -19,7 +19,7 @@ from server.cli import absorb_objects, instance_absorb, move_ch
 from server.cli import consolidate_ch as cc
 from server.cli import consolidate_pg as cp
 from server.core import absorbs_here
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.sealed_columns import STORED
 from server.identity.store.deployment_moves import MOVE_COLUMNS
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration_client
@@ -455,11 +455,12 @@ def test_an_absorb_joins_two_deployments_of_one_authority(
         def query(self, sql: str, parameters: object = None) -> object:
             return argparse.Namespace(result_rows=[(authority, "d1")])
 
+    assert instance_absorb._source_deployment(Src(), "loom") == (authority, "d1")
     if not refused:
-        assert instance_absorb._source_checks(Src(), "loom", here_pg) == "d1"
+        instance_absorb._source_checks(authority, here_pg)
         return
     with pytest.raises(instance_absorb.AbsorbRefused, match=refused):
-        instance_absorb._source_checks(Src(), "loom", here_pg)
+        instance_absorb._source_checks(authority, here_pg)
 
 
 class _Source:
@@ -670,7 +671,7 @@ def test_a_rerun_leaves_the_fence_another_deployment_wrote_after_this_absorb_lan
     assert src.inserts == {}
     assert said == [
         f"  the source's row of this absorb names b, recorded {state} at "
-        f"{later.replace(tzinfo=None)}, after this absorb landed: it is left as it is"
+        f"{iso_utc_ms(later)}, after this absorb landed: it is left as it is"
     ]
 
 
@@ -718,6 +719,7 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
     monkeypatch.setattr(instance_absorb, "_refuse_absorbed_elsewhere", lambda *_: None)
     monkeypatch.setattr(instance_absorb, "_landed", lambda dst, db, key: False)
     monkeypatch.setattr(instance_absorb, "_begun_here", lambda checked, key: True)
+    monkeypatch.setattr(instance_absorb, "_landed_keys", lambda dst, db, prefix: [])
     monkeypatch.setattr(
         instance_absorb, "_record_move", lambda client, db, row, say: events.append(row["state"])
     )
@@ -791,6 +793,7 @@ def test_a_last_pass_taken_meanwhile_after_its_postgres_copy_says_both_deploymen
     monkeypatch.setattr(instance_absorb, "_refuse_absorbed_elsewhere", lambda *_: None)
     monkeypatch.setattr(instance_absorb, "_landed", lambda dst, db, key: False)
     monkeypatch.setattr(instance_absorb, "_begun_here", lambda checked, key: True)
+    monkeypatch.setattr(instance_absorb, "_landed_keys", lambda dst, db, prefix: [])
     monkeypatch.setattr(
         instance_absorb, "_record_move", lambda client, db, row, say: events.append(row["state"])
     )
@@ -803,7 +806,7 @@ def test_a_last_pass_taken_meanwhile_after_its_postgres_copy_says_both_deploymen
     request = instance_absorb.Request(clickhouse="http://source:8123", dry_run=False)
     with pytest.raises(
         instance_absorb.AbsorbRefused,
-        match=r"^an absorb into b took every org of the source. This absorb brought acme here "
+        match=r"^an absorb into b took every org of the source. An absorb brought acme here "
         "as well: keep each org on one deployment, and delete it on the other with "
         "org.delete$",
     ):
@@ -1373,8 +1376,10 @@ def test_the_orgs_a_source_holds_are_read_once_its_version_matches(
     monkeypatch.setattr(instance_absorb_pg(), "enabled", lambda: False)
     monkeypatch.setattr(move_ch, "connect", lambda endpoint: object())
     monkeypatch.setattr(move_ch, "refuse_rebuilding", lambda client, database: None)
-    monkeypatch.setattr(instance_absorb, "_source_checks", lambda client, database, pg: "d1")
-    monkeypatch.setattr(instance_absorb, "_check_versions", older)
+    monkeypatch.setattr(instance_absorb, "_source_deployment", lambda *a: ("clickhouse", "d1"))
+    monkeypatch.setattr(instance_absorb, "_check_here_version", lambda *args: None)
+    monkeypatch.setattr(instance_absorb, "_refuse_moved_away", lambda *args: None)
+    monkeypatch.setattr(instance_absorb, "_check_source_version", older)
     monkeypatch.setattr(instance_absorb, "_held_there", unread)
     every = instance_absorb.Request(clickhouse="https://team-a:8443/loom")
     with pytest.raises(instance_absorb.AbsorbRefused, match="older Loom version"):
@@ -2082,6 +2087,23 @@ _MOVE_ROW = (
 )
 
 
+def test_a_source_before_the_table_of_moves_was_never_moved() -> None:
+    """The moved-away check runs before the source's version check, so a source of an
+    older build may hold no `deployment_moves`: it was never moved. Any other failure of
+    the read is raised."""
+
+    class Src:
+        def __init__(self, error: str) -> None:
+            self.error = error
+
+        def query(self, sql: str, parameters: object = None) -> object:
+            raise RuntimeError(self.error)
+
+    instance_absorb._refuse_moved_away(Src("Code: 60. Unknown table"), "loom", None, "loom")
+    with pytest.raises(RuntimeError, match="Code: 241"):
+        instance_absorb._refuse_moved_away(Src("Code: 241. Memory limit"), "loom", None, "loom")
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_an_absorb_refuses_stores_their_deployment_moved_away_from(tmp_path: Path) -> None:
     """On clickhouse-local: stores `loom deployment move` moved away from hold the copy of
@@ -2098,8 +2120,8 @@ def test_an_absorb_refuses_stores_their_deployment_moved_away_from(tmp_path: Pat
     with pytest.raises(
         instance_absorb.AbsorbRefused,
         match=r"^an absorb into http://team-b:8123/loom took every org of the source at "
-        r"2030-01-01 00:00:00: its stores hold their copy of that time, and that deployment "
-        r"serves them. Absorb from that deployment's stores$",
+        r"2030-01-01T00:00:00.000Z: its stores hold their copy of that time, and that "
+        r"deployment serves them. Absorb from that deployment's stores$",
     ):
         instance_absorb._refuse_moved_away(source, "loom", here, "loom")
     here.command(_MOVE_ROW.format(key="absorb:d:*", role="target", to="b", state="moved", day=1))
@@ -2113,18 +2135,20 @@ def test_an_absorb_refuses_stores_their_deployment_moved_away_from(tmp_path: Pat
     checked = instance_absorb._Checked(
         (source, endpoint), (here, endpoint), None, "d", [], instance_absorb._Telemetry(None, None)
     )  # type: ignore[arg-type]
-    told = instance_absorb._taken_elsewhere(checked, "absorb:d:*", refused.value)
-    assert str(told) == (
-        "an absorb into http://team-c:8123/loom took every org of the source at 2030-01-04 "
-        "00:00:00: its stores hold their copy of that time, and that deployment serves them. "
-        "This absorb brought acme, sandbox here as well: keep each org on one deployment, and "
-        "delete it on the other with org.delete"
+    both = (
+        "an absorb into http://team-c:8123/loom took every org of the source at "
+        "2030-01-04T00:00:00.000Z: its stores hold their copy of that time, and that "
+        "deployment serves them. An absorb brought acme, sandbox here as well: keep each org "
+        "on one deployment, and delete it on the other with org.delete"
     )
+    # A pass keyed for one org reads the orgs the `*` absorb that landed here brought.
+    for key in ("absorb:d:*", "absorb:d:acme"):
+        assert str(instance_absorb._taken_elsewhere(checked, key, refused.value)) == both, key
     source.command(_MOVE_ROW.format(key="absorb:d:*", role="source", to="b", state="moved", day=5))
     source.command(_MOVE_ROW.format(key="move-1", role="source", to="c", state="moved", day=2))
     with pytest.raises(
         instance_absorb.AbsorbRefused,
-        match=r"^the source moved to http://team-c:8123/loom at 2030-01-02 00:00:00: its "
+        match=r"^the source moved to http://team-c:8123/loom at 2030-01-02T00:00:00.000Z: its "
         "stores hold its copy of that time. Absorb from the stores it moved to$",
     ):
         instance_absorb._refuse_moved_away(source, "loom", here, "loom")
@@ -2163,8 +2187,8 @@ def test_an_absorb_refuses_orgs_an_absorb_into_another_deployment_took(tmp_path:
     with pytest.raises(
         instance_absorb.AbsorbRefused,
         match=r"^an absorb into http://team-b:8123/loom took acme from the source at "
-        r"2030-01-01 00:00:00, and that deployment serves them: absorb them from its stores, "
-        r"or name the source's other orgs with --org$",
+        r"2030-01-01T00:00:00.000Z, and that deployment serves them: absorb them from its "
+        r"stores, or name the source's other orgs with --org$",
     ):
         instance_absorb._refuse_absorbed_elsewhere(checked, ["acme", "globex"])
     source.command(_MOVE_ROW.format(key="absorb:d:*", role="source", to="b", state="copied", day=2))
@@ -2172,7 +2196,7 @@ def test_an_absorb_refuses_orgs_an_absorb_into_another_deployment_took(tmp_path:
     with pytest.raises(
         instance_absorb.AbsorbRefused,
         match=r"^an absorb into http://team-b:8123/loom took the orgs the source suspended "
-        r"at 2030-01-02 00:00:00, and that deployment serves them: leave initech out with "
+        r"at 2030-01-02T00:00:00.000Z, and that deployment serves them: leave initech out with "
         r"--org naming the source's other orgs, or absorb them from that deployment's "
         r"stores$",
     ):

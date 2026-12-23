@@ -176,41 +176,51 @@ def test_a_pass_refuses_under_an_abandon_begun_or_orgs_an_absorb_elsewhere_took(
 
     def elsewhere(checked: Any, orgs: list[str]) -> None:
         asked.append(orgs)
-        raise ia.AbsorbRefused("taken elsewhere")
+        raise ia._Taken("an absorb into b took acme", "absorb them from its stores", ": ", orgs)
 
     monkeypatch.setattr(ia, "_refuse_absorbed_elsewhere", elsewhere)
     begun: dict[str, list[str]] = {}
     monkeypatch.setattr(cc, "begun_absorbs", lambda client, db, prefix: begun)
     landed: list[str] = []
     monkeypatch.setattr(ia, "_landed", lambda client, db, key: key in landed)
-    with pytest.raises(ia.AbsorbRefused, match="^taken elsewhere$"):
+    monkeypatch.setattr(
+        ia, "_landed_keys", lambda client, db, prefix: [k for k in landed if k.startswith(prefix)]
+    )
+    with pytest.raises(ia.AbsorbRefused, match="^an absorb into b took acme: absorb them from"):
         ia.absorb(request)
     # An absorb of them begun here keeps what it copied: the refusal says how to let it go.
     begun["absorb:d:acme"] = ["acme"]
-    with pytest.raises(
-        ia.AbsorbRefused,
-        match=re.escape(
-            "taken elsewhere; the claim of the absorb absorb:d:acme begun here is let go by "
-            "`loom instance absorb --abandon 'absorb:d:acme' --apply`, which deletes what its "
-            "passes copied"
-        ),
-    ):
+    let_go = (
+        "an absorb into b took acme: absorb them from its stores; the claim of the absorb "
+        "absorb:d:acme begun here is let go by `loom instance absorb --abandon "
+        "'absorb:d:acme' --apply`, which deletes what its passes copied"
+    )
+    with pytest.raises(ia.AbsorbRefused, match=re.escape(let_go) + "$"):
+        ia.absorb(request)
+    # Another absorb of the source that landed here serves globex alone: the orgs refused
+    # are not served here, and the refusal keeps its advice.
+    landed.append("absorb:d:globex")
+    records = {"absorb:d:globex": ["globex"], "absorb:d:acme": ["acme"]}
+    monkeypatch.setattr(
+        cc,
+        "recorded",
+        lambda client, db, key: {cc.ORGS_RECORD: cc.Done(json.dumps(records[key]), 1, 0)},
+    )
+    with pytest.raises(ia.AbsorbRefused, match=re.escape(let_go) + "$"):
         ia.absorb(request)
     # One that landed here serves its orgs, as the other deployment does: no abandon lets
-    # it go, and the refusal says both serve the orgs its record names.
+    # it go, and the refusal says both serve the orgs it refused that the record names.
     landed.append("absorb:d:acme")
-    record = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)}
-    monkeypatch.setattr(cc, "recorded", lambda client, db, key: record)
     with pytest.raises(
         ia.AbsorbRefused,
         match=re.escape(
-            "taken elsewhere. This absorb brought acme here as well: keep each org on one "
-            "deployment, and delete it on the other with org.delete"
+            "an absorb into b took acme. An absorb brought acme here as well: keep each org on "
+            "one deployment, and delete it on the other with org.delete"
         )
         + "$",
     ):
         ia.absorb(request)
-    assert asked == [["acme"], ["acme"], ["acme"]]
+    assert asked == [["acme"]] * 4
     # A source moved away, or taken whole, which `_checked` found, is refused at the same
     # step with the same hint, which a rerun of a pass `_Landing.refuse_taken_meanwhile`
     # refused reads again.
@@ -239,7 +249,7 @@ def test_a_pass_refuses_under_an_abandon_begun_or_orgs_an_absorb_elsewhere_took(
     with pytest.raises(
         ia.AbsorbRefused,
         match=re.escape(
-            "moved away. This absorb brought acme here as well: keep each org on one "
+            "moved away. An absorb brought acme here as well: keep each org on one "
             "deployment, and delete it on the other with org.delete"
         )
         + "$",

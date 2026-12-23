@@ -53,13 +53,16 @@ class AbsorbRefused(Exception):
 
 
 class _Taken(AbsorbRefused):
-    """The refusal of a source, or of orgs, another deployment took: what happened (`fact`)
-    and what to do, which `_taken_elsewhere` replaces once this deployment serves the orgs
-    as well."""
+    """The refusal of a source, or of orgs, another deployment took: what happened (`fact`),
+    the orgs it took (`orgs`, None for every org of the source) and what to do, which
+    `_taken_elsewhere` replaces where this deployment serves any of those orgs as well."""
 
-    def __init__(self, fact: str, advice: str, sep: str = ". ") -> None:
+    def __init__(
+        self, fact: str, advice: str, sep: str = ". ", orgs: list[str] | None = None
+    ) -> None:
         super().__init__(f"{fact}{sep}{advice}")
         self.fact = fact
+        self.orgs = orgs
 
 
 Say = Callable[[str], None]
@@ -330,7 +333,8 @@ def _address(request: Request) -> Any:
 
 @dataclass(frozen=True)
 class _Checked:
-    """A source that passed the checks each pass runs first, and the orgs it holds."""
+    """A source that passed the checks each pass runs first, or one moved away or taken
+    whole (`moved_away`), and the orgs it holds."""
 
     there: tuple[Any, Any]  # the source's client and endpoint
     here: tuple[Any, Any]  # this deployment's
@@ -340,12 +344,14 @@ class _Checked:
     telemetry: _Telemetry
     # A source moved away or taken whole: its refusal, which a pass raises once it knows
     # its absorb's key (`_taken_elsewhere`).
-    moved_away: AbsorbRefused | None = None
+    moved_away: _Taken | None = None
 
 
 def _checked(request: Request, say: Say) -> _Checked:
     """Refuse a source this deployment takes no orgs from: its own stores, a source of
-    another authority or version, or one a table rebuild left part way."""
+    another authority or version, or one a table rebuild left part way. A source moved
+    away or taken whole is held for the pass (`_Checked.moved_away`) before the checks it
+    fails for that reason."""
     from server.cli import move_ch
     from server.settings import settings
 
@@ -362,21 +368,26 @@ def _checked(request: Request, say: Say) -> _Checked:
     src, dst = move_ch.connect(source), move_ch.connect(target)
     side = _PgSide(request.postgres, request.postgres_password, settings.pg_dsn, say)
     pg_side = side if here_pg else None
-    deployment_id = _source_checks(src, source.database, here_pg)
+    _check_here_version(dst, target.database, pg_side)
+    authority, deployment_id = _source_deployment(src, source.database)
+    try:
+        _refuse_moved_away(src, source.database, dst, target.database)
+    except _Taken as e:
+        # Stores a move or an absorb left behind stay at the build and type they were left
+        # at, and their fence refuses the server start the checks below would ask for.
+        held = _held_there(src, source.database, pg_side)
+        unread = _Telemetry(None, None)
+        return _Checked(
+            (src, source), (dst, target), pg_side, deployment_id, held, unread, moved_away=e
+        )
+    _source_checks(authority, here_pg)
     if pg_side is not None:
         _refuse_other_postgres(src, source.database, pg_side)
     try:
         move_ch.refuse_rebuilding(src, source.database)
     except move_ch.MoveRefused as e:
         raise AbsorbRefused(str(e)) from None
-    _check_versions(src, source.database, dst, target.database, pg_side)
-    try:
-        _refuse_moved_away(src, source.database, dst, target.database)
-    except AbsorbRefused as e:
-        # The checks a source left behind fails for that reason are left out.
-        held = _held_there(src, source.database, pg_side)
-        none = _Telemetry(None, None)
-        return _Checked((src, source), (dst, target), pg_side, deployment_id, held, none, e)
+    _check_source_version(src, source.database, pg_side)
     _check_mode_steps(pg_side)
     telemetry = _check_roll_ups(src, source.database, dst, target.database)
     held_there = _held_there(src, source.database, pg_side)
@@ -440,7 +451,7 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
         if checked.moved_away is not None:
             raise checked.moved_away
         _refuse_absorbed_elsewhere(checked, named)
-    except AbsorbRefused as e:
+    except _Taken as e:
         raise _taken_elsewhere(checked, absorb_id, e) from None
     done = cc.recorded(dst, target.database, absorb_id)
     if not done:
@@ -856,6 +867,16 @@ def _check_claimed(checked: _Checked, orgs: list[str], own: str, *, resuming: bo
         checked.pg_side.refuse_held(orgs)
 
 
+def _landed_keys(dst: Any, database: str, prefix: str) -> list[str]:
+    """The keys of the absorbs that ran their cutover here whose key starts with `prefix`."""
+    rows = dst.query(
+        f"SELECT move_id FROM `{database}`.deployment_moves FINAL WHERE role = 'target' "
+        "AND state = 'moved' AND startsWith(move_id, {p:String}) ORDER BY move_id",
+        parameters={"p": prefix},
+    ).result_rows
+    return [str(key) for (key,) in rows]
+
+
 def _landed(dst: Any, database: str, key: str) -> bool:
     """Whether the absorb `key` ran its cutover here."""
     landed = _move_row(dst, database, key, "target")
@@ -991,20 +1012,38 @@ def _abandon_line(absorb_id: str) -> str:
     )
 
 
-def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: AbsorbRefused) -> AbsorbRefused:
+def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: _Taken) -> AbsorbRefused:
     """`refused`, a refusal of a source or orgs another deployment took, with what to do
-    about the absorb `absorb_id` here: its abandon while one lets it go, and once it serves
-    orgs here (`_served_here`), the deletion of each on one of the two deployments, in
-    place of the refusal's own advice."""
-    served = _served_here(checked, absorb_id)
-    if served is None:
-        hint = _abandon_line(absorb_id) if _begun_here(checked, absorb_id) else ""
-        return AbsorbRefused(f"{refused}{hint}")
-    fact = refused.fact if isinstance(refused, _Taken) else str(refused)
+    here. Where an absorb of the source serves any of those orgs here (`_served_from`),
+    both deployments serve them: the deletion of each on one of the two, in place of the
+    refusal's own advice. Else the abandon of the absorb `absorb_id` while one lets it go."""
+    served = _served_from(checked, absorb_id)
+    if served is not None and refused.orgs is None:
+        both = ", ".join(served) or "its orgs"
+    else:
+        both = ", ".join(o for o in served or [] if o in (refused.orgs or []))
+    if not both:
+        return AbsorbRefused(f"{refused}{_abandon_hint(checked, absorb_id)}")
     return AbsorbRefused(
-        f"{fact}. This absorb brought {', '.join(served) or 'its orgs'} here as well: keep "
-        "each org on one deployment, and delete it on the other with org.delete"
+        f"{refused.fact}. An absorb brought {both} here as well: keep each org on one "
+        "deployment, and delete it on the other with org.delete"
     )
+
+
+def _served_from(checked: _Checked, absorb_id: str) -> list[str] | None:
+    """The orgs this deployment serves from the source: those of each absorb of it that
+    landed here, whatever its key, and under the Postgres authority those the committed
+    copy of the absorb `absorb_id` brought; None when no absorb of the source serves here.
+    A pass's key need not be the key of the absorb that brought the orgs."""
+    from server.cli import consolidate_ch as cc
+
+    dst, target = checked.here
+    keys = _landed_keys(dst, target.database, _key_prefix(checked.deployment_id))
+    served = [o for key in keys for o in cc.recorded_orgs(cc.recorded(dst, target.database, key))]
+    if absorb_id not in keys and (copied := _served_here(checked, absorb_id)) is not None:
+        keys.append(absorb_id)
+        served += copied
+    return list(dict.fromkeys(served)) if keys else None
 
 
 def _preflight(
@@ -1185,7 +1224,7 @@ class _Landing:
         try:
             _refuse_moved_away(src, source.database, dst, target.database)
             _refuse_absorbed_elsewhere(self.checked, self.orgs)
-        except AbsorbRefused as e:
+        except _Taken as e:
             raise _taken_elsewhere(self.checked, self.absorb_id, e) from None
 
     def _revocations(self, say: Say, held: list[str]) -> None:
@@ -1599,14 +1638,19 @@ def _here(settings: Any) -> Any:
     )
 
 
-def _source_checks(src: Any, database: str, here_pg: bool) -> str:
-    """The source's deployment id, refused unless it runs this deployment's authority."""
+def _source_deployment(src: Any, database: str) -> tuple[str, str]:
+    """The memory authority the source records and its deployment id, refused when it
+    records no deployment."""
     rows = src.query(
         f"SELECT authority, deployment_id FROM `{database}`.storage_authority FINAL LIMIT 1"
     ).result_rows
     if not rows or not rows[0][1]:
         raise AbsorbRefused("the source records no deployment: start a server on it once")
-    authority, deployment_id = rows[0]
+    return str(rows[0][0]), str(rows[0][1])
+
+
+def _source_checks(authority: str, here_pg: bool) -> None:
+    """Refuse a source unless it runs this deployment's memory authority."""
     if authority == "migrating":
         # Its Postgres holds the precopied memory heads alone: no documents, refusals or
         # erasure ledger yet.
@@ -1619,7 +1663,6 @@ def _source_checks(src: Any, database: str, here_pg: bool) -> str:
     there = CLICKHOUSE if authority == "clickhouse" else POSTGRES
     if why := rules.shape_refusal(there, POSTGRES if here_pg else CLICKHOUSE):
         raise AbsorbRefused(why)
-    return str(deployment_id)
 
 
 def _refuse_other_postgres(src: Any, database: str, side: _PgSide) -> None:
@@ -1647,21 +1690,30 @@ def _refuse_moved_away(src: Any, database: str, dst: Any, here: str) -> None:
     process of it beats in these stores, so the check that the source stopped would pass.
     The row of the absorb that landed here (`_own_absorb`) is judged by `_refuse_taken_on`.
     A source released since (`--release-source`) serves again: its rows read `released`."""
-    for move_id, target, started_at, moved_at in src.query(
-        f"SELECT move_id, target, started_at, updated_at FROM `{database}`.deployment_moves "
-        "FINAL WHERE role = 'source' AND state = 'moved' ORDER BY updated_at DESC"
-    ).result_rows:
+    from server.core import ch_errors
+
+    try:
+        rows = src.query(
+            f"SELECT move_id, target, started_at, updated_at FROM `{database}`."
+            "deployment_moves FINAL WHERE role = 'source' AND state = 'moved' "
+            "ORDER BY updated_at DESC"
+        ).result_rows
+    except Exception as e:  # a source before the table was never moved; the rest raise
+        if ch_errors.error_code(e) != ch_errors.UNKNOWN_TABLE_CODE:
+            raise
+        return
+    for move_id, target, started_at, moved_at in rows:
         if not str(move_id).startswith(absorbs_here.ABSORB_PREFIX):
             raise _Taken(
-                f"the source moved to {target} at {moved_at}: its stores hold its copy of "
-                "that time",
+                f"the source moved to {target} at {iso_utc_ms(moved_at)}: its stores hold "
+                "its copy of that time",
                 "Absorb from the stores it moved to",
             )
         if _own_absorb(dst, here, str(move_id), target, started_at):
             continue
         raise _Taken(
-            f"an absorb into {target} took every org of the source at {moved_at}: its "
-            "stores hold their copy of that time, and that deployment serves them",
+            f"an absorb into {target} took every org of the source at {iso_utc_ms(moved_at)}: "
+            "its stores hold their copy of that time, and that deployment serves them",
             "Absorb from that deployment's stores",
         )
 
@@ -1688,9 +1740,10 @@ def _refuse_absorbed_elsewhere(checked: _Checked, orgs: list[str]) -> None:
             if refused := sorted(set(orgs) & set(brought.split(","))):
                 raise _Taken(
                     f"an absorb into {where} took {', '.join(refused)} from the source at "
-                    f"{at}, and that deployment serves them",
+                    f"{iso_utc_ms(at)}, and that deployment serves them",
                     "absorb them from its stores, or name the source's other orgs with --org",
                     ": ",
+                    refused,
                 )
             continue
         if suspended is None:
@@ -1698,28 +1751,37 @@ def _refuse_absorbed_elsewhere(checked: _Checked, orgs: list[str]) -> None:
             suspended = [o for o, row in states.items() if row["state"] != "active"]
         if refused := sorted(set(orgs) & set(suspended)):
             raise _Taken(
-                f"an absorb into {where} took the orgs the source suspended at {at}, and that "
-                "deployment serves them",
+                f"an absorb into {where} took the orgs the source suspended at "
+                f"{iso_utc_ms(at)}, and that deployment serves them",
                 f"leave {', '.join(refused)} out with --org naming the source's other orgs, "
                 "or absorb them from that deployment's stores",
                 ": ",
+                refused,
             )
 
 
-def _check_versions(
-    src: Any, src_database: str, dst: Any, dst_database: str, side: _PgSide | None
-) -> None:
-    """This deployment's stores and the source's are at this build's version."""
+def _check_here_version(dst: Any, database: str, side: _PgSide | None) -> None:
+    """This deployment's stores are at this build's version."""
+    if why := rules.here_refusal(_standings(dst, database, side, here=True)):
+        raise AbsorbRefused(why)
+
+
+def _check_source_version(src: Any, database: str, side: _PgSide | None) -> None:
+    """The source's stores are at this build's version."""
+    if why := rules.source_refusal(_standings(src, database, side, here=False)):
+        raise AbsorbRefused(why)
+
+
+def _standings(client: Any, database: str, side: _PgSide | None, *, here: bool) -> list[Any]:
+    """The version standing of one side's stores: its ClickHouse, and under the Postgres
+    authority its Postgres."""
     from server.cli import deployment_version as dv
 
-    pg_there, pg_here = side.ledgers() if side is not None else ([], [])
-    here = [dv.clickhouse_standing(dv.clickhouse_ledger(dst, dst_database))]
-    there = [dv.clickhouse_standing(dv.clickhouse_ledger(src, src_database))]
+    standing = [dv.clickhouse_standing(dv.clickhouse_ledger(client, database))]
     if side is not None:
-        here.append(dv.postgres_standing(pg_here))
-        there.append(dv.postgres_standing(pg_there))
-    if why := rules.here_refusal(here) or rules.source_refusal(there):
-        raise AbsorbRefused(why)
+        pg_there, pg_here = side.ledgers()
+        standing.append(dv.postgres_standing(pg_here if here else pg_there))
+    return standing
 
 
 def _check_mode_steps(side: _PgSide | None) -> None:
@@ -2021,7 +2083,8 @@ class _Fence:
             if as_aware_utc(at) >= as_aware_utc(landed["updated_at"]):
                 say(
                     f"  the source's row of this absorb names {where}, recorded "
-                    f"{written['state']} at {at}, after this absorb landed: it is left as it is"
+                    f"{written['state']} at {iso_utc_ms(at)}, after this absorb landed: it is "
+                    "left as it is"
                 )
                 return
             # Another deployment's absorb under this key, recorded before this one landed:

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
+from server.core.datetimes import iso_utc_ms
 from server.core.lite_command import lite_flags, lite_move, named
 from server.settings import settings
 
@@ -32,9 +33,9 @@ def lite_release(path: str) -> str:
 
 def refusal(target: str, moved_at: Any, release: str) -> str:
     return (
-        f"this deployment moved to {target} at {moved_at}: these stores hold its copy of "
-        f"that time. Point this process at the target's stores, or run {release} to serve "
-        "this copy again"
+        f"this deployment moved to {target} at {iso_utc_ms(moved_at)}: these stores hold its "
+        f"copy of that time. Point this process at the target's stores, or run {release} to "
+        "serve this copy again"
     )
 
 

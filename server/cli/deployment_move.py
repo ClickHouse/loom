@@ -8,8 +8,9 @@ The source is the deployment this process's settings name (for Lite, `loom lite 
 runs this command under Lite's settings and key). The target is a ClickHouse URL, a
 Postgres DSN, or both. In order, `--apply`:
 
-1. refuses while a process of the source serves (`--allow-live` makes the run a pre-copy
-   pass that leaves the cutover only what changes after it);
+1. refuses stores a move or an absorb already moved away from (`server.core.moved_away`),
+   and while a process of the source serves (`--allow-live` makes the run a pre-copy pass
+   that leaves the cutover only what changes after it);
 2. refuses a deployment whose stores are not at this build's version: an upgrade keeps
    a deployment's type and a move changes it, never both at once
    (`server.identity.domain.deployment_versions`); prepares the target with this build's
@@ -210,6 +211,28 @@ def check_direction(source: Side, target: Side) -> None:
         raise MoveRefused("the target is the deployment's own stores: nothing to move")
 
 
+def check_not_moved_away(source: Side) -> None:
+    """Refuse stores a finished move or an absorb fenced (role `source`, state `moved`), as
+    a boot does: they hold the deployment's copy of that time, and a copy of them would
+    serve beside the deployment that moved on. No process of them beats, so the check that
+    the source stopped would pass. Stores released since (`--release-source`) move."""
+    from server.settings import settings
+
+    fenced = [
+        m
+        for m in _moves(move_ch.connect(source.clickhouse), source.clickhouse.database)
+        if m["role"] == "source" and m["state"] == "moved"
+    ]
+    if fenced:
+        last = max(fenced, key=lambda m: m["updated_at"])
+        release = (
+            moved_away.lite_release(settings.chdb_path)
+            if source.shape == LITE
+            else moved_away.RELEASE
+        )
+        raise MoveRefused(moved_away.refusal(str(last["target"]), last["updated_at"], release))
+
+
 def check_version(source: Side) -> None:
     """The deployment runs this build's version on the type it has: a move never upgrades."""
     from server.cli.deployment_version import standings
@@ -302,8 +325,8 @@ def _run(step: list[str], env: Mapping[str, str], what: str) -> None:
 def _moves(client: Any, database: str) -> list[dict[str, Any]]:
     try:
         rows = client.query(
-            f"SELECT move_id, role, source, target, state FROM `{database}`.{MOVES_TABLE} "
-            "FINAL ORDER BY started_at"
+            f"SELECT move_id, role, source, target, state, updated_at FROM "
+            f"`{database}`.{MOVES_TABLE} FINAL ORDER BY started_at"
         ).named_results()
     except Exception as e:  # a store without the table or database holds no move
         if ch_errors.error_code(e) not in MISSING:
@@ -451,6 +474,7 @@ def _sides(args: argparse.Namespace) -> tuple[Side, Side, Steps]:
             "Loom Lite keeps its settings and root secret in its data directory: move it "
             f"with {move}, which runs this command under them"
         )
+    check_not_moved_away(source)
     target = target_side(args, source)
     check_direction(source, target)
     check_version(source)

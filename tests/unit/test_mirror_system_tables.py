@@ -36,6 +36,7 @@ SITES = {
     "server/cli/instance_absorb.py::_refuse_absorbed_elsewhere": "a message",
     "server/cli/instance_absorb.py::_refuse_moved_away": "a message",
     "server/cli/instance_absorb.py::abandon": "a message",
+    "server/cli/instance_absorb.py::write": "a message",
     "server/cli/move_ch.py::_copy_keys": "a deployment move's own clients",
     "server/cli/move_ch.py::_copy_partition": "a deployment move's own clients",
     "server/cli/move_ch.py::_copy_relaid": "a deployment move's own clients",

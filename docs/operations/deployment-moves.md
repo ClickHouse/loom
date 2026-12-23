@@ -248,6 +248,7 @@ same bucket settings.
 
 | Refusal                                                       | What to do                                                                                               |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `this deployment moved to <target> at <time>`                 | run the move with the target's settings, or `--release-source` first if the target is gone               |
 | `the source still serves`                                     | stop every process, or pass `--allow-live` for a pre-copy pass                                           |
 | `this move keeps the ClickHouse`                              | stop every process of the source and run the move without `--allow-live`                                 |
 | `this deployment is not on this command's Loom version`       | upgrade it in place first ([upgrades](upgrades.md)), then move it with the same build                    |

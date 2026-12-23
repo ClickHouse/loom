@@ -228,7 +228,9 @@ the source's alone. Two fences keep two copies of one deployment from serving at
   `released`; on a Loom Lite directory `clickhouse-loom-lite --move --release-source`
   (`loom lite --move --release-source` with the `loom` CLI) runs it under Lite's settings,
   and Lite's refusal names that command, with `--path` for a directory other than the
-  default.
+  default. `loom deployment move` refuses those stores as a boot does
+  (`deployment_move.check_not_moved_away`): no process of them beats, so the check that
+  the source stopped passes, and a second move would land another copy that serves.
 - **The authority epoch.** A Postgres copy gives the target's authority record the next
   epoch, in the target ClickHouse first and then the target Postgres. A process pointed at
   the target ClickHouse and the source Postgres (one setting changed, another forgotten)
@@ -477,7 +479,9 @@ merge`.
   until a last pass committed its Postgres copy here; from then the orgs are served here,
   which no abandon undoes, and it says that both deployments serve them. A run of an
   absorb that landed here, whose key another deployment's fence names, is refused the
-  same way.
+  same way. Any refusal of orgs another deployment took says so, naming those of them that
+  an absorb of the source that landed here brought, whatever that absorb's key, or that
+  the pass's committed Postgres copy brought (`instance_absorb._served_from`).
 - **Under the Postgres authority** (`server/cli/consolidate_pg.py`), both sides run it,
   the source's orgs are read from its Postgres `loom.namespaces` (its ClickHouse holds a
   mirror a delivery behind), and the last pass also copies the orgs' Postgres rows, after
@@ -624,7 +628,9 @@ merge`.
 - **What it refuses.** Two deployments of different types or versions, a source whose
   switch to Postgres has begun and not finished (`migrating`), a source whose stores
   `loom deployment move` moved away or whose every org an absorb into another deployment
-  took (its `deployment_moves` row as source reads `moved`), the orgs an absorb into
+  took (its `deployment_moves` row as source reads `moved`; refused before the source's
+  version, authority and Postgres checks, whose advice of an upgrade, a move or a server
+  start such stores' fence refuses), the orgs an absorb into
   another deployment took while the source kept others (`copied`), which that deployment
   serves (a row is this deployment's own only when its target and start are those of
   the absorb that landed here, `instance_absorb._own_absorb`: the key alone does not
