@@ -48,8 +48,8 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    `native memory`, `decisions block offers` (`ok` is false when `server`,
    `token`, `auth` or `namespace` fails).
    `source` names where the token was found (in Codex, only the lookup).
-   `server` is the MCP entry's in Claude Code, the hooks' in Codex.
-   The check needs no Loom checkout or Python CLI and sends no test write: a
+   It checks the MCP entry's server in Claude Code, the hooks' in Codex.
+   It needs no Loom checkout or Python CLI and sends no test write: a
    listed grant is permission, not a landed write. If `loom` is on PATH,
    `loom doctor --client --json` adds deeper checks.
 3. **Plugin registration.** `claude plugin list` (or `codex plugin list`)
