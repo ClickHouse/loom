@@ -1637,14 +1637,14 @@ _protected: Final[TtlCache[tuple[str, str], ProtectedCounts | None]] = TtlCache(
 async def _protected_counts(org: str, namespace: str) -> ProtectedCounts | None:
     """The memories `memory_protection` covers in the namespace; None when they are too
     many to count or the count failed."""
-    from server.memory.store import protected_reads
+    from server.memory.app.protected_marks import protected_counts
 
     held = _protected.get((org, namespace), MISS)
     if held is not MISS:
         return held
     try:
         with query_step_tag("protected_counts"):
-            counts = await protected_reads.counts(get_client(), org, namespace)
+            counts = await protected_counts(org, namespace)
     except Exception as e:  # noqa: BLE001 — the settings answer without the counts
         degradations.partial("namespace.get", "protected_counts_unread", e)
         return None

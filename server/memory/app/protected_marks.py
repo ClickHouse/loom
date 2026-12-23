@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Sequence
 from typing import Any, Protocol
 
+from server.core.ch import get_client
 from server.memory.domain import protection
 from server.memory.domain.proposal_review import row_field
 from server.memory.store import protected_reads
@@ -42,3 +43,10 @@ async def mark_protected(
         return
     for model, namespace in held:
         model.protected = namespace in guarded
+
+
+async def protected_counts(org: str, namespace: str) -> tuple[int, int] | None:
+    """The memories the protection covers in the namespace, whether or not it is on: those
+    a person pinned, and the others a person verified (`protected_reads.counts`). None when
+    too many keys ever held a pin or a person's attestation to count."""
+    return await protected_reads.counts(get_client(), org, namespace)
