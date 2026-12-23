@@ -207,36 +207,41 @@ process keeps for 30 seconds, so it can hold a classification or a join rule as 
 before a change another process made. A widening change writes the branches the snapshot
 says take the trunk's readers: one it misses stays narrower than its trunk. A narrowing
 change tries every branch of the trunk, whatever the snapshot or this process's copy of
-the registry holds for it, and each write decides, by the branch's rows under its own
-claims, whether the branch takes the trunk's readers. A branch whose write would open it
-does not take the trunk's readers as the call read them: it is left as it is, no `confirm`
-is asked for it, and it is opened only by a call of its own. The answer names the changed
-branches in `applied_to` and those left as they are in `left_unchanged`, each holding only
-the branches `code.repos` lists to the caller, so it never names a restricted branch the
-listing hides. A refusal names no branch either: where a branch's claims are not free
-within the claim wait or cannot be taken, or its change does not finish in time, the call
-answers 503 `GRANT_BUSY` in words that name the trunk alone (`_write_branches`), the same
-for a branch the listing hides and for one it shows. The call's audit row stores every
-branch it changed in `applied_to` (`request_work.note_audit`), and each reader is named
-only those `code.repos` lists to that reader: `audit.list` and `erasure.export` count the
-others in `hidden_branches` (`caller_audit_subject`), and the audit tail of
-`namespace.snapshot` names none. The set does not wait for the fleet gate, since the
+the registry holds for it, and each write decides, by the branch's access as it stands
+under its own claims, whether the branch takes the trunk's readers. A branch whose write
+would open it does not take the trunk's readers as the call read them: it is left as it
+is, no `confirm` is asked for it, and it is opened only by a call of its own. The answer
+names the changed branches in `applied_to` and those left as they are in `left_unchanged`,
+each holding only the branches `code.repos` lists to the caller, so it never names a
+restricted branch the listing hides. The set does not wait for the fleet gate, since the
 trunk's readers are what the branches would take. The trunk is the one `branch_trunk`
 names, grouped by repository as the gate groups entries; `code.repos` lists it on each row
 as `trunk_namespace` (`access_trunk`), which is how the card knows which row's controls
 reach the others.
 
-The trunk's access, read once before any claim, fills a classification or join rule the
-call leaves out and decides the order. Each write checks it again under its own claims
+An entry's access as it stands is read from the three places that hold it (`_standing`):
+the entry as this process last read it, its directory row and its registry row. The call
+reads the trunk's two rows once before any claim, and each write reads its own target's
+under that target's claims, in order. The entry is restricted where any of the three says
+so. Its join rule is the directory row's. With no directory row it is the one the
+registry row stores, which can be `closed`, and where that row stores none it is open for
+a public entry and approval for any other. So a branch with a registry row and no
+directory row, and one whose registry row is newer than this process's copy of it, are
+decided by what their rows hold.
+
+The trunk's access, read before any claim, fills a classification or join rule the call
+leaves out and decides the order. Each write checks it again under its own claims
 (`_hold_to`):
 
-- The trunk's directory row must be as the call read it, or, after the trunk's own write,
-  as that write left it. Otherwise the call answers 503 `GRANT_BUSY` and writes nothing
-  more; sent again, it reads the new access.
-- A branch must take the trunk's readers by the access the call read, as its rows stand
-  under its claims. One whose value is off, or that is set apart, keeps its own access and
-  is named in `left_unchanged`: the trunk's `confirm` never opens it. One removed since
-  the call found it has no access left to write and is passed over.
+- The trunk's directory row and registry row must each store the classification and join
+  rule it stored when the call read it (`_stored_access`), or, after the trunk's own
+  write, the ones that write left in it. Otherwise the call answers 503 `GRANT_BUSY` and
+  writes nothing more; sent again, it reads the new access. A trunk removed since the
+  call read it answers `NOT_A_REPO`, which names the trunk.
+- A branch must take the trunk's readers by the access the call read, as the branch
+  stands under its claims. One whose value is off, or that is set apart, keeps its own
+  access and is named in `left_unchanged`: the trunk's `confirm` never opens it. One
+  removed since the call found it has no access left to write and is passed over.
 - The trunk must have no branch the call did not find. The trunk's own write reads the
   registry again under the trunk's claims, in order (`_require_branches_listed`), and
   where it lists a branch of the trunk that the call did not find, the call answers 503
@@ -267,6 +272,45 @@ never leaves a branch wider than its trunk:
 
 After the last write the process reads the registry once and syncs each written
 repository's maintainers.
+
+A refusal names no branch. What a branch's claims refuse keeps its kind, its retry hint
+and its marks, and carries one text that names the trunk alone (`_for_the_trunk`), the
+same for a branch the listing hides and for one it shows:
+
+- 503 `GRANT_BUSY` where a claim of the branch stays busy for the claim wait. The branch
+  was not changed.
+- 503 `BACKEND_UNAVAILABLE` with `operation: grant_change` where a claim cannot be taken
+  or the branch's change does not finish in time, and with `outcome_unknown: true` where
+  the change was cut off at a write, which may be in force.
+
+One branch whose claims are busy refuses the whole call, and a narrowing takes the claims
+of every branch of the trunk, those that keep their own readers included, since only a
+branch's rows under its claims say whether it takes the trunk's readers. So a run of
+changes to one branch, such as its admin's own access changes, holds back its trunk's
+narrowing while that branch's claim stays busy. That is the cost of the order: a
+narrowing that passed over a busy branch would leave it wider than its trunk. Each call is
+bounded (`server/auth/grant_claims.py`):
+
+- A write waits up to 10 seconds for its target's account claim (`WAIT_S`), by attempts
+  0.05 to 0.8 seconds apart. The waiters form no queue, so a later change can take a
+  claim an earlier one is waiting for.
+- The change then runs for up to 20 seconds (`CHANGE_S`), each statement for up to 10.
+  The waits for the two admins claims a maintainer sync also takes, the repository's and
+  the namespace's (`admins_change`), up to 10 seconds each, count in the 20.
+- So each target takes up to about 30 seconds and a trunk with n branches up to about
+  30 × (n + 1) seconds, before the registry read and the maintainer syncs. No write of
+  the call starts later than 600 seconds after it was admitted
+  (`server/core/write_deadline.py`): one that would answers 504 `REQUEST_DEADLINE`.
+
+Only a call that succeeds writes an audit row. Its row stores every branch that call
+changed in `applied_to` (`request_work.note_audit`), and each reader is named only those
+`code.repos` lists to that reader: `audit.list` and `erasure.export` count the others in
+`hidden_branches` (`caller_audit_subject`), and the audit tail of `namespace.snapshot`
+names none. A refused call writes none, so the branches a narrowing wrote before it was
+refused are in no audit row: sent again, the call finds them narrower than the trunk and
+leaves them, and its answer has them in `left_unchanged`. Each of those writes is
+recorded in the [governance journal](governance-journal.md) where a journal store is
+configured.
 
 A change on a branch that sets it apart from its trunk, classified differently or with a
 stricter join rule, also turns its value off in the same write. The answer says so in

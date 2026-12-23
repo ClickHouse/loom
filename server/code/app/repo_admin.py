@@ -21,7 +21,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, TypedDict, Unpack
+from typing import Any, TypedDict, Unpack, overload
 
 from server.auth import authz, machines, namespace_rows
 from server.auth.context import current_auth, current_caller
@@ -444,16 +444,9 @@ def _branch_claim_key(repo: str, git_remote: str, branch: str) -> str:
     return "branch:" + json.dumps([repo_key(repo, git_remote), branch])
 
 
-class EntryKeywords(TypedDict, total=False):
-    """The keywords of `_store_entry` that `_register` passes on as given. None is
-    required here: a branch added from an entry gives its own and takes the others from
-    the entry's read (`_AddedFrom`), and `_store_entry` names those it cannot do without."""
+class EntryRules(TypedDict, total=False):
+    """The keywords of `_store_entry` that have a default there."""
 
-    classification: str
-    join_policy: str
-    github_token: str
-    path_prefixes: list[str]
-    exclude: list[str]
     exclude_generated: bool
     scip_producer: str
     git_proxy_identity: str
@@ -461,6 +454,25 @@ class EntryKeywords(TypedDict, total=False):
     name_stem: str
     inherits_trunk_access: int
     columns: Mapping[str, Any] | None
+
+
+class IndexingRules(EntryRules):
+    """`EntryRules` with the paths an entry indexes, which `_store_entry` cannot do
+    without: what `inherited_rules` answers."""
+
+    path_prefixes: list[str]
+    exclude: list[str]
+
+
+class EntryKeywords(IndexingRules):
+    """Every keyword of `_store_entry` that `_register` passes on: `IndexingRules` with
+    the entry's access and token, so the five in all that `_store_entry` cannot do
+    without. A plain add gives the five at the call. A branch added from an entry gives
+    `EntryRules` alone there, and the entry's read (`_AddedFrom`) answers the five."""
+
+    classification: str
+    join_policy: str
+    github_token: str
 
 
 @dataclass(frozen=True)
@@ -504,6 +516,40 @@ async def _branch_claimed(
         yield
 
 
+@overload
+async def _register(
+    *,
+    org: str,
+    namespace: str,
+    repo: str,
+    git_remote: str,
+    provider: str,
+    branch: str,
+    remote_head: str,
+    indexer: str = "local",
+    by_path: bool = False,
+    added_from: None = None,
+    **entry: Unpack[EntryKeywords],
+) -> CodeRepoAddOutput: ...
+
+
+@overload
+async def _register(
+    *,
+    org: str,
+    namespace: str,
+    repo: str,
+    git_remote: str,
+    provider: str,
+    branch: str,
+    remote_head: str,
+    indexer: str = "local",
+    by_path: bool = False,
+    added_from: _AddedFrom,
+    **entry: Unpack[EntryRules],
+) -> CodeRepoAddOutput: ...
+
+
 @pg_registry.landing()
 async def _register(
     *,
@@ -517,13 +563,14 @@ async def _register(
     indexer: str = "local",
     by_path: bool = False,
     added_from: _AddedFrom | None = None,
-    **entry: Unpack[EntryKeywords],
+    **entry: Any,
 ) -> CodeRepoAddOutput:
     """Register `repo` @ `branch` as `namespace`, under the repository branch's claim
     (`_branch_claimed`; `by_path` for an entry added by path) and the account claims.
-    `entry`: the other keywords of `_store_entry`. A branch added from an entry
-    (`added_from`) takes those the entry gives from the entry's read under its claim, so
-    its caller passes none of them."""
+    `entry`: the other keywords of `_store_entry`, typed by the two signatures above: a
+    plain add gives every one `_store_entry` cannot do without (`EntryKeywords`). A branch
+    added from an entry (`added_from`) gives none of those (`EntryRules`): it takes them,
+    and what else the entry gives, from the entry's read under its claim."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.app.index.bootstrap import set_stage
     from server.code.app.index.registry import sync_maintainers
@@ -1613,7 +1660,7 @@ async def _remove_mirror(cfg: Any) -> bool:
     return await retire.remove_mirror_if_orphaned(cfg, configured_repos())
 
 
-def inherited_rules(src: code_repos.RepoConfig) -> EntryKeywords:
+def inherited_rules(src: code_repos.RepoConfig) -> IndexingRules:
     """How a branch added from `src` is indexed, keywords of `_store_entry`: the path
     prefixes and exclusion rules of the index it is added from (`embed_exclude` among the
     `columns`), so the two index the same paths and embed the same chunks, its compiler
@@ -1630,22 +1677,24 @@ def inherited_rules(src: code_repos.RepoConfig) -> EntryKeywords:
     }
 
 
-async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, Any, str]:
+async def _branch_source(
+    input: CodeRepoAddBranchInput,
+) -> tuple[Any, Any, dict[str, Any] | None, str]:
     """The entry a branch is added from, as this process lists it and as its row reads at
-    the call (`reg.branch_base`: not as this process's snapshot holds it), with the stem
-    the branch inherits from it, once the entry can be added from at all: a repository
-    index whose stored token opens, one this deployment fetches, the rule of an entry
-    added by path (`_require_path_entry_read`, asked of the row as read; such an entry
-    stores no token, so none is opened and none is missed), every build taking the branch
-    claim when a stem is inherited, a sandbox, and the platform admin a git proxy identity
-    asks for."""
+    the call (`reg.branch_base`: not as this process's snapshot holds it, and with that
+    row), with the stem the branch inherits from it, once the entry can be added from at
+    all: a repository index whose stored token opens, one this deployment fetches, the
+    rule of an entry added by path (`_require_path_entry_read`, asked of the row as read;
+    such an entry stores no token, so none is opened and none is missed), every build
+    taking the branch claim when a stem is inherited, a sandbox, and the platform admin a
+    git proxy identity asks for."""
     from server.code.domain.index.repos import repo_for_namespace
 
     await reg.refresh_db_repos(force=True)
     listed: Any = repo_for_namespace(input.org, input.namespace)
     if listed is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
-    src = await reg.branch_base(listed)
+    src, current = await reg.branch_base(listed)
     # Before the sandbox is asked for: with it or without, no branch of this entry is
     # fetched here.
     if code_repos.externally_indexed(src):
@@ -1663,7 +1712,7 @@ async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, Any, str]:
         src.git_proxy_identity,
         f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
     )
-    return listed, src, stem
+    return listed, src, current, stem
 
 
 def _asked_with(src: Any) -> tuple[Any, ...]:
@@ -1682,20 +1731,23 @@ def _asked_with(src: Any) -> tuple[Any, ...]:
     )
 
 
-async def _taken_from(input: CodeRepoAddBranchInput, src: Any) -> EntryKeywords:
+async def _taken_from(
+    input: CodeRepoAddBranchInput, src: Any, current: dict[str, Any] | None
+) -> EntryKeywords:
     """What a branch added from the entry `src` takes from it, keywords of `_store_entry`:
     its token, git proxy identity and indexing rules (`inherited_rules`), whether it takes
-    its trunk's readers, and the entry's access. The entry may be restricted by its
-    directory row alone, and that row holds the join rule a join reads. So the branch is
-    restricted where either says so. It is open to join only where the entry and that
-    row both are, closed where that row is, and joined by approval otherwise: the entry
-    says open or approval, as it keeps no `closed` of its registry row
-    (`reg.row_to_config`). The directory row is read in order and as a decision statement
+    its trunk's readers, and the entry's access as it stands (`_standing`) by `src`, its
+    directory row and its registry row `current`, which `reg.branch_base` read with it.
+    The branch is restricted where any of them says so, or the classification snapshot,
+    which can only narrow it. It is open to join only where the entry and its rows both
+    are. It is closed where the directory row is, which holds the rule a join reads, or,
+    with no directory row, where the registry row is: the entry says open or approval, as
+    it keeps no `closed` of its registry row (`reg.row_to_config`). It is joined by
+    approval otherwise. The directory row is read in order and as a decision statement
     (`_directory_row`): a lagging or a short answer would register the branch wider than
     its entry."""
     from server.core.ch import get_client
     from server.identity.app.namespace_classification import is_restricted
-    from server.identity.domain.join_policy import effective_join_policy
 
     try:
         restricted = await is_restricted(input.org, input.namespace)
@@ -1706,13 +1758,13 @@ async def _taken_from(input: CodeRepoAddBranchInput, src: Any) -> EntryKeywords:
     # A failed read raises the client's own backend error: nothing is registered.
     with sequential_reads():
         row = await _directory_row(get_client(), input.org, input.namespace)
-    # The row read here may be newer than the classification snapshot.
-    restricted = restricted or (row is not None and row.get("classification") == "restricted")
+    stands, by_rows = _standing(src, row, current)
+    # The rows may be newer than the classification snapshot.
+    restricted = restricted or stands == "restricted"
     by_entry = "open" if src.public and not restricted else "approval"
-    by_row = by_entry if row is None else effective_join_policy(row)
     return {
         "classification": "restricted" if restricted else src.classification,
-        "join_policy": by_row if inheritance.stricter(by_row, by_entry) else by_entry,
+        "join_policy": by_rows if inheritance.stricter(by_rows, by_entry) else by_entry,
         "github_token": src.github_token,
         "git_proxy_identity": src.git_proxy_identity,
         "inherits_trunk_access": _branch_inheritance(src, input.inherits_trunk_access),
@@ -1736,7 +1788,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     _require_same_org(input.org)
     from server.code.store.index import CodeRepo
 
-    listed, src, stem = await _branch_source(input)
+    listed, src, current, stem = await _branch_source(input)
     _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
@@ -1751,7 +1803,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         )
     # Before any remote call, so an outage refuses with no traffic. The registration
     # takes none of this answer: it reads the entry again under its claim.
-    await _taken_from(input, src)
+    await _taken_from(input, src, current)
     namespace = reg.namespace_for(src.repo, branch, stem)
     from server.code.app.index.gitrepo import is_path_entry
 
@@ -1782,14 +1834,15 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     await _require_repo_room(input.org)  # again, after the remote call
 
     async def _under_claim() -> EntryKeywords:
-        entry = await reg.branch_base(listed)  # NOT_A_REPO: removed or retired meanwhile
+        # NOT_A_REPO: removed or retired meanwhile
+        entry, row = await reg.branch_base(listed)
         if _asked_with(entry) != _asked_with(src):
             # The remote answered for another repository or credential than the entry's.
             raise GrantBusyError(
                 f"{quoted_name(input.namespace)} changed while its remote was asked, so the "
                 "branch was not registered; send the call again"
             )
-        return await _taken_from(input, entry)
+        return await _taken_from(input, entry, row)
 
     out = await _register(
         org=input.org,
@@ -1989,15 +2042,47 @@ def _require_not_restricted_open(cls: str, pol: str) -> None:
         )
 
 
-def _standing(cfg: Any, row: dict[str, Any] | None) -> tuple[str, str]:
-    """`cfg`'s classification and join policy as they stand: restricted where its entry,
-    as this process last read it, or its directory row `row` says so; the row's
-    effective join policy (with no row, `open` for a public entry, else `approval`)."""
+def _standing(
+    cfg: Any, row: dict[str, Any] | None, current: dict[str, Any] | None
+) -> tuple[str, str]:
+    """`cfg`'s classification and join policy as they stand, by the three places that
+    hold them: restricted where its entry, as this process last read it, its directory
+    row `row` or its live registry row `current` says so. The join policy is the
+    directory row's effective one. With no directory row it is the one the registry row
+    stores, which can be `closed` where the entry keeps open or approval alone, else
+    `open` for a public entry and `approval` otherwise."""
     from server.identity.domain.join_policy import effective_join_policy
 
-    restricted = "restricted" in (str(cfg.classification), (row or {}).get("classification"))
-    policy = effective_join_policy(row) if row else ("open" if cfg.public else "approval")
+    restricted = "restricted" in (
+        str(cfg.classification),
+        (row or {}).get("classification"),
+        (current or {}).get("classification"),
+    )
+    stored = str((current or {}).get("join_policy") or "")
+    if row:
+        policy = effective_join_policy(row)
+    elif stored in _JOIN_POLICIES:
+        policy = stored
+    else:
+        policy = "open" if cfg.public else "approval"
     return ("restricted" if restricted else "standard"), policy
+
+
+def _stored_access(
+    row: dict[str, Any] | None, current: dict[str, Any] | None
+) -> tuple[tuple[str, str] | None, tuple[str, str] | None]:
+    """The access a namespace's two rows store, as a trunk call compares it under its
+    claims: the classification and effective join policy of its directory row `row`, and
+    the classification and join policy of its registry row `current`; None for a row the
+    namespace has none of."""
+    from server.identity.domain.join_policy import effective_join_policy
+
+    return (
+        None if row is None else (str(row.get("classification") or ""), effective_join_policy(row)),
+        None
+        if current is None
+        else (str(current.get("classification") or ""), str(current.get("join_policy") or "")),
+    )
 
 
 def _classification_unread() -> BackendUnavailableError:
@@ -2060,9 +2145,10 @@ class _TrunkRead:
     # The trunk's classification and join policy (`_standing`): they fill what the call
     # omits, and a branch is written only while it takes the trunk's readers by them.
     access: tuple[str, str]
-    # The trunk's directory row as the next write expects to find it (`_row_access`): as
-    # read before the trunk's own write, as that write left it after.
-    row: tuple[str, str] | None
+    # The trunk's directory row and registry row as the next write expects to find them
+    # (`_stored_access`): as read before the trunk's own write, as that write left them
+    # after.
+    stored: tuple[tuple[str, str] | None, tuple[str, str] | None]
     # The trunk's branches the call found, those that take its readers and those that
     # keep their own: the trunk is written only while it has no other.
     listed: frozenset[str]
@@ -2075,39 +2161,27 @@ class _LeftAlone(Exception):
 
 
 class _TrunkChanged(Exception):
-    """The trunk's directory row is not as a trunk call expects it, whichever of the
-    call's writes found it: the call is refused (`_set_trunk_access`)."""
+    """The trunk's directory row or registry row is not as a trunk call expects it,
+    whichever of the call's writes found it: the call is refused (`_set_trunk_access`)."""
 
 
 async def _set_trunk_access(
     input: Any, cfg: Any, cls: str | None, pol: str | None
 ) -> CodeRepoSetAccessOutput:
     """A trunk's access, and the same access on every branch that takes its readers,
-    never on another. Those branches are found before the first write, whether or not
-    every replica applies inheritance yet: once the trunk is classified anew none would
-    match, and one left out would be wider than its trunk. The classification snapshot
-    that splits them into those that take the trunk's readers and those that keep their
-    own is this process's, and may be older than a change another process made. A
-    widening writes the branches it says take the trunk's readers: one it misses stays
-    narrower than its trunk. A narrowing tries every branch of the trunk, and each write
-    decides by the branch's rows, under its own claims, whether it takes the trunk's
-    readers (`_hold_to`): nothing read before the claims leaves a branch out. A branch
-    whose write would open it never takes the trunk's readers as the call read them, so
-    it is left with no confirm asked, and opened only by a call of its own. A widening
-    writes the trunk first and a narrowing the branches first, so a call cut short
-    leaves a branch narrower than its trunk, never wider. A narrowing sent again finishes
-    it: each branch it wrote takes the trunk's readers again once the trunk is written. A
-    widening cut short after the trunk's write leaves each branch it had not reached set
-    apart, which the call sent again names in `left_unchanged` and leaves: each is opened
-    or loosened by a call of its own. The trunk's access as read here fills what the call
-    omits and decides the order, so each write refuses the call (`GrantBusyError`) where
-    the trunk changed since, and leaves alone a branch that stopped taking the trunk's
-    readers. The trunk's own write refuses the call where the trunk has a branch that was
-    not found here (`_require_branches_listed`): one registered since would keep the
-    access the call replaces. The answer names the branches written and those left as
-    they are that `code.repos` lists to the caller, and no refusal names a branch
-    (`_write_branches`). The audit row names every branch written, and each of its
-    readers only those `code.repos` lists to that reader (`caller_audit_subject`)."""
+    never on another (docs/architecture/branch-inheritance.md, "A trunk's access change").
+    The trunk's access is read here, before any claim, from its entry and its two rows
+    (`_standing`): it fills what the call omits and decides the order. A widening writes
+    the trunk first and then the branches the classification snapshot says take its
+    readers. A narrowing writes the branches first, trying every branch of the trunk, and
+    the trunk last. So a call cut short leaves a branch narrower than its trunk, never
+    wider. Each write holds to this read under its own claims (`_hold_to`): the trunk's
+    two rows are as the call expects them, else the call is refused (`GrantBusyError`); a
+    branch takes the trunk's readers by its own rows, else it is left as it is; and the
+    trunk has no branch the call did not find. The answer names the branches written and
+    those left that `code.repos` lists to the caller; no refusal names a branch
+    (`_write_branches`); the audit row of a call that succeeds names every branch it
+    wrote (`repo_set_access_audit_subject`)."""
     from server.code.app.repos import listed
     from server.code.domain.index.repos import repo_for_namespace
     from server.core.ch import get_client
@@ -2117,9 +2191,16 @@ async def _set_trunk_access(
         taking, keeping = await trunk_branches(cfg.org, cfg.namespace)
     except ClassificationUnavailable as e:
         raise _classification_unread() from e
+    ch = get_client()
     with sequential_reads():
-        row = await _directory_row(get_client(), cfg.org, cfg.namespace)
-    read = _TrunkRead(cfg, _standing(cfg, row), _row_access(row), frozenset((*taking, *keeping)))
+        row = await _directory_row(ch, cfg.org, cfg.namespace)
+    current = await reg.live_row(cfg, ch)  # read in order; NOT_A_REPO for a trunk removed
+    read = _TrunkRead(
+        cfg,
+        _standing(cfg, row, current),
+        _stored_access(row, current),
+        frozenset((*taking, *keeping)),
+    )
     was_class, was_policy = read.access
     cls, pol = cls or was_class, pol or was_policy
     _require_not_restricted_open(cls, pol)
@@ -2135,7 +2216,10 @@ async def _set_trunk_access(
     try:
         first = await _write_branches(input, before, cls, pol, read, opened=False)
         out = await _write_access(input, cfg, cls, pol, opened=False, trunk_read=read)
-        written = replace(read, row=(cls, pol) if out.directory_updated else None)
+        # The trunk's write leaves its registry row with this access, and its directory
+        # row where it wrote one.
+        left = ((cls, pol) if out.directory_updated else None, (cls, pol))
+        written = replace(read, stored=left)
         last = await _write_branches(input, after, cls, pol, written, opened=opening)
     except _TrunkChanged:
         raise GrantBusyError(
@@ -2159,9 +2243,8 @@ async def _write_branches(
 ) -> list[Any]:
     """`branches` written in turn as the trunk call `read`'s, but those `_LeftAlone`. What
     a claim raises for a branch (`_of_a_claim`) names the branch's namespace, which
-    `code.repos` may hide from the caller. The call refuses instead with one text that
-    names the trunk, the same for every branch, and with nothing of the claim's refusal
-    chained to it."""
+    `code.repos` may hide from the caller. The call refuses instead in the words of
+    `_for_the_trunk`, with nothing of the claim's refusal chained to it."""
     written: list[Any] = []
     for branch in branches:
         try:
@@ -2171,11 +2254,7 @@ async def _write_branches(
         except (GrantBusyError, BackendUnavailableError) as e:
             if not _of_a_claim(e):
                 raise
-            raise GrantBusyError(
-                f"a branch of {quoted_name(read.trunk.namespace)} could not be claimed or "
-                "changed in time; send it again",
-                retry_after_s=int(e.extra.get("retry_after_s") or 1),
-            ) from None
+            raise _for_the_trunk(e, read.trunk.namespace) from None
         written.append(branch)
     return written
 
@@ -2186,13 +2265,21 @@ def _of_a_claim(e: LoomServerError) -> bool:
     return isinstance(e, GrantBusyError) or e.extra.get("operation") == "grant_change"
 
 
-def _row_access(row: dict[str, Any] | None) -> tuple[str, str] | None:
-    """A directory row's classification and join policy as stored; None for no row."""
-    from server.identity.domain.join_policy import effective_join_policy
-
-    if row is None:
-        return None
-    return str(row.get("classification") or ""), effective_join_policy(row)
+def _for_the_trunk(e: LoomServerError, trunk: str) -> LoomServerError:
+    """What a claim raised for a branch of `trunk` (`_of_a_claim`), with its kind and its
+    marks and one text that names the trunk alone, the same for every branch. A busy
+    claim stays a `GrantBusyError` with its retry hint: the branch was not changed. A
+    claim that could not be taken, and a change that ran out of its bound, stay a
+    `BackendUnavailableError` of `grant_change` with the hint and `outcome_unknown`: a
+    change cut at a write may be in force."""
+    text = (
+        f"a branch of {quoted_name(trunk)} could not be claimed or changed in time; send it again"
+    )
+    refused = (
+        GrantBusyError(text) if isinstance(e, GrantBusyError) else BackendUnavailableError(text)
+    )
+    refused.extra = dict(e.extra)
+    return refused
 
 
 async def _hold_to(
@@ -2203,21 +2290,29 @@ async def _hold_to(
     current: dict[str, Any] | None,
 ) -> None:
     """Under `cfg`'s claims, that a write of the trunk call `read` still holds to what the
-    call read. The trunk's directory row must be as the call expects (`row` on the trunk
-    itself), else `_TrunkChanged`: what the call filled in from it, and its order, are
-    stale. The trunk itself must have no branch the call did not list
-    (`_require_branches_listed`). A branch, as its `row` and registry row `current` stand,
-    must take the trunk's readers as the call read them, else `_LeftAlone`: one turned
-    off or set apart keeps its own access, and the trunk's confirm never opens it."""
+    call read. The trunk's directory row and registry row must store the access the call
+    expects (`row` and `current` on the trunk itself, else read here, in order), else
+    `_TrunkChanged`: what the call filled in from them, and its order, are stale. The
+    trunk itself must have no branch the call did not list (`_require_branches_listed`).
+    A branch, as it stands by its entry, its `row` and its registry row `current`
+    (`_standing`), must take the trunk's readers as the call read them, else
+    `_LeftAlone`: one turned off or set apart keeps its own access, and the trunk's
+    confirm never opens it."""
     top = read.trunk
     on_trunk = top.namespace == cfg.namespace
-    trunk_row = row if on_trunk else await _directory_row(ch, top.org, top.namespace)
-    if _row_access(trunk_row) != read.row:
+    if on_trunk:
+        stored = _stored_access(row, current)
+    else:
+        # NOT_A_REPO for a trunk removed since the call read it, which names the trunk.
+        stored = _stored_access(
+            await _directory_row(ch, top.org, top.namespace), await reg.live_row(top, ch)
+        )
+    if stored != read.stored:
         raise _TrunkChanged
     if on_trunk:
         await _require_branches_listed(read, ch)
         return
-    cls, pol = _standing(cfg, row)
+    cls, pol = _standing(cfg, row, current)
     branch = inheritance.BranchAccess(
         field=inheritance.field_of(_held_inheritance(cfg, current)),
         classification=cls,
@@ -2301,8 +2396,8 @@ async def _write_access(
             raise
         if trunk_read is not None:
             await _hold_to(trunk_read, ch, cfg, row, current)
-        # Restricted by the snapshot or by the row read here, which may be newer.
-        was_class, was_policy = _standing(cfg, row)
+        # Restricted by the entry or by a row read here, which may be newer.
+        was_class, was_policy = _standing(cfg, row, current)
         cls, pol = cls or was_class, pol or was_policy
         _require_not_restricted_open(cls, pol)
         # Never a branch of a trunk call: `_hold_to` left one this write would open.
@@ -2589,7 +2684,7 @@ async def _kept_access(ch: Any, cfg: Any, current: dict[str, Any] | None) -> tup
     stands, which the access row then holds."""
     if current:
         return str(current.get("classification") or ""), str(current.get("join_policy") or "")
-    return _standing(cfg, await _directory_row(ch, cfg.org, cfg.namespace))
+    return _standing(cfg, await _directory_row(ch, cfg.org, cfg.namespace), None)
 
 
 async def _inheritance_preview(cfg: Any, trunk: Any, access: tuple[str, str]) -> InheritancePreview:

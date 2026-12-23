@@ -15276,22 +15276,33 @@ in ClickHouse as before.
      on a trunk reads the registry again under the trunk's claims and answers 503
      `GRANT_BUSY`, before it writes the trunk, where the trunk has a branch the call did
      not find. A narrowing of a trunk that N serves tries every branch of the trunk and
-     writes each one that takes the trunk's readers by its rows under its own claims:
-     the classification snapshot and the replica's copy of the registry may be older
-     than a change another replica made. A branch the call would have to open is left as
-     it is and opened only by a call of its own. Where a branch's claims are not free
-     within the claim wait, or its change does not finish in time, N answers 503
-     `GRANT_BUSY` in words that name the trunk alone. An N-1 replica makes none of these
-     reads and gives none of these answers, and its refusal for a branch's claim names
-     the branch. The access change, the removal and the registrar of either build hold
-     the entry's account claim, so a branch add N serves is ordered with each of them,
-     whichever build serves it. A branch add cut off at its write leaves every
+     writes each one that takes the trunk's readers by its entry, its directory row and
+     its registry row, the two rows read under the branch's own claims: the
+     classification snapshot and the replica's copy of the registry may be older than a
+     change another replica made. A branch the call would have to open is left as it is
+     and opened only by a call of its own, and one removed while the call ran is passed
+     over. Where a branch's claims stay busy for the claim wait, N answers 503
+     `GRANT_BUSY`. Where they cannot be taken, or the branch's change does not finish in
+     time, N answers 503 `BACKEND_UNAVAILABLE`, with `outcome_unknown` where the change
+     was cut off at a write. Each of these refusals names the trunk alone. An N-1
+     replica makes none of these reads and gives none of these answers. Its narrowing
+     writes the branches its classification snapshot says take the trunk's readers. Its
+     refusal for a branch's claim names the branch, and so does its `NOT_A_REPO` for a
+     branch removed while the call ran. Its `code.repo.add_branch` reads what the branch
+     takes before it asks the remote and holds no claim of the entry: the branch it
+     registers keeps the access its entry had at that read, whatever change of the entry
+     either build served since, and a trunk change that N serves meanwhile does not find
+     it. So the order of a branch add with its entry's access changes and removal holds
+     for a branch added through a replica of build N, and for every branch once every
+     replica runs N. The access change, the removal and the registrar of either build
+     hold the entry's account claim, so a branch add N serves is ordered with each of
+     them, whichever build serves it. A branch add cut off at its write leaves every
      claim it holds to expire, the entry's among them, since the insert may still land
      with the access it read: for up to 60 seconds after the add took the claim, an
      access change or a removal of that entry by either build, and a branch add from it
      by N, answers 503 `GRANT_BUSY`. A call is answered by the build of the replica it
-     reaches, so this holds for every call once every replica runs N. Nothing is stored,
-     so a rollback needs no step. `tests/unit/test_code_repo_self_service.py` and
+     reaches. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_code_repo_self_service.py` and
      `tests/unit/test_set_access_inheritance.py` check N's side; the mixed-version gate
      does not check this rule.
 

@@ -167,8 +167,9 @@ Rules:
   entry takes the entry's configuration, token included, under the classification and
   join rule a maintainer has set for it with `code.repo.set_access`. Either branch is
   also restricted where the entry's directory row is. It is open to join only where
-  neither the entry nor its directory row asks for more, and `closed` where the directory
-  row is; otherwise a join waits for approval. When neither
+  neither the entry nor its rows ask for more. It is `closed` where the entry's directory
+  row is and, for an entry with no directory row, where its registry row is. Otherwise a
+  join waits for approval. When neither
   the sealing root nor `LOOM_SEALING_SECRET_PREVIOUS` opens the stored token,
   `code.repo.add_branch` answers `CREDENTIAL_REFUSED` before it asks the remote: the
   branch would be registered without a token. Ask the operator to set
@@ -1245,7 +1246,9 @@ readers while the call runs keeps its own access too. A narrowing change writes 
 branches before the trunk, so a call that stops part way leaves no branch wider than its
 trunk; repeat it. It does not go by the server's copy of the classifications and join
 rules, which can be 30 seconds old: it tries every branch of the trunk and changes each
-one that takes the trunk's readers by its own rows. A branch the change would have to open
+one that takes the trunk's readers by its own rows. A branch is restricted where its
+directory row or its registry row is, and its join rule is its directory row's or, with
+no directory row, its registry row's. A branch the change would have to open
 is left as it is, with no `confirm` asked for it, and is opened only by a call on its own
 namespace. A widening change writes the trunk first, so a call that stops part way leaves
 each branch it had not reached with its own, narrower access: repeated, the call names
@@ -1254,13 +1257,21 @@ own. A call that finds the trunk's access changed while it ran answers 503 `GRAN
 send it again. So does a call that finds, as it writes the trunk, a branch registered
 since it found the trunk's branches: sent again, it finds that branch, changes it where
 the branch takes the trunk's readers and leaves it otherwise. So does a call that cannot
-take, within 10 seconds, the claim of the trunk or of a branch it tries, or whose change
-of a branch does not finish in time: a branch add cut off at its write holds its entry's
-claim for up to 60 seconds. Where a branch is the cause, the refusal names the trunk
-alone, whether or not `code.repos` lists that branch to you. A branch removed since the
-call found it is passed over. The audit row names every branch the call changed, and
-`audit.list` names to each reader only the branches `code.repos` lists to that reader,
-counting the others in `hidden_branches`.
+take, within 10 seconds, the claim of the trunk or of a branch it tries: a branch add cut
+off at its write holds its entry's claim for up to 60 seconds. One busy branch refuses
+the whole call, and a narrowing change takes the claim of every branch of the trunk, so
+changes that keep one branch's claim busy hold back the trunk's narrowing until they
+stop. A call whose claim cannot be taken at all, or whose change of a branch does not
+finish in time, up to 20 seconds for each branch, answers 503 `BACKEND_UNAVAILABLE`,
+with `outcome_unknown: true` where the change was cut off at a write and may be in
+force: read the repository's access with `code.repos` before sending it again. Where a
+branch is the cause, the refusal names the
+trunk alone, whether or not `code.repos` lists that branch to you. A branch removed since
+the call found it is passed over. The audit row of a call that succeeds names every
+branch that call changed, and `audit.list` names to each reader only the branches
+`code.repos` lists to that reader, counting the others in `hidden_branches`. A refused
+call writes no audit row: the branches a narrowing change wrote before it was refused
+stay narrowed and, when the call is sent again, are named in `left_unchanged`.
 
 `code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
 trunk, and empty where the repository has no trunk, on a branch registered before its

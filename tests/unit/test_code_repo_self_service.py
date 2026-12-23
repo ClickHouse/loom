@@ -2457,6 +2457,97 @@ async def test_a_branch_is_open_to_join_only_where_both_of_its_entry_s_rows_are(
     assert (branch["classification"], branch["join_policy"]) == ("standard", "approval")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", [False, True], ids=["added-from-the-page", "an-operator-s"])
+async def test_a_branch_of_an_entry_closed_by_its_registry_row_alone_is_closed(
+    plane, monkeypatch: pytest.MonkeyPatch, configured: bool
+) -> None:
+    """Fails when the branch of an entry that its registry row closes, and that has no
+    directory row, takes join requests: the entry keeps no `closed` of that row, so by
+    the entry alone the branch is joined by approval. With no directory row to hold the
+    rule a join reads, the registry row read with the entry does. The entry is one added
+    from the page, or an operator's under its maintainer's access row."""
+    from server.identity.app import namespace_classification as nc
+
+    nc.reset()  # this process's classification snapshot outlives a test
+    if configured:
+        source = "code-clickhouse"
+        access = {
+            "org": ORG,
+            "namespace": source,
+            "repo": "ClickHouse/ClickHouse",
+            "row_kind": "access",
+            "classification": "standard",
+            "join_policy": "closed",
+            "active": True,
+        }
+        plane.ch.inserted.append(("loom.code_repos", [access]))
+    else:
+        source = "code-widgets"
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="approval")
+        )
+        # `code.repo.add` takes no `closed`: the row holds it as an access change stores it.
+        _registered(plane)[0]["join_policy"] = "closed"
+    assert _directory(monkeypatch) == {}
+
+    out = await admin.handle_code_repo_add_branch(_release(source))
+
+    branch = _registered(plane)[-1]
+    assert branch["git_branch"] == "release/1.2"
+    assert (out.classification, out.join_policy) == ("standard", "closed")
+    assert (branch["classification"], branch["join_policy"]) == ("standard", "closed")
+
+
+@pytest.mark.asyncio
+async def test_a_branch_add_cut_off_at_its_write_leaves_its_entry_s_claim_to_expire(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch add cut off at its write releases a claim it holds: the insert
+    may still land with the access the add read, so the entry's account claim, the
+    branch's own and the repository branch's are left to expire. Until then an access
+    change of the entry and another branch add from it answer GRANT_BUSY and write
+    nothing."""
+    from server.auth import grant_claims
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    _access_writes(plane, monkeypatch)
+    sent = asyncio.Event()
+
+    async def _never_answered(**_: Any) -> None:
+        sent.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(reg, "insert_entry", _never_answered)
+    add = asyncio.create_task(admin.handle_code_repo_add_branch(_release()))
+    await asyncio.wait_for(sent.wait(), 30)
+    added = "code-widgets-release-1-2"
+    (write,) = [t for t in asyncio.all_tasks() if t.get_name() == f"code.repo.add {added}"]
+    write.cancel()  # the server stops without waiting for the insert's answer
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(add, 30)
+
+    remote = reg.remote_for("acme/widgets")
+    of_branch = admin._branch_claim_key("acme/widgets", remote, "release/1.2")
+    left = {grant_claims._account(ORG, name)[0] for name in ("code-widgets", added, of_branch)}
+    assert claims.held == left
+    monkeypatch.setattr(grant_claims, "WAIT_S", 0.05)
+    with pytest.raises(GrantBusyError):
+        await _restrict_widgets()
+    with pytest.raises(GrantBusyError):
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.3")
+        )
+    assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
+    assert _access_of(plane, "code-widgets") == ("standard", "open")
+    assert claims.held == left
+
+
 def _access_writes(plane: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
     """`code.repo.set_access` over the plane's rows, for an entry `code-widgets` that is
     standard and open: the handler, its claims, its reads of the registry and its order

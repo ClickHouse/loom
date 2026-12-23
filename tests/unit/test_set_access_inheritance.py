@@ -22,7 +22,7 @@ from server.code.api.models_repos import CodeRepoSetAccessInput
 from server.code.app import repo_admin as h
 from server.code.app import repos as repos_app
 from server.code.app.audit_names import listed_namespaces
-from server.code.app.index import maintainers
+from server.code.app.index import maintainers, registry
 from server.code.app.index import repo_registry as reg
 from server.code.domain import inheritance
 from server.code.domain.index import repos
@@ -51,7 +51,9 @@ B2 = "code-app-2-0"
 BRANCH_ACCESS, RESET = nc.branch_access, nc.reset
 
 
-def _cfg(ns: str, branch: str, *, classification: str, inherits: bool | None) -> Any:
+def _cfg(
+    ns: str, branch: str, *, classification: str, inherits: bool | None, source: str = "registry"
+) -> Any:
     return repos.RepoConfig(
         org=ORG,
         namespace=ns,
@@ -62,7 +64,7 @@ def _cfg(ns: str, branch: str, *, classification: str, inherits: bool | None) ->
         path_prefixes=(),
         github_token="",
         classification=classification,
-        source="registry",
+        source=source,
         inherits_trunk_access=inherits,
     )
 
@@ -71,15 +73,18 @@ def _cfg(ns: str, branch: str, *, classification: str, inherits: bool | None) ->
 class World:
     """A repository whose trunk and two branches start with one classification: B3 takes
     the trunk's readers and B1 is set not to. `classes` and `policies` are each namespace's
-    access; `grants` its live grants; `events` the registry writes, reads and maintainer
+    access, as its registry row and its directory row both store it; `rowless` the
+    namespaces that have no directory row, whose first one a write records in
+    `first_rows`; `configured` the operator's entries, the others being added from the
+    page; `grants` its live grants; `events` the registry writes, reads and maintainer
     syncs in order; `hidden` the branches `code.repos` hides from the caller; `on_read`
     what another call changes once a namespace's directory row has been read; `branches`
     the trunk's branches as the registry lists them; `registry_unread` whether the
     registry read a trunk's write makes under its claims fails; `unread` the namespaces
     whose join rule the classification snapshot does not hold; `stale` the classification
     and join rule the snapshot still holds for a namespace whose rows another process has
-    changed since; `entries` the classification of a namespace's registry entry where it
-    differs from its directory row; `claimed` the namespaces whose account claim a write
+    changed since; `entries` the classification of a namespace's entry, as this process
+    holds it, where it differs from its rows; `claimed` the namespaces whose account claim a write
     asked for, in order; `refusing` what asking for a namespace's account claim raises;
     `removed` the branches whose registry row is gone."""
 
@@ -103,6 +108,9 @@ class World:
     claimed: list[str] = field(default_factory=list)
     refusing: dict[str, Callable[[str, str], Awaitable[None]]] = field(default_factory=dict)
     removed: set[str] = field(default_factory=set)
+    rowless: set[str] = field(default_factory=set)
+    first_rows: list[tuple[str, bool, str]] = field(default_factory=list)
+    configured: set[str] = field(default_factory=set)
     fail_on: str = ""
     org_admin: bool = True
     own_admin: bool = True
@@ -125,6 +133,7 @@ class World:
             branch,
             classification=self.entries.get(ns, self.classes[ns]),
             inherits=held == 1 if held != 2 else None,
+            source="config" if ns in self.configured else "registry",
         )
 
     def access(self, cfg: Any) -> BranchAccess:
@@ -168,11 +177,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             "inherits_trunk_access": w.fields[cfg.namespace],
         }
 
-    async def directory_row(_ch: Any, _org: str, ns: str) -> dict[str, Any]:
+    async def directory_row(_ch: Any, _org: str, ns: str) -> dict[str, Any] | None:
         row = {"classification": w.classes[ns], "join_policy": w.policies[ns], "kind": "code"}
         if ns in w.on_read:
             w.on_read.pop(ns)()
-        return row
+        return None if ns in w.rowless else row
+
+    async def first_row(_ch: Any, *, namespace: str, restricted: bool, join_policy: str, **_k: Any):
+        w.first_rows.append((namespace, restricted, join_policy))
+        w.rowless.discard(namespace)
 
     async def refresh(*_a: Any, **_k: Any) -> list[Any]:
         w.events.append("refresh")
@@ -220,6 +233,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(h, "restrict_entry", lambda cfg: None)
     monkeypatch.setattr(h, "_directory_row", directory_row)
     monkeypatch.setattr(h, "_write_directory_access", none)
+    monkeypatch.setattr(registry, "insert_first_row", first_row)
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
     monkeypatch.setattr(reg, "read_registry", read_registry)
     monkeypatch.setattr(reg, "live_row", live_row)
@@ -598,6 +612,167 @@ async def test_a_narrowing_reaches_a_branch_where_an_entry_differs_from_its_dire
     assert (out.applied_to, out.left_unchanged) == ([B3], [B1])
 
 
+def _without_directory_row(world: World, ns: str, *, configured: bool) -> None:
+    """`ns` has its registry row and no directory row, so the classification snapshot
+    holds no join rule for it: an operator's entry (`configured`) that no ingest pass
+    has registered, whose registry row is its maintainer's access row and decides
+    nothing about its trunk's readers; or a branch added from the page whose
+    registration failed at the add."""
+    world.rowless.add(ns)
+    world.unread.add(ns)
+    if configured:
+        world.configured.add(ns)
+        world.fields[ns] = inheritance.UNDECIDED
+
+
+_SOURCES = pytest.mark.parametrize(
+    "configured", [True, False], ids=["an-operator-s-entry", "a-branch-added-from-the-page"]
+)
+
+
+@pytest.mark.asyncio
+@_SOURCES
+async def test_a_narrowing_leaves_a_branch_closed_by_its_registry_row_alone(
+    world: World, configured: bool
+) -> None:
+    """Fails when a trunk's narrowing writes a branch that its registry row closes and
+    that has no directory row: the entry, as the process holds it, keeps no `closed`, so
+    by the entry alone the branch reads as joined by approval, takes the trunk's readers,
+    and is written `approval` over `closed`. Its registry row, read under its claims,
+    sets it apart: it keeps its own access and readers."""
+    _without_directory_row(world, B3, configured=configured)
+    world.policies[B3] = "closed"
+    out = await _call(TRUNK, classification="restricted")
+    assert B3 in world.claimed
+    assert world.writes == [(TRUNK, "restricted", "approval", None)]
+    assert (out.applied_to, out.left_unchanged) == ([], [B1, B3])
+    assert (world.classes[B3], world.policies[B3]) == ("standard", "closed")
+    assert world.first_rows == []
+
+
+@pytest.mark.asyncio
+@_SOURCES
+async def test_a_narrowing_writes_a_branch_with_no_directory_row_that_takes_the_trunk_s_readers(
+    world: World, configured: bool
+) -> None:
+    """Fails when a trunk is restricted past a branch that has no directory row and takes
+    the trunk's readers by its registry row: an operator's entry that sets no value takes
+    the decided one, and a branch added from the page its stored one. The operator's
+    entry gets the access in its registry row alone, and the branch added from the page
+    its first directory row too."""
+    _without_directory_row(world, B3, configured=configured)
+    out = await _call(TRUNK, classification="restricted")
+    assert world.writes == [
+        (B3, "restricted", "approval", None),
+        (TRUNK, "restricted", "approval", None),
+    ]
+    assert (out.applied_to, out.left_unchanged) == ([B3], [B1])
+    assert world.first_rows == ([] if configured else [(B3, True, "approval")])
+
+
+def _restricted_by_its_registry_row_alone(world: World, ns: str) -> None:
+    """Another process restricted `ns`, which has no directory row: its registry row says
+    so, and this process's copy of the registry and its classification snapshot still
+    hold it standard."""
+    world.rowless.add(ns)
+    world.classes[ns] = "restricted"
+    world.entries = {ns: "standard"}
+    world.stale = {ns: ("standard", "approval")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("join_policy", ["closed", "open"], ids=["a-narrowing", "a-widening"])
+async def test_a_trunk_call_leaves_a_branch_its_registry_row_alone_restricts(
+    world: World, join_policy: str
+) -> None:
+    """Fails when a join rule change of a standard trunk writes a branch that its live
+    registry row restricts, because the entry as this process holds it reads standard
+    and the branch has no directory row to say otherwise: the branch would be written
+    standard, opened to the trunk's readers with no confirm. The registry row read under
+    the branch's claims decides: the branch is classified otherwise than the trunk, so it
+    is left as it is."""
+    _restricted_by_its_registry_row_alone(world, B3)
+    out = await _call(TRUNK, join_policy=join_policy)
+    assert B3 in world.claimed
+    assert world.writes == [(TRUNK, "standard", join_policy, None)]
+    assert (out.applied_to, out.left_unchanged) == ([], [B1, B3])
+    assert (world.classes[B3], world.policies[B3]) == ("restricted", "approval")
+    assert world.first_rows == []
+
+
+@pytest.mark.asyncio
+async def test_a_branch_its_registry_row_alone_restricts_is_opened_only_with_its_own_confirm(
+    world: World,
+) -> None:
+    """Fails when a call on a branch that its live registry row restricts, and that this
+    process's copy of the registry holds standard, opens it without `confirm`: by a call
+    that asks for standard, or by one that changes the join rule alone and writes the
+    classification of the stale entry back. The row read under the claims decides: the
+    opening asks for the branch's own confirm, and a join rule change keeps the branch
+    restricted."""
+    _restricted_by_its_registry_row_alone(world, B3)
+    with pytest.raises(ValidationError) as e:
+        await _call(B3, classification="standard")
+    assert e.value.to_detail()["code"] == "CONFIRM_REQUIRED" and world.writes == []
+    out = await _call(B3, join_policy="closed")
+    assert world.writes == [(B3, "restricted", "closed", inheritance.NO)]
+    assert world.first_rows == [(B3, True, "closed")]
+    assert (out.previous_classification, out.classification) == ("restricted", "restricted")
+    out = await _call(B3, classification="standard", confirm=B3)
+    assert world.writes[-1] == (B3, "standard", "closed", None)
+    assert out.previous_classification == "restricted"
+
+
+@pytest.mark.asyncio
+async def test_a_call_on_a_branch_keeps_the_closed_join_rule_its_registry_row_alone_holds(
+    world: World,
+) -> None:
+    """Fails when a call that restricts a branch and sets no join rule writes `approval`
+    over the `closed` its registry row holds, the branch having no directory row: the
+    entry keeps no `closed`, and the rule the call leaves out is the one that stands."""
+    _without_directory_row(world, B1, configured=True)
+    world.policies[B1] = "closed"
+    await _call(B1, classification="restricted")
+    assert world.writes == [(B1, "restricted", "closed", None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("opening", "written"),
+    [(False, []), (True, [TRUNK])],
+    ids=["before-the-trunk-s-write", "after-it"],
+)
+async def test_a_trunk_whose_registry_row_alone_changed_after_it_was_read_refuses_the_call(
+    world: World, opening: bool, written: list[str]
+) -> None:
+    """Fails when a trunk call writes a branch although the trunk's registry row changed
+    since the call read it, the trunk being an operator's entry with no directory row to
+    show the change: B3 would be written with the join rule the call read under a trunk
+    another call has closed. Before the trunk's own write the row must be as the call
+    read it, and after it as that write left it. Sent again, a narrowing takes the
+    `closed` the registry row holds, which the entry does not keep."""
+    # The snapshot holds the trunk's join rule, as this process noted it at a change.
+    world.rowless.add(TRUNK)
+    world.configured.add(TRUNK)
+    if opening:
+        world.classify("restricted")
+    change = {"classification": "standard", "confirm": TRUNK} if opening else {}
+    world.on_read = {B3: lambda: world.policies.update({TRUNK: "closed"})}
+    with pytest.raises(GrantBusyError) as e:
+        await _call(TRUNK, **{"classification": "restricted", **change})
+    assert e.value.to_detail()["message"] == (
+        f"the access of {quoted_name(TRUNK)} changed while this call ran; send it again"
+    )
+    assert [ns for ns, *_ in world.writes] == written
+    assert world.policies[B3] == "approval" and world.first_rows == []
+    if not opening:
+        await _call(TRUNK, classification="restricted")
+        assert world.writes == [
+            (B3, "restricted", "closed", None),
+            (TRUNK, "restricted", "closed", None),
+        ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("refusal", ["held", "unclaimable", "out-of-time", "cut-at-a-write"])
 @pytest.mark.parametrize(
@@ -621,9 +796,11 @@ async def test_a_trunk_call_refused_for_a_branch_s_claim_names_the_trunk_alone(
     """Fails when a trunk call that cannot take a branch's claim, or keep it to the end of
     the branch's change, is refused in the claim's words, which name the branch: the
     caller may hold nothing on it, and the answer of a call that succeeds names only the
-    branches `code.repos` lists to the caller. The refusal names the trunk and is the
-    same for a hidden branch and a listed one, whichever of the claim's refusals it was;
-    its detail, its chain and the line the ledger keeps of it hold no branch."""
+    branches `code.repos` lists to the caller. The refusal names the trunk in one text,
+    the same for a hidden branch and a listed one, whichever of the claim's refusals it
+    was; its detail, its chain and the line the ledger keeps of it hold no branch. Fails
+    too when the refusal loses the claim's kind or a mark of it: a busy claim says the
+    branch was not changed, and a change cut at a write says it may be in force."""
 
     async def take(*_a: Any, **_k: Any) -> None:
         if refusal == "unclaimable":
@@ -646,16 +823,29 @@ async def test_a_trunk_call_refused_for_a_branch_s_claim_names_the_trunk_alone(
     assert branch in str(claim.value)
     world.refusing = {branch: refuse}
     world.hidden = {branch} if hidden else set()
-    with pytest.raises(GrantBusyError) as e:
+    with pytest.raises((GrantBusyError, BackendUnavailableError)) as e:
         await _call(TRUNK, join_policy=join_policy)
+    of_the_change = {"operation": "grant_change", "outcome_unknown": False, "retry_after_s": 1}
+    kind, marks = {
+        "held": (GrantBusyError, {"retry_after_s": 1}),
+        "unclaimable": (BackendUnavailableError, of_the_change),
+        "out-of-time": (BackendUnavailableError, of_the_change),
+        "cut-at-a-write": (
+            BackendUnavailableError,
+            {"operation": "grant_change", "outcome_unknown": True, "retry_after_s": 10},
+        ),
+    }[refusal]
+    assert type(e.value) is kind and isinstance(claim.value, kind)
     assert e.value.to_detail() == {
-        "code": "GRANT_BUSY",
+        "code": kind.code,
         "message": (
             f"a branch of {quoted_name(TRUNK)} could not be claimed or changed in time; "
             "send it again"
         ),
-        "retry_after_s": 10 if refusal == "cut-at-a-write" else 1,
+        **marks,
     }
+    assert e.value.extra == claim.value.extra
+    assert e.value.headers() == {"Retry-After": str(marks["retry_after_s"])}
     assert e.value.__cause__ is None and e.value.__suppress_context__
     assert branch not in str(e.value) and branch not in " ".join(bounded_error(e.value))
     assert world.claimed[-1] == branch
