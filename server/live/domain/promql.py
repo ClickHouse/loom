@@ -20,11 +20,11 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import lru_cache
 from typing import Any, ClassVar, Final, Literal, Protocol
 
 from server.core.caller_regex import compile_caller_regex
 from server.core.errors import ValidationError
+from server.core.ttl_cache import memo
 from server.live.domain import spec
 from server.live.domain.model import ADHOC_OPERATION, Limits, Operation, Param, Spec
 from server.live.domain.spec import Bound, SpecRefusal, StatementRules
@@ -638,7 +638,7 @@ def render_template(template: str, params: Mapping[str, Any], types: Mapping[str
 # ---- matchers on answered series
 
 
-@lru_cache(maxsize=256)
+@memo(maxsize=256)
 def _compiled(pattern: str) -> Any:
     """A matcher's regular expression as Prometheus 3 compiles it: RE2, with `.`
     matching a newline (anchored as `^(?s:…)$`). Prometheus 2 anchors `^(?:…)$`, so

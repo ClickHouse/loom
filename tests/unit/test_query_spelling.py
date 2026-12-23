@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.core.tenant_pool import TenantPool
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import query_spelling as app
@@ -198,6 +200,59 @@ def test_an_answer_is_reused_for_the_same_bounds_and_words(monkeypatch):
     other_user = _input().model_copy(update={"user_id": "u2"})
     asyncio.run(_spellings(other_user))
     assert calls == ["u1", "u2"]
+
+
+# The namespace's scope with nothing left out, and one leaving out the rows of a lapsed entry.
+_PLAIN = LabelScope(targets=("ns",))
+_HIDING = LabelScope(targets=("ns",), unheld={"ns": ("finance#0:default_label",)})
+
+
+def _loads(monkeypatch, scope: list[LabelScope]) -> None:
+    """A loader answering `scope[0]` as the request's scope of the namespace."""
+
+    async def load(_org: str, _targets: tuple[str, ...] | None) -> LabelScope:
+        return scope[0]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+def test_a_narrowed_answer_is_kept_per_label_scope(monkeypatch):
+    """Fails when spellings counted under one label scope serve a reader of the same
+    namespace and filters under another: the rows each may read differ."""
+    scanned = []
+
+    async def spelling_rows(_ch, q, _tokens):
+        scanned.append(q.label)
+        return {"DataLakeCatalog": 7}
+
+    monkeypatch.setattr(app, "spelling_rows", spelling_rows)
+    monkeypatch.setattr(app, "get_client", lambda: None)
+    current = [_PLAIN]
+    _loads(monkeypatch, current)
+    for scope in (_PLAIN, _HIDING, _PLAIN, _HIDING):
+        current[0] = scope
+        asyncio.run(_spellings(_input()))
+    assert scanned == [_PLAIN, _HIDING]
+
+
+def test_a_scope_that_leaves_rows_out_never_reads_the_rollup(monkeypatch):
+    """Fails when a whole-namespace reader whose label scope leaves rows out takes the
+    roll-up's counts, which count the rows it may not read."""
+    scanned = []
+
+    async def scan(_ch, q, _tokens):
+        scanned.append(q.label)
+        return {}
+
+    async def rollup(*_a):
+        raise AssertionError("the roll-up counts the rows the scope leaves out")
+
+    monkeypatch.setattr(app, "spelling_rows", scan)
+    monkeypatch.setattr(app, "namespace_spelling_rows", rollup)
+    monkeypatch.setattr(app, "get_client", lambda: None)
+    _loads(monkeypatch, [_HIDING])
+    assert asyncio.run(_spellings(_input(read_scope="namespace"))) == {}
+    assert scanned == [_HIDING]
 
 
 def test_memory_search_query_spelling_max_words_zero_reads_nothing(monkeypatch):

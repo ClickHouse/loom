@@ -676,7 +676,10 @@ dashboard, never an agent's. The reads of what an org trusts (`org.sso.get`,
 `org.issuers.get`, `org.domain.list`) are hidden with their writes, and so are the org's
 accounts (`admin.users`) and its repair queue of failed projections
 (`ops.projection_failures.*`). `org.retention` and `org.model_calls`, which each read one
-value, and `extraction_policy.get` stay callable. `blacklist.add` serves a namespace's
+value, and `extraction_policy.get` stay callable, and so does
+`delegation.admin_consent.list`, which lists the org's group consents cut to the admin's
+view; granting one and ending one (`delegation.admin_consent.set`,
+`delegation.admin_consent.revoke`) are hidden. `blacklist.add` serves a namespace's
 pattern and refuses `scope` `org` or `global` with `OP_NOT_ON_MCP`: a pattern for a whole
 org or deployment is an administrator's. Every other op that declares the `org_admin` or
 `platform_admin` role, and every other op of the `org`, `person` and `instance` groups, is
@@ -778,10 +781,13 @@ that is audited or needs more than the viewer role, and `assistant.ask`, which i
 idempotent) answers `UNKNOWN_OP` with an `error` that names the read-only connection and
 `?toolset=core+context`, with `did_you_mean`, `ops` and `hint`, and nothing runs. A
 direct `tools/call` of such an op's tool by name gets the same refusal at the same point,
-before the call's namespace screen, so the answer is the same whatever org or namespace
-the call names: the read-only rule binds the connection, whatever the token's role. HTTP
-has no toolset and serves each op by role. `readonly` keeps its own rule: every op that
-is not hidden stays callable by tool name there.
+before the call's namespace screen or anything else of the call runs, so the answer is
+the same whatever org or namespace the call names. The read-only rule binds the
+connection for every token: any role, a bot's own token, a trusted bot acting for a
+person and a bot holding a person's delegation. An op kept off MCP answers
+`OP_NOT_ON_MCP` on both paths instead. Each refusal is a ledger row of the op with its
+code. HTTP has no toolset and serves each op by role. `readonly` keeps its own rule:
+every op that is not hidden stays callable by tool name there.
 
 `core+context` and `coding+context` list the other roster's tools, and `loom_fetch` and
 `loom_query` with their fixed sets, and their `loom_search` lists the fixed set followed by

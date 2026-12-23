@@ -507,6 +507,10 @@ _INSTEAD: dict[str, str] = {
     "audit.reads": operator_read(
         "on the dashboard's Audit log → Reads tab", "the CLI's `loom call` with this operation"
     ),
+    "compliance.export": operator_read(
+        "on the dashboard's Audit log → Evidence pack tab",
+        "`loom compliance export --from <date> --to <date>`",
+    ),
     # Each erases the namespace it removes, and no call here starts an erasure wider than
     # one session: the row names where its admin does it.
     "collection.delete": person_decision(

@@ -2033,7 +2033,11 @@ created before owner claims: a platform admin issues one with
   every write that landed. When they are exactly one active SSO-only account in the claim's
   org naming the email, the account the email's SSO sign-in resolves to, the redeem spends
   the claim and makes that account an org admin, writing no account; one whose subject is
-  revoked or refused by SCIM is refused, spending nothing. An email that reaches anything
+  revoked or refused by SCIM is refused, spending nothing. When that grant fails and its
+  row may be live all the same (a commit whose answer was lost, or with no router any
+  failure but a refused lease), the page says that the person may be the org's admin and
+  the redeem writes `auth.org_owner_grant_unconfirmed` naming the org and the account, so
+  an org admin row that landed has an audit row. An email that reaches anything
   else (an account in another org, a linked password account, two owners) is refused,
   spending nothing: sign-in by a verified email lands in exactly one org of the cell and
   fails closed across two ([SCIM and sign-in across cells](#scim-and-sign-in-across-cells)).
@@ -2270,7 +2274,10 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   `org.admin.add` and `add_org_admin` write the row, sign-in reads it by key, and
   `org.admin.remove` and `remove_org_admin` revoke it and write the same cutoff as on a
   cell. Each write reads the row and writes its next version under the org's lease,
-  the directory's, so the later write wins whatever the clocks say. A refused account write
+  the directory's, so the later write wins whatever the clocks say. A grant of a live row
+  and a revocation of a revoked one write nothing, as on a cell, and the read under the
+  lease is what tells `org.admin.add` and `org.admin.remove` whether the call changed the
+  row. A refused account write
   revokes the row again, as on a cell. A grant that could not take the lease wrote nothing
   and revokes nothing; a write cut off after its insert was sent keeps the lease until its
   TTL, so a revoke of that org answers 503 `OVERLOADED` until then. The redeem's revoke of

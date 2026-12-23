@@ -1488,6 +1488,7 @@ ROUTES: dict[str, str] = {
     "/v1/auth/org-signup POST": "mails a sign-up link for an org that does not exist yet",
     "/v1/auth/security-events POST": "named",
     "/v1/auth/self-signup POST": "named",
+    "/v1/compliance/pack POST": "named",
     "/v1/connect/{kind}/start POST": "token",
     "/v1/connect/{kind}/callback GET": "named",
     "/v1/worker-connect/start POST": "token",

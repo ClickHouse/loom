@@ -24,6 +24,7 @@ Make an account of the org an org admin: it administers every standard namespace
 | `org` | `str` | The org. |
 | `subject` | `str` | The account. |
 | `is_org_admin` | `bool` | Whether the account is an org admin of the org now. |
+| `changed` | `bool \| None` | Whether this call changed the account's standing as org admin, false for a repeat that found it already so; null when the server did not say. |
 
 ## `org.admin.remove`
 
@@ -41,6 +42,7 @@ Remove an org admin of the org, ending its tokens that carry the role; the org's
 | `org` | `str` | The org. |
 | `subject` | `str` | The account. |
 | `is_org_admin` | `bool` | Whether the account is an org admin of the org now. |
+| `changed` | `bool \| None` | Whether this call changed the account's standing as org admin, false for a repeat that found it already so; null when the server did not say. |
 
 ## `org.create`
 
@@ -308,6 +310,7 @@ The org's default retention; 0 when it was never set.
 | `updated_by` | `str` | Who made the last change; "" when it was never set. |
 | `retention_changed_at` | `datetime \| None` | When the value last changed (UTC), None when it was never set. |
 | `retention_applies_by` | `datetime \| None` | When a change of the value reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
+| `changed` | `bool \| None` | Whether org.set_retention changed the stored default, false when it sent the days already stored; null from org.retention, and when the server did not say. |
 
 ## `org.scim.issue`
 
@@ -381,6 +384,7 @@ Set the org's default retention.
 | `updated_by` | `str` | Who made the last change; "" when it was never set. |
 | `retention_changed_at` | `datetime \| None` | When the value last changed (UTC), None when it was never set. |
 | `retention_applies_by` | `datetime \| None` | When a change of the value reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
+| `changed` | `bool \| None` | Whether org.set_retention changed the stored default, false when it sent the days already stored; null from org.retention, and when the server did not say. |
 
 ## `org.sso.delete`
 

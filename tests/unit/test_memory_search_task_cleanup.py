@@ -11,6 +11,9 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import handler as search_handler
 from server.memory.app.search import scope
 
+# The pre-check's namespace names, as the arm binds them (`label_scope.key_sql`).
+_NAMES = "namespace IN {lk_n:Array(String)}"
+
 
 def _input() -> MemorySearchInput:
     return MemorySearchInput(
@@ -350,7 +353,7 @@ def _key_match_reads(monkeypatch: pytest.MonkeyPatch, *, block: bool) -> Any:
 
     class _CH(_FakeCH):
         async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
-            if sql != key_match_precheck_sql():
+            if sql != key_match_precheck_sql(_NAMES):
                 return []
             state.reads += 1
             state.reading.set()

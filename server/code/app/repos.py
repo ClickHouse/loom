@@ -426,20 +426,26 @@ async def _pr_decisions(trunk: tuple[Any, str, Mapping[str, Any]]) -> CodeRepoPr
 
 async def _count_undecided(rows: list[CodeRepoSummary]) -> None:
     """The undecided decisions read back from merged PRs, counted once for every trunk
-    whose switches the rows carry. A count that cannot be read stays None, noted: the
-    switches still show."""
+    whose switches the rows carry: one read per org, under the request's label scope of
+    that org's trunks (a statement per piece of them a form field carries), a few orgs at
+    a time. A count that cannot be read stays None, noted: the switches still show."""
     shown = [(r.org, r.pr_decisions) for r in rows if r.pr_decisions is not None]
     if not shown:
         return
+    trunks: dict[str, set[str]] = {}
+    for org, switches in shown:
+        trunks.setdefault(org, set()).add(switches.namespace)
+    orgs = sorted(trunks)
     try:
-        counts = await code_plane_reads.undecided_pr_decisions(
-            sorted({(org, switches.namespace) for org, switches in shown})
+        counted = await _a_few_at_a_time(
+            lambda org: code_plane_reads.undecided_pr_decisions(org, sorted(trunks[org])), orgs
         )
     except Exception as e:  # noqa: BLE001 — the Review count is unread; the switches still show
         degradations.partial("code", "pr_decisions_undecided_unread", e)
         return
+    counts = dict(zip(orgs, counted, strict=True))
     for org, switches in shown:
-        switches.undecided = counts.get((org, switches.namespace), 0)
+        switches.undecided = counts[org].get(switches.namespace, 0)
 
 
 async def _default_branches(entries: list[Any]) -> dict[tuple[str, str], str]:
@@ -984,7 +990,8 @@ async def _inherited_roles(
 
 # Reads one listing runs side by side: per org, beside its policies and maintainers
 # statements, each holding a ClickHouse connection (a `*` token or a platform admin reads
-# once per org); per mirror, its default branch, each starting git on a cold cache.
+# once per org), and its review count's statement; per mirror, its default branch, each
+# starting git on a cold cache.
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _READS_AT_ONCE = 8
 

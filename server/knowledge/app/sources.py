@@ -565,7 +565,10 @@ async def _probe_new(
         items, backfill_days, input.credential, private=private
     )
     items = slack_sources.stamp(items, utc_now())
-    return probe, items, config, slack_sources.initial_state(items, found, config)
+    state = slack_sources.initial_state(
+        items, found, config, mining=slack_sources.add_mining(input)
+    )
+    return probe, items, config, state
 
 
 async def _probe_items(

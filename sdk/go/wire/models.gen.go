@@ -648,6 +648,7 @@ type AuditListInput struct {
 	EventType       Optional[string]   `json:"event_type,omitempty"`
 	Actor           Optional[[]string] `json:"actor,omitempty"`
 	Since           Optional[string]   `json:"since,omitempty"`
+	Until           Optional[string]   `json:"until,omitempty"`
 	Limit           *int64             `json:"limit,omitempty"`
 	Cursor          Optional[string]   `json:"cursor,omitempty"`
 	Fields          Optional[[]string] `json:"fields,omitempty"`
@@ -2334,6 +2335,9 @@ type CodeCompilerTier struct {
 type CodeContextPackInput struct {
 	Audience         Optional[string] `json:"audience,omitempty"`
 	ReplyChars       Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset      Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset  Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet         Optional[string] `json:"reply_set,omitempty"`
 	IncludeLessons   *bool            `json:"include_lessons,omitempty"`
 	LessonNamespaces *[]string        `json:"lesson_namespaces,omitempty"`
 	Org              *string          `json:"org,omitempty"`
@@ -2345,6 +2349,7 @@ type CodeContextPackInput struct {
 	Task             *string          `json:"task,omitempty"`
 	TokenBudget      *int64           `json:"token_budget,omitempty"`
 	Sections         *[]string        `json:"sections,omitempty"`
+	Page             *string          `json:"page,omitempty"`
 	IncludePerItem   json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -5170,6 +5175,34 @@ type CompletableEntry struct {
 	Visibility  *string `json:"visibility,omitempty"`
 	Title       *string `json:"title,omitempty"`
 	Description *string `json:"description,omitempty"`
+}
+
+// ComplianceExportInput is the request to compliance.export.
+type ComplianceExportInput struct {
+	Org      string    `json:"org"`
+	Since    string    `json:"since"`
+	Until    string    `json:"until"`
+	Sections *[]string `json:"sections,omitempty"`
+	ReadRows *bool     `json:"read_rows,omitempty"`
+}
+
+// ComplianceExportOutput is the response from compliance.export.
+type ComplianceExportOutput struct {
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	Org            string             `json:"org"`
+	Since          string             `json:"since"`
+	Until          string             `json:"until"`
+	Role           string             `json:"role"`
+	Scope          *string            `json:"scope,omitempty"`
+	ScopeStatement string             `json:"scope_statement"`
+	Sections       []SectionEstimate  `json:"sections"`
+	EstimatedBytes int64              `json:"estimated_bytes"`
+	MaxBytes       int64              `json:"max_bytes"`
+	KeyID          string             `json:"key_id"`
+	Stream         StreamPlan         `json:"stream"`
 }
 
 // ConfirmIn is a model used by Loom operations.
@@ -13374,6 +13407,7 @@ type KnowledgeSourceUpdateOutput struct {
 	BackfillDays     Optional[int64]                      `json:"backfill_days,omitempty"`
 	ReadFloorDays    Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice           *string                              `json:"notice,omitempty"`
+	Hint             *string                              `json:"hint,omitempty"`
 	OptoutReaction   Optional[string]                     `json:"optout_reaction,omitempty"`
 	RecordingLinks   *bool                                `json:"recording_links,omitempty"`
 	Card             Optional[SourceCardSummary]          `json:"card,omitempty"`
@@ -20743,6 +20777,7 @@ type OrgAdminChangeOutput struct {
 	Org         string             `json:"org"`
 	Subject     string             `json:"subject"`
 	IsOrgAdmin  bool               `json:"is_org_admin"`
+	Changed     Optional[bool]     `json:"changed,omitempty"`
 }
 
 // OrgAdminRemoveInput is the request to org.admin.remove.
@@ -21028,6 +21063,7 @@ type OrgRetentionOutput struct {
 	UpdatedBy          *string            `json:"updated_by,omitempty"`
 	RetentionChangedAt Optional[string]   `json:"retention_changed_at,omitempty"`
 	RetentionAppliesBy Optional[string]   `json:"retention_applies_by,omitempty"`
+	Changed            Optional[bool]     `json:"changed,omitempty"`
 }
 
 // OrgScimIssueInput is the request to org.scim.issue.
@@ -24569,6 +24605,12 @@ type SearchTraceLogRow struct {
 	Operation      *string   `json:"operation,omitempty"`
 }
 
+// SectionEstimate is a model used by Loom operations.
+type SectionEstimate struct {
+	Section string `json:"section"`
+	Bytes   int64  `json:"bytes"`
+}
+
 // SeenDecision is a model used by Loom operations.
 type SeenDecision struct {
 	Namespace string `json:"namespace"`
@@ -25890,6 +25932,12 @@ type StoredFindingDay struct {
 	RulesSkipped []string         `json:"rules_skipped"`
 	Rose         []string         `json:"rose"`
 	RuleChanged  []string         `json:"rule_changed"`
+}
+
+// StreamPlan is a model used by Loom operations.
+type StreamPlan struct {
+	Path *string                    `json:"path,omitempty"`
+	Body map[string]json.RawMessage `json:"body"`
 }
 
 // SuccessorRef is a model used by Loom operations.

@@ -2140,6 +2140,8 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_AUDIT_CHECKPOINT_MAX_SEAL_PER_PASS` | `int` | `48` |  | Most windows one pass seals; a backlog is sealed over later passes. |
 | `LOOM_AUDIT_VERIFY_SPAN_WINDOWS` | `int` | `24` |  | Most audit windows the verifier walks in one keyset read (a span); a merged part is read about once per span instead of once per window (at least 1). |
 | `LOOM_AUDIT_VERIFIER_BEHIND_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between audit verifier passes while closed windows wait to be verified (a catch-up), instead of `audit_verifier_interval_seconds`. |
+| `LOOM_COMPLIANCE_EXPORT_MAX_WINDOW_DAYS` | `int` | `366` | live | Most days one evidence pack (`compliance.export`) covers; a wider window is refused with its size and this one, 1 to 1096. |
+| `LOOM_COMPLIANCE_EXPORT_MAX_BYTES` | `int` | `2147483648` | live | Most bytes one evidence pack holds, estimated before it starts and counted while it streams; a larger pack is refused or cut short, 64 MiB to 20 GiB. |
 | `LOOM_OTEL_EXPORTER` | `'' \| 'ch' \| 'otlp'` | `''` |  | OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same service, "otlp" ships to otel_exporter_otlp_endpoint (headers: comma-separated K=V), "" = auto (otlp when the endpoint is set, else ch). |
 | `LOOM_OTEL_TRUST_SURGE_AGENTS` | `int` | `50` | live | An active agent trust that made this many agents or more in the last `otel_trust_surge_window_s` seconds counts in loom.auth.trusts_surging. |
 | `LOOM_OTEL_TRUST_SURGE_WINDOW_S` | `int` | `600` | live | Seconds of agent provisioning loom.auth.trusts_surging looks back over. |
