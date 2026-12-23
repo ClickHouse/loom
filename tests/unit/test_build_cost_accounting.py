@@ -142,12 +142,18 @@ def test_bench_efficiency_summary_and_usage_sink() -> None:
         and b.efficiency_summary([])["tokens_per_memory"] == 0.0
     )
 
+    from bench.judges import count_usage
+
     sink: dict[str, int] = {}
-    b._record_usage(sink, {"usage": {"prompt_tokens": 10, "completion_tokens": 2}})
-    b._record_usage(sink, {"usage": {"prompt_tokens": 5}})
-    b._record_usage(sink, {"no": "usage"})
-    b._record_usage(None, {"usage": {"prompt_tokens": 99}})
-    assert sink == {"tin": 15, "tout": 2, "calls": 3}
+    count_usage(sink, {"prompt_tokens": 10, "completion_tokens": 2})
+    count_usage(sink, {"prompt_tokens": 5})
+    # A reply without a usage block still counts its call, a missing or an empty one.
+    count_usage(sink, {})
+    count_usage(sink, None)
+    # The re-send of a starved reply adds its tokens to the call it re-sends.
+    count_usage(sink, {"prompt_tokens": 7, "completion_tokens": 1}, calls=0)
+    count_usage(None, {"prompt_tokens": 99})
+    assert sink == {"tin": 22, "tout": 3, "calls": 4}
 
 
 def test_extraction_yield_messages_label_is_a_fixed_range_set(

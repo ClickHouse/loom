@@ -23,8 +23,9 @@ A row leaves the served set only when:
 
 - **its writer removes it**: `memory.delete`, a same-key rewrite that supersedes it,
   `memory.apply`, `memory.clear`, `conflicts.resolve`, `blacklist.add(sweep=true)`;
-- **its writer set an expiry**: `ttl_seconds` or `valid_to` on `memory.set`,
-  `memory.touch`, `run.complete(retain="expire")`, a reflection's `expires_in_days`;
+- **its writer set an expiry**: `ttl_seconds` or `valid_to` on `memory.set` or a
+  `memory.bulk_set` entry, `valid_to` on a `memory.import` entry, `memory.touch`,
+  `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
 `run.complete`'s `retain` removes nothing. `demote` lowers the confidence of the run's
@@ -607,7 +608,10 @@ flowchart TD
   ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A saga still running
   a minute before its call's [write
   deadline](../../architecture/failure-and-recovery.md#the-write-deadline) stops there:
-  the call answers `in_progress` and the worker resumes it.
+  the call answers `in_progress` and the worker resumes it. So does a saga whose steps
+  all ran when the governance outbox refuses its receipt
+  ([evidence records](../../architecture/governance-journal.md#evidence-records)): its
+  attempt is given back, and the worker completes it once the outbox takes the record.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),
@@ -659,7 +663,14 @@ flowchart TD
   a write that replaces a document under another address holds the claims of both
   addresses, and the erasure's step waits for the writes in flight and rewrites again
   until no version names the user
-  ([living documents](../../architecture/living-documents.md#review-drafts)). The
+  ([living documents](../../architecture/living-documents.md#review-drafts)). Under the
+  Postgres authority each rewrite takes the heads and owed rows first, in pages of
+  `pg_erasure_page_rows` heads and as many owed rows, each followed by the wait for the
+  publishers that may still send an owed row it rewrote as it was. With its first page
+  each run also waits out the latest fence of the org's knowledge deliveries and the
+  insert bound after it, which covers the publishers of a run that stopped between a
+  page and its wait; another erasure's recent rewrite, a parked delivery or a
+  `loom reconcile` hold in the org within that bound delays the step. The
   rewrite is a step of its own, `document_people.scrub`, which a user erasure runs after
   the external backends and every delete but the removal from a `loom authority migrate`
   pre-copy, which follows the rewrite, and before it records its held documents and

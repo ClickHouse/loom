@@ -219,7 +219,9 @@
           "fields",
           "document",
           "document_source",
-          "document_day"
+          "document_day",
+          "term_kind",
+          "term_name"
         ],
         "reads": [
           "since",

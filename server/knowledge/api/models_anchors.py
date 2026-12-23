@@ -693,6 +693,11 @@ class DraftReviewOut(BaseModel):
     published_at: datetime | None = None
 
 
+# `DraftOut` names `DraftReviewOut`, defined below it. Built here, a reader of its
+# fields finds their types and tags before the first call validates one.
+DraftOut.model_rebuild()
+
+
 class ConfirmResultOut(BaseModel):
     """What one confirm entry did, in the order sent."""
 

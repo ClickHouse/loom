@@ -32,6 +32,8 @@ Query the audit log (tamper-evident per-row hashes).
 | `document` | `str \| None` | `None` | Only the rows about one document: its address, or a Drive or Slack link to it; needs `namespace` and a namespace admin; default all rows. |
 | `document_source` | `str \| None` | `None` | With document_day: only the rows about this source's documents whose item time (a meeting's start) falls on that UTC day, at most 100 documents; needs `namespace` and a namespace admin; not with `document`; default none. |
 | `document_day` | `date \| None` | `None` | The UTC day document_source's documents started on, YYYY-MM-DD; default none. |
+| `term_kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | Only ontology audit rows of terms of this kind; default every row. |
+| `term_name` | `str \| None` | `None` | Only ontology audit rows of the term with this exact name; needs term_kind; default every term of term_kind. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
