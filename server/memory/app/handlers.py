@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -73,7 +73,7 @@ from server.memory.app.write import handle_memory_set
 from server.memory.domain import fact_scope
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
-from server.memory.domain.delete_marks import delete_version_trace
+from server.memory.domain.delete_marks import Removed, delete_version_trace
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.past_time import Verdict
@@ -1124,26 +1124,33 @@ async def handle_memory_delete(
 
 
 async def carry_tombstone(
-    existing: Any, *, expire_reason: str, trace: str, before: datetime, types: Collection[str]
+    existing: Any,
+    *,
+    expire_reason: str,
+    trace: str,
+    before: datetime,
+    types: Mapping[str, Removed],
 ) -> None:
     """`loom restore-carry`'s tombstone of `existing`, a restored copy's head older than a
     delete it carries: with the apply's `trace`, and a sweep's marker as `expire_reason`
     for a sweep's, what was derived from it retired strictly, as the delete retired it
     (`_carried_retire`, where the delete's time `before` bounds the chunks of a version
-    the copy lacks, and `types`, those of the rows its deletes removed, the records), and
-    no announcement: receivers heard of the delete when it was made. The refusal is the
-    apply's to write."""
+    the copy lacks, and `types`, those of the rows its deletes removed, each with its last
+    delete, the records and runs), and no announcement: receivers heard of the delete when
+    it was made. The refusal is the apply's to write."""
     version = version_over(existing)
     await _write_tombstone_row(existing, version=version, trace=trace, expire_reason=expire_reason)
     await _carried_retire(existing, version=version, trace=trace, before=before, types=types)
 
 
-async def retire_tombstoned(tombstone: Any, *, before: datetime, types: Collection[str]) -> None:
+async def retire_tombstoned(
+    tombstone: Any, *, before: datetime, types: Mapping[str, Removed]
+) -> None:
     """Retire what was derived from the row `tombstone` removed, the tombstone holding its
     columns, strictly and as its trace's delete retired it (`_carried_retire`, where the
     delete's time `before` bounds the chunks of a version the copy lacks, and `types` the
-    records): `loom restore-carry` finishes a tombstone an earlier apply wrote and
-    stopped after."""
+    records and runs): `loom restore-carry` finishes a tombstone an earlier apply wrote
+    and stopped after."""
     await _carried_retire(
         tombstone,
         version=tombstone.version,
@@ -1155,7 +1162,7 @@ async def retire_tombstoned(tombstone: Any, *, before: datetime, types: Collecti
 
 async def retire_headless(
     key: tuple[str, str, str, str, str, str],
-    memory_types: Collection[str],
+    memory_types: Mapping[str, Removed],
     *,
     version: int,
     before: datetime,
@@ -1174,9 +1181,10 @@ async def retire_headless(
     them, strictly, and none a later write made but in the last delete's own second, which
     its time names no closer: the key's search rows below `version`; its user's memory.set
     chunks created by `before` that no live head of the copy writes
-    (`retire_unheaded_chunks`); by the deleted rows' `memory_types`, a kind's active
-    records its writer wrote below `version` and a procedure's runs recorded by `before`;
-    and, with `summaries`, the live search rows of the summaries built from the key that
+    (`retire_unheaded_chunks`); by the deleted rows' `memory_types`, each bounded by the
+    last delete that removed a row of it, a kind's active records its writer wrote below
+    that delete's version and a procedure's runs recorded by its time; and, with
+    `summaries`, the live search rows of the summaries built from the key that
     the copy holds tombstoned, as the delete tombstoned them
     (`retire_tombstoned_dependents`). Without `apply`, counted and left. Returns how many
     rows the copy held. `loom restore-carry` runs it on the ClickHouse authority only."""
@@ -1197,22 +1205,33 @@ async def retire_headless(
         held = await memory_repo.retire_tombstoned_dependents(
             org, namespace, memory_key, ch=ch, apply=apply
         )
-    for schema in sorted({KINDS[t].schema for t in memory_types if t in KIND_TYPES}):
+    for schema, below in sorted(_schema_bounds(memory_types).items()):
         held += await memory_repo.close_writer_records(
             org,
             namespace,
             memory_key,
             (agent, user_id, session_id),
             schema=schema,
-            version=version,
+            version=below,
             apply=apply,
             ch=ch,
         )
-    if "procedural" in memory_types:
+    if (procedure := memory_types.get("procedural")) is not None:
         held += await memory_repo.delete_procedure_runs_before(
-            org, namespace, memory_key, before, apply=apply, ch=ch
+            org, namespace, memory_key, procedure.at, apply=apply, ch=ch
         )
     return int(vectors) + chunks + held
+
+
+def _schema_bounds(types: Mapping[str, Removed]) -> dict[str, int]:
+    """The record schema of each kind among `types`, with the version its records close
+    below: that of the last delete that removed a row of a kind of it."""
+    bounds: dict[str, int] = {}
+    for t, removed in types.items():
+        if t in KIND_TYPES:
+            schema = KINDS[t].schema
+            bounds[schema] = max(bounds.get(schema, 0), removed.version)
+    return bounds
 
 
 async def retire_unheaded_chunks(
@@ -1280,13 +1299,14 @@ async def _retire_records(
 
 
 async def _carried_retire(
-    row: Any, *, version: int, trace: str | None, before: datetime, types: Collection[str]
+    row: Any, *, version: int, trace: str | None, before: datetime, types: Mapping[str, Removed]
 ) -> None:
     """`_retire_derived` of a delete `loom restore-carry` carries, strict, bounded as the
     delete was by its version, which its trace names, and its time `before`: a backup that
     copied the derived tables after a later write of the key holds that write's rows live.
-    The records go by `types`, those of the rows its deletes removed, as well as the
-    copy's head's: a head older than the delete may be of another type.
+    The records and runs go by `types`, those of the rows its deletes removed, each by its
+    own last delete, as well as the copy's head's: a head older than the delete may be of
+    another type.
     One whose trace names the version a memory.delete_version checked retires only the
     chunks of the removed value, as that op does, so another row's value of the key keeps
     its own. A copy's head older than the checked version is not that value: a backup that
@@ -1987,7 +2007,7 @@ async def _retire_derived(
     only_its_chunks: bool = False,
     strict: bool = False,
     carried: tuple[int, datetime] | None = None,
-    types: Collection[str] = (),
+    types: Mapping[str, Removed] | None = None,
     keep_runs: bool = False,
 ) -> tuple[int, int]:
     """Retire what was derived from the row a tombstone at `version` removed: its vectors,
@@ -2002,13 +2022,16 @@ async def _retire_derived(
     chunks and runs by the time. A backup that copied the derived tables after a later
     write holds that write's rows, which the delete never removed. Its records are the
     row's writer's, and they and a procedure's runs go by the row's type and by `types`,
-    those of the rows the delete removed: a copy's head older than it may be of another
-    type."""
+    those of the rows the delete removed, each bounded by the last delete that removed a
+    row of it: a copy's head older than it may be of another type, and another writer's
+    procedure may record a run at the key after a delete of one and before a later delete
+    of another type, which left it."""
     import server.memory.store as memory_repo
 
     ch = get_client()
     now = datetime.now(UTC)
     below, before = (version, None) if carried is None else carried
+    types = types or {}
 
     # Propagate the tombstone to memory_embeddings — search reads that table, so without it
     # soft-deleted memories keep surfacing. Each live row of the key (one per scope and
@@ -2063,8 +2086,13 @@ async def _retire_derived(
                     existing.org, existing.namespace, existing.memory_key
                 )
             else:
+                procedure = types.get("procedural")
                 await memory_repo.delete_procedure_runs_before(
-                    existing.org, existing.namespace, existing.memory_key, before, apply=True
+                    existing.org,
+                    existing.namespace,
+                    existing.memory_key,
+                    before if procedure is None else procedure.at,
+                    apply=True,
                 )
         except Exception as e:  # the tombstone stands
             if strict:
@@ -2080,9 +2108,11 @@ async def _retire_derived(
     # Postgres the tombstone's publication retires it (`pg_publish.retire_kind_records`).
     kinds = {existing.memory_type, *types} & KIND_TYPES
     if kinds and not pg.enabled():
+        # A kind the deletes removed goes below its own last delete, the row's own below this.
+        bounds = {KINDS[t].schema: below for t in kinds} | _schema_bounds(types)
         try:
-            for schema in sorted({KINDS[t].schema for t in kinds}):
-                await _retire_records(existing, schema=schema, version=below, carried=carried)
+            for schema, bound in sorted(bounds.items()):
+                await _retire_records(existing, schema=schema, version=bound, carried=carried)
         except Exception as e:  # the tombstone stands
             if strict:
                 raise

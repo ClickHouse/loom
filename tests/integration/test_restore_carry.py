@@ -1527,6 +1527,91 @@ async def test_a_delete_carried_over_an_older_head_keeps_a_later_write_s_rows(
     assert held(_REWRITE) == kept, out
 
 
+async def test_a_delete_of_another_type_keeps_a_run_recorded_after_a_procedure_s_delete(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One writer deleted its procedure at a key; a second later another writer stored a
+    procedure there and recorded a run, and the first stored a note at the key. The backup
+    copied every table, and the store then deleted the note, which removed no procedure:
+    the other writer's run stays in the store. The apply, and a second apply, keep it, as
+    does an apply of a record of the applied copy to another restore of the backup: a
+    procedure's runs go only by the last delete that removed a procedure."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    name = f"ledger-{uuid.uuid4().hex[:8]}"
+    added = {"name": name, "situation": "A procedure whose runs are kept", "steps": ["a", "b"]}
+    key = str((await o.call("procedure.add", {**added, "agent": "a"}))["memory_key"])
+    assert (await o.call("memory.delete", {"agent": "a", "memory_key": key}))["tombstoned"]
+    await asyncio.sleep(1.1)  # the other writer's run is recorded after the delete's second
+    # Of other steps: the delete refused the first one's value.
+    other = {**added, "agent": "b", "steps": ["c", "d"]}
+    assert (await o.call("procedure.add", other))["memory_key"] == key
+
+    async def recorded() -> dict[str, Any] | None:
+        r = await o.post("procedure.record_run", {"agent": "b", "memory_key": key, "ok": True})
+        return r.json() if r.status_code == 200 else None
+
+    await eventually(recorded, description="the other writer's procedure takes a run")
+    await o.set("-", key, "a note of the first writer's")
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    tables = (*_TABLES, "procedure_runs")
+    backup = {t: _rows(ch_client, o.org, t) for t in tables}
+    ended = datetime.now(UTC)
+    assert (await o.call("memory.delete", {"agent": "a", "memory_key": key}))["tombstoned"]
+    runs = "SELECT count() FROM loom.procedure_runs WHERE org = {o:String} AND memory_key = {k:String}"
+    assert _count(ch_client, runs, o.org, k=key) == 1  # the store keeps the other writer's
+    # The first writer's row of the key, live, and the other's.
+    heads = (
+        "SELECT countIf(agent = 'a'), countIf(agent = 'b') FROM loom.memory FINAL "
+        "WHERE org = {o:String} AND memory_key = {k:String} AND tombstoned_at IS NULL"
+    )
+
+    def live() -> tuple[int, int]:
+        rows = ch_client.query(heads, settings=_SEQUENTIAL, parameters={"o": o.org, "k": key})
+        return tuple(rows.result_rows[0])
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    async def applied(path: Path) -> None:
+        for t, rows in backup.items():
+            _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+        assert live() == (1, 1)
+        for _ in range(2):
+            with pipeline_actor(cli_actor("restore-carry")):
+                rc = await restore_carry.apply_record(
+                    path, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+                )
+            out = capsys.readouterr().out
+            assert rc == 0, out
+            assert _count(ch_client, runs, o.org, k=key) == 1, out
+            assert live() == (0, 1), out
+
+    await applied(record)
+    again = tmp_path / "again.jsonl"
+    assert await restore_carry.export(store, again, orgs={o.org}) == 0
+    await applied(again)
+
+
 @pytest.mark.parametrize("case", ["a later decision", "an episodic head before it"])
 async def test_a_decision_delete_carried_over_an_older_head_retires_only_its_writer_s_record(
     control_plane_url: str,

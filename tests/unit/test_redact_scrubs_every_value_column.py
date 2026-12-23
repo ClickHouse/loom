@@ -417,13 +417,13 @@ async def test_a_carried_tombstone_is_scrubbed_past_other_text(over: int, reache
     redaction does not reach keeps its value, and so does a row that is no tombstone,
     whose trace a build before the marker was reserved let a caller write. Fails when the
     trace is not read, or reaches a version the text does not."""
-    from server.memory.domain.delete_marks import restore_carry_trace
+    from server.memory.domain.delete_marks import Removed, restore_carry_trace
     from tests.unit.clickhouse_local import ddl
     from tests.unit.test_profile_redaction import _StatefulLocalCH
 
     org, namespace, agent, user_id, session_id, key = _KEY
     trace = restore_carry_trace(
-        "2026-01-02T00:00:00+00:00", 8, None, over, _CARRIED_AT, {"semantic"}
+        "2026-01-02T00:00:00+00:00", 8, None, over, {"semantic": Removed(8, _CARRIED_AT)}
     )
     tables = ("memory", "memory_versions")
     tombstone = [
@@ -434,7 +434,7 @@ async def test_a_carried_tombstone_is_scrubbed_past_other_text(over: int, reache
         for t in tables
     ]
     written = restore_carry_trace(
-        "2026-01-02T00:00:00+00:00", 8, None, 1, _CARRIED_AT, {"semantic"}
+        "2026-01-02T00:00:00+00:00", 8, None, 1, {"semantic": Removed(8, _CARRIED_AT)}
     )
     tombstone += [
         f"INSERT INTO loom.{t} (org, namespace, agent, user_id, session_id, memory_key, "

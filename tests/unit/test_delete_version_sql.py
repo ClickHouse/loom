@@ -1686,28 +1686,24 @@ async def test_a_carried_delete_retires_the_chunks_its_delete_retired(
     # tombstone an earlier apply wrote, and retires the chunks the delete it carries
     # retired: a memory.delete_version's those of the version it removed, so another
     # session's value of the key keeps its own; a memory.delete's every chunk of the key.
-    from server.memory.domain.delete_marks import restore_carry_trace
+    from server.memory.domain.delete_marks import Removed, restore_carry_trace
 
     ch.create("SET enable_quantized_codec = 1", ddl("memory_embeddings"))  # retired strictly
     head, _removed, newer = await _seed_long_value_with_chunks(ch)
     existing = await _read_back(ch)
+    semantic = {"semantic": Removed(head + 1, _CARRIED_AT)}
     trace = restore_carry_trace(
-        "2026-01-02T00:00:00+00:00",
-        head + 1,
-        head if checked else None,
-        head,
-        _CARRIED_AT,
-        {"semantic"},
+        "2026-01-02T00:00:00+00:00", head + 1, head if checked else None, head, semantic
     )
     deleted = _after_the_chunks()
     if finish:
         tombstone = existing.model_copy(
             update={"version": head + 1, "source_trace": trace, "tombstoned_at": datetime.now()}
         )
-        await hm.retire_tombstoned(tombstone, before=deleted, types={"semantic"})
+        await hm.retire_tombstoned(tombstone, before=deleted, types=semantic)
     else:
         await hm.carry_tombstone(
-            existing, expire_reason="", trace=trace, before=deleted, types={"semantic"}
+            existing, expire_reason="", trace=trace, before=deleted, types=semantic
         )
     kept = sorted(r["content"] for r in newer) if checked else []
     assert await _live_chunk_contents(ch) == kept
@@ -1724,7 +1720,7 @@ async def test_a_carried_delete_version_over_an_older_head_retires_the_checked_v
     # the older head retires them by the delete's time, and keeps those another session's
     # row of the key writes, an expired one's too, which the op kept, and those a write
     # after the delete made.
-    from server.memory.domain.delete_marks import restore_carry_trace
+    from server.memory.domain.delete_marks import Removed, restore_carry_trace
 
     ch.create("SET enable_quantized_codec = 1", ddl("memory_chunks"), ddl("memory_embeddings"))
     head = time.time_ns() - 10_000_000_000
@@ -1746,17 +1742,16 @@ async def test_a_carried_delete_version_over_an_older_head_retires_the_checked_v
     await ch.insert("loom.memory_chunks", _chunk_rows(checked_value) + kept)
     existing = await _read_back(ch)
     checked = head + 2_000_000_000
-    trace = restore_carry_trace(
-        "2026-01-02T00:00:00+00:00", checked + 1, checked, head, _CARRIED_AT, {"semantic"}
-    )
+    semantic = {"semantic": Removed(checked + 1, _CARRIED_AT)}
+    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", checked + 1, checked, head, semantic)
     if finish:
         tombstone = existing.model_copy(
             update={"version": checked + 2, "source_trace": trace, "tombstoned_at": datetime.now()}
         )
-        await hm.retire_tombstoned(tombstone, before=deleted, types={"semantic"})
+        await hm.retire_tombstoned(tombstone, before=deleted, types=semantic)
     else:
         await hm.carry_tombstone(
-            existing, expire_reason="", trace=trace, before=deleted, types={"semantic"}
+            existing, expire_reason="", trace=trace, before=deleted, types=semantic
         )
     assert await _live_chunk_contents(ch) == sorted(r["content"] for r in kept)
 
@@ -1772,7 +1767,7 @@ async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_
     # finds no longer served, fails the carry, which the apply's next run finishes,
     # putting it back.
     from server.memory.app import set_chunks
-    from server.memory.domain.delete_marks import restore_carry_trace
+    from server.memory.domain.delete_marks import Removed, restore_carry_trace
 
     ch.create("SET enable_quantized_codec = 1", ddl("memory_chunks"), ddl("memory_embeddings"))
     head = time.time_ns() - 10_000_000_000
@@ -1785,9 +1780,8 @@ async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_
     kept = _chunk_rows(other_value)
     await ch.insert("loom.memory_chunks", _chunk_rows(removed_value) + kept)
     existing = await _read_back(ch)
-    trace = restore_carry_trace(
-        "2026-01-02T00:00:00+00:00", head + 1, head, head, _CARRIED_AT, {"semantic"}
-    )
+    semantic = {"semantic": Removed(head + 1, _CARRIED_AT)}
+    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", head + 1, head, head, semantic)
     # The nth call of each op the carry's first run makes, and what it does instead.
     faults = {
         "restore": {("restore", 1): "raise"},
@@ -1813,7 +1807,7 @@ async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_
     deleted = _after_the_chunks()
     with pytest.raises(RuntimeError, match="refused the query"):
         await hm.carry_tombstone(
-            existing, expire_reason="", trace=trace, before=deleted, types={"semantic"}
+            existing, expire_reason="", trace=trace, before=deleted, types=semantic
         )
     if fails == "restore":
         assert kept[0]["content"] not in await _live_chunk_contents(ch)
@@ -1821,7 +1815,7 @@ async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_
     rows = await memory_repo.memory_rows_by_identity_keys([key], ch=ch, include_tombstoned=True)
     tombstone = rows[key]
     assert tombstone.tombstoned_at is not None and tombstone.source_trace == trace
-    await hm.retire_tombstoned(tombstone, before=deleted, types={"semantic"})
+    await hm.retire_tombstoned(tombstone, before=deleted, types=semantic)
     assert await _live_chunk_contents(ch) == sorted(r["content"] for r in kept)
 
 

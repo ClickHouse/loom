@@ -25,15 +25,17 @@ one writes an ordinary row.
 
 `loom restore-carry` stamps the tombstone it writes in a restored copy with the record it
 carries, the version of the delete it carries, for a memory.delete_version the version it
-checked, the version of the copy's head it was written over, whose text it holds, the
-time of the delete in Unix seconds, and the types of the rows it removed, which bound
-what its carry retired:
-`restore-carry:<export time>@<version>[:<checked>]/<head version>/<time>/<types>`, each
-type percent-encoded and the types joined by `,`.
+checked, the version of the copy's head it was written over, whose text it holds (0 for
+none), and the types of the rows the deletes of the key removed, each with the version and
+the time in Unix seconds of the last delete that removed one of it, which bound what its
+carry retired:
+`restore-carry:<export time>@<version>[:<checked>]/<head version>/<type>:<version>:<time>`,
+each type percent-encoded and the types joined by `,`.
 A later apply of the record finishes what the tombstone left, a redaction of that head's
 version scrubs the tombstone with it, and a later export reads the tombstone as that
-delete, at that time and of those types, whatever value, version, time and type it
-keeps. Every other version drops the marker, as it does memory.delete_version's.
+delete, at the time of its last delete and of those types, whatever value, version, time
+and type it keeps. Every other version drops the marker, as it does
+memory.delete_version's.
 
 memory.move keeps a moved row's lineage behind its trace: a line `moved:` and a JSON
 object naming the source row's id and key (`MOVE_MARK`), on the version it writes at the
@@ -69,7 +71,7 @@ No caller may write any of the seven prefixes, nor the move marker anywhere in a
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import NamedTuple
 from urllib.parse import quote, unquote
@@ -106,58 +108,79 @@ def delete_version_checked(trace: str | None) -> int | None:
     return int(checked) if trace.startswith(DELETE_VERSION_TRACE) and checked.isdigit() else None
 
 
+class Removed(NamedTuple):
+    """The last delete that removed a row of a type: its tombstone's version and its time
+    (naive UTC, to the second), which bound what was derived from rows of the type: a
+    kind's records go below the version, a procedure's runs by the time."""
+
+    version: int
+    at: datetime
+
+
 def restore_carry_trace(
     exported_at: str,
     version: int,
     checked: int | None,
     copied: int,
-    deleted_at: datetime,
-    types: Collection[str],
+    types: Mapping[str, Removed],
 ) -> str:
     """The trace of the tombstone an apply of the record exported at `exported_at` writes
-    for the delete of `version`, a memory.delete_version of `checked` when given, made at
-    `deleted_at` (naive UTC, to the second), of rows of `types`, over the copy's head at
-    version `copied`, whose text it holds. A type is any string (`MemoryType`): each is
-    percent-encoded, so none holds the `@`, `/` or `,` the trace is read by."""
+    for the delete of `version`, a memory.delete_version of `checked` when given, over the
+    copy's head at version `copied`, whose text it holds (0 for none), naming each type of
+    the rows the deletes of the key removed with the last delete that removed one of it. A
+    type is any string (`MemoryType`): each is percent-encoded, so none holds the `@`, `/`,
+    `,` or `:` the trace is read by."""
     carried = f"{int(version)}" if checked is None else f"{int(version)}:{int(checked)}"
-    at = int(deleted_at.replace(tzinfo=UTC).timestamp())
-    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{int(copied)}/{at}/{_named(types)}"
+    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{int(copied)}/{_named(types)}"
 
 
-def _named(types: Iterable[str]) -> str:
-    """`types` as a trace names them: each percent-encoded, sorted, joined by `,`. The
-    empty type is a type too, named by nothing between its commas."""
-    return ",".join(quote(t, safe="") for t in sorted(types))
+def _named(types: Mapping[str, Removed]) -> str:
+    """`types` as a trace names them, sorted, joined by `,`: each percent-encoded, with the
+    version and the time in Unix seconds of its last delete. The empty type is a type too,
+    named by nothing before its first `:`."""
+    return ",".join(
+        f"{quote(t, safe='')}:{int(r.version)}:{_unix(r.at)}" for t, r in sorted(types.items())
+    )
+
+
+def _unix(at: datetime) -> int:
+    return int(at.replace(tzinfo=UTC).timestamp())
 
 
 class _Carried(NamedTuple):
     version: int
     checked: int | None
     copied: int
-    at: int  # Unix seconds
-    types: frozenset[str]
+    types: dict[str, Removed]
 
 
 def _carried_parts(trace: str | None) -> _Carried | None:
     """A `loom restore-carry` tombstone's trace as the version, the checked version (None
-    for none), the copied head's version, the delete's time and the types of the rows it
-    removed it names; None for any other trace. An export time holds no `@` and no `/`."""
+    for none), the copied head's version and the types of the rows the deletes removed,
+    each with its last delete, it names; None for any other trace. An export time holds no
+    `@` and no `/`."""
     trace = trace or ""
     if not trace.startswith(RESTORE_CARRY_TRACE):
         return None
     _, sep, carried = trace.rpartition("@")
     carried, slash, copied = carried.partition("/")
-    copied, timed, at = copied.partition("/")
-    at, typed, named = at.partition("/")
+    copied, typed, named = copied.partition("/")
     version, colon, checked = carried.partition(":")
-    if not (sep and slash and timed and typed and version.isdigit() and copied.isdigit()):
+    if not (sep and slash and typed and version.isdigit() and copied.isdigit()):
         return None
-    if (colon and not checked.isdigit()) or not at.isdigit():
+    if colon and not checked.isdigit():
         return None
-    types = frozenset(unquote(t) for t in named.split(","))
+    types: dict[str, Removed] = {}
+    for item in named.split(","):
+        name, _, last = item.partition(":")
+        removed, _, at = last.partition(":")
+        if not (removed.isdigit() and at.isdigit()) or unquote(name) in types:
+            return None
+        when = datetime.fromtimestamp(int(at), UTC).replace(tzinfo=None)
+        types[unquote(name)] = Removed(int(removed), when)
     if named != _named(types):
         return None  # each type as `restore_carry_trace` names it
-    return _Carried(int(version), int(checked) if colon else None, int(copied), int(at), types)
+    return _Carried(int(version), int(checked) if colon else None, int(copied), types)
 
 
 def restore_carry_delete(trace: str | None) -> tuple[int, int | None] | None:
@@ -174,12 +197,12 @@ def restore_carry_copied(trace: str | None) -> int | None:
     return None if parts is None else parts.copied
 
 
-def restore_carry_removed(trace: str | None) -> tuple[datetime, frozenset[str]] | None:
-    """The time (UTC, to the second) of the delete a `loom restore-carry` tombstone
-    carries and the types of the rows it removed, which bound what its carry retired; None
-    for any other trace."""
+def restore_carry_removed(trace: str | None) -> dict[str, Removed] | None:
+    """The types of the rows the deletes a `loom restore-carry` tombstone carries removed,
+    each with the last delete that removed one of it, which bound what its carry retired;
+    None for any other trace."""
     parts = _carried_parts(trace)
-    return None if parts is None else (datetime.fromtimestamp(parts.at, UTC), parts.types)
+    return None if parts is None else parts.types
 
 
 def cascade_trace(cause: str) -> str:

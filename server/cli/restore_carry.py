@@ -49,6 +49,7 @@ from server.core.datetimes import (
 )
 
 if TYPE_CHECKING:
+    from server.memory.domain.delete_marks import Removed
     from server.memory.domain.redaction_lineage import Version
     from server.memory.store.history import HistoryTarget
     from server.memory.store.rows import IdentityKey
@@ -1168,11 +1169,12 @@ def _delete_entry(org: str, r: dict[str, Any], proven: bool) -> dict[str, Any]:
     """A tombstone's `memory_delete` entry. A memory.delete_version names the version it
     checked, and removed no later one: a write it did not see is written again above its
     tombstone (`write_fence`). An apply's tombstone stands for the delete it carried, at
-    that delete's version and time and of the types of the rows it removed
-    (`removed_types`), which its trace names: a copy's head of a later one is a rewrite
-    the delete never removed, a row written after the delete and before the apply is one
-    too, and the tombstone keeps the type of the copy's head. One that is not `proven`
-    says so (`_proofs`)."""
+    that delete's version and the time of the last delete of its key, and of the types of
+    the rows those deletes removed, each with the version and time of the last that
+    removed one of it (`removed_types`), which its trace names: a copy's head of a later
+    one is a rewrite the delete never removed, a row written after the delete and before
+    the apply is one too, and the tombstone keeps the type of the copy's head. One that is
+    not `proven` says so (`_proofs`)."""
     from server.memory.domain.delete_marks import (
         delete_version_checked,
         restore_carry_delete,
@@ -1184,8 +1186,8 @@ def _delete_entry(org: str, r: dict[str, Any], proven: bool) -> dict[str, Any]:
     if (carried := restore_carry_delete(trace)) is not None:
         r["version"], r["checked"] = carried
     if (removed := restore_carry_removed(trace)) is not None:
-        at, types = removed
-        r["removed_types"] = sorted(types)
+        at = max(d.at for d in removed.values())
+        r["removed_types"] = [[t, d.version, _when(d.at)] for t, d in sorted(removed.items())]
     entry = {"kind": "memory_delete", "at": _when(at), "org": org, **r}
     return entry if proven else entry | {"unproven": True}
 
@@ -2629,8 +2631,10 @@ class _Apply:
     # The delete of each key that removed the newest version (`_newest_deletes`).
     newest: dict[tuple[str, ...], tuple[int, int | None]] = field(default_factory=dict)
     # The time of each key's last delete the record proves, and the types of the rows its
-    # deletes removed (`_deletes_of_keys`).
-    deleted: dict[tuple[str, ...], tuple[datetime, frozenset[str]]] = field(default_factory=dict)
+    # deletes removed, each with the last that removed one of it (`_deletes_of_keys`).
+    deleted: dict[tuple[str, ...], tuple[datetime, dict[str, Removed]]] = field(
+        default_factory=dict
+    )
     # Each key's versions in the store, of a version a typed record may copy, and the
     # shared copies of each key a redaction scrubbed there (`_key_carries`).
     histories: dict[tuple[str, ...], list[Version]] = field(default_factory=dict)
@@ -2737,12 +2741,13 @@ class _Bound(NamedTuple):
     """What the carry of a delete entry retires of the rows derived from a value the copy
     holds no live row of is bounded by (`retire_headless`): the version of the tombstone
     they go below, whether it is a memory.delete_version's, the time (naive UTC, to the
-    second) they were made by, and the types of the rows removed."""
+    second) they were made by, and the types of the rows removed, each with the last delete
+    that removed one of it, which bounds a kind's records and a procedure's runs."""
 
     version: int
     checked: bool
     before: datetime
-    types: frozenset[str]
+    types: dict[str, Removed]
 
 
 def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
@@ -2764,7 +2769,9 @@ def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
     )
     later = head is not None and head.tombstoned_at is None and int(head.version) > _removed(e)
     if later:
-        own = own._replace(version=min(own.version, int(head.version)))
+        below = int(head.version)
+        types = {t: d._replace(version=min(d.version, below)) for t, d in own.types.items()}
+        own = own._replace(version=min(own.version, below), types=types)
     if e.get("unproven"):
         newest = run.newest.get(key)
         if newest is not None and newest[0] >= own.version:
@@ -2787,14 +2794,17 @@ def _as_entry(newest: tuple[int, int | None]) -> dict[str, Any]:
 def _floor(run: _Apply, e: dict[str, Any], derived: _Bound) -> _Bound | None:
     """What an entry the record does not prove counts is above the bound of the record's
     proven deletes of its key, which their carry retires: `derived` at their version and
-    time, else None. Counted at both bounds, the rows only its own delete removed are the
+    time, of its types each at their last delete of it, and of none they did not remove,
+    else None. Counted at both bounds, the rows only its own delete removed are the
     difference, in the dry run as in the apply."""
     from server.memory.store.rows import identity_key
 
     key = identity_key(e)
     if key not in run.newest:
         return None
-    return derived._replace(version=run.newest[key][0], before=run.deleted[key][0])
+    before, proven = run.deleted[key]
+    types = {t: proven[t] for t in derived.types if t in proven}  # of what `derived` counts
+    return derived._replace(version=run.newest[key][0], before=before, types=types)
 
 
 def _entry_at(e: dict[str, Any]) -> tuple[Any, ...]:
@@ -2822,9 +2832,10 @@ async def _derived_held(
     """Of the entries of `bounded`, by `_entry_at`, those whose key the copy may hold rows
     derived from within each one's bound (`_headless`, `_later_head`): a live search row
     below its version, a live memory.set chunk of its user or of none made by its time, an
-    active typed record of its writer below its version, a procedure's run by its time,
-    the last two read only for a kind's key or a procedure's, by the types of the rows its
-    deletes removed, or a live search row of a summary built from the key that the copy
+    active typed record of its writer below the version of the last delete of its kind, a
+    procedure's run by the time of the last delete of a procedure, the last two read only
+    for a kind's key or a procedure's, by the types of the rows its deletes removed, or a
+    live search row of a summary built from the key that the copy
     holds tombstoned; and the (org, namespace, key) of those last (`_stale_summaries`).
     `retire_headless` reads each again, by the key's types."""
     from server.core.repo_base import query_all_sliced
@@ -2851,7 +2862,7 @@ async def _derived_held(
             )
             for r in await query_all_sliced(run.ch, _HEADLESS_CHUNKS, params, "keys")
         }
-        kinds = [e for e, b in part if b.types & KIND_TYPES]
+        kinds = [e for e, b in part if b.types.keys() & KIND_TYPES]
         recorded: dict[tuple[str, ...], int] = {}
         if kinds:
             named = sorted({(str(e["namespace"]), str(e["memory_key"])) for e in kinds})
@@ -2873,9 +2884,13 @@ async def _derived_held(
             below = key in lowest and lowest[key] < b.version
             made = (chunked.get((ns, memory_key, u)) for u in ("-", user or "-"))
             chunks = any(first is not None and first <= b.before for first in made)
-            records = bool(b.types & KIND_TYPES) and recorded.get(key, b.version) < b.version
-            first = ran.get((ns, memory_key))
-            runs = "procedural" in b.types and first is not None and first <= b.before
+            records = any(
+                recorded.get(key, d.version) < d.version
+                for t, d in b.types.items()
+                if t in KIND_TYPES
+            )
+            first, ran_by = ran.get((ns, memory_key)), b.types.get("procedural")
+            runs = ran_by is not None and first is not None and first <= ran_by.at
             if below or chunks or records or runs or (ns, memory_key) in summarized:
                 held.add(_entry_at(e))
     return held, stale
@@ -2928,10 +2943,16 @@ def _sweep(e: dict[str, Any]) -> tuple[str, str, str] | None:
     return (str(e["org"]), str(e["namespace"]), swept.removeprefix(SWEEP_REASON_PREFIX))
 
 
-def _removed_types(e: dict[str, Any]) -> frozenset[str]:
-    """The types of the rows a delete entry removed: its tombstone's, and those an apply's
-    tombstone names, which keeps the type of the copy's head (`_delete_entry`)."""
-    return frozenset({str(e["memory_type"]), *map(str, e.get("removed_types", ()))})
+def _removed_types(e: dict[str, Any]) -> dict[str, Removed]:
+    """The types of the rows a delete entry removed, each with the last delete that removed
+    one of it: its tombstone's, at its own version and time, or those an apply's tombstone
+    names, which keeps the type of the copy's head, a row no delete of the store removed
+    (`_delete_entry`)."""
+    from server.memory.domain.delete_marks import Removed
+
+    if "removed_types" in e:
+        return {str(t): Removed(int(v), _naive(at)) for t, v, at in e["removed_types"]}
+    return {str(e["memory_type"]): Removed(int(e["version"]), _naive(e["at"]))}
 
 
 def _removed(e: dict[str, Any]) -> int:
@@ -2956,22 +2977,34 @@ def _newest_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, int | None]]
     return {k: (d["version"], d["checked"]) for k, d in newest.items()}
 
 
-def _deletes_of_keys(path: Path) -> dict[tuple[str, ...], tuple[datetime, frozenset[str]]]:
+def _deletes_of_keys(path: Path) -> dict[tuple[str, ...], tuple[datetime, dict[str, Removed]]]:
     """The time of the record's last delete of each key it proves, as naive UTC, and the
-    types of the rows its deletes removed: what a delete of a key the copy holds no live
-    row of retires is bounded by them (`_bound`), and the chunks a carried delete retires
-    of a value the copy lacks by the time (`_carried`)."""
+    types of the rows its deletes removed, each with the last of them that removed one of
+    it: what a delete of a key the copy holds no live row of retires is bounded by them
+    (`_bound`), the chunks a carried delete retires of a value the copy lacks by the time
+    (`_carried`), and a type's records and runs by its own last delete: another writer's
+    procedure may record a run at the key after a delete of one and before a later delete
+    of another type, which left it."""
     from server.memory.store.rows import identity_key
 
-    deleted: dict[tuple[str, ...], tuple[datetime, frozenset[str]]] = {}
+    deleted: dict[tuple[str, ...], tuple[datetime, dict[str, Removed]]] = {}
     for e in _read(path, "memory_delete"):
         if e.get("unproven"):
             continue
         at, kinds = to_naive_utc(_at(e["at"])), _removed_types(e)
         if (held := deleted.get(key := identity_key(e))) is not None:
-            at, kinds = max(at, held[0]), kinds | held[1]
+            at = max(at, held[0])
+            kinds = {t: _later(kinds.get(t), held[1].get(t)) for t in kinds.keys() | held[1]}
         deleted[key] = (at, kinds)
     return deleted
+
+
+def _later(a: Removed | None, b: Removed | None) -> Removed:
+    """The later of two deletes of a type, by version and by time."""
+    from server.memory.domain.delete_marks import Removed
+
+    held = [d for d in (a, b) if d is not None]
+    return Removed(max(d.version for d in held), max(d.at for d in held))
 
 
 def _key_carries(path: Path) -> dict[str, Any]:
@@ -2993,10 +3026,10 @@ def _key_carries(path: Path) -> dict[str, Any]:
 
 def _trace(run: _Apply, e: dict[str, Any], copied: int) -> str:
     """The `source_trace` of the tombstone the apply writes for the entry over the copy's
-    head at version `copied`: the record's, the delete of its key the record holds that
-    removed the newest version, which a later export reads (`_entries`), the time of its
-    last delete of the key and the types of the rows its deletes of the key removed, which
-    bound what the carry retires and which that export names the delete by
+    head at version `copied` (0 for none): the record's, the delete of its key the record
+    holds that removed the newest version, which a later export reads (`_entries`), the
+    types of the rows its deletes of the key removed, each with the last that removed one
+    of it, which bound what the carry retires and which that export names the delete by
     (`_delete_entry`), and that head, whose text the tombstone holds, which a redaction of
     it scrubs (`redaction._carried_over`). A later delete of the key is skipped once the
     first is carried, so its version would be lost."""
@@ -3004,7 +3037,7 @@ def _trace(run: _Apply, e: dict[str, Any], copied: int) -> str:
     from server.memory.store.rows import identity_key
 
     key = identity_key(e)
-    return restore_carry_trace(run.record, *run.newest[key], copied, *run.deleted[key])
+    return restore_carry_trace(run.record, *run.newest[key], copied, run.deleted[key][1])
 
 
 def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
@@ -3159,7 +3192,7 @@ async def _unproven_rows(
     async def count(bound: _Bound) -> int:
         return await handlers.retire_headless(
             key,
-            derived.types,
+            bound.types,
             version=bound.version,
             before=bound.before,
             checked=derived.checked,
@@ -3237,8 +3270,9 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     if not run.apply:
         run.tombstoned.add(identity_key(e))  # for a later delete of the key
         return f"{WOULD}: finish an earlier apply's tombstone" if finish else WOULD
-    # What the deletes retired is bounded by their time, and their records by the types of
-    # the rows they removed: a copy's head older than them may be of another type.
+    # What the deletes retired is bounded by their time, and their records and runs by the
+    # types of the rows they removed, each by its own last delete: a copy's head older than
+    # them may be of another type.
     before, types = run.deleted[identity_key(e)]
     if finish:
         await handlers.retire_tombstoned(head, before=before, types=types)

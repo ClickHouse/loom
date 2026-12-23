@@ -1484,8 +1484,10 @@ it, one that copied `loom.memory` before the key was written or the derived tabl
 the delete and `loom.memory` after it, which holds the store's tombstone, as the file's
 deletes of the key retired it and no later write's (its search rows below the tombstone of
 the one that removed the newest version, the active records of a kind its writer wrote
-below it, by the types of the rows the deletes removed, and its `memory.set` chunks that
-no live head of the copy writes and a procedure's runs, made by the last of them, to its
+below the last delete that removed a row of that kind, its `memory.set` chunks that no
+live head of the copy writes, made by the last delete, and a procedure's runs, made by the
+last delete that removed a procedure (another writer's procedure may record a run at the
+key after it and before a later delete of another type, and that run stays), each to its
 second, a later write's in that second too, and the live search rows of a summary built
 from the key that the copy holds tombstoned; the dry run counts them), retires so, within
 the delete's own version and time, what a backup that copied the derived tables before a

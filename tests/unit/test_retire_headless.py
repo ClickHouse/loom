@@ -14,6 +14,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.memory.app import handlers, set_chunks
+from server.memory.domain.delete_marks import Removed
 from tests.unit import clickhouse_local
 
 KEY = ("acme", "shop", "a", "u", "-", "k")
@@ -87,7 +88,7 @@ async def _retire(
     return bool(
         await handlers.retire_headless(
             KEY,
-            kinds,
+            {kind: Removed(10, BEFORE) for kind in kinds},
             version=10,
             before=BEFORE,
             checked=checked,
@@ -171,7 +172,48 @@ async def test_a_kind_s_records_and_a_procedure_s_runs_go_by_the_deleted_rows_ty
     assert copy["asked"] == [("chunks", True), *asked]
 
 
-_SKIP = pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_each_type_s_records_and_runs_go_by_its_own_last_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key's deletes removed a procedure at v4 and, later, a decision at v8 and a
+    semantic value at v10: the procedure's runs go by the time of its own delete, and the
+    decision's records below its own version. A run another writer's procedure recorded
+    at the key after the first delete stays, as no later delete removed a procedure."""
+    asked: list[tuple[str, Any]] = []
+
+    async def none(*a: Any, **k: Any) -> Any:
+        return []
+
+    async def no_chunks(**_: Any) -> int:
+        return 0
+
+    async def records(*a: Any, schema: str, version: int, **_: Any) -> int:
+        asked.append((schema, version))
+        return 1
+
+    async def runs(org: str, ns: str, key: str, before: Any, **_: Any) -> int:
+        asked.append(("runs", before))
+        return 1
+
+    monkeypatch.setattr(handlers, "get_client", lambda: None)
+    monkeypatch.setattr(memory_repo, "live_rows_for_keys", none)
+    monkeypatch.setattr(set_chunks, "copy_heads_chunks", none)
+    monkeypatch.setattr(set_chunks, "tombstone_set_chunks", no_chunks)
+    monkeypatch.setattr(memory_repo, "close_writer_records", records)
+    monkeypatch.setattr(memory_repo, "delete_procedure_runs_before", runs)
+    first = datetime(2000, 1, 1, 0, 0, 4)
+    types = {
+        "procedural": Removed(4, first),
+        "decision": Removed(8, datetime(2000, 1, 1, 0, 0, 8)),
+        "semantic": Removed(10, BEFORE),
+    }
+    found = await handlers.retire_headless(
+        KEY, types, version=10, before=BEFORE, checked=False, apply=True, summaries=False
+    )
+    assert found == 2 and asked == [("decision", 8), ("runs", first)]
+
+
+_SKIP =pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
 
 
 def _record(agent: str, version: int, rid: int) -> dict[str, Any]:

@@ -31,6 +31,7 @@ from server.core.ch import sequential_reads_var
 from server.core.errors import ValidationError
 from server.memory.api.models_webhook import WebhookRegisterInput
 from server.memory.app import webhooks as app
+from server.memory.domain.delete_marks import Removed
 from server.memory.domain.webhook_events import (
     EVENT_TYPES,
     backoff_seconds,
@@ -702,15 +703,16 @@ async def test_a_carried_tombstone_is_traced_retired_strictly_and_never_announce
     monkeypatch.setattr(handlers, "_write_tombstone_row", write)
     monkeypatch.setattr(handlers, "_retire_derived", retire)
     deleted = datetime(2026, 1, 2)
+    semantic = {"semantic": Removed(10, deleted)}
     await handlers.carry_tombstone(
-        _memory_row("k"), expire_reason="", trace="t", before=deleted, types={"semantic"}
+        _memory_row("k"), expire_reason="", trace="t", before=deleted, types=semantic
     )
     (kwargs,) = written
     version = kwargs.pop("version")
     assert kwargs == {"trace": "t", "expire_reason": ""} and version > 10
     # Finishing a tombstone retires at its own version, strictly, too.
     await handlers.retire_tombstoned(
-        _memory_row("k", version=version), before=deleted, types={"semantic"}
+        _memory_row("k", version=version), before=deleted, types=semantic
     )
     assert retired == [(version, True), (version, True)] and announced == []
 
@@ -719,9 +721,11 @@ async def test_a_carried_tombstone_is_traced_retired_strictly_and_never_announce
 async def test_a_carried_delete_retires_by_the_types_it_removed_under_a_head_of_another(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`loom restore-carry` carries a delete of a procedure and a decision at a key over
-    the copy's older semantic head: the deleted writer's records below the delete's
-    version and the procedure's runs recorded by its time go, as the delete removed them."""
+    """`loom restore-carry` carries the deletes of a procedure, then of a decision, at a
+    key over the copy's older semantic head: the deleted writer's records below the
+    decision's delete and the procedure's runs recorded by the procedure's delete go, as
+    those deletes removed them. A run another writer's procedure recorded after the first
+    delete stays: the delete of the decision removed no procedure."""
     from server.memory.app import handlers, set_chunks
     from server.memory.domain.delete_marks import restore_carry_trace
 
@@ -752,13 +756,12 @@ async def test_a_carried_delete_retires_by_the_types_it_removed_under_a_head_of_
     monkeypatch.setattr(set_chunks, "tombstone_set_chunks", done)
     monkeypatch.setattr(set_chunks, "tombstone_row_chunks", done)
     monkeypatch.setattr(set_chunks, "copy_heads_chunks", done)
-    deleted = datetime(2026, 1, 2)
-    trace = restore_carry_trace(
-        "2026-01-03T00:00:00+00:00", 30, None, 10, deleted, {"procedural", "decision"}
-    )
+    first, deleted = datetime(2026, 1, 1), datetime(2026, 1, 2)
+    types = {"procedural": Removed(20, first), "decision": Removed(30, deleted)}
+    trace = restore_carry_trace("2026-01-03T00:00:00+00:00", 30, None, 10, types)
     head = _memory_row("k", version=31, memory_type="semantic", source_trace=trace)
-    await handlers.retire_tombstoned(head, before=deleted, types={"procedural", "decision"})
-    assert closed == [("decision", 30)] and runs == [deleted]
+    await handlers.retire_tombstoned(head, before=deleted, types=types)
+    assert closed == [("decision", 30)] and runs == [first]
 
 
 @pytest.mark.asyncio
@@ -806,7 +809,11 @@ async def test_a_failed_retire_write_is_logged_or_raised_when_strict(
     row = _memory_row("k", memory_type=memory_type)
     if strict:
         with pytest.raises(RuntimeError, match=f"the {fails} write failed"):
-            await handlers.retire_tombstoned(row, before=datetime(2026, 1, 2), types={memory_type})
+            await handlers.retire_tombstoned(
+                row,
+                before=datetime(2026, 1, 2),
+                types={memory_type: Removed(11, datetime(2026, 1, 2))},
+            )
     else:
         assert await handlers._retire_derived(row, version=11, op="memory.delete") == (0, 0)
 
