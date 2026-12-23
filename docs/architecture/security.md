@@ -1776,8 +1776,10 @@ and in every scope.
 - **An agent's word keeps the person's.** An agent's pin over a person's stays the person's.
   An agent's `memory.verify` over a person's attestation of the same text moves
   `confirmed_at` alone, and its `memory.set` of the same text over a protected row keeps the
-  row's type, scope, end and higher confidence, and its sensitivity where the write names
-  none, with the rule on or off. That `memory.set`, and a `memory.update` that keeps the text,
+  row's type, scope and higher confidence and, where the write names neither, its end and
+  sensitivity, with the rule on or off: the sensitive retention window ends no such row
+  sooner. A `memory.update` that keeps the text keeps the stored sensitivity too; the
+  sensitivity sweep labels a secret in it. That `memory.set` and that `memory.update`
   retire no protected row as a duplicate of a near one (`protection.undemoted`). A
   `memory.bulk_set` entry that repeats the text and changes no pin, expiry, sensitivity,
   scope or stage writes no row. One that changes any of them is stored as sent, and under

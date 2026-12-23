@@ -554,8 +554,14 @@ async def _set_prepare_value(w: _SetWrite) -> None:
     # when shorter; on_expire defaults to the sensitive post-action when the caller set none.
     from server.memory.domain.sensitive_retention import sensitive_retention
 
+    # A restatement of a held row that leaves its level and end alone starts no window, which
+    # would end sooner what a person stands behind.
+    unchanged = w.holds and (effective_sensitivity, expires_at) == (
+        existing.sensitivity,
+        existing.expires_at,
+    )
     expires_at, _sens_on_expire, _sens_windowed = sensitive_retention(
-        sensitivity=effective_sensitivity,
+        sensitivity="" if unchanged else effective_sensitivity,
         expires_at=expires_at,
         on_expire=input.on_expire
         or ((getattr(existing, "on_expire", "") or "") if existing is not None else ""),

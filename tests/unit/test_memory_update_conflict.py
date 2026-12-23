@@ -353,6 +353,38 @@ async def test_an_agents_new_tag_retires_no_memory_a_person_stands_behind(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("own_call", "level", "tags"),
+    [(False, "", ["ci"]), (True, "high", ["ci", "sensitivity:high"])],
+    ids=["agent", "own-call"],
+)
+async def test_an_agents_new_tag_keeps_the_level_of_a_memory_a_person_stands_behind(
+    wired, monkeypatch, own_call: bool, level: str, tags: list[str]
+) -> None:
+    """A secret detected in the kept text would make the row `high`, which an agent may not."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_sensitivity_autodetect", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+    monkeypatch.setattr(protection_gate, "_own_call", lambda: own_call)
+    value = "The deploy token is " + "ghp_" + "a" * 36
+    row = _row(
+        value=value, status="active", pinned=True, content_sha256=update_mod._content_sha256(value)
+    )
+    ch, _ = wired(ConflictResult(verdict="clear", peers=[]), row=row)
+
+    async def _no_vectors(*_: Any, **__: Any) -> int:
+        return 0
+
+    # A `high` row retires its vectors, which test_embedding_reemit.py covers.
+    monkeypatch.setattr("server.memory.store.embeddings.retire_vectors_for_keys", _no_vectors)
+    monkeypatch.setattr(update_mod, "fence_high", _no_vectors)
+    await update_mod.handle_memory_update(_input(value=None, tags=["ci"]))
+    ((_, rows),) = ch.inserts
+    assert (rows[0]["sensitivity"], rows[0]["tags"]) == (level, tags)
+
+
+@pytest.mark.asyncio
 async def test_pinned_contradiction_answers_409_and_writes_nothing(wired) -> None:
     ch, calls = wired(
         ConflictResult(verdict="rejected", peers=[_peer(pinned=True)], pinned_blocker_id=_ID_P)
