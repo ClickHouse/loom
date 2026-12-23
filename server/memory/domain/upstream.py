@@ -28,7 +28,8 @@ departure; the stamp, the retirement time, the delete time and the redaction tim
 `memory.amend` correction never held the key at a record time, so it is set aside before
 anything else; an upstream correction stamped after `T` still reads `revised`. A state run
 is dated by its first version's stamp: `memory.redact` stamps `redacted_at` on an older
-version in place, which would move every later event time.
+version in place, which would move every later event time. A memory judged against a decision
+it declared no edge to (`still_changed`) leaves `redacted_at` out for that reason.
 
 A claim is a row's content (its hash, then the whitespace-collapsed decoded value) and
 whether it is live (`live`). A redaction or an anonymize marker is no new claim. On a
@@ -91,7 +92,8 @@ class Version:
     time (`rows.version_time`); `at` its event time, set by `event_times`. `held`: a
     person holds the row (pinned, locked or verified by a human). `moved_from` names the
     source row `(memory_id, memory_key)` of a moved row's marker; `correction` is a
-    `memory.amend` correction. `state` and `state_cause` are the version's kind state
+    `memory.amend` correction, and `event` an event distilled from a run
+    (`memory_stage.is_distilled_event`). `state` and `state_cause` are the version's kind state
     (`record_kinds.state_value`: refuted, set_aside or '') and its cause (`cause_value`),
     '' unless a read filled them (`upstream_reads.version_states`)."""
 
@@ -121,6 +123,7 @@ class Version:
     redaction_reason: str = ""
     moved_from: tuple[str, str] | None = None
     correction: bool = False
+    event: bool = False
     held: bool = False
     pinned: bool = False
     at: datetime = EPOCH
@@ -141,13 +144,15 @@ class VersionState(NamedTuple):
 
 
 class Successor(NamedTuple):
-    """The live row that replaced a superseded or retired upstream row."""
+    """The live row that replaced a superseded or retired upstream row, and the hash of its
+    text."""
 
     memory_key: str
     memory_id: str
     agent: str
     user_id: str
     session_id: str
+    content_sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,10 +231,14 @@ def counted(edge: Edge) -> bool:
     return not edge.tombstoned and watches_upstream(edge.relation, edge.from_key, edge.run_id)
 
 
-def event_times(versions: Sequence[Version]) -> tuple[list[Version], list[Version]]:
+def event_times(
+    versions: Sequence[Version], *, redactions: bool = True
+) -> tuple[list[Version], list[Version]]:
     """The states of `versions` (any rows, any order), each with its event time, in version
     order per row; and the `memory.amend` corrections. A correction and the stamp between
-    it and the head's copy two above it never held the key, so neither is a state."""
+    it and the head's copy two above it never held the key, so neither is a state. Without
+    `redactions` no `redacted_at` counts as a time: for when a text was written, whatever
+    was redacted before it since."""
     by_id: dict[str, list[Version]] = {}
     for v in sorted(versions, key=lambda v: v.version):
         by_id.setdefault(v.memory_id, []).append(v)
@@ -244,7 +253,9 @@ def event_times(versions: Sequence[Version]) -> tuple[list[Version], list[Versio
                 continue
             if v.version in between:
                 continue
-            stamps = (v.stamped_at, v.invalid_at, v.tombstoned_at, v.redacted_at)
+            stamps = [v.stamped_at, v.invalid_at, v.tombstoned_at]
+            if redactions:
+                stamps.append(v.redacted_at)
             at = max(at, *(s for s in stamps if s is not None))
             states.append(replace(v, at=at))
     return states, corrections
@@ -438,12 +449,18 @@ def _attested(run: Sequence[Version]) -> datetime:
     return attested
 
 
+def stood_since(run: Sequence[Version], own_start: datetime = EPOCH) -> datetime:
+    """When a row last stood behind what it says: the latest of the first write of its
+    current claim (`run`, newest first), its current attestation (at the end of its second)
+    and `own_start`, the start of its own state run (set aside or refuted; EPOCH with
+    none)."""
+    return max(run[-1].at, _attested(run), own_start)
+
+
 def reference_time(edge: Edge, run: Sequence[Version], own_start: datetime = EPOCH) -> datetime:
-    """`T`: the latest of the edge's write, the first write of the dependent's current
-    claim, its current attestation and `own_start`, the start of its own state run (set
-    aside or refuted; EPOCH with none). The write and the attestation are each taken at
-    the end of their second."""
-    return max(end_of_second(edge.written_at), run[-1].at, _attested(run), own_start)
+    """`T`: the latest of the edge's write, at the end of its second, and the time the
+    dependent last stood behind its claim (`stood_since`)."""
+    return max(end_of_second(edge.written_at), stood_since(run, own_start))
 
 
 def parse_cause(state: str, raw: str) -> Cause | None:

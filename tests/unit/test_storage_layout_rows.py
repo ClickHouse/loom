@@ -356,9 +356,10 @@ _NAME_LIST = re.compile(
     r"\b(?:DROP\s+TABLE(?:\s+IF\s+EXISTS)?|RENAME\s+TABLE)\s+([^;]+)", re.IGNORECASE
 )
 _LIST_NAME = r"(?:^|,|\bTO\b)\s*(?!IF\b)"
-# ClickHouse migrations name both databases; Postgres migrations name the loom schema.
+# ClickHouse migrations name both databases; Postgres migrations name the loom schema, or
+# pg_repack's, where migration 154 drops what a killed run left.
 _CH_SCHEMAS = "loom(?:_telemetry)?"
-_PG_SCHEMAS = "loom"
+_PG_SCHEMAS = "(?:loom|repack)"
 
 
 def _unqualified(text: str, schemas: str = _CH_SCHEMAS) -> bool:

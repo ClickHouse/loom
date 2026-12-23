@@ -64,7 +64,9 @@ _HOLDERS = {
 _SELF = frozenset({"this", "self", "cls"})
 _CALLERS = ("function", "test")  # the kinds of the symbols that hold calls
 _PY_VALUES = ("const", "type", "class")  # and of a Python module's other names
-_MAX_CONTAINER = 80  # not a setting: the characters of an emitter's text an event row keeps
+# not a setting: the characters of an emitter's text an event row keeps; another value needs a
+# new FACTS_VERSION, or stored rows hold texts cut at two lengths
+_MAX_CONTAINER = 80
 _DOTTED = re.compile(r"[\w$#]+(?:\s*\??\.\s*[\w$#]+)*")
 _WORD = re.compile(r"[\w$]+")
 _DOT = re.compile(r"\s*\??\.\s*")

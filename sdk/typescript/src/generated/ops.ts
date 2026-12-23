@@ -1170,6 +1170,9 @@ export interface CodeCallersInput {
   reply_set?: string | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
+  working_files?: Record<string, string>;
+  working_deleted?: string[];
+  working_diff?: string;
   pr_files?: Record<string, string>;
   pr_diff?: string;
   pr_head_sha?: string;
@@ -1190,6 +1193,20 @@ export interface CodeCallersInput {
   edge_kinds?: string[];
   repo_group?: string;
   include_per_item?: boolean | "own" | null;
+}
+
+export interface OverlayUnused {
+  path: string;
+  reason: string;
+}
+
+export interface OverlayChangeWire {
+  change: string;
+  path: string;
+  line: number;
+  was_line?: number;
+  caller?: string;
+  callee?: string;
 }
 
 export interface CodeLesson {
@@ -1332,6 +1349,10 @@ export interface CrossRepoRow {
 
 export interface CodeCallersOutput {
   audience?: string | null;
+  overlay_unused?: OverlayUnused[];
+  overlay_changes?: OverlayChangeWire[];
+  overlay_changes_more?: number;
+  overlay_changes_known?: boolean;
   lessons?: CodeLesson[];
   lessons_left_out?: number;
   edges: CodeEdgeWire[];
@@ -2500,6 +2521,9 @@ export interface CodeImpactInput {
   reply_set?: string | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
+  working_files?: Record<string, string>;
+  working_deleted?: string[];
+  working_diff?: string;
   pr_files?: Record<string, string>;
   pr_diff?: string;
   pr_head_sha?: string;
@@ -2527,6 +2551,10 @@ export interface CodeImpactInput {
 
 export interface CodeImpactOutput {
   audience?: string | null;
+  overlay_unused?: OverlayUnused[];
+  overlay_changes?: OverlayChangeWire[];
+  overlay_changes_more?: number;
+  overlay_changes_known?: boolean;
   lessons?: CodeLesson[];
   lessons_left_out?: number;
   impacted_symbols: Array<Record<string, unknown>>;
@@ -3669,6 +3697,9 @@ export interface CodeReviewBriefInput {
   reply_offset?: number | null;
   reply_item_offset?: number | null;
   reply_set?: string | null;
+  working_files?: Record<string, string>;
+  working_deleted?: string[];
+  working_diff?: string;
   pr_files?: Record<string, string>;
   pr_diff?: string;
   pr_head_sha?: string;
@@ -3692,6 +3723,10 @@ export interface CodeReviewBriefInput {
 
 export interface CodeReviewBriefOutput {
   audience?: string | null;
+  overlay_unused?: OverlayUnused[];
+  overlay_changes?: OverlayChangeWire[];
+  overlay_changes_more?: number;
+  overlay_changes_known?: boolean;
   verdict?: "" | "gaps" | "no_source_change" | "nothing_to_check" | "covered_no_gaps" | "unsettled";
   verdict_causes?: string[];
   pr_number?: number;
@@ -4262,6 +4297,9 @@ export interface CodeVerifyCitationsInput {
   reply_offset?: number | null;
   reply_item_offset?: number | null;
   reply_set?: string | null;
+  working_files?: Record<string, string>;
+  working_deleted?: string[];
+  working_diff?: string;
   pr_files?: Record<string, string>;
   pr_diff?: string;
   pr_head_sha?: string;
@@ -4281,6 +4319,10 @@ export interface CodeVerifyCitationsInput {
 
 export interface CodeVerifyCitationsOutput {
   audience?: string | null;
+  overlay_unused?: OverlayUnused[];
+  overlay_changes?: OverlayChangeWire[];
+  overlay_changes_more?: number;
+  overlay_changes_known?: boolean;
   verdict: string;
   counts?: Record<string, number>;
   citations?: Array<Record<string, unknown>>;
@@ -4289,6 +4331,8 @@ export interface CodeVerifyCitationsOutput {
   epistemic?: Record<string, string>;
   at_commit?: Record<string, unknown>;
   pr_diff?: Record<string, unknown>;
+  overlay?: boolean;
+  overlay_head_sha?: string;
   namespaces?: string[];
   took_ms?: number;
   as_of?: Record<string, unknown>;
@@ -7239,6 +7283,7 @@ export interface ErasureStatusOutput {
   census?: Record<string, number> | null;
   copies_reached?: CopyReachedOut[] | null;
   storage_clear_at?: string | null;
+  keys_retired?: boolean | null;
   purge?: boolean;
   sources_without_reader?: SourceWithoutReader[] | null;
   sources_without_reader_truncated?: boolean;
@@ -16652,6 +16697,8 @@ export interface MemoryGetOutput {
   instruction_refs?: InstructionRef[];
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  names_replaced?: NamesReplaced[];
+  names_replaced_more?: number;
   quote?: QuoteOut | null;
   source_gone?: boolean;
   reviews?: ReviewEntry[] | null;
@@ -16763,6 +16810,20 @@ export interface KeepCallArguments {
   relation: "depends_on" | "derived_from";
   reaffirm?: true;
   successor_key?: string | null;
+}
+
+export interface NamesReplaced {
+  name: string;
+  about: string;
+  change: string;
+  changed_at: string; // date-time
+  namespace: string;
+  memory_key: string;
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  text: string;
 }
 
 export interface ReviewEntry {
@@ -18072,6 +18133,8 @@ export interface MemoryGetByIdOutput {
   instruction_refs?: InstructionRef[];
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  names_replaced?: NamesReplaced[];
+  names_replaced_more?: number;
   quote?: QuoteOut | null;
   source_gone?: boolean;
   reviews?: ReviewEntry[] | null;

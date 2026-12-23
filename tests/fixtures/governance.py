@@ -65,6 +65,9 @@ class AuditKeyRing:
         return audit_keys.vkey(self.keys[kid].public_key)
 
     async def sign_note(self, body: str, *, kids: Sequence[str] | None = None) -> str:
+        return self.note(body, kids=kids)
+
+    def note(self, body: str, *, kids: Sequence[str] | None = None) -> str:
         assert body.endswith("\n")
         lines = []
         for kid in kids if kids is not None else [self.active_kid]:
@@ -390,6 +393,38 @@ def outbox_row(
         "session_id": "-",
         "body": json.dumps(body if body is not None else {"keys": ["k1"]}),
     }
+
+
+def restore_row(
+    ring: AuditKeyRing,
+    point: datetime,
+    *,
+    ended: datetime | None = None,
+    body: dict[str, Any] | None = None,
+    kid: str | None = None,
+) -> dict[str, Any]:
+    """A `restore.reconciled` outbox row as `loom reconcile --apply` writes it: a run to
+    `point` that ended at `ended` (now), its note signed by `kid` (the ring's active key),
+    then its body updated with `body`."""
+    import json
+
+    from server.core import governance_journal
+    from server.core.datetimes import iso_utc_ms
+    from server.insights.domain import audit_chain as chain
+
+    run_id, ended = str(uuid.uuid4()), ended or datetime.now(UTC)
+    text = chain.mark_text(run_id, chain.epoch(point), chain.epoch(ended))
+    signed = {
+        "run_id": run_id,
+        "points": [["clickhouse", iso_utc_ms(point)]],
+        "reconciled_at": iso_utc_ms(ended),
+        "note": ring.note(text, kids=[kid or ring.active_kid]),
+        "key_id": kid or ring.active_kid,
+    }
+    record_id = governance_journal.stable_record_id("restore.reconciled", run_id)
+    row = outbox_row(datetime.now(UTC), kind="restore.reconciled", record_id=record_id)
+    row["body"] = json.dumps({**signed, **(body or {})})
+    return {**row, "org": "", "namespace": "", "filed_on": "deployment"}
 
 
 def genesis_pending(

@@ -17,13 +17,15 @@ wait published. The reader's read scope bounds every row counted or named.
 the history still lacks after that wait answers `unknown`, never `changed`, and names
 `upstream_unavailable` in `degraded`.
 
-`edge_notes`, the worklist's read of many rows at once, and `key_notes`, what
-`memory.set_aside` settles, read as their caller reads and raise a failed read.
+`edge_notes`, the worklist's read of many rows at once, `key_notes`, what
+`memory.set_aside` settles, and `still_changed`, which judges a row against a decision it
+declared no edge to, read as their caller reads and raise a failed read.
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -56,6 +58,7 @@ from server.memory.domain.upstream import (
     SameClaims,
     Successor,
     Version,
+    VersionRef,
     alive,
     changes,
     content_run,
@@ -70,6 +73,7 @@ from server.memory.domain.upstream import (
     state_changes,
     state_reference,
     state_run_start,
+    stood_since,
 )
 from server.memory.store import operator_edges, upstream_reads
 from server.memory.store.past_time import KeyId, version_rows
@@ -320,8 +324,7 @@ async def _judge(
         if attempt == _TEXT_ROUNDS:
             found = dict.fromkeys(dependents, _UNKNOWN)
             break
-        texts = await version_rows(org, namespace, sorted(same.missing), scope=scope)
-        same.texts.update({ref: row.value_text for ref, row in texts.items()})
+        await _read_missing(org, namespace, same, scope)
     if lagging and any(found[r] is _UNKNOWN for r in asked):
         progress.unknown_reason = "projection_lag"
     elif any(found[r] is _UNKNOWN for r in asked):
@@ -337,6 +340,12 @@ async def _judge(
         ref: replace(found[ref], others=_others(ref, at_key[ref.memory_key], found, now))
         for ref in asked
     }
+
+
+async def _read_missing(org: str, namespace: str, same: SameClaims, scope: ReadFilters) -> None:
+    """Read the values `same` missed, for the caller to judge again."""
+    texts = await version_rows(org, namespace, sorted(same.missing), scope=scope)
+    same.texts.update({ref: row.value_text for ref, row in texts.items()})
 
 
 async def edge_notes(
@@ -443,13 +452,16 @@ def lagging_ids(
     return {key_id for key_id, head in heads.items() if head not in held.get(key_id, set())}
 
 
-def _states(versions: Mapping[str, list[Version]]) -> tuple[_States, dict[str, list[Version]]]:
-    """Each key's rows as their states, and every row's `memory.amend` corrections."""
+def _states(
+    versions: Mapping[str, list[Version]], *, redactions: bool = True
+) -> tuple[_States, dict[str, list[Version]]]:
+    """Each key's rows as their states, their times as `event_times` gives them, and every
+    row's `memory.amend` corrections."""
     states: _States = {}
     corrections: dict[str, list[Version]] = {}
     for key, vs in versions.items():
         rows = states.setdefault(key, {})
-        held, fixes = event_times(vs)
+        held, fixes = event_times(vs, redactions=redactions)
         for v in held:
             rows.setdefault(v.memory_id, []).append(v)
         for c in fixes:
@@ -479,10 +491,10 @@ def live_identities(read: KeysRead, key: str, now: datetime) -> set[KeyId]:
     return live | {i for i in lagging_ids(read.versions, read.heads) if i[3] == key}
 
 
-def key_rows(read: KeysRead, key: str) -> dict[str, list[Version]]:
+def key_rows(read: KeysRead, key: str, *, redactions: bool = True) -> dict[str, list[Version]]:
     """The rows of `key` in `read` as their states (memory id -> versions in version
-    order, event times set), `memory.amend` corrections left out."""
-    states, _ = _states({key: read.versions.get(key, [])})
+    order, their times as `event_times` gives them), `memory.amend` corrections left out."""
+    states, _ = _states({key: read.versions.get(key, [])}, redactions=redactions)
     return states.get(key, {})
 
 
@@ -503,6 +515,33 @@ def _other_rows(refs: Sequence[RowRef], states: _States) -> list[RowRef]:
     ]
 
 
+class _OwnClaim(NamedTuple):
+    """A row's states across moves, the run of them that holds its current claim, newest
+    first, and when its own state run began: setting the row aside, or its refutation,
+    starts one, which settles its notes (EPOCH with none)."""
+
+    states: list[Version]
+    run: list[Version]
+    own_start: datetime
+
+
+def _own_claim(
+    ref: RowRef, states: _States, same: SameClaims, cut: set[KeyId], lagging: set[KeyId]
+) -> _OwnClaim | None:
+    """What the row `ref` says now and since when, or None when its history cannot be read
+    whole."""
+    identity = ref[1:]
+    mine = [vs for vs in states.get(ref.memory_key, {}).values() if vs[-1].identity == identity]
+    if not mine or identity in lagging:
+        return None
+    own = lineage(max(mine, key=lambda vs: vs[-1].version), states)
+    run = content_run(own, same, dependent=True, cut=identity in cut)
+    if run is None:
+        return None
+    started = state_run_start(own)
+    return _OwnClaim(own, run, started.stamped_at if started else EPOCH)
+
+
 def _row_notes(
     ref: RowRef,
     edges: Sequence[Edge],
@@ -515,17 +554,10 @@ def _row_notes(
 ) -> RowNotes:
     """One row's notes over its watched edges, or unknown when its history or an upstream
     key's cannot be read whole."""
-    identity = ref[1:]
-    mine = [vs for vs in states.get(ref.memory_key, {}).values() if vs[-1].identity == identity]
-    if not mine or identity in lagging:
+    claim = _own_claim(ref, states, same, cut, lagging)
+    if claim is None:
         return _UNKNOWN
-    own = lineage(max(mine, key=lambda vs: vs[-1].version), states)
-    run = content_run(own, same, dependent=True, cut=identity in cut)
-    if run is None:
-        return _UNKNOWN
-    # Setting the row aside, or its refutation, starts a state run that settles its notes.
-    started = state_run_start(own)
-    own_start = started.stamped_at if started else EPOCH
+    own, run, own_start = claim
     lagging_keys = {key_id[3] for key_id in lagging}
     notes = []
     for edge in edges:
@@ -542,6 +574,155 @@ def _row_notes(
         if found:
             notes.append(Note(run[0], edge, since, tuple(found)))
     return RowNotes("changed" if notes else "unchanged", tuple(notes), held=run[0].held)
+
+
+class Ask(NamedTuple):
+    """Whether the version `version` of the upstream row `upstream_id` at `upstream`, which
+    stood at `since`, has changed since then, for the reader of `row`."""
+
+    row: RowRef
+    upstream: RowRef
+    upstream_id: str
+    version: int
+    since: datetime
+
+
+class Answer(NamedTuple):
+    """When the asked row last stood behind its claim (`upstream.stood_since`), and the
+    upstream row's newest text change, supersession or set-aside, None for none now."""
+
+    stood: datetime
+    change: Change | None
+
+
+_ASKED_KINDS: Final = frozenset({"revised", "superseded", "set_aside"})
+
+
+@dataclass(frozen=True, slots=True)
+class _History:
+    """The keys asked in one namespace, as the rule reads them."""
+
+    states: _States
+    cut: set[KeyId]
+    lagging: set[KeyId]
+    same: SameClaims = field(default_factory=SameClaims)
+
+
+async def still_changed(
+    org: str, asks: Collection[Ask], *, scope: ReadFilters
+) -> dict[Ask, Answer | None]:
+    """Each ask judged as an edge `depends_on` from its row to its upstream, written at
+    `since`, would be, except that a redaction moves no time; the edge exists only here. The
+    two may live in different namespaces. An ask is absent when its row is not live, is set
+    aside, refuted or an event distilled from a run, and when either history is missing or
+    cannot be read whole; None when the text rounds ended before every text it compares was
+    read. Reads as its caller reads and raises a failed read."""
+    keys: dict[str, set[str]] = {}
+    for ask in asks:
+        for ref in (ask.row, ask.upstream):
+            keys.setdefault(ref.namespace, set()).add(ref.memory_key)
+    reads = await asyncio.gather(
+        *(read_keys(org, ns, sorted(asked), scope=scope) for ns, asked in keys.items())
+    )
+    held = {
+        ns: _History(
+            _states(read.versions, redactions=False)[0],
+            read.cut,
+            lagging_ids(read.versions, read.heads),
+        )
+        for ns, read in zip(keys, reads, strict=True)
+    }
+    now = datetime.now(UTC)
+    found, unread = _answers(asks, held, now)
+    for _ in range(_TEXT_ROUNDS):
+        if not unread:
+            break
+        missed = [(ns, history.same) for ns, history in held.items() if history.same.missing]
+        await asyncio.gather(*(_read_missing(org, ns, same, scope) for ns, same in missed))
+        more, unread = _answers(unread, held, now)
+        found |= more
+    return await _with_live_successors(org, found, scope, now) | dict.fromkeys(unread)
+
+
+def _answers(
+    asks: Iterable[Ask], held: Mapping[str, _History], now: datetime
+) -> tuple[dict[Ask, Answer], list[Ask]]:
+    """The answers of `asks`, and the asks that compare a text not read yet: each history's
+    `same.missing` then holds the texts they miss."""
+    found: dict[Ask, Answer] = {}
+    unread: list[Ask] = []
+    missing: dict[str, set[VersionRef]] = {ns: set() for ns in held}
+    for ask in asks:
+        own, theirs = held[ask.row.namespace], held[ask.upstream.namespace]
+        own.same.missing, theirs.same.missing = set(), set()
+        answer = _answer(ask, own, theirs, now)
+        if answer is None:
+            continue  # whatever its texts say
+        if own.same.missing or theirs.same.missing:
+            unread.append(ask)
+            missing[ask.row.namespace] |= own.same.missing
+            missing[ask.upstream.namespace] |= theirs.same.missing
+        else:
+            found[ask] = answer
+    for ns, history in held.items():
+        history.same.missing = missing[ns]
+    return found, unread
+
+
+def _answer(ask: Ask, own: _History, theirs: _History, now: datetime) -> Answer | None:
+    """One ask on the histories of its row's and its upstream's namespaces, without the
+    successor of a superseded upstream."""
+    claim = _own_claim(ask.row, own.states, own.same, own.cut, own.lagging)
+    if claim is None or not alive(head := claim.states[-1], now) or head.state or head.event:
+        return None
+    states = rows_at(ask.upstream.memory_key, theirs.states).get(ask.upstream_id)
+    if not states or theirs.lagging & {ask.upstream[1:], states[-1].identity}:
+        return None
+    # `content_run` reads on through a redacted version. One with another hash than the
+    # head's may have said something else; a redaction keeps the hash.
+    known = itertools.takewhile(
+        lambda v: v.redacted_at is None or v.content_sha256 == head.content_sha256, claim.run
+    )
+    stood = stood_since(list(known), claim.own_start)
+    if not any(v.version == ask.version and v.redacted_at is None for v in states):
+        return Answer(stood, None)  # `changes` would compare the versions beside it
+    edge = Edge(ask.row.memory_key, ask.upstream.memory_key, "depends_on", written_at=ask.since)
+    rows = {ask.upstream_id: states}
+    cut = rows.keys() if states[-1].identity in theirs.cut else ()
+    found = changes(edge, ask.since, rows, theirs.same, now, cut=cut)
+    if found is None:
+        return Answer(stood, None)
+    found += state_changes(edge, rows, ask.since, now, cut=cut)
+    asked = (c for c in found if c.kind in _ASKED_KINDS)
+    return Answer(stood, max(asked, key=lambda c: c.changed_at, default=None))
+
+
+async def _with_live_successors(
+    org: str, answers: dict[Ask, Answer], scope: ReadFilters, now: datetime
+) -> dict[Ask, Answer]:
+    """`answers` with the live row that replaced each superseded upstream; one that none
+    inside `scope` replaces did not change."""
+    superseded = {
+        ask: answer.change
+        for ask, answer in answers.items()
+        if answer.change is not None and answer.change.kind == "superseded"
+    }
+    ids: dict[str, set[str]] = {}
+    for ask, change in superseded.items():
+        if change.successor_id:
+            ids.setdefault(ask.upstream.namespace, set()).add(change.successor_id)
+    chains = await asyncio.gather(
+        *(successor_chains(org, ns, named, scope=scope, now=now) for ns, named in ids.items())
+    )
+    chain_of = dict(zip(ids, chains, strict=True))
+    out = dict(answers)
+    for ask, change in superseded.items():
+        chain = chain_of.get(ask.upstream.namespace, {})
+        successor, _ = chain.get(change.successor_id, (None, None))
+        out[ask] = Answer(
+            answers[ask].stood, replace(change, successor=successor) if successor else None
+        )
+    return out
 
 
 def _others(
@@ -645,7 +826,9 @@ async def successor_chains(
             v = heads.get(nxt) if nxt else None
         successor = None
         if v is not None and alive(v, now):
-            successor = Successor(v.memory_key, v.memory_id, v.agent, v.user_id, v.session_id)
+            successor = Successor(
+                v.memory_key, v.memory_id, v.agent, v.user_id, v.session_id, v.content_sha256
+            )
         out[mid] = (successor, actor)
     return out
 

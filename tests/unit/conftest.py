@@ -182,6 +182,17 @@ def _no_usage_meter_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_audit_key_history_kept() -> Iterator[None]:
+    """The governance journal's audit key history a process keeps (`audit_signing`)
+    starts and ends each test empty, so no test signs under another's journal."""
+    from server.insights.app import audit_signing
+
+    audit_signing._reset_for_tests()
+    yield
+    audit_signing._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_client_config_file(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """An SDK command reads the client config file `loom init` writes after a stored
     session (`loom.credentials.CONFIG_FILE`); no test reads the machine's. A test that
@@ -953,6 +964,26 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _nothing_replaced(request: pytest.FixtureRequest) -> Iterator[None]:
+    """memory.get and memory.get_by_id look the words of the row they serve up in the
+    namespace's list of replaced decisions (`server.memory.app.names_replaced`), which a
+    build behind the read fills. The unit fakes hold no history to list, so each list is
+    empty and no build starts unless a test is marked `names_replaced`. No `monkeypatch`,
+    as above."""
+    from server.memory.app import names_replaced
+
+    before = names_replaced.prepare
+    if not request.node.get_closest_marker("names_replaced"):
+
+        def _empty(_org: str, _namespace: str) -> names_replaced.Listed:
+            return names_replaced.Listed({}, float("inf"))
+
+        names_replaced.prepare = _empty
+    yield
+    names_replaced.prepare = before
+
+
+@pytest.fixture(autouse=True)
 def _no_upstream_edges(request: pytest.FixtureRequest) -> Iterator[None]:
     """A read that serves memory rows reads the watched edges out of their keys for
     upstream notes (`server.memory.app.upstream`), and the worklist, `memory.health` and
@@ -1473,15 +1504,16 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 # pytest rewrites this for every phase; it is not a test's state.
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
-# bucket's, the blacklist matchers', the PR overlay's parses, the mail's sends, the export
-# reader's steps, a local embedder's loads and a budgeted or large one's inferences)
-# outlive every test by design.
+# bucket's, the blacklist matchers', the overlay's parses and bindings, the mail's sends,
+# the export reader's steps, a local embedder's loads and a budgeted or large one's
+# inferences) outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
     "loom-blacklist",
     "loom-archive",
     "loom-overlay-parse",
+    "loom-overlay-bind",
     "loom-rename-parse",
     "loom-rename-pass",
     "loom-mail",

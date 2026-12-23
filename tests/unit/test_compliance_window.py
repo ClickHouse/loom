@@ -24,6 +24,7 @@ from server.insights.api.models_compliance import (
     ComplianceExportInput,
     CompliancePackBody,
 )
+from server.insights.app import audit_signing
 from server.insights.app import compliance as pack
 from server.insights.domain.compliance import (
     COMPLIANCE_EXPORTS_MIGRATION,
@@ -248,6 +249,23 @@ async def test_no_audit_key_refuses_the_plan(ready, monkeypatch) -> None:
     with pytest.raises(BackendUnavailableError) as down:
         await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
     assert down.value.to_detail()["reason"] == "evidence_unavailable"
+    assert down.value.message == pack.KEY_TEXT
+
+
+async def test_a_key_the_journal_history_does_not_list_refuses_the_plan_naming_it(
+    ready, monkeypatch
+) -> None:
+    """With a governance journal store, the key signs only once its history lists it, or
+    is read at all: the refusal names the history, not the key."""
+
+    async def unlisted() -> str:
+        raise audit_signing.KeyNotInHistory("the key history does not list ak-2 yet")
+
+    monkeypatch.setattr(audit_signing, "current_kid", unlisted)
+    with pytest.raises(BackendUnavailableError) as down:
+        await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+    assert down.value.to_detail()["reason"] == "evidence_unavailable"
+    assert down.value.message == pack.HISTORY_TEXT
 
 
 async def test_a_fleet_short_of_the_table_refuses_with_a_wait(ready, monkeypatch) -> None:

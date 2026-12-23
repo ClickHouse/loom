@@ -34,7 +34,7 @@ from starlette.requests import ClientDisconnect
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import audit_keys, governance_journal, leases, shielded
+from server.core import governance_journal, leases, shielded
 from server.core.content_disposition import content_disposition
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.errors import (
@@ -46,6 +46,7 @@ from server.core.errors import (
 from server.core.logging_config import log_value
 from server.core.request_ids import bind_request, request_id_from
 from server.insights.api.models_compliance import PACK_PATH, CompliancePackBody
+from server.insights.app import audit_signing
 from server.insights.app import compliance as pack
 from server.insights.app.admin_routes import admit_org, require_org_admin
 from server.insights.domain.compliance import Manifest, PackFile, manifest_bytes, note_body
@@ -201,15 +202,24 @@ class _PackStream(StreamingResponse):
         await self.hold.fail(error)
 
 
-async def _signing_key() -> tuple[audit_keys.AuditKey, tuple[tuple[str, str], ...]]:
-    """The key signing now and every key's public half, read when the files are whole: a
-    rotation during the stream then names the key that signs."""
+def _unsigned(e: Exception) -> pack.PackAborted:
+    """The pack's end when its key does not sign: `evidence_unavailable`, which a retry
+    can pass, while the journal's key history cannot be read or does not list the key yet;
+    `audit_failed` for any other failure."""
+    unlisted = isinstance(e, audit_signing.KeyNotInHistory)
+    return pack.PackAborted("evidence_unavailable" if unlisted else "audit_failed")
+
+
+async def _signing_key() -> tuple[str, tuple[tuple[str, str], ...]]:
+    """The key signing now and the key history (`audit_signing`), read when the files are
+    whole: a rotation during the stream then names the key that signs, and with a journal
+    store a key its history does not list yet ends the pack `evidence_unavailable`."""
     try:
-        key = await audit_keys.active()
-        history = tuple(await audit_keys.public_keys())
+        kid = await audit_signing.current_kid()
+        history = tuple((e.kid, e.vkey) for e in await audit_signing.history())
     except Exception as e:  # a key that does not open leaves the pack unsigned
-        raise pack.PackAborted("audit_failed") from e
-    return key, history
+        raise _unsigned(e) from e
+    return kid, history
 
 
 def _export_change(hold: _Hold, manifest_sha256: str, key_id: str) -> governance_journal.Change:
@@ -233,7 +243,7 @@ async def _body(hold: _Hold) -> AsyncGenerator[bytes, None]:
     async with aclosing(files):
         async for chunk in files:
             yield chunk
-    key, history = await _signing_key()
+    kid, history = await _signing_key()
     manifest = manifest_bytes(
         Manifest(
             org=plan.org,
@@ -242,18 +252,18 @@ async def _body(hold: _Hold) -> AsyncGenerator[bytes, None]:
             sections=plan.sections,
             read_rows=plan.read_rows,
             files=tuple(hold.files),
-            key_id=key.kid,
+            key_id=kid,
             key_history=history,
             created_at=utc_now(),
         )
     )
     msha = hashlib.sha256(manifest).hexdigest()
     try:
-        note = await audit_keys.sign_note(note_body(msha), kids=[key.kid])
+        note, _ = await audit_signing.sign(note_body(msha), kid=kid)
     except Exception as e:  # a key that does not sign leaves the pack unsigned
-        raise pack.PackAborted("audit_failed") from e
+        raise _unsigned(e) from e
     try:
-        await governance_journal.record(_export_change(hold, msha, key.kid))
+        await governance_journal.record(_export_change(hold, msha, kid))
     except GovernanceOutboxUnavailable as e:  # a pack the journal cannot hold never verifies
         raise pack.PackAborted("evidence_unavailable") from e
     # The manifest, its signature and the central directory leave the server only once the
@@ -269,7 +279,7 @@ async def _body(hold: _Hold) -> AsyncGenerator[bytes, None]:
                 **hold.subject(),
                 "manifest_sha256": msha,
                 "bytes": sink.sent + len(tail),
-                "key_id": key.kid,
+                "key_id": kid,
             },
             request_id=hold.request_id,
         )
@@ -279,9 +289,7 @@ async def _body(hold: _Hold) -> AsyncGenerator[bytes, None]:
     hold.finished = True
     hold.record("ok")
     try:
-        await store.insert(
-            [hold.row("done", bytes_=sink.sent, manifest_sha256=msha, key_id=key.kid)]
-        )
+        await store.insert([hold.row("done", bytes_=sink.sent, manifest_sha256=msha, key_id=kid)])
     except Exception as e:  # noqa: BLE001 — the audit row is the export's record
         log.warning("compliance pack %s: done row not written: %s", hold.export_id, e)
     # Given back before the response's last message, so a client that read the pack to its
