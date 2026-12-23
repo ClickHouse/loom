@@ -475,7 +475,9 @@ share of `output_tokens` the provider reported as reasoning
 A call may also say what its client ran under, for every turn it carries: `plugin_version`,
 `recall_mode` (`first`, `topic`, `on` or `off`: when the client recalls memories) and
 `recall_arm` (`on` or `holdout`: whether the session recalls or is held back for
-comparison). A value outside these, or a version that is not 1 to 32 letters, digits or
+comparison). The Claude Code plugin sends all three
+([compare the arms](../integrations/claude-code.md#compare-sessions-with-and-without-recalled-memory)).
+A value outside these, or a version that is not 1 to 32 letters, digits or
 `.+-`, is stored as `''`, and the turns are still recorded.
 
 `cost.agent_summary` reads the series over a date window, grouped by `namespace`,
