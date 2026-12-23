@@ -580,12 +580,20 @@ def _says_otherwise(state: _BulkWriteState, entry: Any, held: _Held, session: st
     """Whether an entry repeating the value its key holds (`held`), written in `session`,
     limits it to another scope or names a `stage` it does not hold. An entry that names no
     scope keeps the held one (`_row_tags`), but in a batch whose tags say it in full
-    (`states_scope`)."""
+    (`states_scope`). A `decided` entry whose own tags read undecided (a rule only the
+    assistant said) says otherwise only by the `decision:proposed` it removes."""
     said = entry.tags or ()
     rescoped = (state.states_scope or fact_scope.is_scoped(said)) and (
         fact_scope.scope_key(said, session) != fact_scope.scope_key(held.tags, session)
     )
-    return rescoped or bool(entry.stage and (entry.stage == "undecided") != held.undecided)
+    if entry.stage == "decided":
+        restaged = held.undecided and (
+            PROPOSED_TAG in held.tags
+            or memory_stage.stage_of(entry.memory_type, said, person_attested=False) != "undecided"
+        )
+    else:
+        restaged = entry.stage == "undecided" and not held.undecided
+    return rescoped or restaged
 
 
 def _row_tags(

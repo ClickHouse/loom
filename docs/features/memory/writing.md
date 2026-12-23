@@ -565,6 +565,10 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=skip-slow-
 - **A repeat without `stage`** decides the memory in `memory.set`, also when the call only
   adds `only_for`: send `stage: "undecided"` again to keep an idea open. A
   `memory.bulk_set` entry leaves an idea undecided unless it names a `stage` or pins it.
+- **A rule tagged as said by the assistant alone stays undecided whatever `stage` says**:
+  one saved with `source_role:assistant` and a coding `source:` tag, such as
+  `source:claude-code`. To decide it, leave those tags out, or send the `kept_tags` that
+  `memory.get` answers when the user decided it.
 - **An idea under another key stays undecided.** A decided save of the same text and scope
   merges into it and stores nothing. `memory.set` says so in `advisories`
   (`still_undecided`): send `memory.update` for that key with its current `tags` except

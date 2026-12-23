@@ -312,6 +312,13 @@ async def test_a_refused_bulk_entry_writes_none(bulk_ch: StubCH) -> None:
         ({"stage": "undecided"}, ASSISTANT_RULE, None),
         ({"sensitivity": "medium"}, ASSISTANT_RULE, [PROPOSED_TAG, "sensitivity:medium"]),
         ({"pinned": True}, ASSISTANT_RULE, []),
+        # `decided` with those tags sent again leaves it undecided, so it changes nothing.
+        ({"stage": "decided", "tags": ASSISTANT_RULE}, ASSISTANT_RULE, None),
+        (
+            {"stage": "decided", "tags": ASSISTANT_RULE},
+            [*ASSISTANT_RULE, PROPOSED_TAG],
+            ASSISTANT_RULE,
+        ),
     ],
 )
 async def test_the_same_bulk_bytes_with_another_stage_or_scope_are_a_revision(
@@ -339,6 +346,11 @@ async def test_the_same_bulk_bytes_with_another_stage_or_scope_are_a_revision(
             None,
             [{"tags": ASSISTANT_RULE}, {"sensitivity": "medium"}],
             [ASSISTANT_RULE, [PROPOSED_TAG, "sensitivity:medium"]],
+        ),
+        (
+            None,
+            [{"tags": ASSISTANT_RULE}, {"tags": ASSISTANT_RULE, "stage": "decided"}],
+            [ASSISTANT_RULE],
         ),
         # The stored scope went with the text an earlier entry replaced.
         (BRANCH, [{"value": "Run CI in eight shards."}, {}], [[], []]),
