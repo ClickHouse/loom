@@ -287,9 +287,13 @@ class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
     # '' (links stored as stated) or '<from type>-><to type>'; a link stated the other
     # way round is stored this way.
     direction: str | None = Field(default=None, max_length=DIRECTION_CHARS)
-    # '' lets the source's trust policy decide; `lead` keeps every link a lead; `strong`
-    # makes a declared link strong without a policy entry.
-    authority_class: _Authority | None = None
+    # '' lets the source's trust policy decide, over a stored class too.
+    authority_class: _Authority | None = Field(
+        default=None,
+        description="How far a link is trusted; left out, the relation keeps its class, and "
+        "a new one follows the source's trust policy. `lead` keeps every link a lead; "
+        "`strong` makes a declared link strong without a policy entry.",
+    )
     # Endpoint types allowed at the from end: item, item:<kind>, entity or
     # entity:<kind>; [] allows any.
     from_types: list[_Endpoint] | None = Field(default=None, max_length=TYPES_MAX)

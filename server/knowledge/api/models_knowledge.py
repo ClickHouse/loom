@@ -182,6 +182,16 @@ SectionCodeState = Literal["", "fresh", "moved", "changed", "unresolved", "missi
 ReplacesEntry = Annotated[str, Field(min_length=1, max_length=2048)]
 # One `decisions` entry: a decision key as written, with an optional trailing comment.
 DecisionEntry = Annotated[str, Field(min_length=1, max_length=300)]
+# How a writer says it knows a document's text. None is not '' (unknown), and a tool listing
+# does not show '', so the first sentence, which every profile keeps, says what None does.
+SentEvidenceClass = Annotated[
+    EvidenceClass | None,
+    Field(
+        description="How the writer knows the text; left out, unchanged text keeps its class "
+        "and new text has none. `firsthand` is seen or done, `reported` told by someone else, "
+        "`inferred` concluded from other facts."
+    ),
+]
 
 
 class KnowledgeAddInput(PerItemInput, AudienceInput):
@@ -230,10 +240,7 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
     # Declare the text machine-written, `bot` or `agent`; '' lets Loom decide from the
     # writer.
     author_kind: DeclaredAuthorKind = ""
-    # How the writer knows the text: `firsthand`, `reported` by someone else, or
-    # `inferred`; '' is unknown. Unset (null), a write that keeps the document's text
-    # keeps its class, and new text stores ''.
-    evidence_class: EvidenceClass | None = None
+    evidence_class: SentEvidenceClass = None
     # Store only over this live revision, the `revision` knowledge.get answered: 0 stores
     # only when no document is live at `source_uri`, another number only when the live
     # revision is that number. A mismatch stores nothing and answers `outcome: conflict`
@@ -1160,9 +1167,7 @@ class _KnowledgeBulkEntry(BaseModel):
     expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
     # As `knowledge.add`'s: `bot` or `agent` declares this entry's text machine-written.
     author_kind: DeclaredAuthorKind = ""
-    # As `knowledge.add`'s: how the writer knows this entry's text; unset keeps the
-    # document's class over the same text.
-    evidence_class: EvidenceClass | None = None
+    evidence_class: SentEvidenceClass = None
     access: AccessListIn | None = Field(
         None,
         description="An access list, refused with the whole call (422 VALIDATION_FAILED, "

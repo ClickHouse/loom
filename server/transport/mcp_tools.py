@@ -134,6 +134,7 @@ from server.transport.mcp_schemas import (
     strip_model_docstring,
     structured_output_schema,
 )
+from server.transport.schema_empty import without_empty_values
 
 log = logging.getLogger(__name__)
 
@@ -424,7 +425,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": list(get_args(SearchInput.model_fields["recipe"].annotation)),
                         "default": "",
                         "description": (
-                            "Retrieval profile. Empty is Loom's default; fast is cheapest, "
+                            "Retrieval profile. Leave it out for Loom's default; fast is cheapest, "
                             "quality widens hybrid recall, verbatim/code favor lexical matches."
                         ),
                     },
@@ -1113,6 +1114,8 @@ async def _tools_descriptor(
     )
     _with_result_size_hints(descriptors)
     _name_ops_in_descriptors(descriptors, listed, writes=writes, full=profile == "full")
+    for d in descriptors:
+        d["inputSchema"] = without_empty_values(d["inputSchema"])
     return apply_schema_profile(descriptors, profile)
 
 
