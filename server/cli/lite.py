@@ -455,7 +455,8 @@ def _take_stop_signals() -> None:
 
 
 def _settings(args: argparse.Namespace) -> Any:
-    """Lite's settings, or None once a refused one is reported."""
+    """Lite's settings, or None once a load it refused, or a file it could not use, is
+    reported."""
     from pydantic import ValidationError
 
     from server.settings import Settings

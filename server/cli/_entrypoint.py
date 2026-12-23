@@ -25,21 +25,28 @@ def _load_dotenv_like_the_container(env_file: str | None) -> None:
     os.environ.update(dotenv_copies(env_file))
 
 
+# The files `server.settings` reads at import besides the environment: the dotenv file and
+# the YAML settings file. Empty reads none (`server.core.env_file`).
+_SETTINGS_FILES = ("LOOM_ENV_FILE", "LOOM_SETTINGS_FILE")
+
+
 def _load_settings_without_a_dotenv() -> None:
-    """Import `server.settings` with LOOM_ENV_FILE empty, so its process-wide `settings`
-    reads no dotenv file: Lite and the SDK's commands never use that object, and a file
-    that does not decode would end them in a traceback. LOOM_ENV_FILE is put back before
-    the command runs: Lite chooses its own file by it (`lite._env_file`) and hands it to
-    the server it starts."""
-    held = os.environ.get("LOOM_ENV_FILE")
-    os.environ["LOOM_ENV_FILE"] = ""
+    """Import `server.settings` with LOOM_ENV_FILE and LOOM_SETTINGS_FILE empty, so its
+    process-wide `settings` reads neither file: Lite and the SDK's commands take nothing
+    from it that those files should set (Lite loads its own, `lite._settings`), and a file
+    that is missing or does not decode would end them in a traceback. Both are put back
+    before the command runs: Lite chooses its own files by them (`lite._env_file`) and
+    hands them to the server it starts."""
+    held = {name: os.environ.get(name) for name in _SETTINGS_FILES}
+    os.environ.update(dict.fromkeys(_SETTINGS_FILES, ""))
     try:
         importlib.import_module("server.settings")
     finally:
-        if held is None:
-            del os.environ["LOOM_ENV_FILE"]
-        else:
-            os.environ["LOOM_ENV_FILE"] = held
+        for name, value in held.items():
+            if value is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = value
 
 
 def main(argv: list[str] | None = None) -> int:
