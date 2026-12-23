@@ -73,12 +73,7 @@ export function Content({
     <div className="space-y-6">
       <HeldFiles org={org} namespace={namespace} detail={detail} />
       {profiled && (
-        <Extractors
-          listed={shown}
-          error={listed ? null : listError}
-          source={detail.name}
-          namespace={namespace}
-        />
+        <Extractors listed={shown} error={listed ? null : listError} source={detail.name} namespace={namespace} />
       )}
       {profiled && (
         <SourceProfileSection
