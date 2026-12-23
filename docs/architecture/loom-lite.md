@@ -696,12 +696,12 @@ Two wheels, both pure Python:
   backup taken before it did
   ([backup and recovery](../operations/backup-and-recovery.md#loom-lite)).
 
-Every pinned package needs a wheel for macOS 14 or later on Apple silicon and for Linux on
-x86_64 and arm64 with glibc 2.28 or later. On Windows x86_64 Lite uses Python 3.12.4 or
-later in the 3.12 or 3.13 series for private directory creation. Intel macOS is not among
-them: `cryptography` and `onnxruntime` publish macOS wheels for Apple silicon only. Nor
-is musl (Alpine), for which `chdb-core` has none, or an older glibc, below `pyarrow`'s.
-The `lite` workflow checks that PyPI has the Pillow release Lite pins
+Every pinned package needs a wheel for macOS 14 or later on Apple silicon and for Linux
+on x86_64 and arm64 with glibc 2.28 or later. On Windows x86_64 Lite uses Python 3.12.4
+or later in the 3.12 or 3.13 series for private directory creation. Intel macOS is not
+among them: `cryptography` and `onnxruntime` publish macOS wheels for Apple silicon only.
+Nor is musl (Alpine), for which `chdb-core` has none, or an older glibc, below
+`pyarrow`'s. The `lite` workflow checks that PyPI has the Pillow release Lite pins
 (`scripts/gates/lite_pillow.py`). While it is missing, the workflow warns and skips the
 smoke tests, and a release publishes no Lite and its Python SDK goes out without waiting
 for one. If PyPI does not answer, the release check fails and holds the final Python SDK
@@ -721,11 +721,10 @@ ships, the Python SDK the smoke drives or a script the smoke runs
 files change and on one cell (Linux x86_64, Python 3.12) otherwise, and on every cell on
 main and nightly. In the release workflow the preflight reports the same check as a
 warning, and once the Pillow release is on PyPI the job that publishes a final's Python
-SDK waits until `pypi-lite` published that Lite, so no tag
-then publishes an SDK whose `uvx` fallback names a Lite that is not on PyPI, while the
-images and the other packages do not wait on it. A candidate publishes no Lite, so an SDK
-at a candidate version runs the newest (`@latest`, `loom.lite.command`) and does not wait
-on it.
+SDK waits until `pypi-lite` published that Lite, so no tag then publishes an SDK whose
+`uvx` fallback names a Lite that is not on PyPI, while the images and the other packages
+do not wait on it. A candidate publishes no Lite, so an SDK at a candidate version runs
+the newest (`@latest`, `loom.lite.command`) and does not wait on it.
 
 ## The one user
 

@@ -1,7 +1,8 @@
 # Loom Lite: one install of everything `loom lite` runs. A package of metadata alone:
 # the server wheel (clickhouse-loom-server) carries the code, the dashboard, the
 # migrations, the docs and the reference extractor; this names it with the extras Lite
-# runs and the chDB engine, and pins every package beneath them (hatch_build.py).
+# runs and the chDB engine at its floor, and pins every package beneath the server's
+# extras (hatch_build.py).
 [project]
 name = "clickhouse-loom-lite"
 version = "1.4.1"
