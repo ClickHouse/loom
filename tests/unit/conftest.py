@@ -953,6 +953,26 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _nothing_replaced(request: pytest.FixtureRequest) -> Iterator[None]:
+    """memory.get and memory.get_by_id look the words of the row they serve up in the
+    namespace's list of replaced decisions (`server.memory.app.names_replaced`), which a
+    build behind the read fills. The unit fakes hold no history to list, so each list is
+    empty and no build starts unless a test is marked `names_replaced`. No `monkeypatch`,
+    as above."""
+    from server.memory.app import names_replaced
+
+    before = names_replaced.prepare
+    if not request.node.get_closest_marker("names_replaced"):
+
+        def _empty(_org: str, _namespace: str) -> names_replaced.Listed:
+            return names_replaced.Listed({}, float("inf"))
+
+        names_replaced.prepare = _empty
+    yield
+    names_replaced.prepare = before
+
+
+@pytest.fixture(autouse=True)
 def _no_upstream_edges(request: pytest.FixtureRequest) -> Iterator[None]:
     """A read that serves memory rows reads the watched edges out of their keys for
     upstream notes (`server.memory.app.upstream`), and the worklist, `memory.health` and

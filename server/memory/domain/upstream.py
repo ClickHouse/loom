@@ -91,7 +91,8 @@ class Version:
     time (`rows.version_time`); `at` its event time, set by `event_times`. `held`: a
     person holds the row (pinned, locked or verified by a human). `moved_from` names the
     source row `(memory_id, memory_key)` of a moved row's marker; `correction` is a
-    `memory.amend` correction. `state` and `state_cause` are the version's kind state
+    `memory.amend` correction, and `event` an event distilled from a run
+    (`memory_stage.is_distilled_event`). `state` and `state_cause` are the version's kind state
     (`record_kinds.state_value`: refuted, set_aside or '') and its cause (`cause_value`),
     '' unless a read filled them (`upstream_reads.version_states`)."""
 
@@ -121,6 +122,7 @@ class Version:
     redaction_reason: str = ""
     moved_from: tuple[str, str] | None = None
     correction: bool = False
+    event: bool = False
     held: bool = False
     pinned: bool = False
     at: datetime = EPOCH
@@ -438,12 +440,18 @@ def _attested(run: Sequence[Version]) -> datetime:
     return attested
 
 
+def stood_since(run: Sequence[Version], own_start: datetime = EPOCH) -> datetime:
+    """When a row last stood behind what it says: the latest of the first write of its
+    current claim (`run`, newest first), its current attestation (at the end of its second)
+    and `own_start`, the start of its own state run (set aside or refuted; EPOCH with
+    none)."""
+    return max(run[-1].at, _attested(run), own_start)
+
+
 def reference_time(edge: Edge, run: Sequence[Version], own_start: datetime = EPOCH) -> datetime:
-    """`T`: the latest of the edge's write, the first write of the dependent's current
-    claim, its current attestation and `own_start`, the start of its own state run (set
-    aside or refuted; EPOCH with none). The write and the attestation are each taken at
-    the end of their second."""
-    return max(end_of_second(edge.written_at), run[-1].at, _attested(run), own_start)
+    """`T`: the latest of the edge's write, at the end of its second, and the time the
+    dependent last stood behind its claim (`stood_since`)."""
+    return max(end_of_second(edge.written_at), stood_since(run, own_start))
 
 
 def parse_cause(state: str, raw: str) -> Cause | None:

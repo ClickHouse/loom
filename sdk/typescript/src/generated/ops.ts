@@ -16653,6 +16653,8 @@ export interface MemoryGetOutput {
   instruction_refs?: InstructionRef[];
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  names_replaced?: NamesReplaced[];
+  names_replaced_more?: number;
   quote?: QuoteOut | null;
   source_gone?: boolean;
   reviews?: ReviewEntry[] | null;
@@ -16764,6 +16766,20 @@ export interface KeepCallArguments {
   relation: "depends_on" | "derived_from";
   reaffirm?: true;
   successor_key?: string | null;
+}
+
+export interface NamesReplaced {
+  name: string;
+  about: string;
+  change: string;
+  changed_at: string; // date-time
+  namespace: string;
+  memory_key: string;
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  text: string;
 }
 
 export interface ReviewEntry {
@@ -18073,6 +18089,8 @@ export interface MemoryGetByIdOutput {
   instruction_refs?: InstructionRef[];
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  names_replaced?: NamesReplaced[];
+  names_replaced_more?: number;
   quote?: QuoteOut | null;
   source_gone?: boolean;
   reviews?: ReviewEntry[] | null;

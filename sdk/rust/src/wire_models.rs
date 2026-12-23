@@ -10914,6 +10914,22 @@ pub struct UpstreamChange {
     pub keep_call: Option<KeepCall>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamesReplaced {
+    pub name: String,
+    pub about: String,
+    pub change: String,
+    pub changed_at: String,
+    pub namespace: String,
+    pub memory_key: String,
+    pub memory_id: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum QuoteOutLinkKind {
@@ -11379,6 +11395,18 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub upstream_changes_more: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names_replaced: Option<Vec<NamesReplaced>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names_replaced_more: Option<Integer>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -87630,6 +87658,18 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names_replaced: Option<Vec<NamesReplaced>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names_replaced_more: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub quote: Option<Option<QuoteOut>>,
@@ -93893,6 +93933,10 @@ pub struct MemoryGetByIdOutput {
     pub upstream_changes: Vec<UpstreamChange>,
     #[serde(default = "default_memory_get_by_id_output_upstream_changes_more")]
     pub upstream_changes_more: Integer,
+    #[serde(default = "default_memory_get_by_id_output_names_replaced")]
+    pub names_replaced: Vec<NamesReplaced>,
+    #[serde(default = "default_memory_get_by_id_output_names_replaced_more")]
+    pub names_replaced_more: Integer,
     #[serde(default = "default_memory_get_by_id_output_quote")]
     pub quote: Option<QuoteOut>,
     #[serde(default = "default_memory_get_by_id_output_source_gone")]
@@ -158560,6 +158604,12 @@ fn default_memory_get_by_id_output_upstream_changes() -> Vec<UpstreamChange> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_get_by_id_output_upstream_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_get_by_id_output_names_replaced() -> Vec<NamesReplaced> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_get_by_id_output_names_replaced_more() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_get_by_id_output_quote() -> Option<QuoteOut> {

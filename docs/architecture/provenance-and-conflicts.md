@@ -13,6 +13,17 @@ When a decision or memory links to an upstream premise through a `depends_on` or
 
 Source entry points: `server/memory/app/upstream.py`, `server/memory/app/upstream_settle.py`, `server/memory/app/upstream_worklist.py`, `server/memory/app/conflict_resolver.py`, and `server/memory/workers/conflict_resolver.py`.
 
+## Names a replaced decision was about
+
+A memory that was never linked to a decision can still name what the decision was about. `memory.get` and `memory.get_by_id` say so in `names_replaced` when that decision was replaced or set aside after the memory was last written or confirmed.
+
+- **Computed at the read.** Nothing is stored: no column, edge or worker. Each process keeps, per namespace, a list of the replaced decisions and the names each replacement dropped, and refreshes it behind the reads at most once a minute. A memory that uses none of those names costs no statement.
+- **Confirmed by key.** The list only proposes. The same request judges each candidate through the upstream rule, as if the memory had declared `depends_on` the decision, so an undo, an erasure or a confirmation clears the mark at the next read whatever the list holds. A stale list misses a replacement; it never shows one that no longer stands. The list is one for every reader of the namespace; the confirmation reads in the request's read scope and [label scope](labels.md), so a decision hidden from its reader marks nothing.
+- **Bounded.** The first list may take 0.25 s of a request and a page's confirmation 0.1 s, times `LOOM_LATENCY_BUDGET_MULTIPLIER`. Past either, the marks are left out and `degraded` names `names_replaced_unread`. A build lists 4,000 decisions and keeps the newest 2,000 that dropped a name.
+- **A fact, not a verdict.** It is no kind of `upstream_changes`, because a declared edge moves a hit down and a shared word must not.
+
+Source entry points: `server/memory/app/names_replaced.py` (the list and the marks), `server/memory/domain/replaced_names.py` (the names), `server/memory/store/names_replaced.py`, and `still_changed` in `server/memory/app/upstream.py`. The rule for readers is in [history and provenance](../features/memory/history-and-provenance.md#a-name-a-replaced-decision-was-about).
+
 ## Transitive decision dependencies
 
 Multi-hop reasoning is separated into on-demand graph traversal and bounded automatic flagging.
@@ -62,6 +73,7 @@ Source entry points: `server/tasks/app/run_intent.py`, `server/memory/app/confli
 Every behaviour on this page is covered by unit or integration tests in the repository.
 
 - **Invalidated assumptions and upstream notes:** `tests/integration/test_upstream_notes.py`, `tests/integration/test_upstream_worklist.py`, `tests/unit/test_upstream_state_changes.py`, `tests/integration/test_decision_supersedes_live.py`, `tests/integration/test_link_suggestions.py`, `tests/integration/test_conflict_resolver_ch.py`.
+- **Names a replaced decision was about:** `tests/integration/test_names_replaced.py`, `tests/unit/test_names_replaced.py`, `tests/unit/test_replaced_names.py`, `tests/unit/test_upstream_still_changed.py`, `tests/unit/test_bench_names_replaced.py`.
 - **Transitive decision dependencies and cascades:** `tests/integration/test_decision_depends_on.py`, `tests/integration/test_memory_chain.py`, `tests/integration/test_decision_cascade.py`, `tests/integration/test_upstream_notes.py`.
 - **Bi-temporal reads, decision provenance, and audit chain:** `tests/integration/test_past_time_get.py`, `tests/integration/test_past_time_search.py`, `tests/integration/test_past_time_scenarios.py`, `tests/integration/test_decision_provenance.py`, `tests/integration/test_decision_lineage.py`, `tests/integration/test_decision_origin.py`, `tests/integration/test_decision_review.py`, `tests/unit/test_audit_chain.py`, `tests/unit/test_compliance_verify_chain_cli.py`.
 - **Divergent Git histories and branch freshness:** `tests/integration/test_memory_code_links.py`, `tests/unit/test_memory_code_links.py`, `tests/unit/test_code_release_branches.py`, `tests/integration/test_code_branch_diff.py`, `tests/unit/test_code_at_commit.py`.

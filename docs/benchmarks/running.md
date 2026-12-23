@@ -361,6 +361,30 @@ PYTHONPATH=$PWD .venv/bin/python bench/trace_decompose.py --selftest
 
 These prove the scorers, not Loom. They exit non-zero when a self-check fails.
 
+### Names a replaced decision was about
+
+`bench/names_replaced.py` scores which notes
+[`names_replaced`](../features/memory/history-and-provenance.md#a-name-a-replaced-decision-was-about)
+marks. It runs the server's own text rule over a labelled set, with no server and no model:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py           # the numbers
+PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py --wrong   # and the false marks of `build`
+PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py --write   # and store the numbers
+```
+
+Each case is a decision's text, what stands in its place, the decisions written since, and
+six notes labelled by one question: would you look at this note again before relying on it?
+The gate is the `held_out` split: at least 80% of the marks are worth a look, over at least
+30 marks. Notes that should be marked and are not are printed as `missed` and not gated. What
+needs a store, such as a confirmation of the note or how many memories use the name, is not
+scored.
+
+To change the words or patterns of `server/memory/domain/replaced_names.py`, read the false
+marks of `build` only, add held-out cases before you score the change, then `--write`.
+`tests/unit/test_bench_names_replaced.py` fails when the stored numbers are not the
+scorer's or miss the gate.
+
 ### Release and regression gates
 
 | Command                                       | Runs                                                                 | Output                                                                                                                              | Exit 1 when                                                                                                                          |
@@ -2455,12 +2479,12 @@ The tests are in `tests/unit/test_bench_agent_command.py`.
 
 ## Datasets
 
-The repository commits only data written for it: two synthetic memory sets, fixtures
-under `bench/fixtures/`, the skill-eval tasks and replays, the judge rubric and the
-`code.ask` cache pairs. **Nothing third-party is committed.** `bench/datasets/` has its
-own `.gitignore` that keeps only those two sets; downloads go there or
-wherever `--dataset` / `--data` / `--data-dir` points. `tests/unit/test_public_copy.py`
-skips paths with a `datasets` segment.
+The repository commits only data written for it: two synthetic memory sets, a labelled set
+of replaced decisions, fixtures under `bench/fixtures/`, the skill-eval tasks and replays,
+the judge rubric and the `code.ask` cache pairs. **Nothing third-party is committed.**
+`bench/datasets/` has its own `.gitignore` that keeps only those three sets and the numbers
+scored on the labelled one; downloads go there or wherever `--dataset` / `--data` /
+`--data-dir` points. `tests/unit/test_public_copy.py` skips paths with a `datasets` segment.
 
 ### In-house datasets and fixtures
 
@@ -2468,6 +2492,7 @@ skips paths with a `datasets` segment.
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
 | `bench/datasets/memory_degradation.json`                                         | 60 facts with a prompt and 4 distractors each, 240 unrelated facts              | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
+| `bench/datasets/names_replaced.json`                                             | 80 cases, 480 labelled notes                                                    | `names_replaced.py`                                                     | Hand-written; 20 cases restate a public decision record, linked in `source`; no person is named           |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
 | `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |

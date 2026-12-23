@@ -11,7 +11,7 @@ import asyncio
 import logging
 from collections.abc import Collection, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
@@ -56,7 +56,13 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
-from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
+from server.memory.app import (
+    graph_write_marks,
+    names_replaced,
+    past_time,
+    pg_admission,
+    webhooks,
+)
 from server.memory.app.code_state import (
     CodeStateOut,
     read_states,
@@ -800,6 +806,25 @@ async def _audit_sensitive_get(input: MemoryGetInput, row: MemoryRow) -> None:
         )
 
 
+_NAMES_FIELDS: Final = frozenset({"names_replaced", "names_replaced_more"})
+
+
+def _serves_names(input: MemoryGetInput) -> bool:
+    return not input.fields or not _NAMES_FIELDS.isdisjoint(input.fields)
+
+
+def _prepare_names(input: MemoryGetInput) -> None:
+    """Have the list of replaced decisions built beside the row's read."""
+    if _serves_names(input):
+        names_replaced.prepare(input.org, input.namespace)
+
+
+async def _names_replaced(input: MemoryGetInput, row: MemoryRow) -> names_replaced.RowMarks:
+    if not _serves_names(input):
+        return names_replaced.RowMarks()
+    return await names_replaced.row_marks(input.org, row, op="memory.get")
+
+
 async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     import server.memory.store as memory_repo
 
@@ -815,6 +840,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         user_id=input.user_id,
         session_id=input.session_id,
     )
+    _prepare_names(input)
     row = await _point_lookup(identity, input, usage=True)
     if row is None:
         return await _get_miss(identity, input.memory_key)
@@ -908,12 +934,19 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             return RowUpstream([], 0)
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
 
-    successors, states, served_events, refs, upstream_read, trust = await asyncio.gather(
+    (
+        successors,
+        states,
+        served_events,
+        refs,
+        (upstream_read, replaced),
+        trust,
+    ) = await asyncio.gather(
         shown_successors(input.org, input.namespace, [row]),
         code_states(),
         events(),
         instruction_refs(),
-        upstream(),
+        asyncio.gather(upstream(), _names_replaced(input, row)),
         row_trust(
             input.org,
             row,
@@ -937,6 +970,8 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         instruction_refs=refs,
         upstream_changes=upstream_read.changes,
         upstream_changes_more=upstream_read.more,
+        names_replaced=list(replaced.marks),
+        names_replaced_more=replaced.more,
         **served,
     )
     set_states([out], states)
@@ -2384,11 +2419,11 @@ def _not_served() -> MemoryGetByIdOutput:
 
 
 async def handle_memory_get_by_id(
-    input: MemoryGetByIdInput, *, code_states: bool = False
+    input: MemoryGetByIdInput, *, to_reader: bool = False
 ) -> MemoryGetByIdOutput:
     """Resolve an opaque memory_id to the full memory row (latest version,
-    non-tombstoned), with the state of the code it is linked to under `code_states`.
-    Returns found=False if no row matches."""
+    non-tombstoned). `to_reader`: with the state of the code it is linked to and what it
+    names that a replaced decision was about. Returns found=False if no row matches."""
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import namespace_for_id
 
@@ -2446,11 +2481,17 @@ async def handle_memory_get_by_id(
         )
     from server.memory.app.instructions import instruction_refs_of
 
-    refs, upstream_read, trust = await asyncio.gather(
+    async def names() -> names_replaced.RowMarks:
+        if not to_reader or omit_value:  # a mark quotes a name out of the value
+            return names_replaced.RowMarks()
+        return await names_replaced.row_marks(input.org, row, op="memory.get_by_id")
+
+    refs, upstream_read, replaced, trust = await asyncio.gather(
         instruction_refs_of(
             input.org, row.namespace, str(row.memory_id), sha, op="memory.get_by_id"
         ),
         upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
+        names(),
         row_trust(
             input.org, row, with_reviews=input.include_reviews, guidance_op="memory.get_by_id"
         ),
@@ -2462,14 +2503,16 @@ async def handle_memory_get_by_id(
         instruction_refs=refs,
         upstream_changes=upstream_read.changes,
         upstream_changes_more=upstream_read.more,
+        names_replaced=list(replaced.marks),
+        names_replaced_more=replaced.more,
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
-    if code_states:
+    if to_reader:
         set_states([out], await read_states("memory.get_by_id", input.org, [row]))
     return out
 
 
 async def handle_memory_get_by_id_op(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
-    """The memory.get_by_id op: `handle_memory_get_by_id` with the memory's code state.
-    Only the op serves it: a correction and a removal request read the row alone."""
-    return await handle_memory_get_by_id(input, code_states=True)
+    """The memory.get_by_id op: `handle_memory_get_by_id` with what only a reader is served.
+    A correction and a removal request read the row alone."""
+    return await handle_memory_get_by_id(input, to_reader=True)
