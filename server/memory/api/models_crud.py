@@ -583,8 +583,9 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
-    # Whether anyone decided it: `undecided` stores an idea nobody has settled, served with
-    # that label. A pin decides, so `undecided` with `pinned` is refused.
+    # Whether anyone decided it: `undecided` stores an idea nobody has settled, which a
+    # search serves with that label and automatic recall leaves out. A pin decides, so
+    # `undecided` with `pinned` is refused.
     stage: MemoryStage = Field(
         default="",
         description="`undecided` for an idea nobody has settled ('maybe', 'what if we'); "
