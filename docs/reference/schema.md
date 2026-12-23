@@ -20,7 +20,7 @@ of this page is generated from `schema.sql`.
 A migration change regenerates the dump in the same pull request:
 
 ```bash
-docker exec loom-server loom migrate          # or: make migrate
+LOOM_EMBEDDING_DIM=3072 make migrate          # the default width, which the dump records
 make schema-dump                              # rewrite schemas/schema.sql
 python scripts/codegen/docs_reference.py      # regenerate this page's table
 ```

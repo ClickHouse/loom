@@ -39,6 +39,7 @@ from server.identity.app.grants import (
     handle_grants_pending_for_me,
     handle_grants_resolve,
     handle_grants_revoke,
+    resolve_audit_subject,
 )
 from server.identity.app.invites import (
     accept_audit_subject,
@@ -75,8 +76,10 @@ grants_list = Operation(
 )
 
 # A reconciler's question, an admin's as the grants it then writes are: which people a live
-# grant on the namespace already covers. Nothing is written, so nothing is audited; no
-# replay, since a stored answer would outlive the grants it describes.
+# grant on the namespace already covers. It writes nothing, but it tells an admin which
+# member each of up to 500 addresses is the verified email or alias of, so each answer is
+# audited, with the count of the spellings and their keyed hashes and nothing of the
+# answer. No replay, since a stored answer would outlive the grants it describes.
 grants_resolve = Operation(
     name="grants.resolve",
     maturity="experimental",
@@ -85,7 +88,8 @@ grants_resolve = Operation(
     handler=handle_grants_resolve,
     idempotent=True,
     required_role=Role.ADMIN,
-    audit=False,
+    audit=True,
+    audit_subject=resolve_audit_subject,
     replays=False,
 )
 

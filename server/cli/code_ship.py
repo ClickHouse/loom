@@ -718,7 +718,8 @@ async def _started(args: argparse.Namespace) -> int:
     from server.code.app.index.repo_registry import REGISTRY_UNREAD_MESSAGE
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
-    from server.embedding.embedder import get_embedder
+    from server.embedding.embedder import served_model_label
+    from server.settings import settings
 
     token = os.environ.get(SHIP_TOKEN_ENV, "").strip()
     to = str(args.to).rstrip("/")
@@ -746,7 +747,8 @@ async def _started(args: argparse.Namespace) -> int:
         serving=serving,
         org=org,
         spool=Spool.of(Path(args.spool), cfg, to, org),
-        model=get_embedder().model_name,
+        # The served model's label, not its embedder: a ship sends stored rows, embeds none.
+        model=served_model_label(settings.embedding_model),
         forced=bool(args.complete),
         listed=listed,
     )

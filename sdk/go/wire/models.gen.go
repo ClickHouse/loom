@@ -17066,18 +17066,20 @@ type MemoryImportEvidenceInput struct {
 
 // MemoryImportEvidenceOutput is the response from memory.import_evidence.
 type MemoryImportEvidenceOutput struct {
-	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored       *bool              `json:"mirrored,omitempty"`
-	Degraded       *[]string          `json:"degraded,omitempty"`
-	ChunksWritten  *int64             `json:"chunks_written,omitempty"`
-	LinksWritten   *int64             `json:"links_written,omitempty"`
-	DigestsWritten *int64             `json:"digests_written,omitempty"`
-	EmbeddingModel *string            `json:"embedding_model,omitempty"`
-	EmbeddingDim   *int64             `json:"embedding_dim,omitempty"`
-	Edited         *[]string          `json:"edited,omitempty"`
-	Skipped        *int64             `json:"skipped,omitempty"`
-	Unchecked      *int64             `json:"unchecked,omitempty"`
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	ChunksWritten    *int64             `json:"chunks_written,omitempty"`
+	LinksWritten     *int64             `json:"links_written,omitempty"`
+	DigestsWritten   *int64             `json:"digests_written,omitempty"`
+	EmbeddingModel   *string            `json:"embedding_model,omitempty"`
+	EmbeddingDim     *int64             `json:"embedding_dim,omitempty"`
+	Edited           *[]string          `json:"edited,omitempty"`
+	Skipped          *int64             `json:"skipped,omitempty"`
+	Unchecked        *int64             `json:"unchecked,omitempty"`
+	ForgottenChunks  *[]string          `json:"forgotten_chunks,omitempty"`
+	ForgottenDigests *[]string          `json:"forgotten_digests,omitempty"`
 }
 
 // MemoryImportInput is the request to memory.import.

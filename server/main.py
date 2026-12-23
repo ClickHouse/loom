@@ -218,6 +218,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     ch = get_client()
     await ch.connect()
     await boot.after_connect(ch)
+    # Before this process enrolls, so a refused boot leaves no participant behind.
+    await boot.require_embedder_before_enrolling(ch)
 
     # Apply pending migrations on every boot, in the server's own lifespan, so
     # the migrations the server runs match the migrations its code expects.
@@ -274,8 +276,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.core.background import register_buffer_drainer
 
     register_buffer_drainer("boot-writes", boot.drain_writes)
-    from server.insights.app.provider_runtime import refresh_loop
-
     await boot.open_sealed_values()
     await boot.load_entity_key()
 
@@ -355,7 +355,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         track(lease_loop)
 
     await boot.probe_providers(ch)
-    track(asyncio.create_task(refresh_loop(), name="provider-configuration-refresh"))
+    track(boot.start_configuration_refresh())
     for task in boot.start_health_snapshots():
         track(task)
     # SIGTERM: not ready first, the port closes LOOM_SHUTDOWN_READY_DELAY_S later.

@@ -1931,6 +1931,7 @@ jobs:
           tests/integration/test_restored_memory_ids.py
           tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py
+          tests/integration/test_okf_sync.py::test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_no_run
           tests/integration/test_memory_get.py
           tests/integration/test_structured_value_strings.py
           tests/integration/test_served_reads.py
@@ -1948,6 +1949,7 @@ jobs:
           tests/integration/test_required_suite_shared_rows.py
           tests/integration/test_review_policy.py
           tests/integration/test_memory_by_id.py
+          tests/integration/test_label_lapse_reads.py::test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_pin.py
           tests/integration/test_memory_lock.py

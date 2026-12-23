@@ -177,7 +177,7 @@ The pending requests the caller can decide, newest first.
 
 For each spelling of a person, the live grant on the namespace it folds onto.
 
-`POST /v1/grants.resolve` · MCP `loom_grants_resolve` · role `admin` · idempotent, no replay · not listed under the MCP `all` toolset · experimental
+`POST /v1/grants.resolve` · MCP `loom_grants_resolve` · role `admin` · idempotent, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

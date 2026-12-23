@@ -178,7 +178,7 @@ default is `off`) are not listed here.
 | `LOOM_READS_LLM_FREE` | True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and set-expansion embeddings, and rerank only as named, since a reranker is a model call. |
 | `LOOM_READY_REQUIRES_MIRRORS` | True: /v1/health/ready also waits until the mirror warm-up has queued its clones and while a clone of this host's git mirrors is running or queued (a failed clone does not hold it). |
 | `LOOM_REFLECTION_DISTILL_ENABLED` | Reflection distillation: label recent sessions that carry no outcome (positive / negative / unclear into loom.session_outcomes_by_user), pair each confidently failed session with its nearest… |
-| `LOOM_REQUIRE_REAL_PROVIDERS` | A fake or key-less provider is a `warn` in /v1/health `problems`; true (production) makes it an `error` and `status: degraded`, which preflight and monitors catch. |
+| `LOOM_REQUIRE_REAL_PROVIDERS` | A fake provider or a key-less LLM is a `warn` in /v1/health `problems`; true (production) makes it an `error` and `status: degraded`, which preflight and monitors catch. |
 | `LOOM_SEARCH_REWRITE_ENABLED` | Whether `rewrite: "on"` may ask the model for a hypothetical answer and search with it as one more leg; off serves the request with no rewrite, named in `applied`. |
 | `LOOM_SEARCH_TRACE_LOG_ENABLED` | Per-query recall telemetry into loom.search_trace_log (query, returned keys+scores, abstain, latency), fire-and-forget. |
 | `LOOM_SECURITY_CANARY_ENABLED` | The security canary: a round per interval of requests the deployment must refuse, sent to public_base_url as sa:loom-canary. |

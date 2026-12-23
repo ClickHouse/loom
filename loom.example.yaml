@@ -366,8 +366,10 @@ settings:
   # llm_fallback_model: ""
 
   # Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no network
-  # or key; production uses text-embedding-3-* (OPENAI_API_KEY). Change it together with
-  # `embedding_dim`; a new embedding space needs a full re-embed. [restart]
+  # or key and ranks by character overlap; the stack's env files name local (bge-small
+  # on CPU), and text-embedding-3-* needs OPENAI_API_KEY, without which the server
+  # refuses to start. Change it together with `embedding_dim`; a new embedding space
+  # needs a full re-embed. [restart]
   # embedding_model: "fake-ngram-3072"
 
   # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
@@ -700,10 +702,11 @@ settings:
   # bench-quick` before making anthropic a default. [restart]
   # llm_provider: ""
 
-  # A fake or key-less provider is a `warn` in /v1/health `problems`; true (production)
-  # makes it an `error` and `status: degraded`, which preflight and monitors catch.
-  # Never changes the HTTP code (503 is ClickHouse-only). LOOM_LLM_PROVIDER=none is no
-  # fake and lists nothing. [restart]
+  # A fake provider or a key-less LLM is a `warn` in /v1/health `problems`; true
+  # (production) makes it an `error` and `status: degraded`, which preflight and
+  # monitors catch. An embedder without its key refuses to start whatever this says.
+  # LOOM_LLM_PROVIDER=none is no fake and lists nothing. Never changes the HTTP code
+  # (503 is ClickHouse-only). [restart]
   # require_real_providers: false
 
   # Reasoning effort sent to OpenAI models. "" = the lowest the model accepts (learned
@@ -2187,7 +2190,9 @@ settings:
   # unbuilt checkout; off for a built checkout. [restart]
   # code_scip_ts_paths: true
 
-  # Node heap size (MiB) given to scip-typescript. [restart]
+  # Node heap size (MiB) given to scip-typescript. Inside the sandbox on Linux it is
+  # capped at three quarters of code_sandbox_memory_mb, each process's data limit there.
+  # [restart]
   # code_scip_ts_node_heap_mb: 8192
 
   # Python compiler-tier deltas: scip-python over an entry with `scip_producer`
@@ -2204,7 +2209,10 @@ settings:
   # Seconds the Python delta harness may run before it is killed. [restart]
   # code_scip_py_delta_timeout_seconds: 3600
 
-  # Node heap size (MiB) given to scip-python; Pyright dies silently at 8 GB. [restart]
+  # Node heap size (MiB) given to scip-python. Inside the sandbox on Linux it is capped
+  # at three quarters of code_sandbox_memory_mb, each process's data limit there. A tree
+  # whose index needs more fails with node's "JavaScript heap out of memory": raise it,
+  # inside the sandbox together with code_sandbox_memory_mb. [restart]
   # code_scip_py_heap_mb: 16384
 
   # Go compiler-tier deltas: scip-go per touched module of an entry with `scip_producer`
@@ -2269,9 +2277,10 @@ settings:
 
   # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's,
   # sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx.
-  # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data
-  # memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one
-  # that its .jvmopts, or a -J option of its .sbtopts, sets. [restart]
+  # Inside the sandbox on Linux it is capped at three quarters of
+  # code_sandbox_memory_mb, each process's data limit there. Maven keeps a -Xmx that the
+  # repository's .mvn/jvm.config sets, and sbt one that its .jvmopts, or a -J option of
+  # its .sbtopts, sets. [restart]
   # code_scip_jvm_heap_mb: 4096
 
   # Root of the JVM build caches kept across passes: one directory per entry beneath it

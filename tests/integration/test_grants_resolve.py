@@ -7,12 +7,15 @@ row stored under an address before its person proved it lists as theirs and answ
 them as the gate reads it: it admits them, unless the address holds a letter beyond ASCII,
 which the gate's grant map does not hold. A bot
 registered grants-only that holds admin on the namespace calls it after granting an email,
-and finds the grant under the subject it was stored as, given by its own `sa:` subject. A
-caller below admin gets the refusal `grants.create` gets, and an admin of another org is
-answered as for an org nobody uses. The file runs under each memory authority."""
+and finds the grant under the subject it was stored as, given by its own `sa:` subject. An
+answer writes one audit row of a count and keyed hashes that names no spelling. A caller below
+admin gets the refusal `grants.create` gets, and an admin of another org is answered as for
+an org nobody uses. The file runs under each memory authority."""
 
 from __future__ import annotations
 
+import json
+import re
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -27,6 +30,7 @@ from server.auth.jwt import mint_token
 from server.core import grant_cache
 from server.core.ch import get_client, set_query_tag
 from tests.integration import _in_process
+from tests.integration._eventually import eventually
 from tests.integration._resources import grant_rows, register_rows, unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -141,6 +145,21 @@ def _rows(r: httpx.Response) -> list[dict[str, Any]]:
 _FIELDS = ("subject", "role", "status", "granted_at", "granted_by")
 
 
+async def _audited(org: str, namespace: str) -> list[dict[str, Any]]:
+    """The grants.resolve audit rows filed under `namespace`, once one has landed."""
+
+    async def landed() -> list[dict[str, Any]]:
+        return list(
+            await get_client().query_all(
+                "SELECT actor, subject FROM loom.audit_log WHERE org = {org:String}"
+                " AND namespace = {ns:String} AND event_type = {op:String}",
+                params={"org": org, "ns": namespace, "op": OP},
+            )
+        )
+
+    return await eventually(landed, description="the grants.resolve audit row")
+
+
 async def test_each_spelling_answers_the_live_grant_it_folds_onto(
     served: httpx.AsyncClient,
 ) -> None:
@@ -199,6 +218,15 @@ async def test_each_spelling_answers_the_live_grant_it_folds_onto(
         "pending",
         "writer",
     )
+    # The count and one keyed hash per distinct spelling in lower case: no address, no
+    # handle, nothing of the answer.
+    (row,) = await _audited(org, ns)
+    subject = json.loads(row["subject"])
+    assert set(subject) == {"org", "namespace", "asked", "spelling_hmac"}
+    assert (row["actor"], subject["asked"]) == ("ops", len(asked))
+    assert len(subject["spelling_hmac"]) == len({a.lower() for a in asked})
+    assert all(re.fullmatch("[0-9a-f]{64}", h) for h in subject["spelling_hmac"])
+    assert "@" not in row["subject"]
 
 
 async def test_a_grant_made_to_an_alias_address_is_found_by_that_address(

@@ -174,8 +174,11 @@ class _Run:
     ) -> _Run:
         from server.code.app.index import gitrepo
         from server.code.app.index.denylist import load_denylist
-        from server.embedding.embedder import get_embedder
+        from server.embedding.embedder import served_model_label
+        from server.settings import settings
 
+        # The label, not the embedder: a run that only indexes needs no embedding key.
+        label = served_model_label(settings.embedding_model)
         return cls(
             repo=repo,
             cfg=cfg,
@@ -183,8 +186,7 @@ class _Run:
             org=org,
             ns=ns,
             head=head,
-            model_name=get_embedder().model_name
-            + str(getattr(args, "embedding_model_suffix", "") or ""),
+            model_name=label + str(getattr(args, "embedding_model_suffix", "") or ""),
             embedder=embedder,
             denylist=await load_denylist(cfg, head, gitrepo.show_file),
             sem=asyncio.Semaphore(max(1, args.concurrency)),
@@ -480,15 +482,17 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         print(f"git dir {git_dir} missing — {init_hint(args)}", file=sys.stderr)
         return 2
 
-    from server.embedding.embedder import get_embedder
+    from server.embedding.embedder import get_embedder, served_model_label
+    from server.settings import settings
 
     # Before the lease: a run refused for its embedder does not wait for a refresh first.
     embedder = get_embedder() if args.embed else None
     if embedder is not None:
         if "fake" in embedder.model_name and not getattr(args, "allow_fake_embedder", False):
             print(
-                f"refusing to backfill with the fallback embedder {embedder.model_name!r}: "
-                "the vectors would be unusable. Set OPENAI_API_KEY (or a local model) "
+                f"refusing to backfill with the fake embedder {embedder.model_name!r}: "
+                "the vectors would be unusable. Set LOOM_EMBEDDING_MODEL to a real "
+                "embedder (local, or a hosted model with its key) "
                 "or pass --allow-fake-embedder for a dev run.",
                 file=sys.stderr,
             )
@@ -518,8 +522,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if embedder is not None:
         print(f"embedding inline with {embedder.model_name}")
     else:
-        model = get_embedder().model_name
-        print(f"chunks stored as dim=0 stubs for model {model}; run --phase embed after")
+        label = served_model_label(settings.embedding_model)
+        print(f"chunks stored as dim=0 stubs for model {label}; run --phase embed after")
 
     suffix = str(getattr(args, "embedding_model_suffix", "") or "")
     cursor_key = f"backfill_cursor:index{suffix}"
