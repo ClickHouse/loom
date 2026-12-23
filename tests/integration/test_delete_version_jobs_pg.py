@@ -111,6 +111,7 @@ async def test_a_commit_inserts_its_job_and_a_refused_commit_leaves_none(dsn: st
         [{}],
         writer="human:test",
         rules={},
+        protection=frozenset(),
         caused=[pg_delete_checks.job(kept)],
     )
     (job,) = await _jobs()
@@ -131,6 +132,7 @@ async def test_a_commit_inserts_its_job_and_a_refused_commit_leaves_none(dsn: st
             [{}],
             writer="human:test",
             rules={},
+            protection=frozenset(),
             admission=pg_memory.Admission(recheck=moved),
             caused=[pg_delete_checks.job(_check(memory_key="refused"))],
         )

@@ -628,8 +628,8 @@ def _writes(monkeypatch: pytest.MonkeyPatch, *fail: Exception) -> list[dict[str,
     writes: list[dict[str, Any]] = []
     failures = list(fail)
 
-    async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str) -> int:
-        writes.append({"actor": actor, "verified_at": verified_at, "sha": sha})
+    async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str, via: str) -> int:
+        writes.append({"actor": actor, "verified_at": verified_at, "sha": sha, "via": via})
         if failures:
             raise failures.pop(0)
         return int(row.version) + 1
@@ -659,6 +659,7 @@ async def test_a_disagreeing_attestation_is_rewritten_and_audited(
             "actor": "human:alice",
             "verified_at": alice.at.replace(microsecond=0, tzinfo=None),
             "sha": SHA,
+            "via": "",
         }
     ]
     ((name, kw),) = world.audits

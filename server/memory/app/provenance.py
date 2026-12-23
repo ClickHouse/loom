@@ -7,16 +7,21 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
+from datetime import datetime
+from typing import Any
 
 from server.auth.machines import fleet_at_cached
-from server.core.ifc import PROVENANCE_MIGRATION
+from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.memory.domain import trust
+from server.memory.domain.protection import AGENT
+from server.memory.domain.protection import vouched as _vouched
 from server.memory.domain.provenance import (
     pipeline_actor,
     pipeline_actor_var,
     pipeline_capture_origin_var,
     pipeline_session_owner_var,
 )
+from server.memory.store import protection_gate
 from server.settings import settings
 
 
@@ -96,6 +101,24 @@ def revision_capture_origin(existing_sha256: str, new_sha256: str) -> str | None
     """The writer's verified origin for a changed value; None for an unchanged one, which
     keeps the row's own (`rows.build_revision_row`)."""
     return capture_origin() if existing_sha256 != new_sha256 else None
+
+
+async def hold_mark() -> str:
+    """What a pin or an attestation the request makes records of who made it (`pinned_by`,
+    `verified_via`): '' for a person's own call and on a server without sign-in, which
+    cannot tell, else `agent`, stored once every live process has the columns. Never read
+    inside a write's fence: the fleet's state may take a statement."""
+    if not settings.auth_actually_required() or protection_gate.own_call():
+        return ""
+    return AGENT if await fleet_at_cached(HOLD_COLUMNS_MIGRATION) else ""
+
+
+def vouched(head: Any, sha: str, *, at: datetime) -> dict[str, Any]:
+    """The attestation a version of the text `sha` over `head` stores when the request is a
+    person's own call (`protection.vouched`); {} for any other writer."""
+    if not protection_gate.own_call():
+        return {}
+    return _vouched(head, sha, actor=writer_actor(), at=at)
 
 
 def acting_actor() -> str:

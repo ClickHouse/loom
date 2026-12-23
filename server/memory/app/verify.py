@@ -26,7 +26,7 @@ Rules, all enforced here rather than trusted from the body:
     answers 409 before anything is written, for an attestation and a revoke alike.
     The 409 carries the live hash, except for a `high` row.
   * A new ReplacingMergeTree version row is written through
-    `build_memory_version_row`, carrying every column forward; the three
+    `build_memory_version_row`, carrying every column forward; the four
     attestation columns, `confirmed_at` and `content_sha256` are the only deltas.
     The embeddings' `verified` ranking mirror follows after the answer; the orphan
     reconcile pass heals it when that write was lost.
@@ -69,8 +69,8 @@ from server.identity.app.policy_gate import gate_row
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.app import code_state, decision_review, id_namespace
-from server.memory.app.provenance import deciding_actor
-from server.memory.domain import trust
+from server.memory.app.provenance import deciding_actor, hold_mark
+from server.memory.domain import protection, trust
 from server.memory.domain.code_change import STALE
 from server.memory.store.rows import identity_key, version_over
 from server.observability.budget_shape import note_budget_shape
@@ -119,12 +119,6 @@ def _owners_call() -> bool:
     if current_auth() is not None:
         return reviewers.own_call()
     return bool(single_user_person()) or not single_user_subject()
-
-
-def _person_attests(row: MemoryRow, state: str) -> bool:
-    """Whether a person's own attestation binds the text of `row`, whose verification
-    state is `state`."""
-    return state == "human" and row.verified_via != "agent"
 
 
 async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
@@ -257,19 +251,25 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             sha = _matched_sha(row, input.if_match_sha256)
             before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
             plan = await decision_review.on_verify(row, actor=caller, revoke=input.revoke, sha=sha)
-            if not plan.write:  # a revoke with nothing to revoke
+            if input.revoke and not plan.write:  # nothing to revoke
                 return _unchanged(row, before, sha)
-            actor = plan.projection.actor
-            at = plan.projection.at
-            verified_at = to_naive_utc(at.replace(microsecond=0)) if at is not None else None
-            version = await write_attestation(
-                row,
-                actor=actor,
-                verified_at=verified_at,
-                sha=sha,
-                confirmed_at=None if input.revoke else naive_utc_now(),
-            )
-    elif _person_attests(row, before) and not input.revoke and not _owners_call():
+            if plan.write:
+                actor = plan.projection.actor
+                at = plan.projection.at
+                verified_at = to_naive_utc(at.replace(microsecond=0)) if at is not None else None
+                version = await write_attestation(
+                    row,
+                    actor=actor,
+                    verified_at=verified_at,
+                    sha=sha,
+                    via=plan.projection.via,
+                    confirmed_at=None if input.revoke else naive_utc_now(),
+                )
+            else:  # an agent's, over a person's own confirmation
+                kept = True
+                actor, verified_at = row.verified_by, row.verified_at
+                version = await confirm_only(row, naive_utc_now())
+    elif protection.person_verified(row) and not input.revoke and not _owners_call():
         kept = True
         actor, verified_at = row.verified_by, row.verified_at
         version = await confirm_only(row, naive_utc_now())
@@ -278,7 +278,12 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         # the earlier attestation.
         actor, verified_at = attester, None if input.revoke else naive_utc_now()
         version = await write_attestation(
-            row, actor=actor, verified_at=verified_at, sha=sha, confirmed_at=verified_at
+            row,
+            actor=actor,
+            verified_at=verified_at,
+            sha=sha,
+            via="" if input.revoke else await hold_mark(),
+            confirmed_at=verified_at,
         )
 
     after = trust.verification_state(actor, sha if actor else "", sha)
@@ -345,13 +350,15 @@ async def write_attestation(
     actor: str,
     verified_at: datetime | None,
     sha: str,
+    via: str,
     confirmed_at: datetime | Literal["carry"] | None = "carry",
 ) -> int:
     """Write the version that carries the attestation `actor` (none when '') at
-    `verified_at` on content `sha` over the head `row`, with `confirmed_at` when given; the
-    version written. Also the projection write of a decision's review records, which says
-    nothing of when somebody last confirmed the memory. Without an actor nobody stands
-    behind the text any more, so `confirmed_at` goes too and the marks show again."""
+    `verified_at` on content `sha` over the head `row`, made by an agent when `via` says so
+    (`provenance.hold_mark`), with `confirmed_at` when given; the version written. Also
+    the projection write of a decision's review records, which says nothing of when
+    somebody last confirmed the memory. Without an actor nobody stands behind the text any
+    more, so `confirmed_at` goes too and the marks show again."""
     if not actor:
         confirmed_at = None
     said = {} if confirmed_at == "carry" else {"confirmed_at": confirmed_at}
@@ -362,6 +369,7 @@ async def write_attestation(
         verified_by=actor,
         verified_at=verified_at,
         verified_sha256=sha if actor else "",
+        verified_via=via,
         **said,
     )
 

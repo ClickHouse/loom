@@ -48,7 +48,7 @@ from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage
-from server.memory.domain.conflicts import conflict_date, pinned_peer_text
+from server.memory.domain.conflicts import ConflictResult, conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.request_repo import (
@@ -312,6 +312,12 @@ class _SetWrite:
     memory_id: str = ""
     had_existing_row: bool = False
     restated: bool = False
+    # An agent's restatement of a protected row: what the row holds stays as it is.
+    holds: bool = False
+    # Whether the caller sent `pinned` itself, which the guard also sets for a restatement
+    # of a pinned row, and who a new pin records as its maker (`provenance.hold_mark`).
+    asked_pin: bool = False
+    hold_mark: str = ""
     # The key's head as read, under Postgres a deleted head too: what the commit holds
     # the write to (`commit_set_rows`).
     head: Any = None
@@ -894,9 +900,12 @@ async def _set_conflict_verdict(
         input.memory_type,
         input.tags or (),
         pinned=input.pinned,
-        person_attested=_head_attested(w),
+        person_attested=_attested(w),
         source_trace=str(w.memory_row.get("source_trace") or ""),
     )
+    if w.holds and conflict_result.verdict == "duplicate":
+        # A protected row is no duplicate of its peer: only a person retires it.
+        conflict_result = ConflictResult("clear", [], read_ids=conflict_result.read_ids)
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.
     peers_out = set_peers(conflict_result)
@@ -1391,11 +1400,12 @@ def _stored_status(w: _SetWrite) -> str:
     return "conflicted" if w.memory_id in w.flagged and status != "proposed" else status
 
 
-def _head_attested(w: _SetWrite) -> bool:
-    """Whether the live row's attestation, which a revision carries, binds the new text."""
-    head = w.existing
-    return head is not None and memory_stage.person_attested(
-        head.verified_by, head.verified_sha256, w.new_sha
+def _attested(w: _SetWrite) -> bool:
+    """Whether a person's attestation binds the text the row stores: the live row's, which a
+    revision carries, or the one a person's own edit writes (`protection.vouched`)."""
+    row = w.memory_row
+    return memory_stage.person_attested(
+        row.get("verified_by"), row.get("verified_sha256"), w.new_sha
     )
 
 
@@ -1448,7 +1458,7 @@ async def _set_post_insert(
     input, memory_id = w.input, w.memory_id
 
     async def _supersession() -> None:
-        batch = _same_key_batch(input, memory_id, person_attested=_head_attested(w))
+        batch = _same_key_batch(input, memory_id, person_attested=_attested(w))
         await supersede_same_key_rows(
             org=input.org,
             namespace=input.namespace,

@@ -79,7 +79,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    A restatement that keeps its row's scope reads the pinned row of that scope instead.
    A revision, a copy and a restore ask the same before they write
    (`server/memory/app/pin_guard.py`), and a failed read refuses the write. A pin set
-   between the read and the insert is missed, as by the close-peer check.
+   between the read and the insert is missed, as by the close-peer check. Where only
+   people change [protected memories](security.md#memory-protection), an agent's new pin
+   beside a row a person stands behind answers 423, and an agent's restatement of a
+   protected row keeps its type, scope, end and higher confidence.
 4. **Expiry** (`_set_expiry`). `ttl_seconds`, `valid_to` and type or namespace retention
    become `expires_at`.
 5. **Prepare the value** (`_set_prepare_value`): canonical JSON, `content_sha256`, the
@@ -2596,9 +2599,13 @@ A record names its decision by `memory_id` with the row's identity tuple, its `a
 (`confirm`, `correct`, `reject`, `withdraw`, `cleared`, `process_checked`,
 `needs_evidence`), `via`, the case-folded `actor`, the content hashes before and after,
 the names of the fields a correction changed (never text), a reason and a note. A
-`withdraw` names the record it undoes. `server/memory/domain/review_state.py` holds every
-fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_of`,
-`adopted`, `standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
+`confirm` or `correct` an agent made with a person's token names `as_agent` among its
+fields, which no read serves: `projection` puts the confirmations people made themselves
+before it, and the attestation it projects alone is marked `verified_via` `agent`. The
+person's own confirmation after it is no repeat. A `withdraw` names the record it
+undoes. `server/memory/domain/review_state.py` holds every fold, with no I/O:
+`live_reviews`, `derive_confirmation`, `projection`, `repeat_of`, `adopted`,
+`standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
 `server/memory/store/decision_reviews.py` holds every statement, and
 `server/memory/app/decision_review.py` the writes.
 

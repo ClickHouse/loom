@@ -46,6 +46,7 @@ from server.memory.app import (
     graph_write_marks,
     kind_status,
     pg_admission,
+    pin_guard,
     restates,
     scan_ceiling,
     suite_holds,
@@ -89,7 +90,7 @@ from server.memory.app.projections import (
     write_entity_types,
     write_entity_vectors,
 )
-from server.memory.app.provenance import evidence_stored, writer_actor
+from server.memory.app.provenance import evidence_stored, hold_mark, writer_actor
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import said_tags, set_peers
 from server.memory.app.set_entities import declared_entities
@@ -110,6 +111,7 @@ from server.memory.store import (
     identity_key,
     pg_memory,
     pg_publish,
+    protection_gate,
     review_gate,
 )
 from server.memory.store import conflicts as conflicts_store
@@ -163,8 +165,11 @@ async def _kept_scope_holders(
     row's (`bulk_rows._scoped_tags`), which no entry's tags name."""
     if input._states_scope:
         return {}
+    judged = protection_gate.judges()  # an agent's pinning entry asks too
     keys = {
-        e.memory_key for e in input.entries if not e.pinned and not fact_scope.is_scoped(e.tags)
+        e.memory_key
+        for e in input.entries
+        if (judged or not e.pinned) and not fact_scope.is_scoped(e.tags)
     }
     kept = {
         r.memory_key: fact_scope.scope_id(r.tags, r.session_id)
@@ -178,15 +183,17 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     """Phase 1: one batched read of the live rows under this session's keys —
     id, content hash, pin, creation time and the carried columns per key — and one of the
     pinned rows that hold those keys under any identity, into `state`, and whether the rows
-    store the evidence class each entry states (`evidence_stored`), read once a pass. Fails
-    closed: without the live rows a batch would overwrite a read-only key, unpin a pinned
-    one or write beside it, and announce revisions as new writes, so a failed read refuses
-    the batch before anything is written, retryably: a coded store error passes as it is
-    (503 `POSTGRES_UNAVAILABLE` or `OVERLOADED`, 504 `BACKEND_TIMEOUT`), any other failure
-    is a 503 `BACKEND_UNAVAILABLE`."""
+    store the evidence class each entry states (`evidence_stored`) and who made its pins
+    (`provenance.hold_mark`), read once a pass. Fails closed: without the live rows a batch
+    would overwrite a read-only key, unpin a pinned one or write beside it, and announce
+    revisions as new writes, so a failed read refuses the batch before anything is written,
+    retryably: a coded store error passes as it is (503 `POSTGRES_UNAVAILABLE` or
+    `OVERLOADED`, 504 `BACKEND_TIMEOUT`), any other failure is a 503
+    `BACKEND_UNAVAILABLE`."""
     import server.memory.store as memory_repo
 
     writer = Identity(**{field: getattr(input, field) for field in Identity.model_fields})
+    judged = protection_gate.judges()
     try:
         # Full rows (a revision carries every column forward), with sequential
         # consistency: the answer decides skip, pin and version per entry. Under
@@ -204,7 +211,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
             conflict_candidates.pinned_key_holders(
                 ch,
                 writer,
-                {entry.memory_key for entry in input.entries if not entry.pinned},
+                {e.memory_key for e in input.entries if judged or not e.pinned},
                 {fact_scope.scope_id(e.tags or (), input.session_id) for e in input.entries},
             ),
         )
@@ -241,6 +248,10 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
         k: {c: getattr(r, c, None) for c in _BULK_CARRIED_COLS} for k, r in rows.items()
     }
     state.states_evidence = await evidence_stored()
+    if any(entry.pinned for entry in input.entries):
+        state.hold_mark = await hold_mark()
+        if judged and any(map(pin_guard.outranked, state.pinned_holders.values())):
+            state.people_only = bool(await protection_gate.of(input.org, input.namespace, ch=ch))
 
 
 async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
@@ -1793,7 +1804,7 @@ async def _bulk_set_once(
         # The verdicts below must see every commit through these generations (`catch_up`, below).
         state.generations, _ = await pg_memory.capture(input.org, input.namespace)
     rules = await _bulk_review(ch, input, state)
-    # The commit check of this pass reads the rule no second time.
+    # The commit check of this pass reads the rules no second time.
     with review_policy.known(rules):
         return await _bulk_phases(
             ch, input, state, embedder, _bulk_work, _bulk_clock, dry_run=dry_run
@@ -1802,7 +1813,7 @@ async def _bulk_set_once(
 
 async def _bulk_review(
     ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState
-) -> review_policy.Rules:
+) -> review_policy.ReadRules:
     """Phase 0, once a pass: whether the batch lands as proposals, and the namespace's
     review rule read for it ({} for a batch the rule does not cover: a person's, one to a
     user's or a session's scope, a strict append, which is never split). With the rule
@@ -1829,7 +1840,7 @@ async def _bulk_review(
     if state.strict_append or not covered:
         return {}
     rules = await review_gate.rule_of(ch, input.org, input.namespace)
-    if review_policy.rule_on(rules[(input.org, input.namespace)]):
+    if review_policy.rule_on(rules[(input.org, input.namespace)].review):
         state.review = True
         state.fact_keys = await memory_repo.keys_holding_facts(
             input.org, input.namespace, [entry.memory_key for entry in input.entries], ch=ch

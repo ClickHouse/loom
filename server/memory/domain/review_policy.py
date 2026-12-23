@@ -11,7 +11,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core.errors import AuthInsufficientError, OverloadedError
 from server.memory.domain import trust
@@ -32,7 +32,19 @@ REVIEW_POLICY_MIGRATION = 188
 # (org, namespace) -> the stored rule of the namespace, '' for a namespace with no row.
 Rules = Mapping[tuple[str, str], str]
 
-RULE_UNREAD = "the namespace's review rule could not be read; nothing was written"
+
+class NamespaceRules(NamedTuple):
+    """The stored rules of a namespace a write is judged by, each '' for a namespace with no
+    row: `review_policy` here, `memory_protection` in `domain.protection`."""
+
+    review: str = ""
+    protection: str = ""
+
+
+# (org, namespace) -> what one read of the namespace's row answers for both rules.
+ReadRules = Mapping[tuple[str, str], NamespaceRules]
+
+RULE_UNREAD = "the namespace's rules could not be read; nothing was written"
 # The reason of a `conflicts.bulk_accept` item whose rule could not be read. The call
 # answers its other items, so the item carries the 503's text and what to do about it.
 ITEM_RULE_UNREAD = f"{RULE_UNREAD}. Send the item again."
@@ -56,7 +68,7 @@ SET_OVER_FACT = (
     "Prepare a correction (`knowledge.corrections.open`) for an admin to accept."
 )
 
-_known: ContextVar[Rules | None] = ContextVar("review_policy_known", default=None)
+_known: ContextVar[ReadRules | None] = ContextVar("review_policy_known", default=None)
 _restoring: ContextVar[bool] = ContextVar("review_policy_restoring", default=False)
 _judging: ContextVar[bool] = ContextVar("review_policy_judging", default=False)
 _replacing: ContextVar[bool] = ContextVar("review_policy_replacing", default=False)
@@ -110,7 +122,7 @@ def applies(writer: str, user_id: str, session_id: str) -> bool:
 
 
 @contextmanager
-def known(rules: Rules) -> Iterator[None]:
+def known(rules: ReadRules) -> Iterator[None]:
     """Hand the rules an operation already read to the commit check of its writes."""
     token = _known.set({**known_rules(), **rules})
     try:
@@ -119,7 +131,7 @@ def known(rules: Rules) -> Iterator[None]:
         _known.reset(token)
 
 
-def known_rules() -> Rules:
+def known_rules() -> ReadRules:
     return _known.get() or {}
 
 

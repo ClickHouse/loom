@@ -19,6 +19,7 @@ from server.memory.domain.review_copy import PARTICIPANT_COPY, REFUSAL_COPY
 from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
     AS_ADMIN,
+    AS_AGENT,
     NO_PARTICIPANT_EMAILS,
     NOT_PARTICIPANT,
     PERSON_REQUIRED,
@@ -199,18 +200,57 @@ def test_a_person_is_projected_before_a_process() -> None:
     assert proj([rec("confirm", ERASED, 1)]).actor == f"human:{ERASED}"
 
 
+def test_the_projection_prefers_a_persons_own_record() -> None:
+    """A confirmation an agent made with a person's token projects an agent's attestation,
+    which protects nothing, unless a person confirmed the content themselves."""
+    agents = rec("confirm", A, 1, fields=(AS_AGENT,))
+    assert proj([agents]) == Projection(A, agents.at, "agent")
+    own = rec("confirm", B, 2)
+    later = rec("confirm", C, 3, fields=(AS_AGENT,))
+    assert proj([agents, own, later]) == Projection(B, own.at)
+    assert proj([agents, own, later]).persons_own and not proj([agents]).persons_own
+    # The writer's own confirmation stands before another person's that an agent made.
+    assert proj([agents, own], head=B) == Projection(B, own.at)
+    assert proj([own, withdraw(own, B, 4), agents]) == Projection(A, agents.at, "agent")
+
+
+def test_the_columns_disagree_where_only_the_mark_differs() -> None:
+    agents = rec("confirm", A, 1, fields=(AS_AGENT,))
+    stored: dict[str, object] = {"verified_by": A, "verified_sha256": S, "verified_at": agents.at}
+    marked, unmarked = facts(**stored, verified_via="agent"), facts(**stored)
+    assert attestation_agrees(marked, [agents], proj([agents]))
+    assert not attestation_agrees(unmarked, [agents], proj([agents]))
+    # The record a stored attestation is adopted as says who made it.
+    for row, fields in ((marked, (AS_AGENT,)), (unmarked, ())):
+        (adopted_as,) = adopted([], row)
+        assert adopted_as.fields == fields
+
+
 # repeat_of, attestation_agrees
 
 
 def test_a_repeat_is_the_actors_standing_record_of_its_kind() -> None:
     a = rec("confirm", A, 1)
-    assert repeat_of([a], actor=A, current_sha256=S) == a
-    assert repeat_of([a], actor=A, current_sha256=S2) is None
-    assert repeat_of([a], actor=B, current_sha256=S) is None
-    assert repeat_of([a, withdraw(a, A, 2)], actor=A, current_sha256=S) is None
+    assert repeat_of([a], actor=A, current_sha256=S, mark="") == a
+    assert repeat_of([a], actor=A, current_sha256=S2, mark="") is None
+    assert repeat_of([a], actor=B, current_sha256=S, mark="") is None
+    assert repeat_of([a, withdraw(a, A, 2)], actor=A, current_sha256=S, mark="") is None
     check = rec("process_checked", P, 1)
-    assert repeat_of([check], actor=P, current_sha256=S) == check
-    assert repeat_of([check], actor=A, current_sha256=S) is None
+    assert repeat_of([check], actor=P, current_sha256=S, mark="") == check
+    assert repeat_of([check], actor=A, current_sha256=S, mark="") is None
+
+
+def test_an_own_confirm_over_a_marked_one_is_no_repeat() -> None:
+    """The person's own confirmation protects the decision, so it is recorded beside the
+    one an agent made with their token; the agent's next one repeats either."""
+    agents = rec("confirm", A, 1, fields=(AS_AGENT,))
+    assert repeat_of([agents], actor=A, current_sha256=S, mark="") is None
+    assert repeat_of([agents], actor=A, current_sha256=S, mark="agent") == agents
+    own = rec("confirm", A, 2)
+    for mark in ("", "agent"):
+        assert repeat_of([agents, own], actor=A, current_sha256=S, mark=mark) == own
+    assert "confirm" in offered(can_write=True, records=[agents])[0]
+    assert "confirm" not in offered(can_write=True, records=[agents, own])[0]
 
 
 def test_the_columns_agree_at_the_projections_second_or_after_every_record() -> None:

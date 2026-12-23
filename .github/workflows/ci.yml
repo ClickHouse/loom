@@ -1952,6 +1952,7 @@ jobs:
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_set_scope.py
           tests/integration/test_memory_pin.py
+          tests/integration/test_memory_protection.py
           tests/integration/test_memory_lock.py
           tests/integration/test_memory_precondition.py
           tests/integration/test_memory_delete_list.py

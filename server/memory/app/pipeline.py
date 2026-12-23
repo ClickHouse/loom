@@ -1329,7 +1329,7 @@ async def _review_rule_holds(state: WorkflowState) -> bool:
     except Exception as e:  # noqa: BLE001 — an unread rule refuses the adoption, not the capture
         log.warning("adoption: review rule read failed, no adoption: %s", type(e).__name__)
         return True
-    return review_policy.rule_on(rules[(state.org, state.namespace)])
+    return review_policy.rule_on(rules[(state.org, state.namespace)].review)
 
 
 async def _adopt_one(

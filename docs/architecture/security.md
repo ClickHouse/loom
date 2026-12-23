@@ -1744,6 +1744,49 @@ inserted with `wait_for_async_insert`, leaves an audit row `namespace.review_pol
 and moves the organisation's grant watermark and, under the Postgres memory authority,
 its policy generation.
 
+### Memory protection
+
+A namespace's `memory_protection` (`loom.namespaces.memory_protection`: `''` is off, and
+any other stored value, `people` among them, reads as on) keeps a memory a person stands
+behind from every caller but a person. No op sets it. The admission of a memory commit
+enforces it beside the review rule, under either authority, whoever the row belongs to
+and in every scope.
+
+- **What is protected** (`server/memory/domain/protection.py::held_by`): a row, neither
+  deleted nor expired, that a person pinned, or whose current text a person's attestation
+  binds. `pinned_by` and `verified_via` say `agent` for a pin and an attestation that an
+  agent made, with a service account's token or a person's (`provenance.hold_mark`), and
+  neither protects the row. Their `''` reads as a person's, a row older than the columns
+  included.
+- **Who may change it.** Only a person's own call (`reviewers.own_call`): their own token
+  over the HTTP op transport. The same token over MCP, a service account, a worker and a
+  token made from another token are an agent's. A process that wires no such test refuses.
+- **What an agent may not do** (`protection.refused_change`): delete the row, retire or
+  reject it, change its text, unpin it, end its verification, lower its confidence, end it
+  sooner, or change its type, scope or repository, reopen it as undecided or set it aside.
+  A use, a conflict mark, a lock, a file, any other tag, a higher confidence and a later
+  end pass. The refusal is 423 `LOCKED`, `reason: "memory_protected"`, with `held_by`
+  (`pin` or `verification`) and `refused_action`, and nothing of the batch is stored.
+- **What stands beside it.** Reads would rank an agent's pin above the person's row, so
+  an agent's new pin, and a new text under a pin an agent made, answer the same 423 while a
+  protected row holds the key and scope under another identity (`pin_guard.pin_refusal`). A
+  `memory.bulk_set` answers such an entry in `skipped_pinned`.
+- **An agent's word keeps the person's.** An agent's pin over a person's stays the person's.
+  An agent's `memory.verify` over a person's attestation of the same text moves
+  `confirmed_at` alone, and its restatement of a protected row keeps the row's type,
+  scope, end and higher confidence, with the rule on or off.
+- **A person's edit vouches.** A person who changes a text a person verified, on their own
+  call, verifies the new text (`protection.vouched`).
+- **Before the first write.** The commit reads both rules in one statement an organisation
+  (`review_gate.rules_for`) with sequential consistency and no cache, and a read that
+  fails refuses with 503 `OVERLOADED`. `decision.review` and `memory.verify` of a decision
+  store a review record first, so they ask before it (`protection_gate.refuse_early`): a
+  stored record is judged, and the review worker writes what it says inside
+  `protection.exempt("review_record")`, which nothing else enters.
+- **Sign-in off.** No call can be told from a person's, so the rule judges none.
+- **The cost** is the review rule's read, for a private write and a person's write through
+  an agent too. A person's own call sends no statement for it.
+
 ### Who decides a proposal
 
 `memory.proposal_decide` takes a writer. `proposals.decider_for` reads the caller once per

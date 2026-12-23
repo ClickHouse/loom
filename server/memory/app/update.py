@@ -80,7 +80,7 @@ from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
-from server.memory.store.rows import identity_key, serves_unread_text, version_over
+from server.memory.store.rows import identity_key, serves_unread_text, version_over, written_now
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -1360,6 +1360,18 @@ async def _embed_and_check(
     return embedding, key_embedding, key_text, conflict_result, retired_vec
 
 
+def _revised_attestation(
+    existing: MemoryRow, new_sha: str, *, pipeline: bool
+) -> tuple[dict[str, Any], bool]:
+    """The attestation columns a person's own edit writes over a text a person verified, {}
+    for any other revision; and whether a person stands behind the version's text, by that or
+    by the row's attestation, which it carries and which still binds a value it keeps."""
+    vouched = {} if pipeline else app_provenance.vouched(existing, new_sha, at=written_now())
+    return vouched, bool(vouched) or memory_stage.person_attested(
+        existing.verified_by, existing.verified_sha256, new_sha
+    )
+
+
 async def _write_revision(
     input: Any,
     existing: MemoryRow,
@@ -1411,8 +1423,7 @@ async def _write_revision(
         await codes_state.refuse_width("memory_embeddings", embedder.dim)
     # The namespace's write config in one round trip beside the embedding call, as memory.set's.
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
-    # The version carries the row's attestation, which still binds a value it keeps.
-    attested = memory_stage.person_attested(existing.verified_by, existing.verified_sha256, new_sha)
+    vouched, attested = _revised_attestation(existing, new_sha, pipeline=pipeline)
     embedding, key_embedding, key_text, conflict_result, retired_vec = await _embed_and_check(
         input,
         existing,
@@ -1461,6 +1472,7 @@ async def _write_revision(
             else {}
         ),
         **status_cols,
+        **vouched,
     )
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
