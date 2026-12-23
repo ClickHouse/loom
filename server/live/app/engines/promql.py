@@ -209,7 +209,7 @@ def _target(
     if opts.tenant_header:
         headers[opts.tenant_header] = opts.tenant_value
     base = f"{scheme}://{_literal(pin.address)}:{port}{opts.path_prefix}"
-    return _Target(base, headers, pin)
+    return _Target(base=base, headers=headers, pin=pin)
 
 
 def _row_target(row: SourceRow, opts: PromqlOptions, pin: Pinned, secret: str) -> _Target:
