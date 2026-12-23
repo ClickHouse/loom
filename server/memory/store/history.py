@@ -59,6 +59,7 @@ class HistoryVersion:
     verified_at: Any
     verified_by: str
     verified_sha256: str
+    confirmed_at: Any
     lock_mode: str
     lock_reason: str
     lock_until: Any
@@ -101,6 +102,7 @@ class HistoryVersion:
             verified_at=r.get("verified_at"),
             verified_by=str(r.get("verified_by") or ""),
             verified_sha256=str(r.get("verified_sha256") or ""),
+            confirmed_at=r.get("confirmed_at"),
             lock_mode=str(r.get("lock_mode") or ""),
             lock_reason=str(r.get("lock_reason") or ""),
             lock_until=r.get("lock_until"),
@@ -171,7 +173,7 @@ _STATE_HASH = f"cityHash64(tuple({', '.join(_SAME_STATE_COLS)}))"
 _HISTORY_COLS = """memory_id, version, confidence, source_trace, pinned,
                created_at, updated_at, expires_at, tombstoned_at, redacted_at, redaction_reason,
                actor, source_class, agent, user_id, session_id, status, conflict_with, tags,
-               sensitivity, verified_at, verified_by, verified_sha256,
+               sensitivity, verified_at, verified_by, verified_sha256, confirmed_at,
                lock_mode, lock_reason, lock_until,
                valid_at, valid_to, temporal_anchor, invalid_at, rejection_reason"""
 

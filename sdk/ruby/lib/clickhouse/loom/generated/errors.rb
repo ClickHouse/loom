@@ -1345,7 +1345,7 @@ module ClickHouse
       CODE = "SOURCE_NOT_SERVED"
     end
 
-    # `SOURCE_PAUSED`: HTTP 409. 409 — the worker source is paused, so it takes no refresh request.
+    # `SOURCE_PAUSED`: HTTP 409. 409 — the source is paused, so it takes no sync or refresh request.
     class SourcePaused < Error
       CODE = "SOURCE_PAUSED"
     end

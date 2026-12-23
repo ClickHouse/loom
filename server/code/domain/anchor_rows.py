@@ -58,6 +58,9 @@ class Move[R: FollowRow]:
 
     row: R
     link: Link | None
+    # for a link that enters a stale state, the newest commit that changed its code, where
+    # its `changed_since` is the first; '' when the history cannot tell
+    latest: str = ""
 
 
 @dataclass(frozen=True)

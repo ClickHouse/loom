@@ -158,7 +158,7 @@ that effort. A deployment without that model's provider key makes no suggestions
 A typical call is about 3,650 input and 250 output tokens, about $0.01 on the default model.
 A reply cut at its output cap is asked once more with twice the cap, and the complete
 suggestions of a reply cut twice are kept. The calls are billed to the namespace as
-`worker.link_suggestions`, under the identity of the capture's writer.
+`worker.link_suggestions`, under the identity of the capture's writer and the capture's run.
 
 The pass is the namespace's lowest-priority spender. With a
 [daily spend cap](../observability/cost-and-usage.md#daily-spend-caps), it stops for the

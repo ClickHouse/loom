@@ -903,8 +903,9 @@ def _ledger(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return emitted
 
 
-def _session_row(org: str, namespace: str, session: str) -> dict[str, Any]:
-    """One claimed request of `session`, whose stored payload names the row's scope."""
+def _session_row(org: str, namespace: str, session: str, run_id: str = "-") -> dict[str, Any]:
+    """One claimed request of `session`, whose stored payload names the row's scope and the
+    run it was sent under."""
     row = _stored_row(
         queue_id=f"q-{session}",
         org=org,
@@ -914,7 +915,7 @@ def _session_row(org: str, namespace: str, session: str) -> dict[str, Any]:
         session_id=session,
     )
     payload = json.loads(row["payload"])
-    payload.update(org=org, namespace=namespace, session_id=session)
+    payload.update(org=org, namespace=namespace, session_id=session, run_id=run_id)
     row["payload"] = json.dumps(payload)
     return row
 
@@ -945,14 +946,19 @@ def _spending(
 
 
 @pytest.mark.asyncio
-async def test_each_replayed_request_bills_its_own_tenant_and_session(
+async def test_each_replayed_request_bills_its_own_tenant_session_and_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two namespaces replay at once. Each request's spend lands on its own ledger row,
     and the pass, which the supervisor bills to no tenant, keeps none of it."""
     emitted = _ledger(monkeypatch)
-    rows = [_session_row("org-a", "one", "s1"), _session_row("org-b", "two", "s2")]
+    rows = [_session_row("org-a", "one", "s1", "run-1"), _session_row("org-b", "two", "s2")]
     _spending(monkeypatch, rows, {"s1": (1000, 100), "s2": (7000, 700)})
+
+    async def not_closed(*_run: str) -> str:
+        return ""
+
+    monkeypatch.setattr("server.tasks.app.run.closed_retain", not_closed)
 
     with cost_accumulator.isolated_op() as of_the_pass:
         res = await worker.run_pass(worker.ExtractionQueueConfig(namespace_concurrency=2))
@@ -960,7 +966,7 @@ async def test_each_replayed_request_bills_its_own_tenant_and_session(
     assert res.done_count == 2 and len(emitted) == 2
     assert {(e.operation, e.kind) for e in emitted} == {("worker.extraction_queue", "worker")}
     billed = {
-        (e.org, e.namespace, e.agent, e.user_id, e.session_id): (
+        (e.org, e.namespace, e.agent, e.user_id, e.session_id, e.run_id): (
             e.input_tokens,
             e.output_tokens,
             e.llm_calls,
@@ -968,8 +974,8 @@ async def test_each_replayed_request_bills_its_own_tenant_and_session(
         for e in emitted
     }
     assert billed == {
-        ("org-a", "one", "agent-s1", "user-s1", "s1"): (1000, 100, 1),
-        ("org-b", "two", "agent-s2", "user-s2", "s2"): (7000, 700, 1),
+        ("org-a", "one", "agent-s1", "user-s1", "s1", "run-1"): (1000, 100, 1),
+        ("org-b", "two", "agent-s2", "user-s2", "s2", ""): (7000, 700, 1),
     }
     assert (of_the_pass.llm_calls, of_the_pass.llm_input_tokens) == (0, 0)
 

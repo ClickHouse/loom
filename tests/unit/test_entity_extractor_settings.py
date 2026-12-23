@@ -23,6 +23,7 @@ from server.memory.workers import entity_extractor as ee
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
 from server.workers import registry
+from server.workers.cost_event import SpendPart
 from tests.unit.test_entity_extract_batched import _Model, _model, _postgres, _row, _value
 from tests.unit.test_entity_extract_batched import wired as wired
 
@@ -100,12 +101,12 @@ async def test_a_pass_has_the_set_number_of_calls_in_flight(
     )
     events: list[tuple[str, int]] = []
 
-    def emit(**kw: Any) -> None:
+    def emit(parts_of: Any, *, whole: SpendPart, **kw: Any) -> None:
         acc = cost_accumulator.current()
         assert acc is not None
-        events.append((kw["namespace"], acc.drain().llm_calls))
+        events.append((whole.namespace, acc.drain().llm_calls))
 
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", emit)
+    monkeypatch.setattr(ee, "emit_split_cost_events", emit)
     model = _SlowModel()
     _model(monkeypatch, model)
     result = await ee.run_pass()
@@ -285,12 +286,12 @@ async def test_a_pass_cuts_its_calls_before_its_deadline_and_writes_the_finished
     )
     spend: list[float] = []
 
-    def emit(**kw: Any) -> None:
+    def emit(parts_of: Any, *, whole: SpendPart, **kw: Any) -> None:
         acc = cost_accumulator.current()
         assert acc is not None
         spend.append(acc.drain().cost_usd)
 
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", emit)
+    monkeypatch.setattr(ee, "emit_split_cost_events", emit)
     model = _model(monkeypatch, _Stalls(lambda values: _value(0) not in values))
     async with asyncio.timeout(1.0):  # the supervisor's deadline (`_bounded_pass`)
         result = await ee.run_pass()
@@ -334,12 +335,12 @@ async def test_a_cancelled_call_still_records_its_spend(
     wired["rows"] = [_row(i) for i in range(2)]
     spend: list[tuple[str, float]] = []
 
-    def emit(**kw: Any) -> None:
+    def emit(parts_of: Any, *, whole: SpendPart, **kw: Any) -> None:
         acc = cost_accumulator.current()
         assert acc is not None
-        spend.append((kw["namespace"], acc.drain().cost_usd))
+        spend.append((whole.namespace, acc.drain().cost_usd))
 
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", emit)
+    monkeypatch.setattr(ee, "emit_split_cost_events", emit)
     billed = asyncio.Event()
 
     class _Hangs(_Model):

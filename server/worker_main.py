@@ -1,5 +1,5 @@
 """The workers child's composition root, as `server/main.py` is the serving
-process's: `python -m server.worker_main --lease-fd N --alive-fd M`, started by
+process's: `python -P -m server.worker_main --lease-fd N --alive-fd M`, started by
 `server.workers.child.ChildWorkers`.
 
 It runs the supervisor and only what the workers use: the ClickHouse client,

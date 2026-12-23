@@ -93,7 +93,11 @@ first. If the text is still over, a marker (`_truncated`, `_bytes`) replaces it,
 keeps `implicit` and `subject`, `retain` when it holds a mode, `session_run` when it
 has the session-run form, and a coding-agent plugin's off-the-record mark:
 `off_record` when it is `true` and `off_record_spans` when it is an integer from 0 to
-1,000.
+1,000. It also keeps what a coding client says of its own recall: `plugin_version`,
+`recall_mode` and `recall_arm` when each holds a value
+[`cost.record_turns`](observability/cost-and-usage.md#the-coding-agents-own-spend) takes,
+`recall_gate` cut to `v`, `since` and the counts under `silent`, and `subagents` when it
+is an integer from 0 to 100,000 or `null`.
 
 ## Budgets
 
@@ -2187,7 +2191,8 @@ worker closes such a run once no request has named it for
   namespace: a `run_id` in the body, or the `X-Loom-Run-Id` header over HTTP. Over MCP
   a read is labelled with the session's run, so there only a call that passes the
   run's `run_id`, a `decision.record` that takes the run `X-Loom-Run-Id` claims, or a
-  call of an SDK's connection that takes it, names it.
+  call of an SDK's connection that takes it, names it. A worker's ledger row can carry
+  the run its spend was for, and does not count.
 - **What the close records.** `status` is `completed` and `metadata.closed_by` is
   `idle`. The close judges nothing: its outcome is `none`, so no memory is credited, and
   the run's memories are kept whatever `LOOM_MEMORY_RUN_COMPLETE_RETAIN` says.

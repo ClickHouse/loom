@@ -212,7 +212,8 @@ def _key(src: KnowledgeSource) -> tuple[str, str, str]:
 async def due_sources(*, refused: Collection[str] | None) -> Found:
     """Served recording sources with a running check or follow-the-store on, each with
     its decoded state, and the state rows no active source holds: none of an org in
-    `refused`, none at all when `refused` is None. Three deployment-wide statements."""
+    `refused`, none at all when `refused` is None. A source its admin paused is asked
+    nothing, and its state row waits as it is. Three deployment-wide statements."""
     if refused is None:
         return Found([], [])
     following = await store_controls.following_sources()
@@ -222,7 +223,10 @@ async def due_sources(*, refused: Collection[str] | None) -> Found:
     found = {
         _key(s): s
         for s in active
-        if s.kind == "recording" and domain.served(s) and org_registry.takes_work(s.org, refused)
+        if s.kind == "recording"
+        and domain.served(s)
+        and not s.paused
+        and org_registry.takes_work(s.org, refused)
     }
     follows = {
         (org, ns, name)

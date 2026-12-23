@@ -81,6 +81,9 @@ The coding agent's own spend for one session, a batch of turns per call.
 | `session_id` | `str` | required | The session or conversation the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | The calling integration's tag, recorded on the ledger row. |
 | `turns` | `list[TurnUsage]` | required | The turns to record, 1 to 200 per call; a turn re-sent with the same `message_id` replaces its earlier row. |
+| `plugin_version` | `str` | `''` | Version of the client's plugin, at most 32 letters, digits, `.`, `+` or `-`; a malformed one is stored as '', never refused. |
+| `recall_mode` | `str` | `''` | When the client recalled memory by itself: `first`, `topic`, `on` or `off`; any other word is stored as ''. |
+| `recall_arm` | `str` | `''` | Arm of the client's recall holdout: `on` or `holdout`; any other word is stored as ''. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -118,7 +121,7 @@ Cost rollup over a date window.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[CostSummaryRow]` | One row per distinct value of the `group_by` dimensions, most ops first (by turn, run or session, the undeclared group first, then the most recently started), at most 5,000; empty when the caller can read no namespace in the org. |
+| `rows` | `list[CostSummaryRow]` | One row per distinct value of the `group_by` dimensions, most ops first (by turn, run or session: the undeclared group, then those with a call, latest started first), at most 5,000; empty when the caller can read no namespace in the org. |
 | `total_ops` | `int` | Sum of `ops` over the returned rows; grouped by `model`, each op counts once, under its costliest model; grouped by `idp_group`, each op counts once over the scope. |
 | `total_errors` | `int` | Sum of `errors` (ops that failed) over the returned rows; grouped by `model` or `idp_group`, each failed op counts once, as in `total_ops`. |
 | `total_unpriced_ops` | `int` | Sum of `unpriced_ops` over the returned rows; grouped by `model` or `idp_group`, each op counts once, as in `total_ops`. |

@@ -9,7 +9,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
-from typing import Any, cast, get_origin, get_type_hints
+from typing import Any, TypedDict, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
 from server.core import governance_journal, pg, pg_registry
@@ -21,6 +21,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.schema import link_queue_view
 from server.core.tombstone_purge import purge_tombstones
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain import code_change
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, QueuePosition
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import pg_memory
@@ -33,6 +34,16 @@ TABLE = "loom.memory_code_links"
 # erased memories' rows and the queue's heads read too; named here so the two stores stay
 # apart.
 REFS_TABLE = "loom.memory_event_refs"
+
+
+class ChangedCallee(TypedDict):
+    """A function the linked code calls whose own code changed since the memory was
+    written, the commit that changed it and when Loom recorded that."""
+
+    path: str
+    name: str
+    commit: str
+    at: datetime
 
 
 class LinkRow(FollowRow):
@@ -51,11 +62,21 @@ class LinkRow(FollowRow):
     suggestion: str
     judged_hash: str
     checked_at: datetime
+    changed_at: datetime  # when the stale mark was made (`code_change.marked_at`)
+    deps_changed: list[ChangedCallee]  # the newest; `deps_more` counts the rest
+    deps_more: int
+    deps_checked_commit: str  # the commit the two were computed at; '' for never
     tombstoned_at: datetime | None
 
 
 # the columns whose default is not their type's empty value
-_DEFAULTS: dict[str, Any] = {"user_id": "-", "session_id": "-", "complete": 1, "state": "fresh"}
+_DEFAULTS: dict[str, Any] = {
+    "user_id": "-",
+    "session_id": "-",
+    "complete": 1,
+    "state": "fresh",
+    "changed_at": code_change.NO_MARK,
+}
 
 
 def _empty(hint: Any) -> Any:
@@ -83,12 +104,18 @@ _LIVE = f"FROM {TABLE} FINAL WHERE tombstoned_at IS NULL"
 
 def link_row(base: LinkRow | None = None, *, follows: int | None = None, **fields: Any) -> LinkRow:
     """A full link row: `base` (a row read back) with `fields` over it, a fresh version;
-    with `follows`, the version right after that one, so any write made since it wins."""
+    with `follows`, the version right after that one, so any write made since it wins.
+    `changed_at`, unless given, is `code_change.mark_time`'s: a mark with no stored time
+    keeps the check it reads as before `checked_at` moves."""
     if unknown := fields.keys() - LINK_COLS.keys():
         raise TypeError(f"no such link column: {', '.join(sorted(unknown))}")
     read: Mapping[str, object] = base or {}
-    row = {k: read.get(k, d) for k, d in LINK_COLS.items()} | fields
-    row["checked_at"] = row["checked_at"] or naive_utc_now()
+    was = {k: read.get(k, d) for k, d in LINK_COLS.items()}
+    row = was | fields
+    now = naive_utc_now()
+    if "changed_at" not in fields:
+        row["changed_at"] = code_change.mark_time(was, row, now)
+    row["checked_at"] = row["checked_at"] or now
     row["version"] = time.time_ns() if follows is None else follows + 1
     return cast(LinkRow, row)
 
@@ -233,7 +260,7 @@ async def _drop_unlinkable_pg(ch: _CHClient, by_org: dict[str, set[str]], *, tab
 def tombstones(rows: Sequence[LinkRow]) -> list[LinkRow]:
     """`rows` deleted, each one version above the row read (`link_row`): a write made
     since it was read is newer and stays. A tombstone keeps no suggestion, a rewrite of
-    the memory's text."""
+    the memory's text, and no changed callee."""
     now = naive_utc_now()
     return [
         link_row(
@@ -243,6 +270,8 @@ def tombstones(rows: Sequence[LinkRow]) -> list[LinkRow]:
             checked_at=now,
             suggestion="",
             judged_hash="",
+            deps_changed=[],
+            deps_more=0,
         )
         for r in rows
     ]
@@ -596,15 +625,15 @@ SELECT org, namespace, agent, user_id, session_id, memory_key, actor,
        toString(content_sha256) AS sha,
        CAST(status AS String) AS status, tombstoned_at,
        pinned, lock_mode, lock_until, verified_by, verified_sha256, verified_at,
-       sensitivity, updated_at, memory_type, valid_to, invalid_at, temporal_anchor
+       confirmed_at, sensitivity, updated_at, memory_type, valid_to, invalid_at, temporal_anchor
 FROM loom.memory FINAL
 """
 # The `_HEADS` columns a stored row holds under the same name.
 _HEAD_FIELDS = (
     "org", "namespace", "agent", "user_id", "session_id", "memory_key", "actor", "value",
     "tags", "files", "tombstoned_at", "pinned", "lock_mode", "lock_until", "verified_by",
-    "verified_sha256", "verified_at", "sensitivity", "updated_at", "memory_type", "valid_to",
-    "invalid_at", "temporal_anchor",
+    "verified_sha256", "verified_at", "confirmed_at", "sensitivity", "updated_at", "memory_type",
+    "valid_to", "invalid_at", "temporal_anchor",
 )  # fmt: skip
 
 
@@ -622,7 +651,7 @@ def _pg_head(row: Mapping[str, Any]) -> dict[str, Any]:
 _SERVED_HEADS = """
 SELECT namespace, agent, user_id, session_id, memory_key, toString(memory_id) AS mid,
        tags, files, toString(content_sha256) AS sha,
-       pinned, lock_mode, lock_until, verified_by, verified_sha256
+       pinned, lock_mode, lock_until, verified_by, verified_sha256, verified_at, confirmed_at
 FROM loom.memory FINAL
 """
 

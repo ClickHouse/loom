@@ -258,9 +258,9 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         f"""
         SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor,
                status, source_class, requires_review, verified_by, verified_sha256,
-               verified_at, content_sha256, source_resource_id, source_trace, conflict_with,
-               memory_id, namespace, tags, files, user_id, agent, session_id, version,
-               redacted_at
+               verified_at, confirmed_at, content_sha256, source_resource_id, source_trace,
+               conflict_with, memory_id, namespace, tags, files, user_id, agent, session_id,
+               version, redacted_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {label_scope.namespaces_sql(label, params)}
@@ -360,9 +360,9 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         SELECT memory_key, memory_type, value, recall_count, evidence_count,
                last_recalled_at, actor,
                status, source_class, requires_review, verified_by, verified_sha256,
-               verified_at, content_sha256, source_resource_id, source_trace, conflict_with,
-               memory_id, namespace, tags, files, user_id, agent, session_id, version,
-               redacted_at
+               verified_at, confirmed_at, content_sha256, source_resource_id, source_trace,
+               conflict_with, memory_id, namespace, tags, files, user_id, agent, session_id,
+               version, redacted_at
         FROM loom.memory FINAL
         {usage}
         WHERE org = {{org:String}}

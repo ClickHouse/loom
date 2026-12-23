@@ -17410,6 +17410,9 @@ class CostRecordTurnsInput(TypedDict, total=False):
     session_id: Required[str]
     consumer: NotRequired[str]
     turns: Required[list["TurnUsage"]]
+    plugin_version: NotRequired[str]
+    recall_mode: NotRequired[str]
+    recall_arm: NotRequired[str]
 
 
 class TurnUsage(TypedDict, total=False):
@@ -17437,6 +17440,9 @@ class CostRecordTurnsBody(TypedDict, total=False):
     session_id: NotRequired[str]
     consumer: NotRequired[str]
     turns: Required[list["TurnUsage"]]
+    plugin_version: NotRequired[str]
+    recall_mode: NotRequired[str]
+    recall_arm: NotRequired[str]
 
 
 class CostRecordTurnsOutput(TypedDict, total=False):
@@ -38238,6 +38244,7 @@ class SnapshotMemoryRow(TypedDict, total=False):
     confidence: Required[float]
     source_trace: Required[str]
     pinned: Required[bool]
+    pinned_by: NotRequired[str]
     expires_at: NotRequired[Optional[str]]
     entities: NotRequired[list[str]]
     version: NotRequired[int]
@@ -38249,6 +38256,8 @@ class SnapshotMemoryRow(TypedDict, total=False):
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
     verified_sha256: NotRequired[str]
+    verified_via: NotRequired[str]
+    confirmed_at: NotRequired[Optional[str]]
     grounding: NotRequired[str]
     evidence: NotRequired[str]
     tags: NotRequired[list[str]]
