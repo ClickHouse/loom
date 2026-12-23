@@ -636,6 +636,24 @@ async def test_the_agents_audience_goes_into_each_content_call_and_no_header() -
     await agent.close()
 
 
+async def test_a_with_audience_block_names_the_audience_of_its_calls() -> None:
+    """The innermost `with_audience` block around a call names the audience it is read
+    for, as it does over HTTP: its content calls carry it and its instructions are
+    refused, and a call after the block carries the Agent's own, here none."""
+    fake = FakeMcp(on_call=_echoed)
+    agent = _agent(fake)
+    async with agent.tools(toolset="context") as tools:
+        with agent.with_audience("group:support"):
+            await tools.execute("loom_search", {"query": "q"})
+            with pytest.raises(LoomError, match="instructions hold the caller's own profile"):
+                _ = tools.instructions
+        await tools.execute("loom_search", {"query": "q"})
+    inside, after = (_args(c) for c in fake.calls())
+    assert inside["audience"] == "group:support"
+    assert "audience" not in after
+    await agent.close()
+
+
 @pytest.mark.parametrize("raise_errors", [False, True])
 async def test_a_content_answer_without_the_audience_echo_always_raises(
     raise_errors: bool,

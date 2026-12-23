@@ -321,6 +321,19 @@ describe("ToolsetTools", () => {
     expect(mcp.some((r) => r.headers.has("X-Loom-Audience"))).toBe(false);
   });
 
+  it("puts a withAudience Agent's audience into its content calls and refuses its instructions", async () => {
+    const fake = new FakeMcp({
+      onCall: (p) => toolResult({ found: true, audience: (p.arguments as Record<string, unknown>).audience }, "ok"),
+    });
+    await fake.agent().withAudience("group:support", async (scoped) => {
+      const tools = await scoped.tools({}, { toolset: "context" }).load();
+      await tools.execute("loom_search", { query: "q" });
+      expect(() => tools.instructions).toThrow("instructions hold the caller's own profile");
+      await tools.close();
+    });
+    expect(args(fake.calls()[0]).audience).toBe("group:support");
+  });
+
   it.each([false, true])(
     "throws for a content answer without the audience echo (raiseErrors %s)",
     async (raiseErrors) => {

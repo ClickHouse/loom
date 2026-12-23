@@ -74,8 +74,8 @@ const LOOM_OP = "loom_op";
  * files a call that names no run, or names that one, under it when it is an active run of
  * the caller in the token's default namespace, and under the MCP session's own run
  * otherwise, as when the run was begun in an Agent's namespace that is not the token's
- * default. The transport's audience goes into the `audience` argument of each call of an op
- * that answers content, as MCP takes it; a call that names another audience throws
+ * default. The Agent's audience (`withAudience`), else the client's, goes into the
+ * `audience` argument of each call of an op that answers content, as MCP takes it; a call that names another audience throws
  * `LoomError`, and a content answer that does not echo it throws `NotAppliedError`. With an
  * audience, a call that runs no op this SDK knows, such as `loom_activate` or a newer op by
  * its own tool or through `loom_op`, and `instructions` throw `LoomError`: nothing shows that
@@ -169,7 +169,7 @@ export class ToolsetTools implements ToolSource {
    */
   get instructions(): string {
     this.loaded("instructions");
-    const audience = this.agent.client.transport.audience;
+    const audience = this.audience();
     if (audience)
       throw new LoomError(
         `instructions hold the caller's own profile, which no audience narrows, and this Agent's calls are read for "${audience}"`,
@@ -249,11 +249,16 @@ export class ToolsetTools implements ToolSource {
     return this.listing;
   }
 
+  /** The audience a call is read for: the Agent's `withAudience`, else the client's (`""` for none). */
+  private audience(): string {
+    return this.agent.callOptions()?.audience || this.agent.client.transport.audience;
+  }
+
   /**
    * The op a call of `name` runs (`""` for none) and the arguments that op reads, with the
    * scope's `userId` and `sessionId` and, but for a search, code or tracker op, the Agent's
-   * namespace added where the call left them out, and the transport's audience for an op that
-   * answers content. A `loom_op` call names its op and carries its arguments under
+   * namespace added where the call left them out, and the audience for an op that answers
+   * content. A `loom_op` call names its op and carries its arguments under
    * `arguments`. With an audience, a call that runs no op this SDK knows throws `LoomError`.
    */
   private addressed(name: string, a: Record<string, unknown>): [string, Record<string, unknown>] {
@@ -283,7 +288,7 @@ export class ToolsetTools implements ToolSource {
       ["namespace", ownNamespace ? undefined : this.agent.namespace || undefined],
     ];
     for (const [key, value] of scoped) if (value !== undefined && !(key in inner)) inner[key] = value;
-    const audience = this.agent.client.transport.audience;
+    const audience = this.audience();
     if (!audience) return [op, inner];
     const spec = Object.hasOwn(OP_BY_NAME, op) ? OP_BY_NAME[op as OpName] : undefined;
     // `loom_activate` answers the primer, which holds the caller's own profile (the server

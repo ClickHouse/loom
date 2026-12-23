@@ -27,6 +27,7 @@ from loom._logging import logger
 from loom._mcp_client import MCP_PATH, McpSession, mcp_agent, refusal_error
 from loom._not_applied import AUDIENCE, check_applied
 from loom._toolsets import canonical_toolset
+from loom.audience import scoped_audience
 from loom.errors import LoomError
 from loom.ops import (
     APPLIED_FIELDS,
@@ -66,7 +67,8 @@ class ToolsetTools:
     default namespace, and under the MCP session's own run otherwise. An Agent whose
     namespace is not the token's default begins its runs in its own, so its calls are filed
     under the session's run.
-    The Agent's audience goes into the `audience` argument of each call of an op that
+    The Agent's audience, that of the innermost `with_audience` block around a call else
+    the one it was built with, goes into the `audience` argument of each call of an op that
     answers content, as MCP takes it; a call that names another audience raises
     `LoomError`, and a content answer that does not echo it raises `NotAppliedError`. With
     an audience, a call that runs no op this SDK knows, such as `loom_activate` or a newer
@@ -168,7 +170,7 @@ class ToolsetTools:
         model; put them in the model's system prompt. An Agent with an audience gets
         `LoomError`: the profile is the caller's own, which no audience narrows."""
         self._loaded("instructions")
-        if audience := self.agent.transport.audience:
+        if audience := self._audience():
             raise LoomError(
                 "instructions hold the caller's own profile, which no audience narrows, and "
                 f"this Agent's calls are read for {audience!r}"
@@ -243,6 +245,12 @@ class ToolsetTools:
             raise LoomError(f"call `await tools.load()` before {member}")
         return self._listing
 
+    def _audience(self) -> str:
+        """The audience this call is read for: the innermost `Agent.with_audience` block
+        around it, else the Agent's own ('' for none)."""
+        transport = self.agent.transport
+        return scoped_audience(transport) or transport.audience
+
     def _addressed(self, name: str, a: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """The op a call of `name` runs ('' for none) and the arguments that op reads, with
         the scope's `user_id` and `session_id` and, but for a search, code or tracker op,
@@ -269,7 +277,7 @@ class ToolsetTools:
                 inner.setdefault(key, self.scope[key])
         if op and self.agent.namespace and op not in NO_DEFAULT_NAMESPACE_OPS:
             inner.setdefault("namespace", self.agent.namespace)
-        audience = self.agent.transport.audience
+        audience = self._audience()
         if audience and op not in OPS:
             # `loom_activate` answers the primer, which holds the caller's own profile (the
             # server refuses it to a token bound to an audience), and an op newer than this
