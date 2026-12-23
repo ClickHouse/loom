@@ -1056,6 +1056,10 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # Whether the private notes' own search abstained, and its confidence (`search.private`);
     # private, never on the wire.
     _private_verdict: tuple[bool, float] = (True, 0.0)
+    # The namespace of each private note, of another namespace than the addressed one, that
+    # `candidates_total` counts, on this page or not: the team's ledger row leaves them out.
+    # Private, never on the wire.
+    _counted_notes: tuple[str, ...] = ()
     # The hits `reader_block` was rendered from, in its order; private, never on the wire.
     _reader_rows: tuple[_MemorySearchHit, ...] = ()
     # The served hits in rank order, with the rows of `kinds_first` ahead on the first page;

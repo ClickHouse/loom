@@ -1499,7 +1499,7 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # the answer is whole.
     degraded: list[str] = Field(default_factory=list)
     # On a first page, the caller's own private notes about this namespace that pass the
-    # list's filters (its `agent` aside), newest first and at most 50, each with
+    # list's filters (its `agent` aside), in the list's own order and at most 50, each with
     # `private: true`. They are in no count above. Left out, as the two fields below are,
     # for a caller who has none.
     private_entries: list[_MemoryListEntry] = Field(default_factory=list, exclude_if=operator.not_)

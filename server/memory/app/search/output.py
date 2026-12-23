@@ -195,6 +195,8 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         bool(payload.get("reviewed_only")), payload.get("date_window"), payload.get("tag_filter")
     )
     out._reply_cut = bool(payload.get("reply_cut"))
+    # A note of a namespace the caller no longer reads is among the withheld rows.
+    out._counted_notes = tuple(ns for ns in payload.get("counted_notes") or () if ns in readable)
     return out
 
 
@@ -764,6 +766,7 @@ async def _finish_search_output(
     # The count is free and always on; the handle costs one small insert and is made only when
     # asked for and only when there is a tail to serve.
     _output.candidates_total = max(int(ctx.candidates_total), len(final_hits))
+    _output._counted_notes = private.counted([*final_hits, *ctx.page_tail], input.namespace)
     # What a caller re-renders the reader block with, or credits a merged pass with.
     _output._settled_input = input
     if getattr(input, "_merged_into_parent", False):
@@ -791,6 +794,7 @@ async def _finish_search_output(
                 reviewed_only=input.reviewed_only,
                 date_window=date_window.parked_window(input),
                 tag_filter=parked_tag_filter(input),
+                counted_notes=_output._counted_notes,
             )
             _blob_key = await _pages.store_page(
                 get_client(), **_pages.page_owner(input), content=_content

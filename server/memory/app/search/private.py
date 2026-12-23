@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterable
 
 from server.core import cut_deadline
 from server.core.background import create_deferred_task
@@ -26,6 +27,7 @@ from server.memory.app.search import taken_up
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.app.serve_line import current_serve_line, mark_hits
+from server.memory.domain.fact_scope import private_to
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -66,6 +68,17 @@ async def _read(ctx: SearchContext, reach: asyncio.Task[_Reach]) -> taken_up.Nam
         # A note is the person's own, whichever of their agents saved it.
         nested = taken_up.nested_context(ctx, private_tag=private_notes.tag(to.team), agent="*")
         return await taken_up.namespace_hits(nested, to.home)
+
+
+def counted(hits: Iterable[_MemorySearchHit], namespace: str) -> tuple[str, ...]:
+    """The namespace of each private note among the ranked `hits` of a search addressed to
+    `namespace` that is in another one (`MemorySearchOutput._counted_notes`). No head was read
+    for a hit past the page: the tags its leg read say whether it is a note."""
+    return tuple(
+        h.namespace
+        for h in hits
+        if h.namespace not in ("", namespace) and (h.private or private_to(h._row_tags or ()))
+    )
 
 
 async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:

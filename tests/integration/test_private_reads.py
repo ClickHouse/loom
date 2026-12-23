@@ -350,6 +350,23 @@ async def test_a_note_ranked_among_the_teams_rows_is_in_no_record_of_the_team(
         assert rows and {k for r in rows for k in r["returned_keys"]} == {"retry-limit"}, table
 
 
+async def test_a_note_past_the_page_is_in_no_count_of_the_team(team: _Team) -> None:
+    """An `all_mine` search of one row ranks the rule first and the caller's note second, on
+    the page its handle reads."""
+    asked: dict[str, Any] = {"query": RULE, "namespace_scope": "all_mine", "top_k": 1}
+    await _rule(team)
+    await team.ok("ann", "memory.search", **asked, paging=True)
+    await _noted(team, value="The payment retry limit is six attempts here")
+    first = await team.ok("ann", "memory.search", **asked, paging=True)
+    assert [h["memory_key"] for h in first["results"]] == ["retry-limit"]
+    page = await team.ok("ann", "memory.search", **asked, page=first["next_page"])
+    assert [h["memory_key"] for h in page["results"]] == [KEY]
+    assert (first["candidates_total"], page["candidates_total"]) == (2, 2)
+    rows, _ = await _events(team, TEAM)
+    counted = [(r["args"]["out_candidates_total"], r["args"]["out_served_n"]) for r in rows]
+    assert counted == [("1", "1"), ("1", "1"), ("1", "0")]
+
+
 @pytest.mark.parametrize("wider", ["all_mine", "extra_namespaces"])
 async def test_a_file_read_of_the_callers_other_namespaces_keeps_the_teams_record(
     team: _Team, monkeypatch: pytest.MonkeyPatch, wider: str

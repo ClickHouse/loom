@@ -202,17 +202,18 @@ def mark_hits(org: str, hits: Sequence[_MemorySearchHit], line: ServeLine) -> No
         tags = hit._scope_tags
         if tags is None:
             continue
+        label = ""
         if hit.fact_scope == "person":
-            hit.fact_scope_label = _owner_label(org, tags, hit._row_actor or "", line.person)
+            label = _owner_label(org, tags, hit._row_actor or "", line.person)
         elif hit.fact_scope != "everywhere":
             session = hit._row_identity[2] if hit._row_identity else hit.session_id
-            hit.fact_scope_label = served_label.scope_label(
+            label = served_label.scope_label(
                 hit.fact_scope,
                 here=fact_scope.in_line(tags, session, line),
                 branch=hit.fact_branch,
                 written=served_label.written_day(parse_iso_dt(hit.created_at)),
             )
-        hit.fact_scope_label = served_label.note_label(hit.fact_scope_label, private=hit.private)
+        hit.fact_scope_label = served_label.note_label(label, private=hit.private)
 
 
 def line_scope_label(tags: Sequence[str]) -> str:

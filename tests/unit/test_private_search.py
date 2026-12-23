@@ -11,11 +11,15 @@ import pytest
 
 from server.core import cut_deadline
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app import private_notes
-from server.memory.app.search import handle_memory_search, taken_up
+from server.memory.app import private_notes, search_pages
+from server.memory.app.search import guidance, handle_memory_search, handler, taken_up
+from server.memory.app.serve_line import mark_hits
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_types import SearchHit
 from server.observability import degradations
+from tests.unit._memory_search_pkg import patch_handler_name
+from tests.unit._search_pages_fakes import PageStore, search_hit
 from tests.unit.memory_search_fakes import install_search_fakes
 
 TEAM, HOME, TAG = "ns", "personal-ada", "private-to:ns"
@@ -31,6 +35,7 @@ def _hit(key: str, sim: float, *, agent: str | None = None) -> SearchHit:
         version=1,
         identity=(agent, "-", "-") if agent else None,
         content_sha256=key,
+        tags=[TAG] if agent else [],
     )
 
 
@@ -144,3 +149,56 @@ async def test_a_search_that_serves_none_asks_for_none(world: Any, asked: dict[s
     """A search another op runs in process, and one below the whole namespace."""
     out = await _search(**asked)
     assert world.asked == "" and "private_results" not in out.model_dump()
+
+
+@pytest.mark.parametrize("cut", [False, True])
+async def test_the_teams_count_leaves_out_the_notes_a_page_does_not_hold(
+    world: Any, monkeypatch: pytest.MonkeyPatch, cut: bool
+) -> None:
+    """An `all_mine` search ranks its caller's notes after the rule: neither its own ledger
+    row nor that of a later page, of its ranked tail or of a reply cut from it, counts one."""
+
+    async def mine(org: str, subject: str | None = None) -> list[str]:
+        return [TEAM, HOME]
+
+    store = PageStore()
+    monkeypatch.setattr("server.auth.context.resolve_my_namespaces", mine)
+    patch_handler_name(monkeypatch, "get_client", lambda: store)
+    monkeypatch.setattr(search_pages, "get_client", lambda: store)
+    monkeypatch.setattr(guidance, "guidance_heads", taken_up.guidance_heads)
+    asked = MemorySearchInput(
+        org="o",
+        namespace=TEAM,
+        agent="*",
+        query="what is the rule",
+        namespace_scope="all_mine",
+        top_k=2 if cut else 1,
+        paging=not cut,
+    )
+
+    def counts(out: Any) -> tuple[list[str], int, list[str], int]:
+        team = private_notes.team_part(out)
+        keys = [[h.memory_key for h in part.results] for part in (out, team)]
+        return keys[0], out.candidates_total, keys[1], team.candidates_total
+
+    out = await handler.handle_memory_search_op(asked)
+    first, pool = (["rule", "note-0"], 5) if cut else (["rule"], 4)
+    assert counts(out) == (first, pool, ["rule"], 1)
+    page = out.next_page
+    if cut:
+        park = search_pages.memory_search_parker(out, None, asked)
+        parked = await park([out.results[1].model_dump()], 1)
+        assert parked is not None
+        page = parked.arguments["page"]
+    later = await handler.handle_memory_search_op(asked.model_copy(update={"page": page}))
+    assert counts(later) == (["note-0"], pool, [], 1)
+
+
+def test_a_note_marked_again_says_private_once() -> None:
+    """Both passes of a search that retried label the row the second one found."""
+    note = search_hit("note", 0.9, ns=HOME)
+    note._scope_tags = (TAG,)
+    note.mark_private(note._scope_tags)
+    for _ in range(2):
+        mark_hits("o", [note], ServeLine())
+        assert note.fact_scope_label == "(private)"

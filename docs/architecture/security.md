@@ -1926,10 +1926,12 @@ and the organisation's admins. The team's namespace never holds it
   namespace meets it, and left out of the reads of taken-up namespaces.
 - **What such a read records.** Receipts and served counters go to the person's own
   namespace. The team's ledger row counts the team's part of the answer
-  (`private_notes.team_part`): its keys, tokens, hits and reply cut leave out the notes, those
-  an `all_mine` search ranked among its results included, and those `memory.for_file` read
-  because the request names the person's own namespace. So do the search's trace, query-node
-  and exposure rows (`private_notes.team_rows`). A `memory.get` that a note answered is filed
+  (`private_notes.team_part`): its keys, tokens, hits, candidate count and reply cut leave
+  out the notes, those an `all_mine` search ranked among its results or past them included,
+  and those `memory.for_file` read because the request names the person's own namespace. So
+  do the search's trace, query-node and exposure rows (`private_notes.team_rows`). A
+  `memory.for_file` reply cut in its text, which holds the notes' lines, is recorded as cut
+  even where the team's lines alone would fit. A `memory.get` that a note answered is filed
   in the person's own namespace. The row's latency and statement counts are those of the whole
   call. The latency budget of a `memory.list`, and of a `memory.get` whose key the team holds
   no row of, is the same for every person whose notes it asks for, whether they have one or

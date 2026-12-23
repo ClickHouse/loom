@@ -197,6 +197,7 @@ def encode_page(
     date_window: list[str | None] | None = None,
     tag_filter: list[Any] | None = None,
     reply_cut: bool = False,
+    counted_notes: Sequence[str] = (),
     op: str = "",
     extra: Mapping[str, Any] | None = None,
 ) -> str:
@@ -208,10 +209,11 @@ def encode_page(
     `[tags, match, exclude]`, null without one; the key is on every page, so a page
     without it was parked by a build that stored no filter. `reply_cut`: the tail is the
     hits a reply budget cut from an answer whose call recorded them as served
-    (`served_reads.search_keys`); the key is written only then. `op`: the op other than
-    `memory.search` whose answer the hits were cut from, which alone serves the page
-    (`read_op_page`); written only then. `extra`: what that op keeps beside the hits,
-    each under its own key."""
+    (`served_reads.search_keys`); the key is written only then. `counted_notes`: the
+    private notes `candidates_total` counts (`MemorySearchOutput._counted_notes`), written
+    only when there are any. `op`: the op other than `memory.search` whose answer the hits
+    were cut from, which alone serves the page (`read_op_page`); written only then.
+    `extra`: what that op keeps beside the hits, each under its own key."""
     hits = [parked_row(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -238,6 +240,8 @@ def encode_page(
     page["tag_filter"] = tag_filter
     if reply_cut:
         page["reply_cut"] = True
+    if counted_notes:
+        page["counted_notes"] = list(counted_notes)
     if op:
         page["op"] = op
     for key, value in (extra or {}).items():
@@ -259,6 +263,7 @@ async def park_cut_hits(
     namespaces_skipped: list[str],
     filters: PageFilters,
     degraded: Sequence[str],
+    counted_notes: Sequence[str],
 ) -> NextCall:
     """Park the hits a reply budget's cut dropped from a `memory.search` answer to `input`,
     after the `first_page` it kept, as a page of their own under the input's identity, with
@@ -282,6 +287,7 @@ async def park_cut_hits(
         date_window=filters.date_window,
         tag_filter=filters.tag_filter,
         reply_cut=True,
+        counted_notes=counted_notes,
     )
     key = await store_page(
         get_client(),
@@ -328,6 +334,7 @@ def memory_search_parker(
             namespaces_skipped=result.namespaces_skipped,
             filters=filters,
             degraded=degradations.current(),
+            counted_notes=result._counted_notes,
         )
 
     return park

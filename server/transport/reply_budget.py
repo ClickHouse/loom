@@ -1504,7 +1504,9 @@ def _team_counts(
 ) -> tuple[dict[str, tuple[int, int, int]], Cut | None]:
     """`fitted`'s spans (`Fitted.carried`) and cut for a ledger row filed in `namespace`:
     they count the team's rows of `payload`, the answer fitted, and no private note ranked
-    among them. No cut when it left out or clipped none of the team's."""
+    among them. No cut when it left out or clipped none of the team's. A cut of a text
+    (`ranges`, a memory.for_file block) is filed as it was made: the text holds the notes'
+    lines too."""
 
     def count(rows: Sequence[Any]) -> int:
         return len(private_notes.team_rows(rows, namespace))

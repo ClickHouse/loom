@@ -231,13 +231,13 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
 
 def _without_notes(out: MemorySearchOutput, namespace: str) -> MemorySearchOutput | None:
     """What the team's ledger row counts of `out` (`private_notes.team_part`): all but the
-    private notes, those an `all_mine` search ranked among its results included. None when it
-    serves none."""
+    private notes, those an `all_mine` search ranked among its results or past them included.
+    None when there is none."""
     rows = private_notes.team_rows(out.results, namespace)
-    ranked = len(out.results) - len(rows)
-    if not ranked and not out.private_results:
+    ranked = len(rows) < len(out.results)
+    if not (ranked or out._counted_notes or out.private_results):
         return None
-    total = out.candidates_total - ranked
+    total = max(out.candidates_total - len(out._counted_notes), len(rows))
     part = out.model_copy(
         update={"results": rows, "private_results": [], "candidates_total": total}
     )
