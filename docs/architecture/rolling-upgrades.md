@@ -16747,9 +16747,13 @@ in ClickHouse as before.
      held mirror document N recorded `erased` by every match: once its hold is released
      while N-1 serves, a head that names the person by a name alone is rewritten, or
      removed for good when deleted, as is a deleted head written since the hold, where N
-     keeps the head and purges only the rows below it. The fence form of a speaker saga
-     is unchanged, so N-1's fences hold N's sagas as before. A saga a build before 371
-     completed with a mirror included may have left such versions: once N serves alone,
+     keeps the head and purges only the rows below it. It does nothing for a held
+     deleted head that holds no turn or participant of the person and that no `erased`
+     record names, such as one held for its title alone or one written during the hold
+     over a document held: the head and every row below it stay, where N removes the
+     first and purges below the second. The fence form of a speaker saga is unchanged,
+     so N-1's fences hold N's sagas as before. A saga a build before 371 completed with
+     a mirror included may have left such versions: once N serves alone,
      `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
      steps that own them again. `tests/unit/test_speaker_prepare_refusals.py`,
      `tests/unit/test_speaker_scope.py` and `tests/unit/test_speaker_saga_steps.py`

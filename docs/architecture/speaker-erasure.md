@@ -589,18 +589,18 @@ claim is held answers `in_progress` and writes nothing.
 The residue census (`speaker_saga.speaker_residue`) counts per key, held documents left
 out:
 
-| Key                                                                                                 | Counts                                                                                                                                                                                                                                                     | Reopens                  |
-| --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| `loom.discussion_turns`                                                                             | The person's turns and participants still in a head, head turns whose hash a recorded removal holds (a removed turn back under another label), and an included mirror's documents a stored version of which names the person that the saga did not record. | `speaker.rewrite`        |
-| `loom.documents`                                                                                    | A title still due its neutral form, a deleted document found since that holds the person, and a recorded deleted document with no privacy removal record.                                                                                                  | `speaker.rewrite`        |
-| `versions:<table>`                                                                                  | Rows below a rewritten head, rows of a removed deleted document, and rows of a document recorded `erased`.                                                                                                                                                 | `speaker.purge_versions` |
-| `loom.decision_sources`                                                                             | Decisions mined after the decisions step started (on the store's clock, which stamps each edge) from a recorded document at or below the revision the saga read.                                                                                           | `speaker.decisions`      |
-| `decisions:<table>`                                                                                 | Rows the recorded decision keys still hold in `loom.memory`, `loom.memory_versions`, `loom.decision_reviews`, and their edges still served in `loom.decision_sources`.                                                                                     | `speaker.decisions`      |
-| `decisions:pg:<table>`                                                                              | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_journal`.                                                                                                                                                           | `speaker.decisions`      |
-| `notes:loom.knowledge_source_rules`                                                                 | `document` exclusion rule notes the retitle would still change.                                                                                                                                                                                            | `speaker.rewrite`        |
-| `loom.read_receipts`, `loom.read_receipts_private`                                                  | Receipts that still name the person as the person read for or the audience by an identifier that is no Loom user id, in the scope's namespaces and their mirrors.                                                                                          | `speaker.receipts`       |
-| `events:<table>`                                                                                    | The same of the ledger rows (`loom.agent_events`, `loom.agent_events_private`) and the person's rows of `loom.agent_spend_hourly`, tables no census row of their own counts.                                                                               | `speaker.receipts`       |
-| `loom.code_pr_history`, `loom.code_pr_reviews`, `loom.code_gh_items`, `loom.code_pr_decision_reads` | Rows by the person's code-host logins in the namespaces `speaker.code_rows` strips, every version, that still hold text.                                                                                                                                   | `speaker.code_rows`      |
+| Key                                                                                                 | Counts                                                                                                                                                                                                                                                            | Reopens                  |
+| --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| `loom.discussion_turns`                                                                             | The person's turns and participants still in a head, head turns whose hash a recorded removal holds (a removed turn back under another label), and an included mirror's documents a stored version of which names the person that the saga did not record.        | `speaker.rewrite`        |
+| `loom.documents`                                                                                    | A title still due its neutral form, a deleted document found since that holds the person (a turn, a participant or a title due its neutral form), and a document recorded `deleted` with no privacy removal record.                                               | `speaker.rewrite`        |
+| `versions:<table>`                                                                                  | Rows below a rewritten head, rows of a removed deleted document, and rows of a document recorded `erased`; `versions:loom.documents` also counts a document recorded `erased` with its deleted head that holds no privacy removal record, which this step writes. | `speaker.purge_versions` |
+| `loom.decision_sources`                                                                             | Decisions mined after the decisions step started (on the store's clock, which stamps each edge) from a recorded document at or below the revision the saga read.                                                                                                  | `speaker.decisions`      |
+| `decisions:<table>`                                                                                 | Rows the recorded decision keys still hold in `loom.memory`, `loom.memory_versions`, `loom.decision_reviews`, and their edges still served in `loom.decision_sources`.                                                                                            | `speaker.decisions`      |
+| `decisions:pg:<table>`                                                                              | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_journal`.                                                                                                                                                                  | `speaker.decisions`      |
+| `notes:loom.knowledge_source_rules`                                                                 | `document` exclusion rule notes the retitle would still change.                                                                                                                                                                                                   | `speaker.rewrite`        |
+| `loom.read_receipts`, `loom.read_receipts_private`                                                  | Receipts that still name the person as the person read for or the audience by an identifier that is no Loom user id, in the scope's namespaces and their mirrors.                                                                                                 | `speaker.receipts`       |
+| `events:<table>`                                                                                    | The same of the ledger rows (`loom.agent_events`, `loom.agent_events_private`) and the person's rows of `loom.agent_spend_hourly`, tables no census row of their own counts.                                                                                      | `speaker.receipts`       |
+| `loom.code_pr_history`, `loom.code_pr_reviews`, `loom.code_gh_items`, `loom.code_pr_decision_reads` | Rows by the person's code-host logins in the namespaces `speaker.code_rows` strips, every version, that still hold text.                                                                                                                                          | `speaker.code_rows`      |
 
 A census that finds residue reopens the step that owns its key and drops that step's
 `pg_steps` mark, as for the Postgres-only steps.
@@ -835,8 +835,12 @@ waits on the entry of the namespace it mirrors, and that entry's decision reach 
 included mirrors as the saga's does. On release the runner
 (`hold_waits.RELEASE_RUNNERS["speaker"]`, `speaker_saga.erase_released`) reads the
 entry, a mirror's from the namespace it mirrors (`mirrors.home_of`), and, for each
-document no other hold keeps, judges its head as the saga's `plan_document` does, so a
-mirror's head that names the person by a name alone holds nothing of them. It purges the
+document no other hold keeps, judges its head as the saga would. In an included mirror
+that is as `plan_document` judges a mirror's document: the choices made for the namespace
+it mirrors, which its entry holds by address, leave a copy at the same address alone, and
+a head that names the person by a name alone holds nothing of them. In a scope namespace
+it applies the entry's narrowing and title choices, and a match by a name alone counts,
+since the entry does not record which documents the preview listed. It purges the
 decisions that quote the person, rewrites a live head that holds them and purges the
 versions below every live head. A deleted head that holds the person, by a turn, a
 participant or a title to neutralize, or the deleted document an `erased` record names,
@@ -987,7 +991,15 @@ N-1 stored with an included mirror parses on N, and a saga of it N resumes reads
 mirror by every version from the step it resumes at; its census, which ends every run,
 counts what a step N-1 completed left there, and the next resume runs that step again. If
 N-1 then runs its `speaker.purge_versions`, it purges the documents N recorded `erased`
-there but leaves them out of the mirror line's count. A saga a build before 371 completed
+there but leaves them out of the mirror line's count. N-1's release runner judges a held
+mirror document N recorded `erased` by every match: it rewrites a head that names the
+person by a name alone, and removes such a head for good when deleted, as it removes any
+deleted head written there during the hold. It leaves a held deleted head that holds no
+turn or participant of the person and that no `erased` record names, such as one held for
+its title alone or one written during the hold over a document held, with every row
+below it. N keeps a head that names the person by a name alone, or a deleted head
+written during the hold that does not hold them, and purges only the rows below it; it
+removes one held for its title. A saga a build before 371 completed
 with a mirror included may have left such versions: once N serves alone,
 `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the steps
 that own them again ([rolling upgrades](rolling-upgrades.md), rule 724).

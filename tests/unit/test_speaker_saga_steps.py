@@ -30,9 +30,10 @@ from server.erasure.domain.receipts import HELD_OUTSIDE
 from server.erasure.domain.scope_sentences import SCOPE_SENTENCES, UNATTRIBUTED_CLAUSE
 from server.erasure.domain.scopes import read_speaker_scope
 from server.erasure.store import census, speaker_items
-from server.knowledge.app import document_state, legal_holds, suppression
+from server.knowledge.app import document_state, legal_holds, speaker_documents, suppression
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.speaker_documents import Rewritten
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.speaker_text import PLACEHOLDER
@@ -1362,7 +1363,7 @@ async def test_a_mirror_version_below_a_head_that_left_the_person_is_purged_and_
         value["doc_id"] = f"d-3-{PLANNING}"
     assert world.recorded("erased", MIRROR) == {PLANNING: value}
     # The census passes only once the purge took the version.
-    left = {"loom.documents": 1} if head == "deleted" else {"versions:loom.chunks": 1}
+    left = {"versions:loom.documents" if head == "deleted" else "versions:loom.chunks": 1}
     assert await speaker_saga.speaker_residue(run) == left
     await speaker_saga.step_purge_versions(run)
     purge = {"live": "purge_below", "deleted": "purge_deleted", "none": "purge_headless"}[head]
@@ -1392,6 +1393,46 @@ async def test_the_census_counts_a_mirror_version_no_step_recorded_and_reopens_i
     assert census.steps_to_reopen(residue, "speaker") == {"speaker.purge_versions"}
     await speaker_saga.step_purge_versions(run)
     assert await speaker_saga.speaker_residue(run) == {}
+
+
+async def _resume_until_clean(run: speaker_saga.SpeakerRun, tries: int = 4) -> list[dict]:
+    """The censuses of a saga resumed until one finds nothing, each resume running in
+    order the steps the last census reopens (`census.steps_to_reopen`): every residue
+    read, the last one empty unless `tries` ran out."""
+    seen: list[dict] = []
+    for _ in range(tries):
+        residue = await speaker_saga.speaker_residue(run)
+        seen.append(residue)
+        if not residue:
+            break
+        reopen = census.steps_to_reopen(residue, "speaker")
+        for name, step in speaker_saga.SPEAKER_STEPS:
+            if name in reopen:
+                await step(run)
+    return seen
+
+
+# Fails when a mirror document a step records `erased` once `speaker.purge_versions`
+# completed is not erased by the resumes the census reopens: its census key must reopen
+# the step that purges it, and under a deleted head, which only that step's removal
+# record keeps from a restore, a key that reopened the rewrite alone would fail every
+# resume on the same count. S6a can find such a document only at the census.
+@pytest.mark.parametrize("head", ["live", "deleted", "none"])
+async def test_a_mirror_document_recorded_after_the_purge_is_erased_by_the_resumes(
+    world: World, head: str
+) -> None:
+    world.preview()
+    world.live_mirrors = {NS: MIRROR}
+    run = _from_preview(world, mirrors={MIRROR: "include"})
+    await _all_steps(run)
+    assert await speaker_saga.speaker_residue(run) == {}
+    _mirror_copy_left(world, head)
+    seen = await _resume_until_clean(run)
+    purge = {"versions:loom.documents": 1} if head == "deleted" else {"versions:loom.chunks": 1}
+    assert seen == [{"loom.discussion_turns": 1}, purge, {}]
+    assert (MIRROR, PLANNING) not in world.versions
+    if head == "deleted":
+        assert (MIRROR, PLANNING) not in world.gone and (MIRROR, PLANNING) in world.privacy
 
 
 # Fails when a mirror document the person never spoke in, at its head or below it, is
@@ -1563,6 +1604,27 @@ async def test_a_new_deleted_document_at_an_address_recorded_deleted_is_counted(
     await speaker_saga.step_rewrite(run)
     await speaker_saga.step_purge_versions(run)
     assert (NS, PLANNING) not in world.gone
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+# Fails when the census skips a deleted document found since whose head names the person
+# in its title alone: `speaker.rewrite` removes such a head for good, since its plan
+# writes a neutral title and a new live revision would undelete it, so the census counts
+# it and reopens that step.
+async def test_a_new_deleted_document_titled_by_the_person_is_counted(world: World) -> None:
+    world.add(_planning(), deleted=True)
+    run = _run(world, selection=_selected(PLANNING), names=["Ana Ruiz"], retitle_later=True)
+    await _all_steps(run)
+    assert await speaker_saga.speaker_residue(run) == {}
+    again = sw.meeting(PLANNING, [("Ben Ode", DEMO)], (BEN,), title="1:1 Ana Ruiz", revision=5)
+    world.add(again, deleted=True)
+    residue = await speaker_saga.speaker_residue(run)
+    assert residue == {"loom.documents": 1}
+    assert census.steps_to_reopen(residue, "speaker") == {"speaker.rewrite"}
+    await speaker_saga.step_rewrite(run)
+    await speaker_saga.step_purge_versions(run)
+    assert (NS, PLANNING) not in world.gone
+    assert world.privacy[(NS, PLANNING)] == again.row.doc_id
     assert await speaker_saga.speaker_residue(run) == {}
 
 
@@ -1777,3 +1839,94 @@ async def test_a_held_mirror_head_naming_the_person_by_name_alone_is_kept_on_rel
         assert world.gone[(MIRROR, PLANNING)] == named
     assert (MIRROR, PLANNING) not in world.privacy
     assert (MIRROR, PLANNING) not in world.copies and (MIRROR, PLANNING) not in world.versions
+
+
+async def _release_in_mirror(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: str,
+    selected: dict[str, frozenset[str]] | None = None,
+) -> list[str]:
+    """The release of PLANNING's wait in MIRROR, NS's live mirror, by NS's entry of
+    `scope` (narrowed by `selected`): the addresses it leaves waiting."""
+    home = speaker_entries.entry_id_of(sw.ERASURE_ID, NS)
+
+    async def entry(org: str, ns: str, entry_id: str) -> sm.SuppressionEntry | None:
+        return sw.entry_of(scope, selected=selected) if (ns, entry_id) == (NS, home) else None
+
+    monkeypatch.setattr(speaker_entries, "entry", entry)
+    world.live_mirrors = {NS: MIRROR}
+    rows = world.rows([PLANNING], home)
+    try:
+        await speaker_saga.erase_released(
+            sw.ORG, MIRROR, [PLANNING], erasure_id=sw.ERASURE_ID, rows=rows
+        )
+    except hold_waits.ReleaseLeft as e:
+        return sorted(e.left)
+    return []
+
+
+# Fails when the release's second try at a mirror document whose rewrite conflicted
+# judges the head the source wrote since by every match: one that names the person by a
+# name alone is kept, as the saga keeps it, and only the rows below it go.
+async def test_a_released_mirror_head_written_since_naming_the_person_by_name_alone_is_kept(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)], ns=MIRROR)
+    world.add(said)
+    named = sw.timed(
+        PLANNING,
+        [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)],
+        (Participant("Ana Ruiz", "", ""), BEN),
+        revision=3,
+        ns=MIRROR,
+    )
+    rewrite = speaker_documents.rewrite_document
+
+    async def written_since(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        if d == said:  # the source writes the address as the first rewrite runs
+            world.below_head(world.live.pop((MIRROR, PLANNING)))
+            world.add(named)
+            return Rewritten(False, True, d.row.revision, 0, 0, False)
+        return await rewrite(org, ns, d, *args, **kw)
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", written_since)
+    scope = sw.stored(
+        sw.request(preview_id=sw.PREVIEW_ID, names=["Ana Ruiz"], mirrors={MIRROR: "include"})
+    )
+    assert (
+        sm.match_turn_map(
+            sw.entry_of(scope).person, named.turn_map, named.text, selected=None
+        ).basis
+        == "name_only"
+    )
+    assert await _release_in_mirror(world, monkeypatch, scope) == []
+    assert world.rewritten == []
+    assert world.head(PLANNING, ns=MIRROR).text == named.text
+    assert (MIRROR, PLANNING) not in world.versions
+
+
+# Fails when the release of a held mirror copy applies the choices made for the document
+# at the same address in the namespace it mirrors, whose entry it reads: the saga reads a
+# mirror with no preview, so every match of the person goes there, not only the labels
+# the narrowing kept, and a title naming them is neutral under `retitle_later`, though
+# the home document's title was kept.
+async def test_a_released_mirror_copy_takes_none_of_its_home_documents_choices(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = "The budget goes to the board next week for approval"
+    turns = [("Ana Ruiz", SHIP), ("Ana R.", other), ("Ben Ode", DEMO)]
+    world.add(sw.meeting(PLANNING, turns, title="1:1 Ana Ruiz", ns=MIRROR))
+    scope = sw.stored(
+        sw.request(
+            names=["Ana Ruiz", "Ana R."],
+            retitle_later=True,
+            titles={NS: {PLANNING: "keep"}},
+            mirrors={MIRROR: "include"},
+        )
+    )
+    selected = {address_sha256(PLANNING): frozenset({person_hash(sw.ORG, "name", "Ana Ruiz")})}
+    assert await _release_in_mirror(world, monkeypatch, scope, selected) == []
+    head = world.head(PLANNING, ns=MIRROR)
+    assert SHIP not in head.text and other not in head.text and DEMO in head.text
+    assert head.row.title != "1:1 Ana Ruiz"

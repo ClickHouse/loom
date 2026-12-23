@@ -7,8 +7,10 @@ conflicted twice reported done, a narrowed label or a kept title erased, a decis
 outside the entry's reach purged, a document rewritten or reported done before its
 quoting decisions are confirmed purged, a key an unconfirmed purge left that no later
 pass purges (its head is gone, so no read finds it again), also once a namespace erasure
-removed the entry, a deleted document whose removal a hold deferred purged, and a silent
-attendee left on a document reported done.
+removed the entry, a deleted document whose removal a hold deferred purged, a silent
+attendee left on a document reported done, a held deleted document's rows left below a
+deleted head written since, a document written as the removal ran reported done before
+a try judged it, and a held deleted head that names the person in its title alone kept.
 """
 
 from __future__ import annotations
