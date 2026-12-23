@@ -231,7 +231,10 @@ describe("MembersDialog invites a person", () => {
     await user.click((await screen.findAllByRole("button", { name: /Add reader/ }))[0]);
     await user.type(await screen.findByRole("textbox", { name: /reader to add/ }), "sa:triage{Enter}");
     await waitFor(() =>
-      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "code-api" }, "sa:triage", "viewer"),
+      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "code-api" }, "sa:triage", "viewer", {
+        expiresAt: null,
+        reason: "",
+      }),
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Added Triage bot as reader", "ok"));
   });
@@ -239,7 +242,26 @@ describe("MembersDialog invites a person", () => {
   it("grants a service account through grants.create, as typed", async () => {
     await add("sa:triage");
     await waitFor(() =>
-      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "sa:triage", "writer"),
+      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "sa:triage", "writer", {
+        expiresAt: null,
+        reason: "",
+      }),
+    );
+    expect(invites.invite).not.toHaveBeenCalled();
+  });
+
+  it("grants a person through grants.create when the grant ends or says why", async () => {
+    const user = userEvent.setup();
+    render(<MembersDialog open onOpenChange={() => {}} org="dev" namespace="team" kind="memory" />);
+    await user.click((await screen.findAllByRole("button", { name: /Add member/ }))[0]);
+    await user.type(await screen.findByLabelText("Expires (optional)"), "2099-01-31");
+    await user.type(screen.getByRole("textbox", { name: "Reason (optional)" }), "incident review");
+    await user.type(screen.getByRole("textbox", { name: /member to add/ }), "robin{Enter}");
+    await waitFor(() =>
+      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "robin", "writer", {
+        expiresAt: "2099-01-31T00:00:00Z",
+        reason: "incident review",
+      }),
     );
     expect(invites.invite).not.toHaveBeenCalled();
   });

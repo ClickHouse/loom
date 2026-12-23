@@ -7747,6 +7747,8 @@ export interface GrantsCreateInput {
   role: "viewer" | "writer" | "admin";
   granted_by?: string;
   replace?: boolean;
+  expires_at?: string | null;
+  reason?: string;
 }
 
 export interface GrantsCreateOutput {
@@ -7755,6 +7757,7 @@ export interface GrantsCreateOutput {
   subject: string;
   role: "viewer" | "writer" | "admin";
   granted_at: string; // date-time
+  expires_at?: string | null;
 }
 
 export interface GrantsInviteInput {
@@ -7795,6 +7798,8 @@ export interface GrantEntry {
   pending_since?: string | null;
   granted_at: string; // date-time
   granted_by: string;
+  expires_at?: string | null;
+  reason?: string;
   also?: string[];
 }
 
@@ -21874,6 +21879,7 @@ export interface SnapshotGrantRow {
   subject: string;
   role: string;
   granted_by: string;
+  expires_at?: string | null;
 }
 
 export interface SnapshotAuditRow {

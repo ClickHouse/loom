@@ -10,8 +10,9 @@ export async function createGrant(
   /** The server refuses a create below the subject's current role (409
    *  GRANT_WOULD_DOWNGRADE) unless `replace` is set. Only the explicit "change role"
    *  control passes it; "add member" never does, so re-adding an existing admin as writer
-   *  cannot demote them. */
-  opts: { replace?: boolean } = {},
+   *  cannot demote them. `expiresAt` (an ISO time) ends the grant then, and `reason` says
+   *  why it was given; a create without them writes a grant with neither. */
+  opts: { replace?: boolean; expiresAt?: string | null; reason?: string } = {},
 ): Promise<unknown> {
   return post("/v1/grants.create", {
     org: id.org,
@@ -20,6 +21,8 @@ export async function createGrant(
     role,
     granted_by: "dashboard",
     ...(opts.replace ? { replace: true } : {}),
+    ...(opts.expiresAt ? { expires_at: opts.expiresAt } : {}),
+    ...(opts.reason ? { reason: opts.reason } : {}),
   });
 }
 

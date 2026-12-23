@@ -20,7 +20,9 @@ bounds a change whose watermark row was never written. A failed re-read serves
 the old entry while it is younger than `jwt_revocation_max_stale_seconds`, the
 bound a token check already lives with, and refuses (503) past it; an entry a
 watermark move has since superseded is never served so, whoever that write was
-for.
+for. A grant's expiry writes nothing, so no watermark move announces it: an entry
+past the earliest expiry among the grants it counted is read again before it is
+served, and never stands in for a failed read.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
@@ -46,6 +48,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core import readiness
+from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
@@ -87,14 +90,20 @@ class GrantMap:
     handle or email that is the address in any case: ASCII letters folded, and the Kelvin
     sign (U+212A), the one character beyond ASCII that `str.lower()` lowers into ASCII,
     read as the `k` it lowers to. At most `_alias_limit()` aliases a read, in person and
-    address order."""
+    address order. `expires_at` is the earliest expiry among the live grants it counted,
+    aware UTC (None when none expires): past it, a rank may be one that has ended."""
 
     ranks: dict[str, int]
     spellings: frozenset[str] = frozenset()
     held: tuple[str, ...] = ()
+    expires_at: datetime | None = None
 
     def rank(self, namespace: str) -> int | None:
         return self.ranks.get(namespace)
+
+    def ended(self) -> bool:
+        """Whether a grant it counted may have expired since it was read."""
+        return self.expires_at is not None and self.expires_at <= datetime.now(UTC)
 
 
 _Key = tuple[str, str]
@@ -150,6 +159,8 @@ async def grant_map(org: str, subject: str) -> GrantMap:
     key: _Key = (org, subject.lower())
     writes = _writes(org, GRANTS)
     hit = _entries.get(key)
+    if hit is not None and hit[2].ended():
+        hit = None  # a grant it counted may have expired: read again, with no stand-in
     if hit is not None and _served(hit, writes):
         served: GrantMap = hit[2]
         return served
@@ -645,6 +656,7 @@ async def _load(key: _Key, hit: _Entry | None, writes: int | None) -> GrantMap:
         if (
             hit is not None
             and time.monotonic() - hit[0] < settings.jwt_revocation_max_stale_seconds
+            and not hit[2].ended()
         ):
             stale: GrantMap = hit[2]
             return stale
@@ -697,7 +709,12 @@ async def _read(org: str, subject: str) -> GrantMap:
         ranks={str(ns): int(rank) for ns, rank in row.get("grants") or []},
         spellings=frozenset(str(s) for s in row.get("spellings") or [subject]),
         held=_held([str(s) for s in row.get("held") or [subject]]),
+        expires_at=_aware(row.get("expires_at")),
     )
+
+
+def _aware(at: datetime | None) -> datetime | None:
+    return None if at is None else as_aware_utc(at)
 
 
 def _held(read: list[str]) -> tuple[str, ...]:
@@ -722,6 +739,7 @@ async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
         ranks=dict(zip(row["namespaces"] or [], row["ranks"] or [], strict=True)),
         spellings=frozenset([*row["held"], *row["capping"]]),
         held=_held(row["held"]),
+        expires_at=_aware(row["expires_at"]),
     )
 
 
@@ -741,6 +759,8 @@ def _pg_read_sql() -> str:
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
     owner, contact = folded("n.owner_email"), folded("n.contact_email")
+    # A row the subject holds that admits: it sets the rank, and its expiry may end it.
+    counted = f"{LIVE_GRANT} AND lower(subject) = ANY(t.held) AND (lower(subject) <> $4 OR $2 = $4)"
     # Each address folded as `GrantMap` compares it with an ASCII address.
     as_owner = folded("replace(n.owner_email, U&'\\212A', 'k')")
     as_contact = folded("replace(n.contact_email, U&'\\212A', 'k')")
@@ -784,14 +804,14 @@ def _pg_read_sql() -> str:
                                  WHEN holds THEN '{{}}'
                                  ELSE ARRAY[owner, contact] END) FROM ties) AS capping
 )
-SELECT t.held, t.capping, g.namespaces, g.ranks
+SELECT t.held, t.capping, g.namespaces, g.ranks, g.expires_at
 FROM tied AS t, LATERAL (
-    SELECT array_agg(namespace) AS namespaces, array_agg(rank) AS ranks
+    SELECT array_agg(namespace) AS namespaces, array_agg(rank) AS ranks,
+        min(ends) AS expires_at
     FROM (
         SELECT namespace,
-            max(CASE WHEN {LIVE_GRANT} AND lower(subject) = ANY(t.held)
-                    AND (lower(subject) <> $4 OR $2 = $4)
-                THEN {pg_grants.RANK} ELSE 0 END) AS rank
+            max(CASE WHEN {counted} THEN {pg_grants.RANK} ELSE 0 END) AS rank,
+            min(expires_at) FILTER (WHERE {counted}) AS ends
         FROM loom.namespace_grants
         WHERE org = $1 AND lower(subject) = ANY(t.held || t.capping)
         GROUP BY namespace
@@ -861,19 +881,24 @@ _TIES_AND_RANKS = (
         _TIES
         + """            SELECT groupArray((namespace, rank)) AS grants,
                    arrayConcat(held, capping) AS spellings,
-                   held
+                   held,
+                   min(ends) AS expires_at
             FROM (
                 SELECT namespace,
-                       max(if({live} AND has(held, lower(subject))
-                                  AND (lower(subject) != {public:String}
-                                       OR {sub:String} = {public:String}),
-                              {rank}, 0)) AS rank
+                       max(if({counted}, {rank}, 0)) AS rank,
+                       minIf(expires_at, {counted}) AS ends
                 FROM loom.namespace_grants FINAL
                 WHERE org = {org:String}
                   AND (has(held, lower(subject)) OR has(capping, lower(subject)))
                 GROUP BY namespace
             )
             """
+    )
+    # A row the subject holds that admits: it sets the rank, and its expiry may end it.
+    .replace(
+        "{counted}",
+        "{live} AND has(held, lower(subject))"
+        " AND (lower(subject) != {public:String} OR {sub:String} = {public:String})",
     )
     .replace("{live}", LIVE_GRANT)
     .replace("{rank}", GRANT_RANK_SQL)

@@ -152,6 +152,8 @@ _INHERITANCE_SINCE: Final = 339
 _REPO_AUDIENCE_SINCE: Final = 354
 # schemas/migrations/365_source_pause_gate.sql, from which a native source's pause is stored.
 _SOURCE_PAUSE_SINCE: Final = 365
+# schemas/migrations/374_grant_expiry.sql, which adds a grant's expiry.
+_GRANT_EXPIRY_SINCE: Final = 374
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -176,6 +178,10 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.namespace_grants", "revoked_at"): FieldRule("presence", "namespace", "grants.create"),
     ("loom.namespace_grants", "role"): FieldRule(
         "rank", "namespace", "grants.create", order=_GRANT_ROLES, default="", live_when=_LIVE_GRANT
+    ),
+    # An earlier expiry restricts; none is no limit.
+    ("loom.namespace_grants", "expires_at"): FieldRule(
+        "limit", "namespace", "grants.create", live_when=_LIVE_GRANT, since=_GRANT_EXPIRY_SINCE
     ),
     # -- namespaces
     ("loom.namespaces", "visibility"): FieldRule(
@@ -648,6 +654,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.namespace_grants", _KEY, "org", "namespace", "subject"),
     **_ordinary("loom.namespace_grants", _BOOK, "granted_at", "granted_by", "version"),
     **_ordinary("loom.namespace_grants", _PENDING, "pending_role", "pending_since"),
+    **_ordinary("loom.namespace_grants", _LABEL, "reason"),
     **_ordinary("loom.namespaces", _KEY, "org", "namespace"),
     **_ordinary("loom.namespaces", _LABEL, "description", "title", "tags", "kind"),
     **_ordinary(

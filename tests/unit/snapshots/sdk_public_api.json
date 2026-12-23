@@ -3883,7 +3883,9 @@
           "subject",
           "role",
           "granted_by",
-          "replace"
+          "replace",
+          "expires_at",
+          "reason"
         ],
         "list": [
           "limit",

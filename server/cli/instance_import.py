@@ -1122,10 +1122,19 @@ async def _grants(run: _Run) -> None:
                 "status": "active",
                 "pending_role": pending,
                 "pending_since": since,
+                # The bundle's own: a grant ends when it did on the source.
+                "expires_at": _bundle_time(g.get("expires_at")),
+                "reason": str(g.get("reason") or ""),
             }
         )
         run.count(d, "grants")
     await _write_grants(run, rows)
+
+
+def _bundle_time(value: Any) -> datetime | None:
+    """A bundle's ISO time as a grant row stores it: naive UTC in whole seconds (one with
+    no offset is UTC, as an export from ClickHouse writes it)."""
+    return None if not value else to_naive_utc_second(datetime.fromisoformat(str(value)))
 
 
 async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:

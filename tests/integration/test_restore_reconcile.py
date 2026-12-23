@@ -4259,7 +4259,7 @@ async def _two_erased_users(url: str, mint: Any) -> _Erased:
         await pg_registry.write(registry)
         await pg_groups.write_collections([{"org": o.org, "namespace": made, "owner": principal}])
     await pg_groups.write_group({"org": o.org, "group_id": "crew", "members": _PRINCIPALS})
-    grant = {"org": o.org, "namespace": o.ns, "role": "viewer"}
+    grant = {"org": o.org, "namespace": o.ns, "role": "viewer", "expires_at": None, "reason": ""}
     await pg_grants.write(
         [
             {**grant, "subject": "user:u1", "granted_by": "drill-admin"},
@@ -4442,6 +4442,8 @@ async def test_a_writers_group_and_grant_after_an_erasure_still_refuse_the_recon
                 "subject": "user:u2",
                 "role": "viewer",
                 "granted_by": "drill-admin",
+                "expires_at": None,
+                "reason": "",
             }
         ]
     )

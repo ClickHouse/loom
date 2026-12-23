@@ -396,7 +396,7 @@ token's claim goes no further than it.
 
 | Op                      | Role               | Does                                                                                                                                                                                                                                                                                                                                                                                           |
 | ----------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `grants.create`         | admin              | Give `subject` a `role`. Below the subject's current role it answers 409 `GRANT_WOULD_DOWNGRADE` unless `replace: true`.                                                                                                                                                                                                                                                                       |
+| `grants.create`         | admin              | Give `subject` a `role`, until `expires_at` when one is sent, with a `reason` that `grants.list` shows. Below the subject's current role it answers 409 `GRANT_WOULD_DOWNGRADE` unless `replace: true`.                                                                                                                                                                                        |
 | `grants.invite`         | admin              | Give a person a `role` by login handle or email: a handle that owns an active namespace or holds a live grant, or a verified email, is granted at once; any other email gets a single-use invitation link, or, under single sign-on only, a grant as typed. Any other handle is refused (404). A request with no token, which only auth off serves, grants any other handle or email as typed. |
 | `grants.accept_invite`  | a signed-in person | Accept an invitation link; its role goes to the account the caller signs in as.                                                                                                                                                                                                                                                                                                                |
 | `grants.list_invites`   | admin              | The open invitations, each marked `stopped` when its maker's grants, account or tokens no longer stand behind it, so it admits nobody now; it stays listed until it is cancelled or expires.                                                                                                                                                                                                   |
@@ -413,6 +413,13 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   -d '{"org":"acme","namespace":"team-shared","subject":"sa:triage","role":"viewer"}'
 ```
 
+- **A grant ends at its expiry.** Past `expires_at`, every read that decides access counts
+  the grant as gone, as if revoked, with no job to run: `grants.list` drops it, and from
+  the next request in every process a token's claim there is capped at no access, since a
+  cached grant map past an expiry it counted is read again. The row stays as written. A `grants.create` over a live
+  grant writes the expiry and reason it is sent, and none when it sends none, so a role
+  change that should keep an expiry sends it again; a member's request for more, an
+  approval and a revoke keep the grant's own.
 - **A claim goes no further than the grant.** Where the subject holds a grant row on a
   namespace the token names, of any status, the claim is capped at that grant: a
   `grants.revoke`, a `replace: true` lowering, `namespace.leave`, `loom claim-release` or

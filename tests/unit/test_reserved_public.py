@@ -177,7 +177,7 @@ def test_no_admin_row_under_it_is_copied_to_another_branch() -> None:
 
     now = datetime.now(UTC).replace(tzinfo=None)
     rows = [
-        maintainers._row("acme", "code-main", subject, granted_by="ops", now=now)
+        maintainers._row("acme", "code-main", subject, granted_by="ops", now=now, expires_at=None)
         for subject in ("public", "alice")
     ]
     branches = ["code-main", "code-next"]

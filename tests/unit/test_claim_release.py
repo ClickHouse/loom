@@ -28,6 +28,9 @@ from server.identity.app import namespace_classification as nc
 from server.memory.domain.trust import actor_for
 from server.settings import settings
 
+# A grant's expiry and reason, as the release reads each live grant.
+_UNENDED = {"expires_at": None, "reason": ""}
+
 _REAL_IS_RESTRICTED = nc.is_restricted
 
 _ROW: dict[str, Any] = {
@@ -61,7 +64,7 @@ class _CH:
             return [{"email": "alice@example.com"}]  # linked for SSO before the release
         if "machine_identities" in sql:
             return []  # no bot names the namespace
-        return [{"subject": "alice", "role": "admin", "granted_by": "alice"}]
+        return [{"subject": "alice", "role": "admin", "granted_by": "alice", **_UNENDED}]
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **k: Any) -> None:
         self.inserts.setdefault(table, []).extend(rows)
@@ -456,7 +459,9 @@ def test_under_postgres_a_release_waits_on_its_mirror_row_after_every_step(
         raise pg_lease.PublicationPending()
 
     async def live_grants(sql: str, *args: Any) -> list[dict[str, Any]]:
-        return [{"subject": "alice", "role": "admin", "granted_by": "alice"}]  # from the head
+        return [
+            {"subject": "alice", "role": "admin", "granted_by": "alice", **_UNENDED}
+        ]  # from the head
 
     monkeypatch.setattr(cr, "pg", SimpleNamespace(enabled=lambda: True, fetch_rows=live_grants))
     monkeypatch.setattr(namespace_rows, "pg", SimpleNamespace(enabled=lambda: True))

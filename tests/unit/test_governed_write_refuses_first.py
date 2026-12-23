@@ -235,6 +235,8 @@ def _grant(granted_by: str) -> dict[str, Any]:
         "granted_at": AT,
         "granted_by": granted_by,
         "revoked_at": None,
+        "expires_at": None,
+        "reason": "",
         "version": 5,
     }
 

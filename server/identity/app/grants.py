@@ -15,6 +15,7 @@ from server.auth.context import current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
 from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
+from server.core.datetimes import to_naive_utc_second
 from server.core.errors import (
     BackendUnavailableError,
     GrantBusyError,
@@ -99,6 +100,8 @@ async def adopt_namespace(
                 "granted_at": now,
                 "granted_by": actor,
                 "revoked_at": None,
+                "expires_at": None,
+                "reason": "",
                 "version": time.time_ns(),
             }
         ],
@@ -235,7 +238,10 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
     so no approval step. A pending elevation the new role does not satisfy
     is carried forward; one it satisfies is answered by the grant. A grants-only bot
     grants a person at most its maximum role, and never writes over a wider grant
-    (`bot_flags.check_grant_change`)."""
+    (`bot_flags.check_grant_change`). An expiry must be in the future."""
+    expiry = _expiry(input.expires_at)
+    if expiry is not None and expiry <= _now():
+        raise ValidationError("expires_at must be in the future")
     check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=input.role)
     return await create_grant(input, check)
 
@@ -252,6 +258,7 @@ async def create_grant(
         subject=input.subject,
         role=input.role,
         granted_at=now,
+        expires_at=_expiry(input.expires_at),
     )
 
 
@@ -375,6 +382,10 @@ async def _write_grant(
             "granted_at": now,
             "granted_by": granted_by,
             "revoked_at": None,
+            # The create is the admin's whole decision on the grant: over a live row it
+            # writes the expiry and reason it is sent, and none when it sends none.
+            "expires_at": _expiry(input.expires_at),
+            "reason": input.reason,
             "version": _version(),
         }
     )
@@ -404,6 +415,8 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
             pending_since=p.pending_since,
             granted_at=p.granted_at,
             granted_by=p.granted_by,
+            expires_at=p.expires_at,
+            reason=p.reason,
         )
         for p in page
     ]
@@ -909,6 +922,8 @@ async def _write_revoke(
                 "granted_at": now,
                 "granted_by": row.granted_by,
                 "revoked_at": now,
+                "expires_at": row.expires_at,
+                "reason": row.reason,
                 "version": _version(),
             }
         )
@@ -994,6 +1009,9 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
                 "granted_at": now,
                 "granted_by": approver,
                 "revoked_at": None,
+                # An approval raises the role within the grant's expiry.
+                "expires_at": row.expires_at,
+                "reason": row.reason,
                 "version": _version(),
             }
         )
@@ -1012,6 +1030,8 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
                     "granted_at": now,
                     "granted_by": row.granted_by,
                     "revoked_at": now,
+                    "expires_at": row.expires_at,
+                    "reason": row.reason,
                     "version": _version(),
                 }
             )
@@ -1030,6 +1050,8 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
                     "granted_at": now,
                     "granted_by": row.granted_by,
                     "revoked_at": None,
+                    "expires_at": row.expires_at,
+                    "reason": row.reason,
                     "version": _version(),
                 }
             )
@@ -1069,9 +1091,11 @@ async def revoke_subject(org: str, subject: str, *, actor: str, erasure: bool = 
                     if row is None or row["revoked_at"] is not None:
                         continue  # revoked meanwhile
                     attempted = True
+                    # An erasure blanks the reason, free text that may name the person.
+                    kept = {"reason": ""} if erasure else {}
                     try:
                         await grants_repo.insert_row(
-                            {**row, "revoked_at": _now(), "version": _above(row)},
+                            {**row, **kept, "revoked_at": _now(), "version": _above(row)},
                             announce=False,
                             keep_date=erasure,
                         )
@@ -1117,8 +1141,9 @@ async def forget_granter(org: str, granter: str) -> int:
                 if row is None or row["granted_by"] != granter:
                     continue  # rewritten meanwhile by someone else's grant
                 attempted.add(subject)
+                # The granter's reason goes with their name: free text that may name them.
                 await grants_repo.insert_row(
-                    {**row, "granted_by": "", "version": _above(row)},
+                    {**row, "granted_by": "", "reason": "", "version": _above(row)},
                     announce=False,
                     keep_date=True,
                 )
@@ -1144,6 +1169,11 @@ async def collections_without_reader(org: str, lineages: dict[str, list[str]]) -
 
 def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _expiry(at: datetime | None) -> datetime | None:
+    """A sent expiry as the row stores it: naive UTC in whole seconds."""
+    return None if at is None else to_naive_utc_second(at)
 
 
 def _above(row: dict[str, Any]) -> int:

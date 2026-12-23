@@ -121,7 +121,7 @@ async def test_a_restrictive_change_is_recorded_before_its_quorum_write(
         "namespace": "team",
         "subject": revoked["subject"],
     }
-    assert set(_entry(change)["fields"]) == {"status", "revoked_at", "role"}
+    assert set(_entry(change)["fields"]) == {"status", "revoked_at", "role", "expires_at"}
     assert change.actor == ACTOR
 
 

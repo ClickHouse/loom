@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from server.core.grant_sql import LIVE_GRANT
 from server.identity.store.grants import find_active_grant, insert_row, list_active
 
 
@@ -42,6 +43,8 @@ async def test_insert_row_forces_synchronous_visibility() -> None:
             "granted_at": datetime(2026, 5, 17, tzinfo=UTC),
             "granted_by": "admin",
             "revoked_at": None,
+            "expires_at": None,
+            "reason": "",
             "version": 1,
         },
         ch=ch,
@@ -119,7 +122,7 @@ async def test_lineage_reach_reads_each_subjects_best_live_grant_in_clickhouse()
     reach = await lineage_reach("acme", ["team/docs", "team"], ch=ch)
     assert reach == {"user:ada@example.com": 2}
     sql, params = ch.query_all_calls[0]
-    assert "FINAL" in sql and "revoked_at IS NULL AND status = 'active'" in sql
+    assert "FINAL" in sql and LIVE_GRANT in sql
     assert params == {"org": "acme", "nss": ["team/docs", "team"]}
     assert seen == [True]
 

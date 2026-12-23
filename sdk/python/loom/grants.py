@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
@@ -36,6 +37,8 @@ class GrantsClient:
         *,
         granted_by: str = "admin",
         replace: bool = False,
+        expires_at: datetime | None = None,
+        reason: str = "",
     ) -> dict[str, Any]:
         """Grant `subject` `role` on this client's bound namespace.
 
@@ -46,18 +49,24 @@ class GrantsClient:
         being lowered by an onboarding script that meant to add a viewer.
         `granted_by` is honoured only with auth off; under auth the server
         stamps the caller.
+
+        `expires_at` (in the future; a naive time is UTC) ends the grant then, and `reason`
+        (at most 500 characters) says why it is given. Over a live grant the create writes
+        the expiry and reason it sends, and none when it sends none.
         """
-        return await self._agent.transport.post(
-            "/v1/grants.create",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "subject": subject,
-                "role": role,
-                "granted_by": granted_by,
-                "replace": replace,
-            },
-        )
+        body: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "subject": subject,
+            "role": role,
+            "granted_by": granted_by,
+            "replace": replace,
+        }
+        if expires_at is not None:
+            body["expires_at"] = expires_at.isoformat()
+        if reason:
+            body["reason"] = reason
+        return await self._agent.transport.post("/v1/grants.create", body)
 
     async def list(self, *, limit: int = 100, max_pages: int = 100) -> list[dict[str, Any]]:
         """Read every live grant, one person per row and `limit` people per page.

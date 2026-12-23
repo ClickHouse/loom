@@ -154,6 +154,8 @@ async def test_insert_mirrors_every_grant_column(monkeypatch: pytest.MonkeyPatch
         "granted_at",
         "granted_by",
         "revoked_at",
+        "expires_at",
+        "reason",
         "version",
     }
 

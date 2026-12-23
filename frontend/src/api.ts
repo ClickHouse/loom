@@ -1147,6 +1147,10 @@ export interface GrantEntry {
   pending_since?: string | null;
   granted_at: string;
   granted_by: string;
+  /** When the grant ends; none for one that lasts until it is revoked. */
+  expires_at?: string | null;
+  /** Why the grant was given, as its granter wrote it. */
+  reason?: string;
   /** The person's other spellings whose rows folded onto this one. */
   also?: string[];
 }

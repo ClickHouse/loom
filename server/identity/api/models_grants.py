@@ -21,6 +21,8 @@ GrantStatusStr = Literal["active", "pending"]
 
 # not a setting: the op's wire bound, stated in its input schema, the SDKs and the guide
 RESOLVE_MAX_SUBJECTS: Final = 500
+# not a setting: the longest reason a grant keeps, stated in grants.create's input schema
+GRANT_REASON_MAX: Final = 500
 
 
 class GrantsCreateInput(BaseModel):
@@ -41,6 +43,11 @@ class GrantsCreateInput(BaseModel):
     # the explicit "yes, lower it". Same-role re-creates and upgrades never
     # need it.
     replace: bool = False
+    # When the grant ends (UTC, kept to the second), which must be in the future; unset,
+    # it never ends. A create over a live grant writes this expiry, or none when unset.
+    expires_at: datetime | None = None
+    # Why the grant is given, shown beside it in grants.list; at most 500 characters.
+    reason: str = Field(default="", max_length=GRANT_REASON_MAX)
 
 
 class GrantsCreateOutput(BaseModel):
@@ -53,6 +60,8 @@ class GrantsCreateOutput(BaseModel):
     role: GrantRoleStr
     # When the grant row was written (UTC).
     granted_at: datetime
+    # When the grant ends (UTC), as written; None when it never ends.
+    expires_at: datetime | None = None
 
 
 class GrantsListInput(ReplyResume):
@@ -80,14 +89,18 @@ class _GrantEntry(ProjectedRow):
     pending_since: datetime | None = None
     granted_at: datetime
     granted_by: str
+    # When the grant ends (UTC); None when it never ends.
+    expires_at: datetime | None = None
+    # Why the grant was given; "" when the granter gave none.
+    reason: str = ""
     # The person's other spellings whose rows folded onto
     # this one (a login handle's verified email, or the reverse).
     also: list[str] = Field(default_factory=list)
 
 
 class GrantsListOutput(BaseModel):
-    # Live grants on the namespace, active and pending (revoked ones excluded), newest
-    # first; one row per person, their other spellings in `also`.
+    # Live grants on the namespace, active and pending (revoked and expired ones excluded),
+    # newest first; one row per person, their other spellings in `also`.
     rows: list[_GrantEntry]
     # Pass as `cursor` for the next page; None when this page is the last.
     next_cursor: str | None = None

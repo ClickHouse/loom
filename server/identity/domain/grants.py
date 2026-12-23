@@ -29,6 +29,10 @@ class GrantState:
     status: str
     pending_role: GrantRole | None
     pending_since: datetime | None
+    # When the grant ends (None: never), and the granter's reason ('' for none): a rewrite
+    # of the row carries both.
+    expires_at: datetime | None = None
+    reason: str = ""
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> GrantState:
@@ -38,6 +42,8 @@ class GrantState:
             status=str(row.get("status") or ""),
             pending_role=row.get("pending_role") or None,
             pending_since=row.get("pending_since"),
+            expires_at=row.get("expires_at"),
+            reason=str(row.get("reason") or ""),
         )
 
 
@@ -53,6 +59,9 @@ class GrantPerson:
     granted_at: datetime
     granted_by: str
     also: tuple[str, ...]
+    # The expiry and reason of the row the role is read from.
+    expires_at: datetime | None = None
+    reason: str = ""
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> GrantPerson:
@@ -66,6 +75,8 @@ class GrantPerson:
             granted_at=row["granted_at"],
             granted_by=str(row.get("granted_by") or ""),
             also=tuple(str(s) for s in row.get("also") or ()),
+            expires_at=row.get("expires_at"),
+            reason=str(row.get("reason") or ""),
         )
 
 

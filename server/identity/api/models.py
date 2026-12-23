@@ -979,6 +979,8 @@ class _SnapshotGrantRow(BaseModel):
     subject: str
     role: str
     granted_by: str
+    # When the grant ends (UTC); None when it never ends. A restore keeps it.
+    expires_at: datetime | None = None
 
 
 class _SnapshotAuditRow(BaseModel):

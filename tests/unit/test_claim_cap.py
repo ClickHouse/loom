@@ -27,6 +27,8 @@ from server.settings import settings
 pytestmark = pytest.mark.claim_cap
 
 ORG = "acme"
+# A grant with no expiry and no reason.
+_UNENDED = {"expires_at": None, "reason": ""}
 
 
 class _CH:
@@ -157,6 +159,8 @@ def test_a_grant_change_in_this_process_applies_at_once(ch: _CH) -> None:
         "subject": "alice",
         "role": "writer",
         "revoked_at": datetime(2026, 1, 1),
+        "expires_at": None,
+        "reason": "",
     }
     asyncio.run(grants_repo.insert_row(revoked))
     assert not _admits(_flat("team"), "team")
@@ -164,7 +168,7 @@ def test_a_grant_change_in_this_process_applies_at_once(ch: _CH) -> None:
 
 def test_a_first_grant_written_here_caps_a_claim_at_once(ch: _CH) -> None:
     assert _admits(_flat("team"), "team", Role.WRITER)
-    viewer = {"org": ORG, "namespace": "team", "subject": "alice", "role": "viewer"}
+    viewer = {"org": ORG, "namespace": "team", "subject": "alice", "role": "viewer", **_UNENDED}
     asyncio.run(grants_repo.insert_row({**viewer, "status": "active", "revoked_at": None}))
     assert not _admits(_flat("team"), "team", Role.WRITER)
 
@@ -423,7 +427,7 @@ def test_a_grant_write_whose_reply_is_lost_still_drops_the_cache(ch: _CH) -> Non
         raise TimeoutError("reply lost")
 
     ch.insert = _landed_then_lost  # type: ignore[method-assign]
-    revoke = {"org": ORG, "namespace": "team", "subject": "alice", "role": "writer"}
+    revoke = {"org": ORG, "namespace": "team", "subject": "alice", "role": "writer", **_UNENDED}
     with pytest.raises(TimeoutError):
         asyncio.run(grants_repo.insert_row(revoke))
     assert not _admits(_flat("team"), "team")
@@ -488,7 +492,7 @@ def test_a_grant_change_here_moves_the_watermark_for_every_other_process(ch: _CH
 
 
 def test_a_grant_write_returns_after_its_watermark_row_is_written(ch: _CH) -> None:
-    row = {"org": ORG, "namespace": "team", "subject": "alice", "role": "writer"}
+    row = {"org": ORG, "namespace": "team", "subject": "alice", "role": "writer", **_UNENDED}
     asyncio.run(grants_repo.insert_row({**row, "revoked_at": None}))
     assert [org for org, _ in ch.acl_versions] == [ORG]
 

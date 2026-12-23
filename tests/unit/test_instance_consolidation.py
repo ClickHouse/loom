@@ -3267,6 +3267,8 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         {"org": "s", "namespace": "n", "subject": s, "role": role}
         for s, role in (("bob", "writer"), ("cy", "writer"), ("dee", "writer"), ("eve", "viewer"))
     ]
+    # bob's grant ends, as the export writes a time: ISO text with no offset, in UTC.
+    grants[0] |= {"expires_at": "2026-03-01T12:00:00", "reason": "audit"}
     grants.append({"org": "s", "namespace": "m", "subject": "cy", "role": "admin"})
     grants.append({"org": "s", "namespace": "n", "subject": "Émile@X.test", "role": "writer"})
     grants.append({"org": "s", "namespace": "n", "subject": "émile@y.test", "role": "writer"})
@@ -3296,6 +3298,8 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         "granted_at": datetime(2026, 2, 1),
         "granted_by": "process:cli:instance",
         "revoked_at": None,
+        "expires_at": datetime(2026, 3, 1, 12),
+        "reason": "audit",
         "version": 7,
         "status": "active",
         "pending_role": "admin",

@@ -9458,6 +9458,8 @@ type GrantEntry struct {
 	PendingSince Optional[string] `json:"pending_since,omitempty"`
 	GrantedAt    *string          `json:"granted_at,omitempty"`
 	GrantedBy    *string          `json:"granted_by,omitempty"`
+	ExpiresAt    Optional[string] `json:"expires_at,omitempty"`
+	Reason       *string          `json:"reason,omitempty"`
 	Also         *[]string        `json:"also,omitempty"`
 }
 
@@ -9519,12 +9521,14 @@ type GrantsCancelInviteOutput struct {
 
 // GrantsCreateInput is the request to grants.create.
 type GrantsCreateInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Subject   string  `json:"subject"`
-	Role      string  `json:"role"`
-	GrantedBy *string `json:"granted_by,omitempty"`
-	Replace   *bool   `json:"replace,omitempty"`
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Subject   string           `json:"subject"`
+	Role      string           `json:"role"`
+	GrantedBy *string          `json:"granted_by,omitempty"`
+	Replace   *bool            `json:"replace,omitempty"`
+	ExpiresAt Optional[string] `json:"expires_at,omitempty"`
+	Reason    *string          `json:"reason,omitempty"`
 }
 
 // GrantsCreateOutput is the response from grants.create.
@@ -9538,6 +9542,7 @@ type GrantsCreateOutput struct {
 	Subject     string             `json:"subject"`
 	Role        string             `json:"role"`
 	GrantedAt   string             `json:"granted_at"`
+	ExpiresAt   Optional[string]   `json:"expires_at,omitempty"`
 }
 
 // GrantsInviteInput is the request to grants.invite.
@@ -25977,9 +25982,10 @@ type SnapshotAuditRow struct {
 
 // SnapshotGrantRow is a model used by Loom operations.
 type SnapshotGrantRow struct {
-	Subject   string `json:"subject"`
-	Role      string `json:"role"`
-	GrantedBy string `json:"granted_by"`
+	Subject   string           `json:"subject"`
+	Role      string           `json:"role"`
+	GrantedBy string           `json:"granted_by"`
+	ExpiresAt Optional[string] `json:"expires_at,omitempty"`
 }
 
 // SnapshotMemoryRow is a model used by Loom operations.

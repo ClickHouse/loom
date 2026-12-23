@@ -40,6 +40,8 @@ _ROW_FIELDS = {
     "pending_since",
     "granted_at",
     "granted_by",
+    "expires_at",
+    "reason",
     "also",
 }
 
@@ -57,6 +59,8 @@ def _person(subject: str, seconds: int, *, role: str = "viewer", also: tuple[str
         "pending_since": None,
         "granted_at": _T0 + timedelta(seconds=seconds),
         "granted_by": "admin",
+        "expires_at": None,
+        "reason": "",
         "also": list(also),
     }
 

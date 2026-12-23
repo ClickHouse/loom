@@ -492,6 +492,8 @@ async def test_grants_repo_insert_list_find(
             "granted_at": now,
             "granted_by": "itest",
             "revoked_at": None,
+            "expires_at": None,
+            "reason": "",
             "version": 1,
         },
         ch=ch,

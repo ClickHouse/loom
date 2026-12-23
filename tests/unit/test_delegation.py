@@ -908,6 +908,8 @@ async def test_a_claim_release_disables_the_creator(monkeypatch: pytest.MonkeyPa
                 "granted_by": "alice",
                 "revoked_at": None,
                 "status": "active",
+                "expires_at": None,
+                "reason": "",
             }
         ],
     )

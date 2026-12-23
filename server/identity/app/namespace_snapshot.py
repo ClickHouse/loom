@@ -12,7 +12,7 @@ from server.auth import identity_index, namespace_rows
 from server.auth.grant_claims import account_change
 from server.core import grant_cache, org_quota, pg, pg_namespace_types, pg_registry
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now_seconds
+from server.core.datetimes import naive_utc_now_seconds, to_naive_utc, to_naive_utc_second
 from server.core.grant_sql import LIVE_GRANT
 from server.core.principals import is_public
 from server.erasure.domain.failure_reason import caller_audit_subject
@@ -69,7 +69,7 @@ async def handle_namespace_snapshot(
     # each one active, so a pending join request would come back as a grant.
     if pg.enabled():
         grant_rows = await pg.fetch_rows(
-            "SELECT subject, role, granted_by FROM loom.namespace_grants"
+            "SELECT subject, role, granted_by, expires_at FROM loom.namespace_grants"
             f" WHERE org = $1 AND namespace = $2 AND {LIVE_GRANT}",
             input.org,
             input.namespace,
@@ -77,7 +77,7 @@ async def handle_namespace_snapshot(
     else:
         grant_rows = await ch.query_all(
             """
-            SELECT subject, role, granted_by
+            SELECT subject, role, granted_by, expires_at
             FROM loom.namespace_grants FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND {live}
@@ -89,6 +89,7 @@ async def handle_namespace_snapshot(
             subject=g["subject"],
             role=g["role"],
             granted_by=g.get("granted_by") or "",
+            expires_at=g.get("expires_at"),
         )
         for g in grant_rows
     ]
@@ -374,8 +375,13 @@ async def handle_namespace_restore(
 
     # Grants. granted_by = caller so the restore is traceable; the
     # original granted_by stays in the snapshot payload. None is restored under the
-    # reserved subject `public` (a snapshot an older build took may hold one).
-    grants = [g for g in payload.grants if not is_public(g.subject)]
+    # reserved subject `public` (a snapshot an older build took may hold one). Each keeps
+    # its expiry, and one past it is not restored.
+    grants = [
+        g
+        for g in payload.grants
+        if not is_public(g.subject) and (g.expires_at is None or to_naive_utc(g.expires_at) > now)
+    ]
     if grants:
         await grants_repo.insert_rows(
             [
@@ -387,6 +393,8 @@ async def handle_namespace_restore(
                     "granted_at": now,
                     "granted_by": caller,
                     "revoked_at": None,
+                    "expires_at": to_naive_utc_second(g.expires_at) if g.expires_at else None,
+                    "reason": "",
                     "version": version_base + i,
                 }
                 for i, g in enumerate(grants)

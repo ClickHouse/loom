@@ -1,16 +1,16 @@
 """The grants' Postgres head (`server.core.pg_grants`), on a database of the test's own
 (LOOM_PG_DSN): a write stores the whole row, versioned by Postgres above the row it
 replaces, and moves the org's grants generation; a versioned write keeps its version and
-yields to a newer row; the in-use reads see a live grant, and an org whose only rows are
-grants; SCIM's search of every org reads the indexes the migration made; the failover check
-counts the grant and registry rows naming a user written after an erasure; and, with the
-test ClickHouse (LOOM_CH_*), a user erasure deletes the user's rows with its step's mark,
-blanks the rows the user issued and deletes the frozen ClickHouse rows naming the user, a
-revoke another process writes is refused here within a second with no ClickHouse statement
-on the grants, the boot copy takes every ClickHouse row, revoked and pending ones too,
-skips a subject Postgres cannot store and leaves the ClickHouse rows, which a copy after a
-Postgres restore to before it takes again, and a person's membership rows and the rows it
-owns are read from the heads."""
+yields to a newer row; the reads end a grant at its expiry; the in-use reads see a live
+grant, and an org whose only rows are grants; SCIM's search of every org reads the indexes
+the migration made; the failover check counts the grant and registry rows naming a user
+written after an erasure; and, with the test ClickHouse (LOOM_CH_*), a user erasure deletes
+the user's rows with its step's mark, blanks the rows the user issued and deletes the frozen
+ClickHouse rows naming the user, a revoke another process writes is refused here within a
+second with no ClickHouse statement on the grants, the boot copy takes every ClickHouse row,
+revoked and pending ones too, skips a subject Postgres cannot store and leaves the
+ClickHouse rows, which a copy after a Postgres restore to before it takes again, and a
+person's membership rows and the rows it owns are read from the heads."""
 
 from __future__ import annotations
 
@@ -86,6 +86,8 @@ def _grant(**over: Any) -> dict[str, Any]:
         "status": "active",
         "pending_role": "admin",
         "pending_since": AT,
+        "expires_at": None,
+        "reason": "",
         "version": 1,
         **over,
     }
@@ -151,6 +153,51 @@ async def test_a_versioned_write_keeps_its_version_and_yields_to_a_newer_row(
     assert heads[("team", "Ann@Example.com")]["revoked_at"] is None
     assert heads[("team", "new@x.io")]["version"] == 7
     assert await _generation(dsn) == 2
+
+
+async def test_the_head_reads_end_a_grant_at_its_expiry(dsn: str) -> None:
+    """Grants with no expiry, one an hour away and one a minute past: the grant map, a
+    subject's role, the request lookup and the repository listing's grant read take the
+    first two alone, the map caps the third at no access and keeps the hour as when it
+    must be read again, and the row answers its expiry and reason."""
+    from datetime import timedelta
+
+    from server.auth.authz import read_grant_role
+    from server.code.app.repos import _keyed_grants
+    from server.identity.store import grants as grants_repo
+    from server.operations.base import Role
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    ends = {
+        "lasting": None,
+        "ending": now + timedelta(hours=1),
+        "ended": now - timedelta(minutes=1),
+    }
+    await pg_grants.write(
+        [
+            _grant(
+                namespace=ns, pending_role=None, pending_since=None, expires_at=at, reason="audit"
+            )
+            for ns, at in ends.items()
+        ]
+    )
+    subject = "Ann@Example.com"
+    held = await grant_cache.grant_map(ORG, subject)
+    assert {ns: held.rank(ns) for ns in ends} == {"lasting": 2, "ending": 2, "ended": 0}
+    assert held.expires_at == ends["ending"]
+    assert [await read_grant_role(ORG, ns, [subject]) for ns in ends] == [
+        Role.WRITER,
+        Role.WRITER,
+        None,
+    ]
+    found = {ns: await grants_repo.find_any_grant(ORG, ns, subject) for ns in ends}
+    assert found["ended"] is None
+    ending = found["ending"]
+    # In UTC with no zone, as a ClickHouse-only deployment answers it.
+    stored = (now + timedelta(hours=1)).replace(tzinfo=None)
+    assert ending is not None and (ending.expires_at, ending.reason) == (stored, "audit")
+    keyed = await _keyed_grants(None, [(ORG, subject.lower())], [(ORG, ns) for ns in ends])
+    assert sorted(r["namespace"] for r in keyed) == ["ending", "lasting"]
 
 
 async def test_the_in_use_reads_see_a_live_grant_and_an_org_of_grants_alone(dsn: str) -> None:

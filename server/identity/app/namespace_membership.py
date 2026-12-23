@@ -21,7 +21,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.sharing import collection_kind, is_collection, owns_personal
 from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
-from server.core.grant_sql import LIVE_GRANT
+from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.principals import is_public
@@ -52,6 +52,9 @@ from server.identity.domain.grants import GrantRole, GrantState
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import GRANT_ROLES, GrantRoleStr, Role, grant_rank
+
+# A join's new grant row, which replaces no live grant: no expiry and no reason.
+_NO_END = {"expires_at": None, "reason": ""}
 
 
 def _refuse_outside_role_map(op: str, org: str, namespace: str) -> None:
@@ -354,6 +357,7 @@ async def _join(
                     "granted_at": now,
                     "granted_by": subject,
                     "revoked_at": None,
+                    **_NO_END,  # it replaces at most a pending row
                     "version": time.time_ns(),
                 }
             )
@@ -383,6 +387,8 @@ async def _join(
                 "granted_at": now,
                 "granted_by": subject,
                 "revoked_at": None,
+                "expires_at": existing.expires_at,  # kept while the request waits
+                "reason": existing.reason,
                 "version": time.time_ns(),
             }
         )
@@ -413,6 +419,7 @@ async def _join(
             "granted_at": now,
             "granted_by": subject,
             "revoked_at": None,
+            **_NO_END,  # it replaces at most a pending row
             "version": time.time_ns(),
         }
     )
@@ -618,6 +625,8 @@ async def _leave(
             "granted_at": now,
             "granted_by": existing.granted_by,
             "revoked_at": now,
+            "expires_at": existing.expires_at,
+            "reason": existing.reason,
             "version": time.time_ns(),
         },
         audit_as,
@@ -722,6 +731,8 @@ async def _cancel_request(
                 "granted_at": now,
                 "granted_by": existing.granted_by or subject,
                 "revoked_at": now,
+                "expires_at": existing.expires_at,
+                "reason": existing.reason,
                 "version": time.time_ns(),
             },
             audit_as,
@@ -748,6 +759,8 @@ async def _cancel_request(
             "granted_at": now,
             "granted_by": existing.granted_by or subject,
             "revoked_at": None,
+            "expires_at": existing.expires_at,
+            "reason": existing.reason,
             "version": time.time_ns(),
         },
         audit_as,
@@ -792,9 +805,9 @@ _GRANT_ROWS = """
         ) AS v
             ON v.org = g.org AND v.namespace = g.namespace
         WHERE g.org = {org:String} AND lower(g.subject) IN {subs:Array(String)}
-          AND g.revoked_at IS NULL
+          AND {unended}
           AND ifNull(n.active, true) = true
-"""
+""".replace("{unended}", UNENDED_GRANT)
 
 # A grant on a namespace with no directory row (a repository listed only in
 # LOOM_CODE_REPOS_JSON) is a member's too: with the default, the join's empty side reads
@@ -831,16 +844,16 @@ _MEMBERSHIP_OWNED_SQL = f"""
 
 # `_MEMBERSHIP_SQL`'s grants and directory rows on the Postgres heads; the visits that clear
 # `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`.
-_PG_GRANT_ROWS = """
+_PG_GRANT_ROWS = f"""
     SELECT g.namespace, g.role, g.status, g.pending_role, g.pending_since,
            g.granted_at AS joined_at, g.granted_by, g.subject,
            coalesce(n.visibility, 'private') AS visibility, coalesce(n.kind, '') AS kind,
            coalesce(n.title, '') AS title, coalesce(n.description, '') AS description,
-           coalesce(n.owner_email, '') AS owner_email, coalesce(n.tags, '{}') AS tags,
+           coalesce(n.owner_email, '') AS owner_email, coalesce(n.tags, '{{}}') AS tags,
            coalesce(n.classification, 'standard') AS classification, 0 AS owned
     FROM loom.namespace_grants AS g
     LEFT JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
-    WHERE g.org = $1 AND lower(g.subject) = ANY($2) AND g.revoked_at IS NULL
+    WHERE g.org = $1 AND lower(g.subject) = ANY($2) AND {UNENDED_GRANT}
       AND coalesce(n.active, true)
 """
 _PG_MEMBERSHIP_SQL = f"{_PG_GRANT_ROWS} ORDER BY g.granted_at DESC"

@@ -89,6 +89,8 @@ def _row(role: str, by: str, **kw: Any) -> dict[str, Any]:
         "status": "active",
         "pending_role": None,
         "pending_since": None,
+        "expires_at": None,
+        "reason": "",
         "written": False,
         **kw,
     }
@@ -96,6 +98,36 @@ def _row(role: str, by: str, **kw: Any) -> dict[str, Any]:
 
 def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+
+
+@pytest.mark.asyncio
+async def test_a_request_for_more_keeps_the_grants_expiry_and_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """alice holds viewer until a set time; her request for writer rewrites her row, which
+    keeps that time and its reason, so asking for more never makes the grant last."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.api.models import NamespaceJoinInput
+
+    ends = _now().replace(year=_now().year + 1)
+    ch, _ = _wired(monkeypatch, tmp_path, "approval", _ANN, "alice")
+    seeded = {"org": ORG, "namespace": NS, "subject": "alice", "role": "viewer"}
+    seeded |= {"granted_at": _ASKED, "granted_by": "ann", "status": "active", "version": 1}
+    await ch.insert("loom.namespace_grants", [{**seeded, "expires_at": ends, "reason": "audit"}])
+    since = _now()
+    joined = await ns.handle_namespace_join(
+        NamespaceJoinInput(org=ORG, namespace=NS, role="writer")
+    )
+    assert (joined.status, joined.requested_role) == ("pending", "writer")
+    assert (await _rows(ch, since))["alice"] == _row(
+        "viewer",
+        "alice",
+        pending_role="writer",
+        pending_since="now",
+        expires_at=ends,
+        reason="audit",
+        written=True,
+    )
 
 
 @pytest.mark.asyncio

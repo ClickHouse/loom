@@ -30,7 +30,15 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> Iterator[Seams]:
 def _answer(seams: Seams, held: list[str], capping: list[str], ranks: dict[str, int]) -> None:
     """The statement's one row: the spellings read, and each namespace beside its rank."""
     namespaces, values = list(ranks), list(ranks.values())
-    seams.rows = [{"held": held, "capping": capping, "namespaces": namespaces, "ranks": values}]
+    seams.rows = [
+        {
+            "held": held,
+            "capping": capping,
+            "namespaces": namespaces,
+            "ranks": values,
+            "expires_at": None,
+        }
+    ]
 
 
 async def test_a_persons_miss_is_one_postgres_statement(
@@ -75,7 +83,9 @@ async def test_a_verified_alias_the_statement_holds_is_held_and_read(seams: Seam
 
 async def test_a_person_with_no_grant_row_reads_no_ranks(seams: Seams) -> None:
     """With no grant row the aggregates are NULL: no namespace, and the spellings read."""
-    seams.rows = [{"held": ["bob"], "capping": [], "namespaces": None, "ranks": None}]
+    seams.rows = [
+        {"held": ["bob"], "capping": [], "namespaces": None, "ranks": None, "expires_at": None}
+    ]
     found = await grant_cache._read(ORG, "bob")
     assert found == grant_cache.GrantMap(ranks={}, spellings=frozenset({"bob"}), held=("bob",))
     assert len(seams.pg) == 1

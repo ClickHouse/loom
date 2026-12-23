@@ -58,8 +58,10 @@ def test_the_first_admin_grant_goes_to_the_namespace_s_creator(
             "pending_since": None,
             "granted_by": holder,
             "revoked_at": None,
+            "expires_at": None,
+            "reason": "",
         },
-        {**granted, "granted_by": holder, "revoked_at": None},
+        {**granted, "granted_by": holder, "revoked_at": None, "expires_at": None, "reason": ""},
     ]
 
 

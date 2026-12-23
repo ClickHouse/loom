@@ -23,6 +23,7 @@ from server.auth.grant_claims import (
 )
 from server.core import label_scope, pg, pg_grants, pg_registry, principals
 from server.core.errors import AuthInsufficientError, GrantBusyError
+from server.core.grant_sql import unended
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
@@ -288,8 +289,8 @@ async def link_plan(
                 "behind in it, and grants made to it must be made again"
             )
         grants = await _grants_under(org, was)
-    pending = [g for g in grants if g["revoked_at"] is None and g["status"] == "pending"]
-    live = [g for g in grants if g["revoked_at"] is None]
+    pending = [g for g in grants if unended(g) and g["status"] == "pending"]
+    live = [g for g in grants if unended(g)]
     was_linked = elsewhere = False
     if was:
         with own_write_reads():  # a link another process just made
@@ -323,10 +324,10 @@ async def link_plan(
             f"address was never verified): grant them to {row['owner_email']} if "
             "they were meant for this account, and revoke them first"
         )
-    # Each revoked row under the old address capped this account's tokens while the
-    # tie held, and when the address is another account's or another principal's
+    # Each revoked or expired row under the old address capped this account's tokens while
+    # the tie held, and when the address is another account's or another principal's
     # every row is carried: each goes to the subject revoked, so the cap outlives the tie.
-    revoked = [g for g in grants if elsewhere or g["revoked_at"] is not None] if was else []
+    revoked = [g for g in grants if elsewhere or not unended(g)] if was else []
     if revoked:
         mine = await _namespaces_granted(org, str(row["owner_email"]))
         # Where the subject has a row of its own it caps its tokens already.

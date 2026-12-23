@@ -309,6 +309,8 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
         "role": role,
         "granted_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
         "granted_by": "it",
+        "expires_at": None,
+        "reason": "",
         "version": time.time_ns(),
     }
 

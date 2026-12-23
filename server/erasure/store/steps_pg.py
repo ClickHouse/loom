@@ -4722,9 +4722,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "`pg_collections.forget_owner`), and it is deleted with the org."
     ),
     "loom.namespace_grants": (
-        "who holds which role on a namespace: subjects, roles, who granted each and when; "
-        "no memory or document content. A user erasure deletes the user's own rows and "
-        "rewrites the rows it issued (`pg_grants.revoke`), and it is deleted with the org."
+        "who holds which role on a namespace: subjects, roles, who granted each, when, why "
+        "(a reason a person writes) and until when; no memory or document content. A user "
+        "erasure deletes the user's own rows and rewrites the rows it issued with no issuer "
+        "or reason (`pg_grants.revoke`), and it is deleted with the org."
     ),
     "loom.principal_groups": (
         "a SCIM group's id, display name and external id; no memory or document content. "

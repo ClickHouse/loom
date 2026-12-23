@@ -626,6 +626,8 @@ async def test_the_split_reads_answer_as_on_main(admin: Any, ch: Any) -> None:
                 "role": "admin",
                 "granted_by": "test",
                 "granted_at": _now(),
+                "expires_at": None,
+                "reason": "",
             }
         ]
     )

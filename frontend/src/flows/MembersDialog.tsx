@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
+import { Label } from "@clickhouse/click-ui/Label";
 import { IconButton as ClickIconButton } from "@clickhouse/click-ui/IconButton";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -192,9 +193,19 @@ const COLLECTION_ROLES: Array<{ value: GrantRole; label: string; desc: string }>
   },
 ];
 
+// The longest reason grants.create takes.
+const GRANT_REASON_MAX = 500;
+
 // The add field's error and help, which its description names.
 const ADD_ERROR_ID = "add-member-error";
 const ADD_HELP_ID = "add-member-help";
+const EXPIRES_ID = "add-member-expires";
+const EXPIRES_HELP_ID = "add-member-expires-help";
+
+/** Tomorrow in UTC, as a date input holds it: the first day a new grant can end on. */
+function tomorrowUtc(): string {
+  return new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+}
 
 const ROLES: Array<{ value: GrantRole; label: string; desc: string }> = [
   { value: "viewer", label: "Viewer", desc: "Read only" },
@@ -251,6 +262,9 @@ export function MembersDialog({
   // A role as this namespace names it: a repository's are reader and maintainer.
   const roleWord = (role: string) => kindRoleWord(kind, role);
   const [newRole, setNewRole] = useState<GrantRole>(defaultRole);
+  // The day the new grant ends ("" for never) and why it is given.
+  const [newExpires, setNewExpires] = useState("");
+  const [newReason, setNewReason] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -335,8 +349,11 @@ export function MembersDialog({
     setErr(null);
     try {
       // A person by handle or email goes through grants.invite, which grants at once or
-      // answers a link. Any other principal is granted as typed.
-      if (isPersonSpelling(subj)) {
+      // answers a link. Any other principal, or a grant that ends or says why, is granted
+      // as typed: an invitation carries neither.
+      const expiresAt = newExpires ? `${newExpires}T00:00:00Z` : null;
+      const reason = newReason.trim();
+      if (isPersonSpelling(subj) && !expiresAt && !reason) {
         const out = await invite({ org, namespace }, subj, newRole);
         if (out.outcome === "invited") {
           // The link stays on screen to copy, and the add field open for the next person.
@@ -348,11 +365,13 @@ export function MembersDialog({
         const told = out.emailed ? ", and emailed them" : "";
         toast(`Added ${subjectLabel(out.subject, org)} as ${roleWord(newRole)}${told}`, "ok");
       } else {
-        await createGrant({ org, namespace }, subj, newRole);
+        await createGrant({ org, namespace }, subj, newRole, { expiresAt, reason });
         toast(`Added ${subjectLabel(subj, org)} as ${roleWord(newRole)}`, "ok");
       }
       setNewSubject("");
       setNewRole(defaultRole);
+      setNewExpires("");
+      setNewReason("");
       setAdding(false);
       load();
       onChanged?.();
@@ -363,12 +382,12 @@ export function MembersDialog({
     }
   };
 
-  const onChangeRole = async (subject: string, role: GrantRole) => {
+  const onChangeRole = async ({ subject, expires_at, reason }: GrantEntry, role: GrantRole) => {
     setBusy(subject);
     try {
       // The role Select is the one deliberate "lower this member" control;
-      // it says so to the server. onAdd never does.
-      await createGrant({ org, namespace }, subject, role, { replace: true });
+      // it says so to the server. onAdd never does. The grant keeps its end and reason.
+      await createGrant({ org, namespace }, subject, role, { replace: true, expiresAt: expires_at, reason });
       toast(`${subjectLabel(subject, org)} → ${roleWord(role)}`, "ok");
       load();
       onChanged?.();
@@ -685,7 +704,14 @@ export function MembersDialog({
                           )}
                         </>
                       )}
+                      {r.expires_at && (
+                        <>
+                          {" "}
+                          · ends <ListTime time={r.expires_at} quiet />
+                        </>
+                      )}
                     </div>
+                    {r.reason && <div className="truncate text-xs text-text-muted">{r.reason}</div>}
                   </div>
                   {canManage && !namesMe(r, me) ? (
                     <>
@@ -696,7 +722,7 @@ export function MembersDialog({
                           disabled={busy === r.subject}
                           onSelect={(value) => {
                             const role = oneOf(roleValues, value);
-                            if (role !== null && role !== r.role) onChangeRole(r.subject, role);
+                            if (role !== null && role !== r.role) onChangeRole(r, role);
                           }}
                           options={roles.map((opt) => ({ value: opt.value, label: opt.label }))}
                         />
@@ -782,6 +808,33 @@ export function MembersDialog({
           </div>
           <p className="text-xs text-text-muted">{roles.find((r) => r.value === newRole)?.desc}</p>
           <SubjectHelp id={ADD_HELP_ID} collection={isCollection} />
+          <div className="flex items-start gap-2">
+            <div className="shrink-0">
+              <Label htmlFor={EXPIRES_ID} className="mb-1 block">
+                Expires (optional)
+              </Label>
+              <input
+                id={EXPIRES_ID}
+                type="date"
+                min={tomorrowUtc()}
+                value={newExpires}
+                aria-describedby={EXPIRES_HELP_ID}
+                onChange={(e) => setNewExpires(e.target.value)}
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <TextField
+                label="Reason (optional)"
+                value={newReason}
+                onChange={(value) => setNewReason(value)}
+                maxLength={GRANT_REASON_MAX}
+                placeholder="Why this access is given"
+              />
+            </div>
+          </div>
+          <p id={EXPIRES_HELP_ID} className="text-xs text-text-muted">
+            The access ends at the start of that day in UTC.
+          </p>
         </div>
       )}
       {/* Outside the add field, which a grant or Cancel closes: an earlier link stays to copy. */}
@@ -806,6 +859,8 @@ export function MembersDialog({
                 onClick={() => {
                   setAdding(false);
                   setNewSubject("");
+                  setNewExpires("");
+                  setNewReason("");
                   setErr(null);
                 }}
               >

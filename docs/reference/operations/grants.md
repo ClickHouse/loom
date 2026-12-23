@@ -78,6 +78,8 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | `role` | `Literal['viewer', 'writer', 'admin']` | required | `viewer`, `writer` or `admin`; a code namespace takes only `viewer` (reader) and `admin` (maintainer). |
 | `granted_by` | `str` | `'admin'` | Ignored under auth: the server stamps the authenticated caller. |
 | `replace` | `bool` | `False` | The table replaces on (org, namespace, subject), so a create below the subject's current active role would lower it silently. |
+| `expires_at` | `datetime \| None` | `None` | When the grant ends (UTC, kept to the second), which must be in the future; unset, it never ends. |
+| `reason` | `str` | `''` | Why the grant is given, shown beside it in grants.list; at most 500 characters. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -86,6 +88,7 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | `subject` | `str` | The subject as the request spelled it (the row is stored under the login handle of the account whose verified email it is, else as spelled). |
 | `role` | `Literal['viewer', 'writer', 'admin']` | The role now active for the subject. |
 | `granted_at` | `datetime` | When the grant row was written (UTC). |
+| `expires_at` | `datetime \| None` | When the grant ends (UTC), as written; None when it never ends. |
 
 ## `grants.invite`
 
@@ -131,7 +134,7 @@ List active grants on a namespace — who has access, at which role.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_GrantEntry]` | Live grants on the namespace, active and pending (revoked ones excluded), newest first; one row per person, their other spellings in `also`. |
+| `rows` | `list[_GrantEntry]` | Live grants on the namespace, active and pending (revoked and expired ones excluded), newest first; one row per person, their other spellings in `also`. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more people follow this page (`next_cursor` is set). |
 
