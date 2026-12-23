@@ -420,8 +420,9 @@ def _sent_namespace(row: _Row) -> str:
 def _effective_caller(request: Request, bearer: AuthInfo, row: _Row) -> AuthInfo:
     """Who the answer is for: the token's principal, or the person `X-Loom-On-Behalf-Of`
     names, bound to the request and to `row` (its auth, and its user for an unmapped
-    person). A refused acted-for subject is raised as `_refusal` answers it; an org-wide
-    token is refused."""
+    person). A header the bearer may not send (`effective_auth`'s PermissionError) is
+    raised as `_refusal` answers it; an org-wide token is refused
+    (`runtime.refuse_org_wide`)."""
     try:
         auth = effective_auth(bearer, request.headers.get("X-Loom-On-Behalf-Of") or "")
     except PermissionError as e:

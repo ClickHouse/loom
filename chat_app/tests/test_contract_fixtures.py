@@ -18,21 +18,18 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from fake_loom import STREAMS, stream_events
+
 SNAPSHOT = (
     Path(__file__).resolve().parents[2] / "tests" / "unit" / "snapshots" / "assistant_contract.json"
 )
-STREAMS = Path(__file__).parent / "fixtures" / "streams"
 
 
 def test_each_stream_file_is_the_snapshot_s_stream() -> None:
     streams = json.loads(SNAPSHOT.read_text(encoding="utf-8"))["streams"]
     want = {name: s if isinstance(s, list) else [s] for name, s in streams.items()}
-    # Split at "\n" only: splitlines() also breaks at U+2028, U+2029 and U+0085, which
-    # the writer leaves unescaped inside strings.
     have = {
-        path.stem: [
-            json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line
-        ]
+        path.stem: stream_events(path.read_text(encoding="utf-8"))
         for path in STREAMS.glob("*.jsonl")
     }
     assert have == want, (
@@ -40,3 +37,11 @@ def test_each_stream_file_is_the_snapshot_s_stream() -> None:
         "repository root, run LOOM_UPDATE_CHAT_FIXTURES=1 .venv/bin/python -m pytest "
         "tests/unit/test_chat_app_stream_fixtures.py"
     )
+
+
+def test_a_line_separator_inside_a_string_stays_in_its_event() -> None:
+    # Unescaped, as the writer leaves them: each is a line break to str.splitlines().
+    events = [{"text": "a\u2028b"}, {"text": "c\u2029d\u0085e"}]
+    text = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events)
+    assert "\u2028" in text
+    assert stream_events(text) == events

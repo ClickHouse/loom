@@ -45,6 +45,13 @@ _MESSAGES = {
 }
 
 
+def stream_events(text: str) -> list[Any]:
+    """The events of a stream fixture's text, one a line. Lines end at a newline only:
+    str.splitlines() also breaks at U+2028, U+2029 and U+0085, which the writer leaves
+    unescaped inside strings."""
+    return [json.loads(line) for line in text.split("\n") if line]
+
+
 def refusal(reason: str, run_id: str) -> tuple[int, dict[str, Any]]:
     """The contract's `duplicate` refusal with this reason and run id, as the status and
     detail `FakeLoom.errors` holds."""
@@ -64,10 +71,7 @@ def _replaced(value: Any, old: str, new: str) -> Any:
 
 class FakeLoom:
     def __init__(self, stream: str = "ok") -> None:
-        # Split at "\n" only: splitlines() also breaks at U+2028, U+2029 and U+0085, which
-        # the writer leaves unescaped inside strings.
-        lines = (STREAMS / f"{stream}.jsonl").read_text(encoding="utf-8").split("\n")
-        self.events: list[Any] = [json.loads(line) for line in lines if line]
+        self.events = stream_events((STREAMS / f"{stream}.jsonl").read_text(encoding="utf-8"))
         self.answers: dict[str, str] = {}  # question -> the answer text to send instead
         self.errors: dict[str, tuple[int, dict[str, Any]]] = {}  # question -> status, detail
         self.cut: set[str] = set()  # questions whose stream stops before `[DONE]`
