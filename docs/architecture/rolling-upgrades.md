@@ -15655,8 +15655,8 @@ in ClickHouse as before.
      `tests/unit/test_mcp_starts_no_wide_erasure.py` check N's refusals; the mixed-version
      gate does not check this rule.
 
-680. **A Slack channel waiting for the notice that names decision mining**
-     (`355_slack_mining_notice_gate.sql`, no statement; `SLACK_MINING_NOTICE_MIGRATION`).
+685. **A Slack channel waiting for the notice that names decision mining**
+     (`358_slack_mining_notice_gate.sql`, no statement; `SLACK_MINING_NOTICE_MIGRATION`).
      N records on each read channel's entry whether the notice its members were told
      named mining (`mining_notice`), and its mining leg holds back the documents of a
      channel that is not `named` (`slack.mining_hold`). N-1's mining leg mines every

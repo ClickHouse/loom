@@ -189,7 +189,7 @@ RECHECK_AGE_MIGRATION = 356
 # its members were told that a model reads them (`slack.mining_hold`). A source's mining
 # is turned on only once every live process runs it: an older build's mining leg would
 # mine every read channel at once, whatever its notice said.
-SLACK_MINING_NOTICE_MIGRATION = 355
+SLACK_MINING_NOTICE_MIGRATION = 358
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
