@@ -220,6 +220,16 @@ reads by halves until each refused fact is found (`refusals.refused_rows`). A va
 large to verify and an unfinished erasure that may reach the write still fail it. The
 fence remains the authority: a deletion that lands between this check and the insert
 refuses the batch once, and the next replay skips the fact.
+`memory.import_evidence` makes the same check on the raw chunks and session digests of a
+call, before it embeds them: an import sends the same evidence on every run. A chunk is
+checked by its content and source URL, a digest by its summary text and key facts, as
+the insert checks them. One that holds a deleted value gets no vector, no row and no
+link, is counted in `skipped` and is named: a chunk in `forgotten_chunks` as
+`session_id:chunk_index`, a digest in `forgotten_digests` as its `session_id`. The
+others are written. The
+server's log line names the same ids and no text. An unfinished erasure that may reach
+the call fails it, whether or not its digests have the source proof the insert asks
+for, and so does a deletion that lands between this check and the insert.
 `memory.set`, `memory.bulk_set` and `memory.import` state their values themselves and
 answer 422 with the reason `forgotten`.
 

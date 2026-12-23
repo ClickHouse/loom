@@ -47,7 +47,7 @@ from server.memory.store.inserts import (
     insert_embedding_rows,
     insert_memory_versions,
 )
-from server.memory.store.reads import heads_by_ids, memory_rows_by_identity_keys
+from server.memory.store.reads import heads_by_ids_for_write, memory_rows_by_identity_keys
 from server.memory.store.records import tombstone_kind_records
 from server.memory.store.redaction import delete_by_key
 from server.memory.store.rows import (
@@ -222,10 +222,10 @@ async def write_versions_by_ids(
     overrides on every persisted column carried forward, a fresh `version` unless it
     sets one; an `update` that raises writes nothing, since every row is built before
     any is written; `skip` and `update` run once every row is read. `namespace`: the
-    rows of that namespace (`reads.heads_by_ids`). `skip` leaves a row as it is; `strong`
-    reads read-your-writes, the status mirror's vector rows included. `guard_sha256`
-    keeps additional heads at their reviewed hashes through the write fence, without
-    changing those rows.
+    rows of that namespace (`reads.heads_by_ids_for_write`). `skip` leaves a row as it
+    is; `strong` reads read-your-writes, the status mirror's vector rows included.
+    `guard_sha256` keeps additional heads at their reviewed hashes through the write
+    fence, without changing those rows.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
     Lifecycle in memory-architecture.md). `judged`: the rows land a verdict reached
     after the write (the conflict resolver's) on the write it judged
@@ -243,7 +243,7 @@ async def write_versions_by_ids(
     ch = ch or _default_client()
     ids = [mid for mid in map(str, memory_ids) if mid]
     all_ids = list(dict.fromkeys([*ids, *(guard_sha256 or {})]))
-    read = await heads_by_ids(org, namespace, all_ids, ch=ch, strong=strong)
+    read = await heads_by_ids_for_write(org, namespace, all_ids, ch=ch, strong=strong)
     # Collapse alternate spellings for writes, retaining missing ids for whole writes.
     by_id: dict[str, MemoryRow | None] = {}
     for mid in ids:

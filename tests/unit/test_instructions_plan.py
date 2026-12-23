@@ -293,7 +293,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(plan_module, "memory_rows_by_identity_keys", w.rows_by_keys)
     monkeypatch.setattr(plan_module, "served_days_of", w.served_days_of)
     monkeypatch.setattr(plan_module, "marked_memories", w.marked_memories)
-    monkeypatch.setattr(plan_module, "embedder_is_fake", lambda: w.fake_embedder)
+    monkeypatch.setattr(plan_module, "no_semantic_embedder", lambda: w.fake_embedder)
     monkeypatch.setattr(plan_module, "get_embedder", lambda: w)
     monkeypatch.setattr(plan_module, "request_scope", lambda: w.scope)
     monkeypatch.setattr(
@@ -856,8 +856,9 @@ async def test_fake_embedder_skips_close_tier(world: World) -> None:
     out = await plan({"AGENTS.md": f"- {RULE}\n"})
     assert added_ids(out) == [mid(1)]
     assert out.unavailable == [
-        "unavailable: close-match check — the server has no embedder; the Loom operator sets "
-        "LOOM_EMBEDDING_MODEL to catch reworded rules"
+        "unavailable: close-match check — the server has no embedder that embeds by meaning; "
+        "the Loom operator fixes the embedder problem `loom doctor` names, to catch reworded "
+        "rules"
     ]
     assert world.embedded == []
 

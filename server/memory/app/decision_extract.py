@@ -379,11 +379,17 @@ def no_model_error() -> str:
     decisions pass grounding by construction and would be recorded as the
     document's. That is so when a keyed provider has no key (the client falls back to the
     fake) or when nothing chose a provider (it resolves to `fake`). A provider set to
-    `fake` explicitly, with LOOM_LLM_PROVIDER, runs."""
+    `fake` explicitly, with LOOM_LLM_PROVIDER, runs. Under LOOM_LLM_PROVIDER=none there
+    is no model to read with."""
     from server.llm.client import provider_key_missing
     from server.settings import settings
 
     provider = settings.llm_provider
+    if settings.llm_disabled():
+        return (
+            "LOOM_LLM_PROVIDER=none: no server-side LLM job runs, so decisions are not "
+            "read from documents or pull requests"
+        )
     if provider_key_missing(provider):
         return (
             f"LOOM_LLM_PROVIDER={provider} has no API key set, so the run would read the "
@@ -2151,6 +2157,7 @@ async def _reconcile(
     rec = RecordReport(
         key, "written", record_body(inp), signals, unresolved, quotes=tuple(cand.quotes())
     )
+    names = cand.named_entities()
     writer = await live_writer_record(org, namespace, key)
     if writer is None:
         peer = await _frozen_restatement(org, namespace, key, inp)
@@ -2227,22 +2234,39 @@ async def _reconcile(
                 await _reconcile_tags(rec, row, dry_run, t.row_tag)
             return rec
         rec.action = "revised"
+        names = names or _kept_names(row, record, inp, cand, state.edges[key])
     if not dry_run:
-        await _record_decision(inp, key)
+        await _record_decision(inp, key, names)
     return rec
 
 
-async def _record_decision(inp: DecisionRecordInput, key: str) -> None:
-    """decision.record of `inp` under `key`, then its audit row. A decision whose
-    publication is pending under Postgres is committed with its record, edges and
-    supersedes, so it is audited as written."""
+def _kept_names(
+    row: MemoryRow,
+    record: dict[str, Any],
+    inp: DecisionRecordInput,
+    cand: dx.Candidate,
+    edge: LineageEdge,
+) -> list[str]:
+    """The row's names that a re-record whose read named none keeps (`svc.kept_names`):
+    each one except those the stored edge's quotes or the stored record wrote and the new
+    quotes and record no longer write. memory.set keeps a head's entities over the same
+    text, so a name is dropped here or not at all; with none left it keeps them all."""
+    before = [*(q.text for q in edge.quotes), *svc.label_fields(record)]
+    after = [*cand.naming_quotes(), *svc.label_fields(record_body(inp))]
+    return svc.kept_names(row.entities, before, after)
+
+
+async def _record_decision(inp: DecisionRecordInput, key: str, entities: list[str]) -> None:
+    """decision.record of `inp` under `key` with the `entities` its quotes name, then its
+    audit row. A decision whose publication is pending under Postgres is committed with its
+    record, edges and supersedes, so it is audited as written."""
     from server.memory.app.decision import handle_decision_record
 
     # decision.record takes no precondition: a decision.outcome that lands between the run's
     # read and this write is replaced by the new record, outcome and all. The extractor's
     # decision answers no question, whichever transport runs the pass.
     try:
-        await handle_decision_record(inp, provenance=DecisionProvenance())
+        await handle_decision_record(inp, provenance=DecisionProvenance(), entities=entities)
     except PublicationPending:
         log.warning("decisions extract: %s is written; its publication is pending", key)
     await _audit("decision.record", inp)

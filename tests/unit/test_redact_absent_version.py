@@ -83,7 +83,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return ""
 
     monkeypatch.setattr(repos, "require_registry_read", lambda: None)
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", scrubs)
     monkeypatch.setattr(memory_repo, "run_scrubs", run)
     monkeypatch.setattr(memory_repo, "next_version", lambda: 99)

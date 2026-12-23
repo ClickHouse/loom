@@ -629,6 +629,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `machine_authored` | `Literal['demote', 'include', 'exclude']` | `'demote'` | Text bots or agents wrote: `exclude` leaves out a meeting or chat document's turns they wrote, and the text of a document one of them wrote, at the current revision only; `demote` (the default) and `include` serve the whole document. |
 | `draft` | `Literal['mine'] \| None` | `None` | `mine`: also serve your open draft of this document with its text. |
 | `draft_id` | `str \| None` | `None` | Read this draft of the document with its text: a writer of the namespace, its author, or, for a draft with `drafted_from: "code"` on a repository's trunk, any reader of the trunk. |
+| `links` | `LinksRequest \| None` | `None` | Linked items: relations, direction, depth, limit per item and cursor; strong links unless authority says otherwise. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -702,7 +703,11 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `set_changed` | `bool \| None` | True when the text a continuation read is not the text its first page read (the document changed): the pages do not join, and `complete` is false. |
 | `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only Whether a legal hold preserves the document: it can't be deleted or moved. |
 | `hold_ids` | `list[str] \| None` | The holds that preserve it ("H-7"), lowest first. |
-| `items` | `list[FetchItemOut] \| None` | With `items`: each document in the order the call named it, its `namespace` the one it was read in; the answer then holds `found` (true when any item was found), `source_uri` '', `truncated`, `cut` and `audience` alone. |
+| `items` | `list[FetchItemOut] \| None` | With `items`: each document in the order the call named it, its `namespace` the one it was read in; the answer then holds `found` (true when any item was found), `source_uri` '', `truncated`, `cut`, `audience` and `ignored_args` alone. |
+| `graph` | `Graph \| None` | Links, answered to a request that sent `links` The document's links the caller may read: the document and each linked item as nodes, each logical link once as an edge. |
+| `applied` | `list[Applied]` | The `links` fields served otherwise than sent: a deeper `depth` is read as 1. |
+| `ignored_args` | `list[str] \| None` | The request fields this answer did not apply: `links` on a read at a past time, of a catalogue card or of several documents, and `links.as_of` and `links.derived`, which this server does not serve. |
+| `namespaces_unread_count` | `int \| None` | The caller's namespaces past the fan-out cap, whose links the graph does not read. |
 
 ## `knowledge.grep`
 
@@ -1622,8 +1627,8 @@ Options this op takes and [`search.query`](search.md#searchquery) does not:
 | `embedding_model` | `str` | Embedding model the query was embedded with; only chunks of this model are searched. |
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search, or the collections inside a collection a "this" search, did not read because it stops at `knowledge_search_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Candidates left out as not served: under the Postgres authority an older version being retired, a deleted document or a write not committed; under the ClickHouse authority the older version of a document being replaced. |
-| `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a namespace's vector index, approximate) or both; empty when no vector leg ran. |
-| `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace whose method is `hnsw` that this search ranked by brute force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`; empty when there is none. |
+| `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a namespace's vector index, approximate), `ivf` (a namespace's clusters, approximate), or more than one; empty when no vector leg ran. |
+| `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace whose method is `hnsw` or `ivf` that this search ranked by brute force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`; empty when… |
 | `lexical_methods` | `list[str]` | What ranked the lexical leg: `postings` (a namespace's stored term counts), `text` (its chunks' text) or both, when the search read namespaces in both states; empty when no lexical leg ranked (`semantic` mode, `order: "recent"`). |
 | `tie_shortlisted_legs` | `list[str]` | The legs (`lexical`, `keys`) whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
@@ -3022,7 +3027,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `unsupported_citations` | `list[str]` | Citations the model wrote naming a chunk the passes did not read, or a calculation not run; removed from `answer`. |
 | `truncated` | `bool` | True when the documents needed more than `max_windows` windows and only the first were read. |
 | `abstain` | `bool` | True when there is no answer to give; `abstain_reason` says why. |
-| `abstain_reason` | `str` | Why it abstained: `budget_capped` (over the cost cap), `no_chunks` (nothing to read), `needs_clarification`, `ambiguous`, `invalid_plan` (see `clarification`) or `empty_answer`. |
+| `abstain_reason` | `str` | Why it abstained: `budget_capped` (over the cost cap), `llm_disabled` (LOOM_LLM_PROVIDER=none), `no_chunks` (nothing to read), `needs_clarification`, `ambiguous`, `invalid_plan` (see `clarification`) or `empty_answer`. |
 | `clarification` | `str` | ambiguous: the question to ask; invalid_plan: why no plan held; needs_clarification: the dataset to approve (knowledge.dataset_approve); empty otherwise. |
 | `calculations` | `list[SynthesizeCalculation]` | The calculation run over the datasets, cited in `answer` as `[knowledge.query#1]`. |
 | `model` | `str` | LLM that wrote the notes and the answer; empty when it abstained before any call. |
@@ -3157,7 +3162,7 @@ Set a namespace's document vector search method.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
+| `method` | `Literal['brute_force', 'hnsw']` | What knowledge.vector_search_set chose; 'brute_force' for a namespace that never set it, and for one whose method row says 'ivf', which that op does not write: its `ivf` block holds that method's state. |
 | `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
 | `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
 | `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'queued', 'held', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free… |
@@ -3180,6 +3185,7 @@ Set a namespace's document vector search method.
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 | `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
+| `ivf` | `VectorIvfStatus \| None` | For a namespace whose method row says `ivf`: its clusters; null otherwise. |
 | `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
 
 ## `knowledge.vector_search_status`
@@ -3199,7 +3205,7 @@ Read a namespace's document vector search method and the status of its index.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
+| `method` | `Literal['brute_force', 'hnsw']` | What knowledge.vector_search_set chose; 'brute_force' for a namespace that never set it, and for one whose method row says 'ivf', which that op does not write: its `ivf` block holds that method's state. |
 | `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
 | `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
 | `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'queued', 'held', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free… |
@@ -3222,5 +3228,6 @@ Read a namespace's document vector search method and the status of its index.
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 | `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
+| `ivf` | `VectorIvfStatus \| None` | For a namespace whose method row says `ivf`: its clusters; null otherwise. |
 
 <!-- prettier-ignore-end -->

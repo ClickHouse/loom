@@ -17,7 +17,7 @@ from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import governance_journal, pg, request_work, tenant_slots
+from server.core import governance_journal, label_scope, pg, request_work, tenant_slots
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now, parse_iso_dt
 from server.core.error_summary import error_summary
@@ -85,6 +85,7 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import key_write_lock, pg_delete_checks
 from server.memory.store.delete_checks import checked_state_sha256
+from server.memory.store.embeddings import vector_models
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
@@ -297,11 +298,13 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     ).user_id
     params: dict[str, Any] = {
         "org": input.org,
-        "ns": input.namespace,
         "sid": session_id,
         "lo": max(0, idx - 1),
         "hi": idx + 1,
     }
+    # A chunk carries its memory row's label columns: one the request may not read is
+    # absent, as its row is.
+    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
     user_pred = ""
     if bound is not None:
         user_pred = "AND user_id = {uid:String}"
@@ -312,7 +315,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         SELECT chunk_index, content, parent_memory_key, embedding_dim
         FROM loom.memory_chunks FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {in_label}
           AND session_id = {{sid:String}}
           AND chunk_index BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}
           {user_pred}
@@ -697,6 +700,7 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             "if_version": input.if_version is not None,
             "include_recall_breakdown": input.include_recall_breakdown,
             "include_shared": input.include_shared,
+            "include_embedding_models": input.include_embedding_models,
         },
     )
 
@@ -911,11 +915,25 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         **served,
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
+    await _read_flagged_fields(input, row, sha, out)
+    return out
+
+
+async def _read_flagged_fields(
+    input: MemoryGetInput, row: MemoryRow, sha: str, out: MemoryGetOutput
+) -> None:
+    """The fields memory.get answers only when a flag asks, each from one more keyed read
+    about the row it serves."""
+    if input.include_embedding_models and (not input.fields or "embedding_models" in input.fields):
+        # The vectors of the served row's own key, under the identity the read resolved,
+        # that are of its text; none read for a field list that leaves the field out.
+        out.embedding_models = await vector_models(
+            input.org, row.namespace, key_in_namespace(row), sha
+        )
     if input.include_shared:
         # Keyed as memory.demote keys the copy it removes: the namespace and the key.
         copy = await fetch_shared(input.org, row.namespace, str(row.memory_key))
         out.shared = copy is not None and copy["tombstoned_at"] is None
-    return out
 
 
 async def handle_memory_pin(input: MemorySetInput) -> MemorySetOutput:

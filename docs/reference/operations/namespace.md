@@ -359,7 +359,7 @@ What one namespace holds and who appears in it, with what was not counted.
 | `scope` | `InventoryScope` | The boundary every count was read under. |
 | `sections` | `list[InventorySection]` | One per plane, in a fixed order: memories, records, documents, runs, integrations. |
 | `populations` | `list[InventoryPopulation]` | Members, then the agents, authors and subjects observed on live memory rows. |
-| `capabilities` | `list[InventoryCapability]` | Whether a real model and a real embedder serve this process (a keyed model without its key is served by the fake). |
+| `capabilities` | `list[InventoryCapability]` | Whether a real model and a real embedder serve this process (an LLM without its key is served by the fake; an embedder without its key, or the local one without fastembed, serves nothing). |
 | `computed_at` | `datetime` | When the reads started. |
 
 ## `namespace.join`
@@ -550,7 +550,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `namespace` | `str` | required | Lowercase letters, digits and hyphens, starting with a letter or digit, e.g. eng-tooling; a name of another form is taken only where rows are stored under it |
 | `owner_email` | `str` | required | The namespace's owner; an account with a login (an email, or an agent's claim code) keeps its stored owner exactly, so send that value back to update settings. |
 | `description` | `str \| None` | `None` | Every setting left None (or omitted) keeps the stored value, and a fresh row takes the default named here, so a re-register that sends only what it changes resets nothing. |
-| `kind` | `Literal['memory', 'code', 'bench'] \| None` | `None` | None = keep the existing row's kind (a fresh row is classified by name: `bench` under a bench prefix, else `memory`), so a settings-only re-register never demotes a code namespace to memory. |
+| `kind` | `Literal['memory', 'code', 'bench'] \| None` | `None` | None keeps a registered namespace's kind, and a new name takes `bench` for a bench `traffic_class` or prefix, else `memory`; `bench` is given to a new name only, and a registered namespace of another kind refuses it with 422. |
 | `tags` | `list[str] \| None` | `None` | Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces them whole and `[]` clears them. |
 | `classification` | `Literal['restricted'] \| None` | `None` | "restricted" makes this registered namespace restricted: a read or write then needs a token that names it and a live direct grant of the caller's own. |
 | `traffic_class` | `Literal['production', 'interactive', 'bench'] \| None` | `None` | The class requests into this namespace run as when the token carries no `traffic_class` claim. |

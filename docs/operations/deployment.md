@@ -273,7 +273,7 @@ LOOM_IDENTITY_PROVIDER=trust-network        # or gateway
 LOOM_JWT_SECRET=<32+ random bytes>          # python -c 'import secrets; print(secrets.token_urlsafe(32))'
 LOOM_SEALING_SECRET=<32+ random bytes>      # another draw: never the LOOM_JWT_SECRET value
 LOOM_PLATFORM_ADMINS=alice                  # SSO emails, or login handles once their account exists
-LOOM_REQUIRE_REAL_PROVIDERS=true            # a fake or keyless provider makes /v1/health degraded
+LOOM_REQUIRE_REAL_PROVIDERS=true            # a fake provider or a keyless LLM makes /v1/health degraded
 # providers: see below
 ```
 
@@ -964,7 +964,9 @@ For ready-to-use configurations and the distinction between agent subscriptions 
 server API keys, start with [Configure models and API keys](../getting-started/models-and-keys.md).
 
 The embedder turns text into vectors. The LLM extracts facts, tags entities, judges
-conflicts and writes `memory.ask` answers. Both default to fakes that need no network.
+conflicts and writes `memory.ask` answers. With nothing set, both are fakes that need no
+network; the stack's `env.example` and a checkout's `.env.example` embed with `local` and
+keep the fake LLM.
 
 | Embedder (`LOOM_EMBEDDING_MODEL`) | Width (`LOOM_EMBEDDING_DIM`) | Needs                                                  |
 | --------------------------------- | ---------------------------- | ------------------------------------------------------ |
@@ -982,7 +984,12 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
 | `openai`                  | `OPENAI_API_KEY`                                               | `gpt-6-luna`                    |
 | `anthropic`               | `ANTHROPIC_API_KEY`                                            | `claude-sonnet-5-5`             |
 | `local`                   | a chat-completions server at `LOOM_LOCAL_LLM_BASE_URL`, no key | `qwen3:4b-instruct-2507-q4_K_M` |
+| `none`                    | nothing; no server-side LLM job runs (see below)               | no model; leave it unset        |
 
+- **No server-side LLM.** `none` turns off fact extraction, entity tagging, conflict
+  resolution, summaries and generated answers, and the server refuses to start with a
+  `LOOM_LLM_MODEL` beside it ([no server-side
+  LLM](../getting-started/models-and-keys.md#no-server-side-llm)).
 - **Width.** `LOOM_EMBEDDING_DIM` must equal the model's width. It is fixed when the
   tables are created. The server probes the embedder at boot; a mismatch shows as the
   `embedding_dim_mismatch` problem.
@@ -991,7 +998,11 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   network embeds ([run with no network](run-with-no-network.md) gives the settings and
   the copy of a model directory). The image keeps them in `/app/models`, outside
   `/app/var`, which the Helm chart mounts its cache volume over. The stack's
-  `env.example` embeds with it. A file that does not match its pin is refused.
+  `env.example` embeds with it. A file that does not match its pin is refused, and a
+  server with a `local` model and no `fastembed` installed refuses to start, which
+  `loom doctor` reports as `local_embedder_extra_missing`, graded as a missing key is,
+  except that it stays an error where the environment's search rerank default names
+  `builtin:local`.
 - **Another local alias.** `local:bge-base` and `local:minilm` are fetched at their pinned
   revision into `LOOM_LOCAL_EMBEDDING_MODEL_DIR` on the first embed, which needs network.
   In the image that directory is in the container's own layer, so a recreated container
@@ -1101,10 +1112,32 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then
   `ANTHROPIC_API_KEY`), else fake. An explicit value is never overridden. The boot log
   and `loom doctor` (`llm_provider`) say what was chosen and why.
-- **Missing key.** A configured provider without its key falls back to the fake client
-  and reports `embedder_key_missing` or `llm_key_missing`. With
-  `LOOM_REQUIRE_REAL_PROVIDERS=true` those become errors and `/v1/health` reads
-  `status: degraded`.
+- **Missing key.** An embedder without its key (`text-embedding-3-*` without
+  `OPENAI_API_KEY` and no keyless inference gateway, `gemini-embedding-001` without
+  `GEMINI_API_KEY` or `GOOGLE_API_KEY`) refuses to start: the server and workers log the
+  missing key's name and stop. They start anyway while model work is held: the gateway
+  check refuses the configuration saved in Settings → Models & keys
+  (`model_configuration_refused`), or that configuration is sealed under a sealing root
+  they do not hold (`sealing_root`: the key manager has not unwrapped it, or the root it
+  answered is refused). The configuration refresh applies a configuration held sealed once
+  the root opens, with no embedder check: where its embedder lacks its key, model work
+  resumes, each embedding call answers 503 `PROVIDER_REFUSED` and `/v1/health` reports
+  `embedder_key_missing` as an error, until a restart refuses. A server stops right after
+  connecting to ClickHouse, before it enrolls as a provider participant, where neither the
+  environment's embedder nor a configuration saved in Settings → Models & keys can embed
+  and the server could read the saved configurations; otherwise, including a read that
+  failed or a configuration committed after that read, and in the workers, the refusal
+  comes once the saved configuration loads. `loom doctor` reports `embedder_key_missing`:
+  an error when the embedder that serves lacks its key, the environment's or the saved
+  configuration's, which the doctor opens with its sealing root; a warn when only the
+  environment's embedder lacks one while a saved configuration serves, when the doctor
+  cannot open that configuration or read which serves, or while the gateway check refuses
+  the saved configuration. `/v1/health` reports it as a warn while model work is held
+  either way, and once a configuration a server holds sealed opens under no root. An LLM
+  without its key falls back to the fake client and reports `llm_key_missing`, a warn
+  that `LOOM_REQUIRE_REAL_PROVIDERS=true` makes an error (`/v1/health` then reads
+  `status: degraded`). A `compatible` embedding endpoint takes
+  `LOOM_EMBEDDING_API_KEY` only if it asks for one.
 - **Fallback.** `LOOM_LLM_FALLBACK_MODEL` names a second model (any provider) that
   answers when the primary keeps failing after retries.
 - **Changing defaults.** Run `make bench-quick` before changing the model or embedder

@@ -18,6 +18,7 @@ import shutil
 import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.core import pg, secrets_at_rest
@@ -26,6 +27,7 @@ from server.core.provider_keys import saved_key_presence
 from server.core.vectors import code_tables
 
 if TYPE_CHECKING:
+    from server.embedding.embedder import SavedEmbedder
     from server.observability.egress import EgressRefusal
 
 Severity = Literal["info", "warn", "error"]
@@ -51,6 +53,33 @@ class Problem:
 
     def as_dict(self) -> dict[str, str]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class CanaryHealth:
+    """The security canary's newest round as this process last read it
+    (`server.insights.app.security_canary.refresh`), at `checked_at`."""
+
+    # On, and the org not another cell's: where another cell holds security_canary_org,
+    # this one reads the canary as off, since that cell runs and reports its rounds.
+    enabled: bool
+    interval_s: int
+    checked_at: datetime
+    # Enabled with security_canary_org empty: no round runs, nothing is read.
+    org_unset: bool = False
+    round_id: str = ""
+    # When the newest round ended; None when none ended within the reads' window.
+    finished_at: datetime | None = None
+    # The newest round's checks that failed, and those that did not run with why.
+    failed: tuple[str, ...] = ()
+    not_run: tuple[tuple[str, str], ...] = ()
+    # When the newest round whose every check passed started; None when none did.
+    last_pass_at: datetime | None = None
+    # '' or why the last read failed (the round above is the one read before it).
+    error: str = ""
+    # '' or why no server takes security_canary_org's work, with no other cell holding it
+    # (the org is suspended, deleted or on no cell): no round runs anywhere.
+    refused: str = ""
 
 
 @dataclass(frozen=True)
@@ -134,8 +163,9 @@ class HealthState:
     # Cut-off carried writes held past their release or uncountable
     # (`rmt_carry.pinned_overdue()`): None = not a server process.
     carry_pinned: tuple[Mapping[str, Any], ...] | None = None
-    # Why the dashboard's stored model configuration is not applied
-    # (`provider_runtime.refused_configuration()`); '' when it is, or not a server.
+    # Why the dashboard's stored model configuration is not applied: a server's
+    # (`provider_runtime.refused_configuration()`), or `loom doctor`'s own gateway check
+    # of the saved configuration (`provider_runtime.gateway_refusal`); '' otherwise.
     refused_configuration: str = ""
     # The code-index tiers failing past the warn threshold, one row per entry and
     # tier (`server.code.app.index.tier_health.problem_rows`): org, namespace, tier,
@@ -199,9 +229,38 @@ class HealthState:
     # Why the stored outbound_hosts_mode override is not in force in this process
     # (`settings_overrides.ignored`); None = it is in force, or none is stored.
     egress_mode_ignored: str | None = None
+    # The security canary's newest round (`CanaryHealth`); None = not read here.
+    security_canary: CanaryHealth | None = None
+    # Whether the security canary's problems are listed: a platform admin's `/v1/health`.
+    # `/v1/health` answers anonymous callers, and that a refusal does not hold, or that the
+    # canary does not run, tells an attacker when to try, so anyone else reads none of them.
+    canary_shown: bool = False
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
+    # Whether the model settings and keys graded here are the ones the deployment serves. A
+    # server process grades what it loaded: True, None while the committed configuration is
+    # held sealed, or False once that configuration opens under no root
+    # (`provider_runtime.configuration_served`). The doctor grades the environment's: True
+    # when no configuration saved in Settings → Models & keys is active, and when one is but
+    # the gateway check refuses it (`refused_configuration`), as a server then keeps the
+    # environment's; False when one is active and the doctor opened it and the gateway check
+    # accepts it, or when the doctor cannot open it; None when it could not read which.
+    models_served: bool | None = True
+    # Where `models_served` is None, why the doctor could not read which configuration
+    # serves (`doctor._read_failure`, or what is not set), or why a server does not know it.
+    models_unread: str = ""
+    # The embedder of the configuration saved in Settings → Models & keys that serves: in
+    # a server, the one it applied (`embedder.applied_saved_embedder`); in the
+    # doctor, where one serves (`models_served` False), as it read it from the envelope.
+    # None where the environment's settings serve, and where no root the doctor holds
+    # opens the envelope.
+    saved_embedder: SavedEmbedder | None = None
+    # Why a server refuses to start on a search rerank default, read from the values the
+    # process started with (`settings_overrides.as_started`), as the boot reads them
+    # before any runtime override applies. The doctor passes it; a server that answers
+    # `/v1/health` started, so it has none.
+    rerank_refusal_at_boot: str = ""
 
 
 def _keyless() -> bool:
@@ -225,63 +284,225 @@ def _llm_key_env(provider: str) -> str | None:
     return KEY_ENV_BY_PROVIDER.get(provider)
 
 
-def _key_env_for_health_name(name: str) -> str | None:
+def _key_env_for_health_name(name: str, state: HealthState) -> str | None:
     """The key behind a provider_health entry (`<provider>:<kind>`, e.g.
-    openai:embeddings, anthropic:messages); None for a name no key backs."""
+    openai:embeddings, anthropic:messages); None for a name no key backs. A provider that
+    embeds without a key (`OPTIONAL_KEY_ENVS`) is backed by its key only where one is set,
+    saved or in the environment."""
+    from server.embedding.embedder import OPTIONAL_KEY_ENVS
+
     provider = name.split(":", 1)[0]
-    return _llm_key_env(provider) or next(iter(_embedder_key_envs(provider)), None)
+    if found := _llm_key_env(provider) or next(iter(_embedder_key_envs(provider)), None):
+        return found
+    optional = OPTIONAL_KEY_ENVS.get(provider, ())
+    if state.saved_keys.get(provider, any(state.env.get(k) for k in optional)):
+        return next(iter(optional), None)
+    return None
 
 
-def _embedder_provider(model: str) -> str:
+def _embedder_provider(settings: Any) -> str:
+    """The provider of the graded `settings`' embedder, from their own
+    `embedding_provider`, which may not be this process's."""
     from server.embedding.embedder import provider_for
 
     try:
-        return provider_for(model)
+        return provider_for(str(settings.embedding_model), str(settings.embedding_provider))
     except ValueError:
         return "unknown"
 
 
 def _fake_severity(settings: Any) -> Severity:
-    """A configured fake is a `warn` so the stock dev stack stays `status: ok`;
-    `LOOM_REQUIRE_REAL_PROVIDERS=true` (production) makes it an `error`."""
+    """A configured fake, or an LLM that falls back to one, is a `warn` so the stock dev
+    stack stays `status: ok`; `LOOM_REQUIRE_REAL_PROVIDERS=true` (production) makes it an
+    `error`."""
     return "error" if bool(settings.require_real_providers) else "warn"
+
+
+def _why_boot_may_start(state: HealthState) -> str:
+    """'' where a process on the graded embedder refuses to start, so its problem is an
+    error, whatever LOOM_REQUIRE_REAL_PROVIDERS says: the graded settings are the ones the
+    deployment serves, and no embedder stands in. Otherwise why the problem is a warn: a
+    saved configuration serves instead, or may (`_saved_serves`); or the gateway check
+    refuses the saved configuration, so model work is held (`model_configuration_refused`,
+    an error), the process starts without the check, and the replacement saved may serve
+    another embedder."""
+    if state.refused_configuration:
+        return (
+            "the configuration saved in Settings → Models & keys is not applied "
+            "(model_configuration_refused)"
+        )
+    return _saved_serves(state)
+
+
+def _saved_serves(state: HealthState) -> str:
+    """'' where the graded settings are the ones served (`models_served` True). Otherwise why a
+    configuration saved in Settings → Models & keys replaces them: it serves (False), naming
+    its embedder where the doctor opened it, and the roots tried where no root opens it, in
+    the doctor or in a server that holds it; or it may (None), as the doctor grades the
+    environment's settings and the server boots on the saved ones, or as a server holds the
+    committed one sealed under a root it does not hold
+    (`provider_runtime.sealed_configuration_unread`). Whether the saved embedder embeds is
+    graded on its own line (`_saved_embedder_problem`)."""
+    if state.models_served is False:
+        if state.saved_embedder is None:
+            from server.core.secrets_at_rest import root_names
+
+            return (
+                "the configuration saved in Settings → Models & keys serves instead, which "
+                f"does not open with {root_names()}, so whether its embedder embeds is not "
+                "checked"
+            )
+        return (
+            "the configuration saved in Settings → Models & keys serves "
+            f"{state.saved_embedder.model} instead"
+        )
+    if state.models_served is None:
+        why = f" ({state.models_unread})" if state.models_unread else ""
+        return (
+            "whether a configuration saved in Settings → Models & keys serves instead "
+            f"could not be read{why}"
+        )
+    return ""
+
+
+def _embedder_key_missing(model: str, keys: tuple[str, ...], state: HealthState) -> Problem:
+    """Graded by `_why_boot_may_start`."""
+    from server.embedding.embedder import missing_key_fix, missing_key_reason
+
+    needs = missing_key_reason(model, keys)
+    saved = _why_boot_may_start(state)
+    if not saved:
+        return Problem(
+            "embedder_key_missing",
+            "error",
+            f"{needs}, which is not set: a server or workers process refuses to start, and "
+            "a running one embeds nothing.",
+            missing_key_fix(keys),
+        )
+    return Problem(
+        "embedder_key_missing",
+        "warn",
+        f"{needs}, which the environment does not set, and {saved}. Without a saved "
+        "configuration a server or workers process refuses to start, and a reset to the "
+        "environment's settings is refused.",
+        f"Set {keys[0]} in the environment of every server and workers process, or choose "
+        "an embedder that needs no key (LOOM_EMBEDDING_MODEL=local).",
+    )
+
+
+def _local_embedder_extra_missing(model: str, state: HealthState) -> Problem:
+    """The boot refuses the local embedder without its package as it refuses a missing
+    key (`embedder.served_refusal`), so it is graded the same (`_why_boot_may_start`), with the
+    fix the refusal prints. Except where a search rerank default runs on the same package:
+    the server refuses that before it reads any saved configuration or applies a runtime
+    override (`boot.require_local_rerank_package`), so it stays an error."""
+    from server.embedding.embedder import LOCAL_EXTRA_FIX, local_extra_missing_reason
+
+    lacks = local_extra_missing_reason(model)
+    if not (saved := _why_boot_may_start(state)):
+        return Problem(
+            "local_embedder_extra_missing",
+            "error",
+            f"{lacks}: a server or workers process refuses to start, and a running one "
+            "embeds nothing.",
+            LOCAL_EXTRA_FIX,
+        )
+    if rerank := state.rerank_refusal_at_boot:
+        return Problem(
+            "local_embedder_extra_missing",
+            "error",
+            f"{lacks}, and {saved}, but a server still refuses to start on its search "
+            f"rerank default ({rerank}).",
+            f"{LOCAL_EXTRA_FIX} Without the package, the search rerank default must name "
+            "another reranker as well.",
+        )
+    return Problem(
+        "local_embedder_extra_missing",
+        "warn",
+        f"{lacks}, and {saved}. A server or workers process still refuses to start without "
+        "a saved configuration, or with one that serves a local model too, and a reset to "
+        "the environment's settings is refused.",
+        LOCAL_EXTRA_FIX,
+    )
+
+
+def _fake_embedder(model: str, settings: Any, state: HealthState) -> Problem:
+    """Graded by `_saved_serves`, as a missing key is: where a saved configuration serves
+    instead, or may, the fake serves only without it or after a reset to the environment's
+    settings, so the problem is a warn that says so, whatever LOOM_REQUIRE_REAL_PROVIDERS
+    says. A refused saved configuration does not change it, as no boot refuses the fake."""
+    from server.embedding.embedder import FAKE_EMBEDDER_FIX
+
+    stub = f"The embedder is the fake n-gram stub (LOOM_EMBEDDING_MODEL={model})"
+    overlap = "search ranks by character overlap, not meaning"
+    if not (saved := _saved_serves(state)):
+        return Problem(
+            "fake_embedder", _fake_severity(settings), f"{stub}: {overlap}.", FAKE_EMBEDDER_FIX
+        )
+    keep = (
+        "Set the embedding settings in the environment of every server and workers "
+        "process (LOOM_EMBEDDING_MODEL, LOOM_EMBEDDING_DIM and the model's key) to those "
+        "the saved configuration serves, so a reset to the environment's settings keeps "
+        "its vectors."
+    )
+    # Unread, the fake may be what serves: the fix covers both.
+    fix = keep if state.models_served is False else f"{keep} If none is saved: {FAKE_EMBEDDER_FIX}"
+    return Problem(
+        "fake_embedder",
+        "warn",
+        f"{stub}, and {saved}. Without a saved configuration, or after a reset to the "
+        f"environment's settings, {overlap}.",
+        fix,
+    )
+
+
+def _saved_embedder_problem(state: HealthState) -> Problem | None:
+    """The problem for the embedder of the saved configuration that serves
+    (`HealthState.saved_embedder`), where it cannot embed: a process loads that
+    configuration and then refuses to start (`boot.require_embedder`), so it is an error
+    whatever the environment's embedder is."""
+    from server.embedding.embedder import saved_embedder_gap
+
+    if state.saved_embedder is None or not (gap := saved_embedder_gap(state.saved_embedder)):
+        return None
+    code, cause, fix = gap
+    return Problem(
+        code,
+        "error",
+        f"{cause[:1].upper()}{cause[1:]}: a server or workers process refuses to start once "
+        "it loads that configuration, and a running one embeds nothing.",
+        fix,
+    )
 
 
 def _embedder_problems(settings: Any, state: HealthState) -> list[Problem]:
     out: list[Problem] = []
     model = str(settings.embedding_model)
-    provider = _embedder_provider(model)
-    fix_real = (
-        "Choose an embedding model in Settings → Models & keys, which re-embeds what is "
-        "stored at the model's width. Or set LOOM_EMBEDDING_MODEL=<a model of the width "
-        "the vector tables store> with its key and run `loom reembed`, which keeps that "
-        "width."
-    )
+    provider = _embedder_provider(settings)
+    saved = _saved_embedder_problem(state)
+    if saved is not None:
+        out.append(saved)
     if provider == "fake":
-        out.append(
-            Problem(
-                "fake_embedder",
-                _fake_severity(settings),
-                f"The embedder is the fake n-gram stub (LOOM_EMBEDDING_MODEL={model}): "
-                "search ranks by character overlap, not meaning.",
-                fix_real,
-            )
-        )
+        out.append(_fake_embedder(model, settings, state))
     else:
-        keys = _embedder_key_envs(provider)
-        missing = keys and not state.saved_keys.get(provider, any(state.env.get(k) for k in keys))
-        missing = missing and not (provider in ("openai", "compatible") and _keyless())
-        if missing:
-            out.append(
-                Problem(
-                    "embedder_key_missing",
-                    _fake_severity(settings),
-                    f"LOOM_EMBEDDING_MODEL={model} needs {' or '.join(keys)}, which is not "
-                    "set — the process falls back to the fake n-gram embedder.",
-                    f"Add the key in Settings → Models & keys, or set {keys[0]}, or "
-                    "LOOM_EMBEDDING_MODEL=fake-ngram-3072 to make the fake explicit.",
-                )
-            )
+        from server.embedding.embedder import KeysMissing, LocalExtraMissing, cannot_embed
+
+        # The embedder's own rule, over this state's saved keys and environment.
+        def key(name: str) -> bool:
+            env = any(state.env.get(k) for k in _embedder_key_envs(name))
+            return state.saved_keys.get(name, env)
+
+        reason = cannot_embed(provider, key)
+        own = None
+        if isinstance(reason, KeysMissing):
+            own = _embedder_key_missing(model, reason.keys, state)
+        if isinstance(reason, LocalExtraMissing):
+            own = _local_embedder_extra_missing(model, state)
+        # Beside the saved embedder's error of the same code, which decides the boot, the
+        # graded settings' own entry (the environment's warn in the doctor, the served
+        # settings' error in a server) would be a second line under that code.
+        if own is not None and (saved is None or own.code != saved.code):
+            out.append(own)
     if state.probed_dim is not None and state.probed_dim != int(settings.embedding_dim):
         out.append(
             Problem(
@@ -322,6 +543,8 @@ def _embedder_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
     provider = str(settings.llm_provider)
+    if provider == "none":
+        return []  # the operator chose no server LLM: not a fake, and nothing is missing
     if provider == "fake":
         return [
             Problem(
@@ -355,6 +578,24 @@ def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
     return []
 
 
+# The `sealing_root` problem's fixes, while the key manager has not unwrapped the root and
+# where the sealing configuration is refused; `ops.health`'s session line gives the one that
+# applies for a configuration held sealed too (`ops.sealed_hold_gap`).
+SEALING_ROOT_UNWRAP_FIX = (
+    "Check LOOM_SEALING_KMS_COMMAND and the key manager; stored credentials do not open "
+    "until it answers."
+)
+SEALING_REFUSAL_FIX = "Correct the sealing settings it names, then restart the replicas."
+
+# How to end the hold of a saved configuration the gateway check refuses: the
+# `model_configuration_refused` problem and the session-search gap it leaves
+# (`ops.session_search_checks`) both print it.
+MODEL_CONFIGURATION_REFUSED_FIX = (
+    "Save one whose endpoints are in LOOM_INFERENCE_GATEWAY_HOSTS (Settings, "
+    "Models & keys), or reset it to the environment's."
+)
+
+
 def _runtime_problems(state: HealthState) -> list[Problem]:
     out: list[Problem] = []
     if state.refused_configuration:
@@ -363,13 +604,12 @@ def _runtime_problems(state: HealthState) -> list[Problem]:
                 "model_configuration_refused",
                 "error",
                 "The model configuration saved in the dashboard is not applied: "
-                f"{state.refused_configuration}. Every data-plane request on this server "
-                "is refused (503 GATEWAY_REQUIRED) and it is not ready until a "
+                f"{state.refused_configuration}. A server that reads it refuses every "
+                "data-plane request (503 GATEWAY_REQUIRED) and is not ready until a "
                 "replacement is saved or the configuration is reset; one that needs a "
                 "rebuild is then held as a model change (503 MODEL_CHANGE_IN_PROGRESS) "
                 "until it is applied.",
-                "Save one whose endpoints are in LOOM_INFERENCE_GATEWAY_HOSTS (Settings, "
-                "Models & keys), or reset it to the environment's.",
+                MODEL_CONFIGURATION_REFUSED_FIX,
                 source="runtime",
             )
         )
@@ -392,7 +632,7 @@ def _runtime_problems(state: HealthState) -> list[Problem]:
                 "model availability and project quota"
             )
         else:
-            key_env = _key_env_for_health_name(name)
+            key_env = _key_env_for_health_name(name, state)
             behind = f"{key_env}'s quota" if key_env else f"the key and quota behind {name}"
             fix = f"Check {behind} and the provider's status page"
         out.append(
@@ -550,7 +790,7 @@ def _sealing_problems(state: HealthState) -> list[Problem]:
                 "sealing_root",
                 "error",
                 f"The sealing configuration is refused: {state.sealing_refusal}.",
-                "Correct the sealing settings it names, then restart the replicas.",
+                SEALING_REFUSAL_FIX,
             )
         ]
     if state.sealing_state != "unavailable":
@@ -561,8 +801,7 @@ def _sealing_problems(state: HealthState) -> list[Problem]:
             "error",
             "The key manager has not unwrapped LOOM_SEALING_KMS_KEY: every stored "
             "credential answers 503 sealing_unavailable.",
-            "Check LOOM_SEALING_KMS_COMMAND and the key manager; stored credentials do "
-            "not open until it answers.",
+            SEALING_ROOT_UNWRAP_FIX,
             source="runtime",
         )
     ]
@@ -877,7 +1116,7 @@ def _drift_problems(settings: Any, state: HealthState) -> list[Problem]:
     if not state.config_drift:
         return []
     # An embedding-only save also takes precedence over what the CLI publishes.
-    if state.refused_configuration or settings._dashboard_embedding:
+    if state.refused_configuration or settings.dashboard_embedding():
         single = (
             "On one server, restore the published environment and recreate the container. "
             "Change the saved model in Settings → Models & keys. If the gateway refused "
@@ -1753,6 +1992,73 @@ def _pg_repack_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _canary_failed_text(c: CanaryHealth) -> str:
+    """The failed and the not-run checks in two sentences, each only when its list is not
+    empty: a check that did not run fails the round, but is never called failed. The
+    not-run checks are grouped by reason, so a round stopped before its first request
+    names its one reason once."""
+    sentences = []
+    if c.failed:
+        sentences.append(f"The security canary's last round failed: {', '.join(c.failed)}.")
+    if c.not_run:
+        by_why: dict[str, list[str]] = {}
+        for check, why in c.not_run:
+            by_why.setdefault(why, []).append(check)
+        listed = "; ".join(f"{', '.join(checks)} ({why})" for why, checks in by_why.items())
+        sentences.append(f"Did not run: {listed}.")
+    return " ".join(sentences)
+
+
+def _security_canary_problems(st: HealthState) -> list[Problem]:
+    """`security_canary_org_unset` while the canary is on with no org, in place of the
+    others; `security_canary_failed` while the newest round holds a check that failed or
+    did not run; `security_canary_stale` when no server takes the org's work, when no round
+    ended in two intervals before the snapshot was read, or when the read failed. Listed to
+    a platform admin alone (`canary_shown`)."""
+    c = st.security_canary
+    if c is None or not c.enabled or not st.canary_shown:
+        return []
+    if c.org_unset:
+        return [
+            Problem(
+                "security_canary_org_unset",
+                "warn",
+                "The security canary is on, but security_canary_org is empty, so no round runs.",
+                "Set security_canary_org (Deployment settings, or `loom settings set`) to the "
+                "org that holds the canary's principal.",
+                source="security_canary",
+            )
+        ]
+    problems = []
+    if c.failed or c.not_run:
+        problems.append(
+            Problem(
+                "security_canary_failed",
+                "error",
+                _canary_failed_text(c),
+                "Run `loom doctor --security` for each check's status; the alerts runbook "
+                "explains each check.",
+                source="security_canary",
+            )
+        )
+    workers = "Check the security_canary worker under Workers, and `loom doctor --security`."
+    if c.refused:
+        stale = f"The security canary runs no round: {c.refused}."
+        fix = "Set security_canary_org to an active org this deployment holds."
+    elif c.error:
+        stale = f"The security canary's newest round could not be read ({c.error})."
+        fix = "Check that ClickHouse answers; the next read is a minute later."
+    elif c.finished_at is None:
+        stale = "No security canary round has finished since it was turned on or in two intervals."
+        fix = workers
+    elif (c.checked_at - c.finished_at).total_seconds() > 2 * c.interval_s:
+        stale, fix = "No security canary round finished in two intervals.", workers
+    else:
+        return problems
+    problems.append(Problem("security_canary_stale", "warn", stale, fix, source="security_canary"))
+    return problems
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -1813,6 +2119,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _rerank_problems(settings)
         + _egress_problems(settings, st)
         + _pg_repack_problems(st)
+        + _security_canary_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
     # the deployment's own problems first.

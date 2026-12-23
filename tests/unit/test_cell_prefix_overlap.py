@@ -1,7 +1,8 @@
 """A cell's bucket prefix is refused at registration when it shares objects with another
 cell's (server/router/directory.py `_overlaps`; docs/architecture/cells.md, "Checked
 continuously, not only at attach"), every root a cell writes under counted: its prefix (the
-originals), its compiler-tier parts' root and its context offloads' root
+originals), its compiler-tier parts' root (`<prefix>-scip`), its context offloads' root
+(`<prefix>-offloads`) and its governance journal's root (`<prefix>-governance-journal`)
 (server/core/object_store.py `roots()`)."""
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ _PREFIX_READERS = {
     ("server/core/object_store.py", "root_prefix"),
     ("server/core/object_store.py", "scip_root"),
     ("server/core/object_store.py", "offload_root"),
+    ("server/core/object_store.py", "journal_root"),
     ("server/cli/cell_control.py", "paired"),
     ("server/cli/cell_prepare.py", "_prepare_locked"),
     ("server/cli/cell_restore_stores.py", "check_descriptor"),
@@ -138,6 +140,7 @@ def test_every_key_prefix_the_object_store_builds_lies_in_one_of_its_roots(
     placement = object_store.new_scip_placement("x", "x", 1)
     built["new_location"] = object_store.new_location("x", "x", "0" * 64).key
     built["offload_location"] = object_store.offload_location("x", "x", "x", "0" * 32).key
+    built["journal_location"] = object_store.journal_location("seq/1").key
     built["new_scip_placement"] = placement.key
     built["scip_part_location"] = object_store.scip_part_location(placement, 1, uuid.uuid4()).key
     assert builders <= set(built)

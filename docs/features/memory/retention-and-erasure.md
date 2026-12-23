@@ -251,7 +251,7 @@ All off by default (0 = keep forever).
 | A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.                                                                                                   |
 | A document source            | `knowledge.source.set_retention` (namespace admin)                                                         | Each document past N days after its item's own time (a meeting's start, a file's last change) is removed by the next governance pass and deleted for good within 24 hours, with the decisions mined only from it; no restore ([below](#source-retention)). |
 | A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                                                                                                |
-| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`.                                                                                         |
+| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks` with the coded copy of its vectors in `chunk_ivf` (no warm tier), `documents`.                        |
 | The usage ledger             | `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (0, or at least 31)                                              | One table TTL on `memory_usage_events` for every namespace, which drops whole parts of its monthly partitions: a row stays up to about N + 32 days ([below](#the-usage-ledger)).                                                                           |
 
 The `documents` window counts from `ingested_at`, the time a document's text was written,
@@ -265,8 +265,8 @@ ClickHouse's copy of rows Postgres still serves, so the boot refuses
 `LOOM_RETENTION_MEMORY_DAYS`,
 `LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS` and `LOOM_RETENTION_DOCUMENTS_DAYS`
 ([storage authority](../../architecture/storage-authority.md)). A namespace's
-`retention_days` leaves `chunks` too, so a document that stays keeps the chunks search
-finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
+`retention_days` leaves `chunks` and `chunk_ivf` too, so a document that stays keeps the
+chunks search finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
 
 Under the Postgres authority a memory type's settings are in Postgres. A `memory.set` that
 takes its expiry from its type, as the table's first row says, reads the type there whatever
@@ -585,9 +585,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 360 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 363 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `361_erasure_receipts.sql`
+holds erasures from the last time any build before migration `364_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -910,8 +910,9 @@ flowchart TD
   person's identity decision still names. A row of a user whose own erasure will still
   run holds no name, so two users erased at once do not keep the names only they shared.
   It points each mention mapped onto a removed name back at itself, and deletes every map
-  row, of any version, that names one, with the name's blocking keys and the one-time
-  upgrade pass's entries for it. It then counts those rows and fails while one is left: the census counts
+  row, of any version, that names one, with the name's blocking keys, its degree rows
+  (`loom.entity_degree`) and the one-time upgrade pass's entries for it. It then counts
+  those rows and fails while one is left: the census counts
   the map by namespace only, as it counts `entity_edges`, so this check stands in for a
   user count. A mention the user wrote that older storage replaced by its canonical name
   cannot be traced to them and stays; a mention whose only other holder is another
@@ -925,7 +926,10 @@ flowchart TD
   ledger before every page it reads and waits while an unfinished erasure may reach the
   namespace; an erasure recorded while a page is in hand can still meet that page's
   writes, which can leave a removed name's blocking keys in `loom.entity_name_keys`
-  until a namespace erasure deletes them.
+  until a namespace erasure deletes them. A decision purge, which a speaker erasure, a
+  document's removal for privacy and a removal for a provider's terms run, prunes the
+  names only the purged rows held in the same way, before those rows go and again after
+  ([decision lineage](../../architecture/decision-lineage.md#the-decision-purge)).
 - **Entity records.** The records of a namespace's entity kinds (`loom.entity_records`)
   hold a kind's declared identity attributes, display names and aliases, and each
   match-key value and contact only as a keyed hash
@@ -1069,7 +1073,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`361_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`364_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 

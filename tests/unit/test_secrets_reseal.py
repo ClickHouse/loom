@@ -735,6 +735,7 @@ def test_a_model_configuration_the_key_manager_has_not_unwrapped_refuses_with_2(
     monkeypatch.setattr(provider_runtime, "configurations", AsyncMock(return_value=[config]))
     monkeypatch.setattr(provider_runtime, "_applied_version", "")
     monkeypatch.setattr(provider_runtime, "_maintenance_config_id", None)
+    monkeypatch.setattr(provider_runtime, "_sealed_held", False)
     monkeypatch.setattr(provider_runtime, "_environment_settings", None)
     monkeypatch.setattr(settings, "sealing_secret", "")
     monkeypatch.setattr(settings, "sealing_kms_key", "wrapped")
@@ -998,3 +999,65 @@ def test_the_doctor_fails_a_refused_sealing_configuration_without_clickhouse(
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "sealing_secret", SEALING)
     assert line()[1:] == (doctor.PASS, f"skipped (ClickHouse not reachable). {FEED_NOT_CHECKED}")
+
+
+def test_a_bucket_journals_month_keys_are_resealed_and_checked(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when `--check-open` passes over a month key of a governance journal on the
+    document bucket, when the reseal leaves one under the previous sealing root or changes
+    the key it seals, or when it writes over a key rewritten since it was read."""
+    from server.core import governance_journal_store as journal_store
+    from tests.fixtures.governance import MemoryJournalStore
+
+    bucket = MemoryJournalStore()
+    months = ("2026-03", "2026-04")
+    for month in months:
+        bucket.objects[journal_store.DATA_KEYS + month] = journal_store.new_data_key().encode()
+    # A month key under the signing root, which no sealing root opens.
+    lost = journal_store.DATA_KEYS + "2026-05"
+    bucket.objects[lost] = _fernet(journal_store.DATA_KEY_PURPOSE, SIGNING).encrypt(b"k")
+
+    def key_of(month: str) -> bytes:
+        return journal_store.opened_data_key(
+            bucket.objects[journal_store.DATA_KEYS + month].decode()
+        )
+
+    def root_of(month: str) -> str:
+        sealed = bucket.objects[journal_store.DATA_KEYS + month].decode()
+        return sealed_root(journal_store.DATA_KEY_PURPOSE, sealed)
+
+    opened = {m: key_of(m) for m in months}
+    monkeypatch.setattr(journal_store, "configured", lambda: "bucket")
+    monkeypatch.setattr(journal_store, "open_store", lambda *_, **__: bucket)
+    store = _seeded()
+    assert _run(store, monkeypatch, check_open=True) == 1
+    assert (
+        "! governance-journal.keys/data: does not open under the sealing root: 2026-05"
+        in capsys.readouterr().out
+    )
+    del bucket.objects[lost]
+
+    _rotate(monkeypatch)
+    read = bucket.sealed_data_keys
+    later = journal_store.DATA_KEYS + months[1]
+    rewritten: list[bytes] = []
+
+    async def rewritten_after_the_read() -> list[tuple[str, str, str]]:
+        found = await read()
+        value = secrets_at_rest.resealed(journal_store.DATA_KEY_PURPOSE, found[1][1])
+        assert value is not None
+        bucket.objects[later] = value.encode()
+        rewritten.append(bucket.objects[later])
+        return found
+
+    monkeypatch.setattr(bucket, "sealed_data_keys", rewritten_after_the_read)
+    assert _run(store, monkeypatch) == 0
+    assert root_of(months[0]) == "sealing"
+    # Rewritten meanwhile: the reseal left that version as it was.
+    assert bucket.objects[later] == rewritten[0]
+    monkeypatch.setattr(bucket, "sealed_data_keys", read)
+    assert {m: key_of(m) for m in months} == opened
+    capsys.readouterr()
+    assert _run(store, monkeypatch, check_open=True) == 0

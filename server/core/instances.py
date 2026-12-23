@@ -50,7 +50,7 @@ import os
 import socket
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -333,8 +333,11 @@ async def read_carried_participants(
     return out
 
 
-async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
-    """Newest live beat per process. Ordinary reads cache this process's kind; security
+async def read_live(
+    ch: Any, *, all_deployments: bool = False, cache: bool = True
+) -> list[dict[str, Any]]:
+    """Newest live beat per process. Ordinary reads cache this process's kind
+    (`live_rows`), but for a caller that keeps its own read (`cache` off); security
     checks can include every process sharing the database."""
     global _live, _live_seq, _live_cached_seq
     _live_seq += 1
@@ -347,7 +350,7 @@ async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str,
         )
     else:
         out = await _read_live_keeper(ch, all_deployments)
-    if not all_deployments and seq >= _live_cached_seq:
+    if cache and not all_deployments and seq >= _live_cached_seq:
         _live_cached_seq = seq
         _live = (time.monotonic(), out)
     return out
@@ -431,12 +434,13 @@ def live_rows() -> list[dict[str, Any]]:
     return _live[1]
 
 
-def every_live_replica_at(migration: int) -> bool:
+def every_live_replica_at(migration: int, live: Sequence[Mapping[str, Any]] | None = None) -> bool:
     """Whether every live replica of this deployment runs `migration` or later, as of
-    the last read. A table that migration adds is written only then: an older replica's
-    erasure has no step for it, so a row written while one serves could outlive an
-    erasure it runs. Unknown (no recent heartbeat read) counts as no."""
-    live = live_rows()
+    the last read, or of `live`, a caller's own read. A table that migration adds is
+    written only then: an older replica's erasure has no step for it, so a row written
+    while one serves could outlive an erasure it runs. Unknown (no recent heartbeat
+    read) counts as no."""
+    live = live_rows() if live is None else live
     return bool(live) and all(int(r["schema_version"] or 0) >= migration for r in live)
 
 

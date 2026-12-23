@@ -1,12 +1,15 @@
 """`compliance.export` and `POST /v1/compliance/pack` against a live server: the default
 plan, a pack that verifies offline, the export's row and audit row naming the manifest's
 digest, the audit file against the `audit.list` pages of the window, the read files of an
-org admin who reads a collection only through a viewer grant and of a platform admin, and
-the refusals of a window too wide, of another org's admin (as for an org nobody
-registered) and of a namespace's admin or viewer."""
+org admin who reads a collection only through a viewer grant and of a platform admin, whose
+summary names a private receipt as `audit.reads` does, and the refusals of a window too
+wide, of another org's admin (as for an org nobody registered) and of a namespace's admin
+or viewer. The role cases need a server that enforces auth: with auth off the pack route
+plans for any caller as for a platform admin. CI runs the file in its auth-on step."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import json
@@ -28,6 +31,7 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 from loom.compliance_verify import verify_pack  # noqa: E402
 
 from server.insights.app.compliance_sections import project  # noqa: E402
+from tests.integration import _in_process  # noqa: E402
 from tests.integration._eventually import acl_change_adopted, wait_until  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
@@ -51,13 +55,25 @@ _RECEIPT_COLUMNS = [
     "leg",
     "credential_mode",
 ]
-# How long the server's first audit key may take to sign: the credential upkeep worker
-# makes it on its first pass.
+# How long the server may take to read the key `audit_key` made: past one keyring refresh.
 KEY_WAIT_S = 90.0
 Mint = Callable[..., str]
 # The org of `org_shape`, made once per server: `mint_test_token` and `ch_client` are
 # function-scoped.
 _SHAPES: dict[str, dict[str, str]] = {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def audit_key(control_plane_url: str) -> None:
+    """The deployment's audit key, made in this process as the credential upkeep worker's
+    first pass makes it: the server under test runs no workers. `keep=None` blanks no
+    retired key's private part, since this process cannot tell which key the governance
+    journal still signs with. Nothing changes once a key is active. The private part is
+    sealed under `LOOM_SEALING_SECRET`, so this process and the server must share it for
+    the server to sign with the key."""
+    from server.core import audit_keys
+
+    _in_process.run(functools.partial(audit_keys.ensure, keep=None))
 
 
 @pytest.fixture
@@ -89,8 +105,8 @@ def _post(base_url: str, token: str, path: str, body: dict[str, Any]) -> httpx.R
 
 
 def _plan(base_url: str, token: str, body: dict[str, Any]) -> httpx.Response:
-    """The plan, once the server's audit key opens (a fresh server makes its first one on
-    the credential upkeep worker's first pass)."""
+    """The plan, once the server's audit key opens (a server that read the table before
+    `audit_key` made the key reads it again at its next keyring refresh)."""
 
     def answered() -> httpx.Response | None:
         r = _post(base_url, token, "/v1/compliance.export", body)
@@ -123,13 +139,18 @@ def _rows(raw: bytes) -> list[dict[str, Any]]:
     return [json.loads(line) for line in raw.splitlines()]
 
 
-def test_the_default_plan_names_three_sections_and_its_pack_verifies(
+def test_the_default_plan_names_every_section_and_its_pack_verifies(
     control_plane_url: str, ch_client: Any, tokens: dict[str, str], tmp_path: Path
 ) -> None:
     planned = _plan(control_plane_url, tokens["org_admin"], {"org": ORG, **_window()})
     assert planned.status_code == 200, planned.text
     plan = planned.json()
-    assert [s["section"] for s in plan["sections"]] == ["audit", "reads_summary", "erasures"]
+    assert [s["section"] for s in plan["sections"]] == [
+        "audit",
+        "reads_summary",
+        "erasures",
+        "canaries",
+    ]
     assert plan["role"] == "org_admin" and plan["scope"] == "caller_reach"
     assert plan["stream"]["path"] == "/v1/compliance/pack"
 
@@ -147,9 +168,12 @@ def test_the_default_plan_names_three_sections_and_its_pack_verifies(
             "audit.jsonl",
             "reads_summary.jsonl",
             "erasures.jsonl",
+            "canaries.jsonl",
             "manifest.json",
             "manifest.sig",
         ]
+        # An org admin reads no security canary row.
+        assert z.read("canaries.jsonl") == b""
         manifest_raw = z.read("manifest.json")
     manifest = json.loads(manifest_raw)
     digest = hashlib.sha256(manifest_raw).hexdigest()
@@ -257,7 +281,8 @@ def _receipt(namespace: str, n: int, **values: Any) -> list[Any]:
 @pytest.fixture
 def org_shape(control_plane_url: str, ch_client: Any, mint_test_token: Mint) -> dict[str, str]:
     """An org whose admin holds only a viewer grant on collection c1, which another admin
-    made; c1 and an ordinary namespace each hold read receipts of the last minutes."""
+    made; c1 and an ordinary namespace each hold read receipts of the last minutes, and a
+    mirror and a code store one private receipt each."""
     if control_plane_url in _SHAPES:
         return _SHAPES[control_plane_url]
     tag = uuid.uuid4().hex[:6]
@@ -288,6 +313,9 @@ def org_shape(control_plane_url: str, ch_client: Any, mint_test_token: Mint) -> 
         _receipt(shape["c1"], 4, leg="live"),
     ]
     ch_client.insert("loom.read_receipts", receipts, column_names=_RECEIPT_COLUMNS)
+    mirror, code_store = f"acl-{uuid.uuid4().hex[:24]}", f"crs-{uuid.uuid4().hex[:24]}"
+    private = [_receipt(mirror, 5, leg="live"), _receipt(code_store, 6)]
+    ch_client.insert("loom.read_receipts_private", private, column_names=_RECEIPT_COLUMNS)
     _SHAPES[control_plane_url] = shape
     return shape
 
@@ -298,7 +326,9 @@ def test_the_read_files_hold_the_namespaces_the_callers_receipts_scope_holds(
 ) -> None:
     """For either admin, the summary and the receipts name the same namespaces and the
     summary counts the receipts by day, namespace, operation, bot, leg and person. The org
-    admin reads c1 only through a viewer grant, so neither file holds a receipt of it."""
+    admin reads c1 only through a viewer grant, so neither file holds a receipt of it. The
+    platform admin also reads the private receipts, which the summary names as the
+    `audit.reads` page does: a mirror's as `mirror`, a code store's as `private`."""
     body = {"org": SHAPE_ORG, "sections": ["reads_summary"], "read_rows": True, **_window(1)}
     _, files = _export(control_plane_url, org_shape[who], body, tmp_path)
     summary, reads = _rows(files["reads_summary.jsonl"]), _rows(files["reads.jsonl"])
@@ -309,6 +339,12 @@ def test_the_read_files_hold_the_namespaces_the_callers_receipts_scope_holds(
     assert {(g["day"], *(g[k] for k in group)): g["receipts"] for g in summary} == counted
     assert org_shape["team"] in namespaces
     assert (org_shape["c1"] in namespaces) is (who == "platform")
+    page = _post(control_plane_url, org_shape[who], "/v1/audit.reads", {"org": SHAPE_ORG})
+    assert page.status_code == 200, page.text
+    shown = sorted(r["namespace"] for r in page.json()["rows"] if r["store"] == "private")
+    assert shown == (["mirror", "private"] if who == "platform" else [])
+    labels = {"mirror", "private"}
+    assert sorted(g["namespace"] for g in summary if g["namespace"] in labels) == shown
 
 
 def test_a_window_too_wide_is_refused_by_the_plan_and_the_route(

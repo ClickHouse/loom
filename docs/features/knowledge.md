@@ -3056,9 +3056,11 @@ Settings → Connected accounts → Your email aliases they press **Confirm** an
 the alias at the identity provider, as its own account. That sign-in signs nobody in. When
 the provider vouches for the alias's address, the alias is `verified`, and an access list
 that names the address admits the person, as their own verified email does. A grant made
-to the address from then on is written under the person's login name. The namespace grant
-check ties a person's accounts alone, so a grant stored under the address before the proof
-does not admit the person there: grant the address again once the alias is verified.
+to the address from then on is written under the person's login name, and a grant stored
+under the address before the proof admits the person from the proof on, as one under their
+login name does. An address with a letter beyond ASCII admits the person through access
+lists only: the namespace grant check could not tell that no other account holds it, so
+grant such an address again once the alias is verified.
 
 - An address is one person's alias at a time. An address another person holds as an
   alias that is not removed, or that is another account's login name (active or not) or
@@ -3074,8 +3076,12 @@ does not admit the person there: grant the address again once the alias is verif
 - `person.alias_remove` marks the alias `removed`, whatever the state of the person's
   account, so the address of a person who left can go to someone else. A list that names
   the address stops admitting the person from the next read: no server caches an alias.
-  A grant made to the address while the alias was verified was written under the person's
-  login name, as one made to their verified email is, and stays theirs.
+  A grant stored under the address stops admitting them as a revoked grant does: at once
+  on the server that removed the alias, and within `LOOM_ACL_WATERMARK_POLL_SECONDS`
+  (1 s) on every other, as when the person's account is deactivated or another account
+  comes to hold the address. A grant made to the address while the alias was verified was
+  written under the person's login name, as one made to their verified email is, and
+  stays theirs.
 - Aliases are entered, removed and proved only once every server of the deployment runs
   a build that reads them (503 `rollout_incomplete` until then). The changes of one
   org's aliases run one at a time: a change that waits past a few seconds is refused with
@@ -4693,8 +4699,9 @@ reads it so. The answer is used for the request alone and never stored. A reques
 the model once: a wider page of its search reuses the rewrite its first page resolved.
 It runs only where `search_rewrite_enabled` is on (off by default), on a read that may
 call a model, in a search ranked by relevance with a vector leg. Otherwise the search
-runs without it and `applied` names why: `setting` for the deployment's switch or
-`reads_llm_free`, `reason` for `order_recent` or `search_mode`. The leg is additive: when
+runs without it and `applied` names why: `setting` for the deployment's switch,
+`llm_provider` under `LOOM_LLM_PROVIDER=none` or `reads_llm_free`, `reason` for
+`order_recent` or `search_mode`. The leg is additive: when
 the model gives no answer (`reason: "no_answer"`), the answer cannot be embedded
 (`embed_failed`) or the leg's statement fails (`read_failed`), the search runs without
 it. A model call that fails or outlasts `memory_search_hyde_timeout_s` gives no answer.
@@ -5449,7 +5456,7 @@ relevance order, which is not paged, carries no `next_cursor`.
 ```bash
 loom call knowledge.search query="deploy window" search_mode=lexical order=recent top_k=50
 loom call knowledge.search query="deploy window" search_mode=lexical order=recent top_k=50 \
-  cursor=<next_cursor of the page before>
+  cursor=<next_cursor>
 ```
 
 ```python
@@ -5957,7 +5964,8 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`,
 `your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
 `history_coverage`) and what says which span it holds and how the read continues
-(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`). An
+(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), and
+with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count`. An
 answer whose `fields` leave out `content` covers the whole span in one page, and a
 `cut.next` carries the call's `fields`.
 
@@ -6090,6 +6098,77 @@ citable block, each named by its namespace when they come from several (per requ
 `knowledge=false` opts out). It routes a summary-shaped question to
 `knowledge.synthesize` when the knowledge search concentrates on a few documents of one
 namespace, and reads them there. See [search and ask](./memory/search-and-ask.md).
+
+### Reading an item's links
+
+`knowledge.get` with `links` also answers the document's links in `graph`: the document
+as its first node (`hop` 0), each item linked to it as a node (`hop` 1), once however
+many of its addresses the links name, and each link once as an edge, however many rows
+assert it.
+
+```bash
+loom call knowledge.get source_uri=<uri> links.relations=fixes links.direction=out
+loom call knowledge.get source_uri=<uri> links.limit:=50
+```
+
+`links` takes:
+
+- `relations`: 1 to 16 relation names, inverse names or upstream spellings the
+  namespace registers; unset follows every relation. A name the namespace does not
+  register answers 422 `relation_unknown`, naming the ones it does.
+- `direction`: `out` (links from the document), `in` (links to it) or `both`, the
+  default.
+- `authority`: `strong`, the default, serves the links a trusted rule states; `all` adds
+  the leads, each marked `lead`.
+- `limit`: links at most, 1 to 20,000. Unset serves every link up to the node cap,
+  `knowledge_links_traverse_max_nodes` nodes with the document's own.
+- `depth`: this server reads 1 hop. A deeper value is served as 1 and named in
+  `applied`.
+- `cursor`: the cursor of a cut's `next`; send the other fields as you first did.
+
+Each edge names `from` and `to` by node address, the `relation` as the document reads it
+(its inverse name for a link to the document), `direction`, `authority`, `basis`
+(`declared`, `stated`, `inferred` or `decided`), the `asserters` at the served
+authority, the link's `attributes` and its `validity`. Each node names its `address`
+(read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind of source
+that wrote it, `document`, or an entity's kind), `namespace`, `source_class` (where its
+text came from, as a document read names it; left out for an entity) and `state`: `live`;
+`revised` when a link that found it names an older revision of it; `gone` when it is
+deleted; or `unresolved` for an entity no item stands for. A node whose item moved names
+the address the link holds in `moved_from`. An address is one node: when the links to one
+address find items in different namespaces, all of them name the first live item a link
+finds in key order (below), else the first deleted one.
+
+A link is served only when you read the item that asserts it and the item at its other
+end. A link you cannot read is left out before anything is counted: the document's
+`degree`, a cut's `remaining` and every cursor count only the links you read. A source's
+copy the graph shows, or whose link it serves, is checked again before the answer is
+sent, and the answer is refused if your access to it has ended. The links come strong
+first, then newest first, over the document's first 20,001 links you read; any later
+ones follow in a fixed key order (relation, direction, then the address key of the
+other end, a hash rather than the address text), and a page past the first 20,001
+names no `degree`, since it counts from where it starts. The links are read in
+the namespaces a [knowledge search](#searching) reads for you;
+`namespaces_unread_count` counts those past its namespace cap, whose links were not
+read.
+
+When `limit` leaves links over, the document's node carries `truncated` and a `cut` with
+reason `limit`, the links not yet served in `remaining` and the `next` call that serves
+the rest. With more nodes than the cap, whatever the `limit`, the graph carries `cut`
+with reason `nodes` and its `next`. A node marked `degree_bounded` stopped counting
+before its links ended, and its cut has no `remaining`. A graph past the reply budget is
+cut at the last link that fits, leaving the text at least its smallest page: the graph's
+`cut` names the budget's reason, `reply_budget` or `transport_ceiling` as a cut text
+does, and its `next` serves the links past it. Every `next` repeats the call's own
+`reply_chars`, `chars`, `lines`, `include_superseded`, `include_hidden`,
+`machine_authored`, `fields` and audience, so the links that follow are read under the
+same budget beside the same span of the text.
+
+A read with `known_as_of` or `revision`, a catalogue card and a call with `items` read no
+links and name `links` in `ignored_args`; a call with `items` still serves its items.
+`links.as_of` and `links.derived` are named there too. A server a release behind names
+`links` in `ignored_args`, and the SDKs raise their not-applied error. A deleted document
+answers no `graph`.
 
 ### Hidden text
 
@@ -6505,6 +6584,8 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
   `reason: "source_uri_required"`. An item's range, and `include_superseded` or
   `include_hidden` beside an item that addresses a [catalogue card](#catalogue-hits) the
   reader is shown, are refused as a read of one document refuses them, before any read.
+  `links` is not refused: the items are served without their links, and `ignored_args`
+  names `links`.
 - **Read receipts** name the documents an answer served, never a deferred one.
 
 `loom docs cat` with several addresses reads them in one call and prints each document
@@ -8574,14 +8655,17 @@ The server's credentials need `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` 
 offloads ([storage layout](../architecture/storage-layout.md#context-offloads)) and
 compiler-tier upload parts ([backup and
 recovery](../operations/backup-and-recovery.md#compiler-tier-upload-parts)) keep their
-bytes. Without `s3:ListBucket`, S3 answers a read of a missing object with
-`403 AccessDenied` instead of `404 NoSuchKey`, so a gone original answers `503` rather than
-`410`, and the sweep's walk and every erasure of the bucket fail. A namespace erasure also
-reads the bucket's versioning and, for a versioned bucket, its lifecycle and its object
-versions under the erased namespaces, so it needs `s3:GetBucketVersioning`,
+bytes. With the governance journal on the bucket, they need `s3:PutObject`,
+`s3:PutObjectRetention`, `s3:GetObject`, `s3:DeleteObject`, `s3:DeleteObjectVersion`,
+`s3:ListBucket` and `s3:ListBucketVersions` on `<document_s3_prefix>-governance-journal/`
+too ([backup and recovery](../operations/backup-and-recovery.md#governance-journal-store)).
+Without `s3:ListBucket`, S3 answers a read of a missing object with `403 AccessDenied`
+instead of `404 NoSuchKey`, so a gone original answers `503` rather than `410`, and the
+sweep's walk and every erasure of the bucket fail. A namespace erasure also reads the
+bucket's versioning and, for a versioned bucket, its lifecycle and its object versions
+under the erased namespaces, so it needs `s3:GetBucketVersioning`,
 `s3:GetLifecycleConfiguration` and `s3:ListBucketVersions`; without them it fails, and the
-recovery pass retries it ([the
-receipt](memory/retention-and-erasure.md#the-receipt)).
+recovery pass retries it ([the receipt](memory/retention-and-erasure.md#the-receipt)).
 
 The `document_blob_gc` sweep, with a bucket:
 
@@ -8600,11 +8684,11 @@ The `document_blob_gc` sweep, with a bucket:
   hourly default, a day per 480,000 objects).
 
 The bucket and prefix are this deployment's alone: two deployments whose roots (the prefix,
-and under the Postgres authority the `-scip` and `-offloads` roots beside it) overlap can
-delete one another's objects. Erasure does not wait for the walk: it deletes the scope's
-objects before their rows, and a user's erasure keeps another user's write of the same
-bytes, which that user's upload record locates ([retention and
-erasure](./memory/retention-and-erasure.md)).
+under the Postgres authority the `-scip` and `-offloads` roots beside it, and the governance
+journal's `-governance-journal` root) overlap can delete one another's objects. Erasure
+does not wait for the walk: it deletes the scope's objects before their rows, and a user's
+erasure keeps another user's write of the same bytes, which that user's upload record
+locates ([retention and erasure](./memory/retention-and-erasure.md)).
 
 Switch to `s3` only when every replica runs a build that reads the row's location: an
 older build reads the empty `data` column and answers the download `410 BLOB_GONE`. For

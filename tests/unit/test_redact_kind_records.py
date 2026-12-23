@@ -336,7 +336,7 @@ async def test_a_failed_record_purge_fails_the_redaction(monkeypatch: pytest.Mon
 
     ch = _ch(monkeypatch)
     monkeypatch.setattr(ch, "execute", refuse)
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", no_profiles)
     monkeypatch.setattr(memory_repo, "redact_versions", redact_versions)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", derivatives)
@@ -546,7 +546,7 @@ async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
 
     _ch(monkeypatch)
     monkeypatch.setattr(memory_repo, "find_history_target", find)
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", no_rows)
     monkeypatch.setattr(memory_repo, "redact_versions", no_rows)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", no_rows)

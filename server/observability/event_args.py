@@ -712,20 +712,24 @@ def text_digest(value: Any) -> str:
 _RESTRICTED = "_restricted"
 
 
+def namespace_is_restricted(org: str, namespace: str) -> bool:
+    """Whether a ledger row of (`org`, `namespace`) keeps no text: the directory's cached
+    check (no I/O). A process with no directory wired cannot tell, and says True."""
+    try:
+        return directory().is_restricted_cached(org, namespace)
+    except DirectoryNotWired:
+        return True
+
+
 def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> dict[str, Any] | None:
     """The request arguments with every text-class value removed when the
     addressed namespace is restricted; unchanged otherwise. Identifiers
     (memory_key, path, pattern, …) stay: they are names, not content, and
-    the ledger needs them to attribute the read. The check is the
-    directory's cached one (no I/O); a process with no directory wired
-    cannot tell, and redacts."""
+    the ledger needs them to attribute the read. The check is
+    `namespace_is_restricted`."""
     if not raw_args or not org or not namespace:
         return raw_args
-    try:
-        restricted = directory().is_restricted_cached(str(org), str(namespace))
-    except DirectoryNotWired:
-        restricted = True
-    if not restricted:
+    if not namespace_is_restricted(str(org), str(namespace)):
         return raw_args
     out = {k: v for k, v in raw_args.items() if k not in TEXT_KEYS}
     out[_RESTRICTED] = 1
@@ -799,6 +803,39 @@ def held_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
     )
 
 
+# The fields of a links read (`knowledge.get` with `links`) its row keeps: knobs, and how
+# many relations it named; never a relation name, an address or the cursor. A knob is
+# kept only with a value `LinksRequest` takes, one of its choices or a whole number, so a
+# refused request's text never reaches the row.
+_LINKS_CHOICES: dict[str, tuple[str, ...]] = {
+    "authority": ("strong", "all"),
+    "direction": ("out", "in", "both"),
+}
+_LINKS_KNOBS = ("authority", "depth", "direction", "limit")
+
+
+def _links_knob(name: str, value: Any) -> bool:
+    """Whether `value` is one the `name` knob of a links request takes."""
+    if name in _LINKS_CHOICES:
+        return value in _LINKS_CHOICES[name]
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _links_arg(value: Any) -> str | None:
+    """A links request as `authority=..,depth=..,direction=..,limit=..,relations=<n>`,
+    each knob it sent with a value the request takes."""
+    if not isinstance(value, dict):
+        return None
+    parts = [
+        f"{k}={_clip(str(value[k]))}"
+        for k in _LINKS_KNOBS
+        if k in value and _links_knob(k, value[k])
+    ]
+    if isinstance(value.get("relations"), list):
+        parts.append(f"relations={len(value['relations'])}")
+    return ",".join(parts) or "default"
+
+
 def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
     """Return the bounded `args` map for one request's arguments.
 
@@ -821,7 +858,9 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
                 break
             value = stripped[key]
             rendered: str | None
-            if key in IDENTIFIER_KEYS:
+            if key == "links":
+                rendered = _links_arg(value)
+            elif key in IDENTIFIER_KEYS:
                 rendered = _identifier_of(key, value)
             elif key in TEXT_KEYS:
                 rendered = _text(value)
@@ -1314,6 +1353,18 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "hits": "0" if result.get("abstain") is True else str(hits)}
 
 
+def _graph_columns(graph: Any) -> dict[str, str]:
+    """The deepest hop a links read's graph reached and its nodes: `out_links_depth`
+    and `out_links_nodes`; none for an answer with no graph."""
+    if not isinstance(graph, dict) or not isinstance(nodes := graph.get("nodes"), list):
+        return {}
+    hops = [n["hop"] for n in nodes if isinstance(n, dict) and isinstance(n.get("hop"), int)]
+    return {
+        RESULT_PREFIX + "links_depth": str(max(hops, default=0)),
+        RESULT_PREFIX + "links_nodes": str(len(nodes)),
+    }
+
+
 def _documents_columns(result: dict[str, Any]) -> dict[str, str]:
     """What a memory.for_file answer's documents part printed: `out_documents_shown`
     (covering rows), `out_document_tokens` and `out_document_marks`; nothing for an answer
@@ -1390,6 +1441,7 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
             out.update(_deferred_column(result))
             out.update(_fresh_column(result))
             out.update(_fetch_range_columns(result))
+            out.update(_graph_columns(result.get("graph")))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
         if op_name == "insights.query":

@@ -2020,7 +2020,8 @@ class CodeSettings(BaseModel):
     # Rewrite consumers' tsconfig `paths` from workspace `exports` before
     # indexing an unbuilt checkout; off for a built checkout.
     code_scip_ts_paths: bool = True
-    # Node heap size (MiB) given to scip-typescript.
+    # Node heap size (MiB) given to scip-typescript. Inside the sandbox on Linux it is
+    # capped at three quarters of code_sandbox_memory_mb, each process's data limit there.
     code_scip_ts_node_heap_mb: int = 8192
     # Python compiler-tier deltas: scip-python over an entry with
     # `scip_producer` "python", over the files the window touched (a first run
@@ -2032,7 +2033,10 @@ class CodeSettings(BaseModel):
     code_scip_python_path: str = "scip-python"
     # Seconds the Python delta harness may run before it is killed.
     code_scip_py_delta_timeout_seconds: int = 3600
-    # Node heap size (MiB) given to scip-python; Pyright dies silently at 8 GB.
+    # Node heap size (MiB) given to scip-python. Inside the sandbox on Linux it is capped at
+    # three quarters of code_sandbox_memory_mb, each process's data limit there. A tree
+    # whose index needs more fails with node's "JavaScript heap out of memory": raise it,
+    # inside the sandbox together with code_sandbox_memory_mb.
     code_scip_py_heap_mb: int = 16384
     # Go compiler-tier deltas: scip-go per touched module of an entry with
     # `scip_producer` "go". Needs the Go toolchain and scip-go
@@ -2076,9 +2080,10 @@ class CodeSettings(BaseModel):
     code_scip_jvm_delta_timeout_seconds: int = 7200
     # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's,
     # sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx.
-    # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data
-    # memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one
-    # that its .jvmopts, or a -J option of its .sbtopts, sets.
+    # Inside the sandbox on Linux it is capped at three quarters of code_sandbox_memory_mb,
+    # each process's data limit there. Maven keeps a -Xmx that the repository's
+    # .mvn/jvm.config sets, and sbt one that its .jvmopts, or a -J option of its .sbtopts,
+    # sets.
     code_scip_jvm_heap_mb: int = Field(default=4096, ge=512)
     # Root of the JVM build caches kept across passes: one directory per entry beneath it
     # (<root>/<org>/<namespace>), never shared between repositories, removed with the
@@ -3328,18 +3333,19 @@ class KnowledgeSettings(BaseModel):
     vector_index_builds_in_flight: Annotated[int, LIVE] = Field(default=2, ge=1, le=32)
     # Of those, builds of one org at once, 1 to 32.
     vector_index_builds_in_flight_per_org: Annotated[int, LIVE] = Field(default=1, ge=1, le=32)
-    # Active parts one vector index table may take, 10 to 10,000, as the part counts
-    # check it; on a managed service, whose part limit counts every table, the service's
-    # active parts within 4 times this. No build of this release reads it.
+    # Active parts one vector index or coded copy table may take, 10 to 10,000; on a
+    # managed service, whose part limit counts every table, the service's active parts
+    # within 4 times this. A clustered copy gets partitions of its own only within it.
     vector_index_part_budget: Annotated[int, LIVE] = Field(default=2_500, ge=10, le=10_000)
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
-    # The default vector search method of documents: `exact`, `codes_first` or `hnsw`.
-    # Reported only: a search reads the namespace's `method` row, brute force with none.
-    vector_method_default_documents: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
-        "hnsw"
-    )
+    # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
+    # `ivf` (`ivf` once every live process serves it). Reported only: a search reads the
+    # namespace's `method` row, brute force with none, and no build begins from it.
+    vector_method_default_documents: Annotated[
+        Literal["exact", "codes_first", "hnsw", "ivf"], LIVE
+    ] = "hnsw"
     # The default vector search method of memories: `exact` or `codes_first` (exact on a
     # table without a codec). Only the write-time conflict check's candidate read takes
     # it, for a namespace with no `method` row; no search reads it.
@@ -3361,6 +3367,51 @@ class KnowledgeSettings(BaseModel):
     # The default vector search method of categories, query nodes and events: `exact` or
     # `codes_first` (exact on a table without a codec). No search reads it.
     vector_method_default_other: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's
+    # recall check raises it for the namespace.
+    vector_ivf_probes: Annotated[int, LIVE] = Field(default=64, ge=1, le=4096)
+    # Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows /
+    # this, at most 32,768.
+    vector_ivf_target_cluster_rows: Annotated[int, LIVE] = Field(
+        default=10_000, ge=1_000, le=1_000_000
+    )
+    # Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a
+    # build's recall check raises it for the namespace.
+    vector_ivf_codes_multiplier: Annotated[int, LIVE] = Field(default=50, ge=1, le=100)
+    # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
+    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it.
+    vector_method_threshold_documents: Annotated[int, LIVE] = Field(
+        default=2_200_000, ge=10_000, le=50_000_000
+    )
+    # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet.
+    vector_method_threshold_memory: Annotated[int, LIVE] = Field(
+        default=1_070_000, ge=10_000, le=50_000_000
+    )
+    # The scan threshold of a code branch's chunks, summaries and answers, 10,000 to
+    # 50,000,000. Reserved: nothing reads it yet.
+    vector_method_threshold_code: Annotated[int, LIVE] = Field(
+        default=1_070_000, ge=10_000, le=50_000_000
+    )
+    # The scan threshold of conversations and session summaries, 10,000 to 50,000,000.
+    # Reserved: nothing reads it yet.
+    vector_method_threshold_conversations: Annotated[int, LIVE] = Field(
+        default=1_070_000, ge=10_000, le=50_000_000
+    )
+    # The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it
+    # yet.
+    vector_method_threshold_entities: Annotated[int, LIVE] = Field(
+        default=1_070_000, ge=10_000, le=50_000_000
+    )
+    # The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads
+    # it yet.
+    vector_method_threshold_tracker: Annotated[int, LIVE] = Field(
+        default=1_070_000, ge=10_000, le=50_000_000
+    )
+    # The scan threshold of categories, query nodes and events, 10,000 to 50,000,000.
+    # Reserved: nothing reads it yet.
+    vector_method_threshold_other: Annotated[int, LIVE] = Field(
+        default=1_070_000, ge=10_000, le=50_000_000
+    )
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
     # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.
@@ -3955,6 +4006,14 @@ class KnowledgeSettings(BaseModel):
     # write keeps its strong links first; the rest are counted in the source's
     # `links_capped`, not stored.
     knowledge_links_per_item_max: Annotated[int, LIVE] = Field(default=2_000, ge=100, le=20_000)
+    # The links one read page takes per address key of an item, past the links a read
+    # wants, 10 to 100,000: a larger page reads a busy item in fewer statements.
+    knowledge_links_hub_degree: Annotated[int, LIVE] = Field(default=200, ge=10, le=100_000)
+    # The most nodes one links read answers, the item read included, 100 to 20,000; past
+    # it the graph is cut with reason `nodes` and a `next` that reads on.
+    knowledge_links_traverse_max_nodes: Annotated[int, LIVE] = Field(
+        default=2_500, ge=100, le=20_000
+    )
     # Days a retired entity record still resolves its address, 1 to 3,650; a record
     # retired longer ago reads as absent.
     knowledge_entity_catalog_history_days: Annotated[int, LIVE] = Field(default=180, ge=1, le=3650)
@@ -4413,9 +4472,11 @@ class MemorySettings(BaseModel):
     # (a live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
     # flagged `conflicted`) against its nearest peers in one LLM call, then retires,
     # flags or clears. Unset, it is resolved at load: off when the LLM provider or
-    # conflict_resolver_model's provider is `fake`, else on (without the key, writes are
-    # marked and judged once it is set); true / false force it. ~$0.005 per judged write
-    # on gpt-6.1-sol.
+    # conflict_resolver_model's provider is `fake` or `none`, else on (without the key,
+    # writes are marked and judged once it is set), and over LOOM_LLM_PROVIDER=none again
+    # once a Models & keys configuration is in force. true / false force it, and true
+    # under LOOM_LLM_PROVIDER=none refuses to load. ~$0.005 per judged write on
+    # gpt-6.1-sol.
     memory_conflict_resolver_enabled: bool = False
     # Peers down to this cosine (same memory_type) mark a write for the resolver and
     # join the cluster it is judged in. The cosine `conflicted` flag stays at the
@@ -5944,13 +6005,17 @@ class ModelSettings(BaseModel):
     name (`claude*` → Anthropic, `gpt*` / o-series → OpenAI), so any job can run on
     either provider when its API key is set; `llm_model` itself, or a name with no such
     prefix, runs on `llm_provider` (`provider_of`). "" means the job uses `llm_model`.
+    Under LOOM_LLM_PROVIDER=none the LLM job models (`llm_model`, `llm_fallback_model`
+    and each job's own) are unused, since no job calls one; the embedding model, and the
+    assistant's settings for the dashboard's Ask AI (`assistant_*`), still apply.
     """
 
     # --- defaults ---------------------------------------------------------------
     # The deployment's LLM: memory extraction, rerank and every job whose own model
     # setting (the other *_model settings) is left "". Empty takes the resolved
     # provider's default model (gpt-6-luna / claude-sonnet-5-5 /
-    # qwen3:4b-instruct-2507-q4_K_M / fake-echo-1).
+    # qwen3:4b-instruct-2507-q4_K_M / fake-echo-1); it stays "" under
+    # LOOM_LLM_PROVIDER=none, which refuses to load with one set.
     llm_model: str = ""
     # The assistant's model, required for real providers. The fake route defaults to fake-echo-1.
     assistant_model: Annotated[str, LIVE] = ""
@@ -5969,8 +6034,10 @@ class ModelSettings(BaseModel):
     # configuration and never fall back. "" = fail the op.
     llm_fallback_model: str = ""
     # Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no
-    # network or key; production uses text-embedding-3-* (OPENAI_API_KEY). Change
-    # it together with `embedding_dim`; a new embedding space needs a full re-embed.
+    # network or key and ranks by character overlap; the stack's env files name local
+    # (bge-small on CPU), and text-embedding-3-* needs OPENAI_API_KEY, without which
+    # the server refuses to start. Change it together with `embedding_dim`; a new
+    # embedding space needs a full re-embed.
     embedding_model: str = "fake-ngram-3072"
     # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
     # (relative: under the working directory), one directory per alias and revision; a
@@ -6135,8 +6202,8 @@ class NamespaceSettings(BaseModel):
         "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
     )
     # Comma-separated name prefixes of throwaway harness namespaces: stamped
-    # `kind = 'bench'` by `namespace.register` (when no kind is given) and a
-    # token's first write, and scanned by `namespaces-gc`.
+    # `kind = 'bench'` on a new name by `namespace.register` (when no kind is given)
+    # and by a token's first write, and scanned by `namespaces-gc`.
     namespace_bench_prefixes: str = (
         "lme-,mb-,td-,locomo-,kcurve-,wpath-,bench-,ma-verbatim-,mab-,musique-"
     )
@@ -6285,6 +6352,53 @@ class ObservabilitySettings(BaseModel):
     compliance_export_max_bytes: Annotated[int, LIVE] = Field(
         default=2_147_483_648, ge=67_108_864, le=21_474_836_480
     )
+    # The security canary: a round per interval of requests the deployment must refuse,
+    # sent to public_base_url as sa:loom-canary. Off: only `loom doctor --security` runs one.
+    security_canary_enabled: Annotated[bool, LIVE] = False
+    # The org that holds the canary's principal and its two namespaces. '' with the canary
+    # on: no round runs, and Health warns security_canary_org_unset.
+    security_canary_org: Annotated[str, LIVE] = ""
+    # JSON array of the canary's two namespaces: A, which the principal reads, then B,
+    # which it must not. A name that already holds anything not the canary's is never used.
+    security_canary_namespaces: Annotated[str, JsonArray, LIVE] = (
+        '["loom-canary-a", "loom-canary-b"]'
+    )
+    # Seconds between two scheduled security canary rounds, 3600 to 604800.
+    security_canary_interval_s: Annotated[int, LIVE] = Field(default=86400, ge=3600, le=604800)
+    # A round's deadline, seconds; a check it did not finish is not_run. The revoked-token
+    # check first waits jwt_revocation_cache_ttl_seconds plus 5 s.
+    security_canary_round_timeout_s: Annotated[int, LIVE] = Field(default=300, ge=30, le=1800)
+    # The most probe requests one round sends, 5 to 30, plus the removal of any webhook a
+    # probe registered; a check past it is not_run (request_cap).
+    security_canary_round_requests_max: Annotated[int, LIVE] = Field(default=30, ge=5, le=30)
+
+    @field_validator("security_canary_namespaces")
+    @classmethod
+    def _check_canary_namespaces(cls, value: str) -> str:
+        from server.core.naming import fits_namespace, is_reserved_name, is_sso_namespace_name
+        from server.core.principals import COLLECTION_PREFIX
+
+        names = json.loads(value or "[]")
+        if (
+            not isinstance(names, list)
+            or len(names) != 2
+            or not all(isinstance(n, str) for n in names)
+            or names[0] == names[1]
+        ):
+            raise ValueError("security_canary_namespaces names exactly two distinct namespaces")
+        for name in names:
+            if (
+                not fits_namespace(name)
+                or is_reserved_name(name)
+                or is_sso_namespace_name(name)
+                or name.startswith((COLLECTION_PREFIX, "personal-"))
+            ):
+                raise ValueError(
+                    f"security_canary_namespaces: {name!r} is no name for an ordinary "
+                    "namespace (lowercase letters, digits and hyphens; not a collection, "
+                    "personal, single sign-on, mirror or code store name)"
+                )
+        return value
 
     # OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and
     # `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same
@@ -7222,14 +7336,18 @@ class ProviderSettings(ModelSettings):
     # (loom.embedder_calibration), so every replica serves the same gates.
     calibration_refresh_seconds: float = 60.0
 
-    # "openai" | "anthropic" | "bedrock" | "vertex" | "local" | "fake"; "" = infer from
-    # LOOM_LLM_MODEL's name or provider prefix, then from the API keys present, then fake.
-    # An explicit value wins. Bedrock and Vertex require a model and deployment credentials.
+    # "openai" | "anthropic" | "bedrock" | "vertex" | "local" | "fake" | "none"; "" = infer
+    # from LOOM_LLM_MODEL's name or provider prefix, then from the API keys present, then
+    # fake. An explicit value wins. Bedrock and Vertex require a model and deployment
+    # credentials. "none" runs no server-side LLM: LLM workers wait, memory.ask answers
+    # retrieval_only, and ops that only call an LLM refuse 409 LLM_DISABLED.
     # Run `make bench-quick` before making anthropic a default.
     llm_provider: str = ""
-    # A fake or key-less provider is a `warn` in /v1/health `problems`; true
-    # (production) makes it an `error` and `status: degraded`, which preflight
-    # and monitors catch. Never changes the HTTP code (503 is ClickHouse-only).
+    # A fake provider or a key-less LLM is a `warn` in /v1/health `problems`; true
+    # (production) makes it an `error` and `status: degraded`, which preflight and
+    # monitors catch. An embedder without its key refuses to start whatever this
+    # says. LOOM_LLM_PROVIDER=none is no fake and lists nothing. Never changes the
+    # HTTP code (503 is ClickHouse-only).
     require_real_providers: bool = False
     # What decided `llm_provider` — "LOOM_LLM_PROVIDER" when
     # explicit, else the evidence ("LOOM_LLM_MODEL=…", "OPENAI_API_KEY is set",
@@ -7451,6 +7569,8 @@ class ProviderSettings(ModelSettings):
             raise ValueError("LOOM_LLM_PROVIDER=bedrock requires LOOM_LLM_MODEL")
         if resolved.provider == "vertex" and not resolved.model:
             raise ValueError("LOOM_LLM_PROVIDER=vertex requires LOOM_LLM_MODEL")
+        if resolved.provider == "none" and resolved.model:
+            raise ValueError("LOOM_LLM_PROVIDER=none takes no model: unset LOOM_LLM_MODEL")
         if self.assistant_provider == "vertex" and not self.assistant_model.strip():
             raise ValueError("LOOM_ASSISTANT_PROVIDER=vertex requires LOOM_ASSISTANT_MODEL")
         if "vertex" in (resolved.provider, self.assistant_provider):
@@ -7484,6 +7604,19 @@ class ProviderSettings(ModelSettings):
     def llm_provider_source(self) -> str:
         """The evidence behind `llm_provider`, for logs."""
         return self._llm_provider_source
+
+    def llm_disabled(self) -> bool:
+        """True under LOOM_LLM_PROVIDER=none: no server-side LLM job runs
+        (Ask AI keeps LOOM_ASSISTANT_PROVIDER). Read at call time, so a model
+        configuration saved or reset at runtime holds from the next pass or request once
+        it is applied (a save that queues a rebuild, once the rebuild commits)."""
+        return self.llm_provider == "none"
+
+    def dashboard_embedding(self) -> bool:
+        """True while a configuration saved in Settings → Models & keys sets the embedding
+        settings (`provider_runtime.apply_configuration`), with an LLM or without one: an
+        embedding-only save keeps the environment's LLM and its source."""
+        return self._dashboard_embedding
 
     # Reasoning effort sent to OpenAI models. "" = the lowest the model accepts
     # (learned from its refusals, see server/llm/traits.py); set to pin one value
@@ -8125,7 +8258,8 @@ class StorageSettings(BaseModel):
     # Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under
     # the Postgres authority with document_object_store=s3, compiler-tier upload parts sit
     # beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7
-    # days after they are written.
+    # days after they are written. A governance journal on the bucket sits beside it under
+    # `<prefix>-governance-journal/`.
     document_s3_prefix: str = "loom/originals"
     # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.
     document_s3_endpoint_url: str = ""
@@ -8143,6 +8277,14 @@ class StorageSettings(BaseModel):
     # document_object_store is s3, else Postgres under the Postgres memory authority, else
     # none, and no governance outbox row is written. Read at startup.
     governance_journal_store: Literal["", "bucket", "postgres"] = ""
+    # The failure domain the journal store sits in, as the operator declares it (another
+    # zone or account for a bucket, another cluster for Postgres). Shown by Health and
+    # loom doctor; empty or "clickhouse" reports the recovery target as not met. Read at
+    # startup.
+    governance_journal_failure_domain: str = Field(default="", max_length=200)
+    # Days each bucket journal object is kept under compliance-mode object lock: at least
+    # the longest backup retention. Read at startup.
+    governance_journal_object_lock_days: int = Field(default=400, ge=1, le=36_500)
 
     # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
@@ -8167,8 +8309,9 @@ class StorageSettings(BaseModel):
     # thread's title, metadata and run_id are deleted too, once unchanged for this long
     # with no turn of the thread left; ClickHouse-only keeps them.
     retention_conversations_days: int = 0
-    # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are in
-    # use: a table TTL deletes rows a hold keeps.
+    # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf`) are kept; 0 =
+    # forever. Leave it unset while legal holds are in use: a table TTL deletes rows a hold
+    # keeps.
     retention_chunks_days: int = 0
     # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
     # Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps.
@@ -9439,9 +9582,18 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "grants.create": 50,
     # A mail server's round trip when an invitation or notice is emailed.
     "grants.invite": 3000,
-    "grants.list": 80,
+    # Two statements, or three when an alias is found: the verified aliases at the addresses
+    # granted on the namespace, their admission, then the folded page. Against a local
+    # server, a namespace of 2,000 grants in an org of 20,000 accounts, 200 calls in process
+    # after 20 warm-up calls measured p50 67 to 84 ms and p99 85 to 106 ms over seven runs.
+    "grants.list": 150,
     "grants.list_invites": 80,
     "grants.pending_for_me": 150,
+    # grants.list's statements, the aliases at up to 500 spellings among them, read past
+    # another replica's write. Measured as grants.list, 500 spellings a call: p50 78 to
+    # 93 ms, p99 98 to 218 ms over seven runs (median 161 ms), the statements' own p99 71 ms
+    # over 1,000 calls; the rest of the tail is building and reading 500 rows in process.
+    "grants.resolve": 250,
     "grants.revoke": 80,
     "grants.share_agent": 80,
     "grants.unshare_agent": 80,
@@ -9624,7 +9776,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The row read, with the document's open marks and parse record read beside it; a
     # document with an open code mark then reads its repositories' code reads and check
     # states, never its tracking sections. A meeting or chat document's read is the
-    # `discussion` or `turns` shape.
+    # `discussion` or `turns` shape, and a read with `links` the `links` shape.
     "knowledge.get": 30,
     # One read of the anchors on a path's point ranges, then four keyed reads of the page.
     "knowledge.covering": 150,
@@ -9889,7 +10041,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.import": 30000,
     # ~50 sections × per-section memory.set; embed-on-write dominates.
     "memory.import_curated": 30000,
-    # one embed_many over ≤256 chunks + two synchronous inserts
+    # One embed_many over at most 256 chunks and two synchronous inserts, after the reads
+    # that leave out what a previous deletion refuses, one for the chunks and one for the
+    # digests: a probe for each `(org, namespace, user_id)` group of the items when nothing
+    # is refused, about 2 * log2(n) more for each refused item of n, so a call with many
+    # refused items exceeds this budget.
     "memory.import_evidence": 30000,
     # Eight reads per view (two of them the citation read, by sort key), the ledger and
     # the namespace's retention, plus the guide, the categories, the access check and,
@@ -10498,7 +10654,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # document it served from its source: the reads, then one upstream read of each
     # document served, side by side, each stopped at the default
     # `knowledge_live_search_timeout_s` (5 s). Not measured.
-    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600, "fresh": 5100},
+    # "links": a read with `links`, of any document: the reader's scope (its fan-out, its
+    # mirror plan and its label scope), the relation index and the item's own aliases,
+    # then for each page of its links one end read per 128 address keys, one alias read,
+    # the head reads of their ends and asserters and the access checks of mirrored
+    # copies, and one read of the served nodes' source kinds. Priced at the bound the
+    # slow-tier test holds a 120-link read to at p95; not measured at p99.
+    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600, "fresh": 5100, "links": 300},
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
     # "deleted": a page of deleted documents (`deleted_only`): the page, its removal

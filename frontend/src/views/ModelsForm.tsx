@@ -234,6 +234,13 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
               </p>
             </div>
           )}
+          {llm && environment?.provider === "none" && (
+            <p className="text-sm text-text-muted sm:col-span-2">
+              Unless LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED is set or LOOM_CONFLICT_RESOLVER_MODEL names a fake model,
+              saving an LLM over the server's LOOM_LLM_PROVIDER=none also turns on conflict resolution. It runs on
+              LOOM_CONFLICT_RESOLVER_MODEL, which this form does not set, and needs that model's provider key.
+            </p>
+          )}
           <Select
             label="Embedding provider"
             disabled={embeddingLocked}
@@ -312,7 +319,8 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
         )}
         <p className="text-sm text-text-muted">
           LLM and embedding models are configured separately. Bedrock uses the deployment's AWS credentials and local
-          models need no key; no AWS access keys are saved here. Other providers use API keys.
+          models need no key; no AWS access keys are saved here. An OpenAI-compatible endpoint takes a key only if it
+          asks for one. Other providers use API keys.
         </p>
         {configuration.embedding.provider === "local" && (
           <p className="text-sm text-text-muted">

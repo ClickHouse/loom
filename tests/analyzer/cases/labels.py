@@ -116,6 +116,21 @@ async def _keys_and_decision_tally(ch: RecordingCH, c: dict[str, Any]) -> None:
     await decisions_by_document(ORG, NS, ["docs/a.md"], scope=WHOLE_NAMESPACE, ch=ch)
 
 
+async def _by_id(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads by id that resolve versions with argMax, which select the newest version's
+    label columns and test them in the HAVING, and the id resolution of one namespace and
+    of every namespace, which selects them to judge each head."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import conflicts, reads
+
+    ids = ["00000000-0000-0000-0000-000000000001"]
+    await reads.statuses_by_ids(ORG, NS, ids, scope=WHOLE_NAMESPACE, ch=ch)
+    await reads.versions_by_ids(ORG, NS, ids, scope=WHOLE_NAMESPACE, ch=ch)
+    await conflicts.ids_in_scope(ch, ORG, NS, ids, WHOLE_NAMESPACE)
+    await reads.live_heads(ORG, ids, [NS], strong=True, ch=ch)
+    await reads.live_heads(ORG, ids, strong=True, ch=ch)
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -145,5 +160,8 @@ def cases() -> list[Case]:
             _under_forms(_keys_and_decision_tally),
             {"label": FORMS},
         )
+    )
+    out.append(
+        Case("label.by_id", "server.memory.store.reads", _under_forms(_by_id), {"label": FORMS})
     )
     return out

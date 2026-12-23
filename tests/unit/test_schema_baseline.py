@@ -437,7 +437,10 @@ def test_the_journal_files() -> None:
         "358_compliance_exports.sql",
         "359_slack_mining_notice_gate.sql",
         "360_sql_views_leave_out_shadows.sql",
-        "361_erasure_receipts.sql",
+        "361_chunk_ivf.sql",
+        "362_security_canaries.sql",
+        "363_vector_centroids.sql",
+        "364_erasure_receipts.sql",
     ]
 
 
@@ -542,18 +545,63 @@ def test_memory_content_tables_carry_no_ttl_unless_transient() -> None:
 # whatever the number of tenants, so a namespace's rows share parts with other tenants'
 # and a mutation walks a fixed number of partitions.
 TENANT_BUCKETED = {"chunk_terms": "cityHash64(org, namespace) % 16"}
+# Tables partitioned by a column whose default places the tenant: a tenant shares one of
+# a fixed number of hashed buckets until it is given a band of its own, which owns a fixed
+# number of partitions. The partitions follow the bands given, never the tenants.
+TENANT_BANDED = {"chunk_ivf": "if(band = 0, cityHash64(org, namespace) % 64, band + (cid % 8))"}
+_BAND_RULE = re.compile(
+    r"if\(band = 0, cityHash64\(org, namespace\) % (\d+), band \+ \(cid % (\d+)\)\)"
+)
+_TENANT = re.compile(r"\b(org|namespace)\b")
+
+
+def _tenant_partitions(ddls: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Of these tables' DDL: those partitioned by an expression that names the tenant, and
+    those partitioned by one column whose default names it, with that default."""
+    by_expression, by_column = {}, {}
+    for name, text in ddls.items():
+        m = re.search(r"^PARTITION BY (.+)$", text, re.M)
+        if m is None:
+            continue
+        if _TENANT.search(m.group(1)):
+            by_expression[name] = m.group(1)
+        elif column := re.fullmatch(r"`?(\w+)`?", m.group(1)):
+            default = re.search(
+                rf"^\s*`{column.group(1)}` .+? (?:DEFAULT|MATERIALIZED|ALIAS) (.+?),?$", text, re.M
+            )
+            if default and _TENANT.search(default.group(1)):
+                by_column[name] = default.group(1)
+    return by_expression, by_column
+
+
+def _bounded_band(rule: str) -> bool:
+    """A band rule of at most 100 shared buckets and 8 partitions a band."""
+    m = _BAND_RULE.fullmatch(rule)
+    return m is not None and int(m.group(1)) <= 100 and int(m.group(2)) <= 8
 
 
 def test_no_table_gains_a_partition_per_tenant() -> None:
-    partitioned = {}
-    for name in tables():
-        m = re.search(r"^PARTITION BY (.+)$", ddl(name), re.M)
-        if m and re.search(r"\b(org|namespace)\b", m.group(1)):
-            partitioned[name] = m.group(1)
-    assert partitioned == TENANT_PARTITIONED | TENANT_BUCKETED
+    by_expression, by_column = _tenant_partitions({name: ddl(name) for name in tables()})
+    assert by_expression == TENANT_PARTITIONED | TENANT_BUCKETED
     for name, by in TENANT_BUCKETED.items():
         buckets = re.fullmatch(r"cityHash64\([\w, ]+\) % (\d+)", by)
         assert buckets and int(buckets.group(1)) <= 100, (name, by)
+    assert by_column == TENANT_BANDED
+    assert all(_bounded_band(rule) for rule in TENANT_BANDED.values())
+
+
+def test_the_partition_guard_finds_a_column_that_places_the_tenant() -> None:
+    """A table partitioned by another column whose default names the tenant is found, and
+    a band of more than 8 partitions is refused."""
+    table = (
+        "CREATE TABLE IF NOT EXISTS loom.t\n(\n    `org` String,\n"
+        "    `p` UInt64 DEFAULT cityHash64(org),\n    `kind` String\n)\n"
+        "ENGINE = MergeTree\nPARTITION BY {by}\nORDER BY org"
+    )
+    assert _tenant_partitions({"t": table.format(by="p")}) == ({}, {"t": "cityHash64(org)"})
+    assert _tenant_partitions({"t": table.format(by="kind")}) == ({}, {})
+    assert not _bounded_band("if(band = 0, cityHash64(org, namespace) % 64, band + (cid % 64))")
+    assert not _bounded_band("cityHash64(org, namespace)")
 
 
 def test_vector_indexes_are_declared_only_on_index_tables() -> None:

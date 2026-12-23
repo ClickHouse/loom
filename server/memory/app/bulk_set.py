@@ -14,7 +14,7 @@ from contextlib import nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
-from server.core import org_quota, pg, pg_lease
+from server.core import label_scope, org_quota, pg, pg_lease
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -114,6 +114,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     write_recheck,
 )
+from server.memory.store.sql import with_label
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -185,8 +186,14 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     await org_quota.refuse(input.org, org_quota.MEMORIES, len(new_keys))
     state.deleted_heads = {key[5]: r for key, r in held.items() if r.tombstoned_at is not None}
     state.existing_ids = {k: str(r.memory_id) for k, r in rows.items() if r.memory_id}
+    # A head the caller's label scope leaves out restates no value, as on memory.set: its
+    # key holds "", which no entry's hash equals, so its lock and pin refuse every entry
+    # they would refuse a new value.
+    label = await label_scope.scope(input.org, [input.namespace])
     state.existing_sha = {
-        k: hash_text(r.content_sha256) for k, r in rows.items() if r.content_sha256
+        k: hash_text(r.content_sha256) if label_scope.admits(r, label) else ""
+        for k, r in rows.items()
+        if r.content_sha256
     }
     state.existing_pinned = {k: bool(r.pinned) for k, r in rows.items()}
     state.existing_created = {k: r.created_at for k, r in rows.items() if r.created_at}
@@ -259,7 +266,6 @@ async def _bulk_identity_dupes(
             _shas = sorted({_content_sha256(entry.value) for entry in input.entries})
             params: dict[str, Any] = {
                 "org": input.org,
-                "ns": input.namespace,
                 "agent": input.agent,
                 "uid": input.user_id,
                 "shas": _shas,
@@ -267,10 +273,15 @@ async def _bulk_identity_dupes(
             }
             # Under own_session the keeper must be in the caller's session too.
             in_scope = scope_and(request_scope(), params)
+            # A row the caller's label scope leaves out is no keeper, as it is no peer of
+            # memory.set's conflict check: the entry lands and names no hidden key.
+            label = await label_scope.scope(input.org, [input.namespace])
             # The hash filter only narrows the keys: each key's newest version is
             # compared, so a superseded version not yet merged away is never a keeper.
+            # The namespace names prune both reads; the label condition judges that
+            # newest version.
             identity = (
-                "org = {org:String} AND namespace = {ns:String}"
+                "org = {org:String} AND /*key*/"
                 " AND agent = {agent:String} AND user_id = {uid:String}" + in_scope
             )
             # Under Postgres a keeper written a moment ago answered at its commit, before
@@ -288,27 +299,32 @@ async def _bulk_identity_dupes(
                 if pg.enabled()
                 else []
             )
-            _rows = await ch.query_all(
-                f"""
-                SELECT argMax(content_sha256, version) AS head_sha, session_id, memory_key,
-                       toString(argMax(memory_id, version)) AS memory_id,
+            sql = f"""
+                SELECT namespace, argMax(content_sha256, version) AS head_sha, session_id,
+                       memory_key, toString(argMax(memory_id, version)) AS memory_id,
                        argMax(memory_type, version) AS memory_type,
-                       argMax(tags, version) AS head_tags
+                       argMax(tags, version) AS head_tags/*newest_label*/
                 FROM loom.memory
                 WHERE {identity}
                   AND (session_id, memory_key) IN (
                       SELECT session_id, memory_key FROM loom.memory
                       WHERE {identity} AND content_sha256 IN {{shas:Array(String)}}
                   )
-                GROUP BY session_id, memory_key
+                GROUP BY namespace, session_id, memory_key
                 HAVING head_sha IN {{shas:Array(String)}}
                    AND argMax(tombstoned_at IS NULL, version) = 1
                    AND argMax(status, version) IN {{live:Array(String)}}
+                   AND /*label*/
                 ORDER BY head_sha, memory_key, session_id
                 SETTINGS select_sequential_consistency = 1
-                """,
-                params=params,
-            )
+                """
+            # A keeper is a row of the batch's own namespace: the entry is reinforced
+            # there, and a readable shadow's row carries labels the entry would not.
+            _rows = [
+                r
+                for r in await ch.query_all(with_label(sql, label, params), params=params)
+                if r["namespace"] == input.namespace
+            ]
             if pg.enabled():
                 # Every keeper found is checked against its head on the authority; the
                 # same keeper wins whichever read found it (ClickHouse's order).
@@ -318,6 +334,7 @@ async def _bulk_identity_dupes(
                         _rows + unpublished,
                         key=lambda r: (hash_text(r["head_sha"]), r["memory_key"], r["session_id"]),
                     ),
+                    label,
                     statuses,
                 )
             for _r in _rows:
@@ -338,12 +355,14 @@ async def _bulk_identity_dupes(
 async def _keepers_on_the_authority(
     input: MemoryBulkSetInput,
     rows: list[dict[str, Any]],
+    label: label_scope.LabelScope,
     statuses: Sequence[str] = LIVE_STATUSES,
 ) -> list[dict[str, Any]]:
     """The keepers found (by ClickHouse, or among the undelivered revisions) whose head
-    on the authority still has one of `statuses` and holds those bytes: an entry is never
-    dropped as a copy of a value rewritten or deleted since, which ClickHouse may not
-    hold yet."""
+    on the authority still has one of `statuses`, holds those bytes and is one the
+    caller's label scope (`label`) admits: an entry is never dropped as a copy of a value
+    rewritten or deleted since, which ClickHouse may not hold yet, nor of a row the
+    caller cannot read."""
     keys = [
         (
             input.org,
@@ -368,6 +387,7 @@ async def _keepers_on_the_authority(
         if (h := heads.get(k)) is not None
         and str(h.get("status") or "active") in statuses
         and str(h.get("content_sha256") or "") == hash_text(r["head_sha"])
+        and label_scope.admits(h, label)
     ]
 
 

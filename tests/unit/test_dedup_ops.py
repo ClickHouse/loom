@@ -38,7 +38,7 @@ async def test_memory_dedup_list_enriches_with_canonical(
             ]
         ]
 
-    async def fake_canonical(org, mid, *, ch=None):
+    async def fake_canonical(org, namespace, mid, *, ch=None):
         return CanonicalRef.from_row(
             {
                 "memory_id": "canon-uuid-1",

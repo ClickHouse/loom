@@ -198,7 +198,7 @@ async def test_redact_scrubs_more_profile_versions_than_one_parameter_holds(monk
     async def head(*_a: Any, **_k: Any) -> _NewestHead:
         return _NewestHead()
 
-    monkeypatch.setattr("server.memory.store.get_by_key", head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", head)
 
     out = await curation.handle_memory_redact(
         MemoryRedactInput(org="o", memory_id=_SECRET, version=1, reason="pii")
@@ -236,7 +236,7 @@ async def test_a_locked_profile_refuses_the_redact_before_any_scrub(monkeypatch,
         raise AssertionError("nothing is scrubbed under a lock")
 
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", versions)
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "redact_versions", no_scrub)
     with pytest.raises(HTTPException) as e:
         await curation._profiles_built_from("o", HistoryTarget(**_TARGET_KW), _SECRET)
@@ -296,7 +296,7 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
         return ""
 
     monkeypatch.setattr(authz, "row_in_scope", in_scope)
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(curation, "_live_link_inputs", no_links)
     return ch
 
@@ -610,6 +610,7 @@ async def test_a_redacted_profile_head_leaves_render_and_profile_search(
         return ""
 
     monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(curation, "_live_link_inputs", no_links)
 
     render_input = ProfileRenderInput(

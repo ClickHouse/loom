@@ -196,7 +196,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # such a continuation sends, is what it names in `ignored_args`. One before
     # `machine_authored` serves the text bots and agents wrote, as `include` does, and one
     # before `fresh` the stored copy alone (a missing document answers no fresh field
-    # either way). A server that reads several documents answers them in `items`.
+    # either way). A server that reads several documents answers them in `items`. A deleted
+    # document answers no `graph` with `links`.
     "knowledge.get": {
         "chars": "",
         "draft": "",
@@ -206,6 +207,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "items": "items",
         "lines": "",
+        "links": "",
         "machine_authored": "",
         "reply_unit": "",
         "turns_cursor": "",
@@ -325,6 +327,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.demonstrate": {"page": ""},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
+    # A server a release behind answers no `embedding_models`, which a miss, an unchanged
+    # poll and a chunk key leave out too: `ignored_args` alone tells.
+    "memory.get": {"include_embedding_models": ""},
     # A server a release behind writes each entry with no end, so reads keep serving it,
     # and answers no `valid_to_written`.
     "memory.import": {"entries[].valid_to": "valid_to_written"},

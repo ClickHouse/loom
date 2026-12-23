@@ -290,7 +290,9 @@ only on the owner's request.
 
 A bench on fake providers measures nothing
 ([why](./methodology.md#fake-providers-make-scores-meaningless)). The stock `.env` pins
-fakes, so swap the provider block first:
+the fake LLM and the local embedder at 384 dimensions, so swap the provider block in
+before the first boot, or start from an empty ClickHouse (`make down-all`, or a fresh
+`dev/ci_start_clickhouse.sh` container): the tables keep the width they were created at.
 
 ```bash
 # .env — the provider block the published results ran under
@@ -299,7 +301,7 @@ LOOM_EMBEDDING_DIM=3072
 LOOM_LLM_PROVIDER=openai
 LOOM_LLM_MODEL=gpt-4o-mini
 OPENAI_API_KEY=sk-...
-LOOM_REQUIRE_REAL_PROVIDERS=true   # a fake or key-less provider makes /v1/health "degraded"
+LOOM_REQUIRE_REAL_PROVIDERS=true   # a fake provider or a key-less LLM makes /v1/health "degraded"
 ```
 
 Start it (`make server` runs `:7777` from source; `make dev` builds the compose stack) and
@@ -466,7 +468,7 @@ export LOOM_MEMORY_ASK_RECENCY_WEIGHT=0
 export LOOM_LLM_PROVIDER=local LOOM_LOCAL_LLM_BASE_URL=http://127.0.0.1:17998/v1
 export LOOM_LLM_MODEL=stub
 export LOOM_EMBEDDING_PROVIDER=compatible LOOM_EMBEDDING_BASE_URL=http://127.0.0.1:17998/v1
-export LOOM_EMBEDDING_MODEL=stub-trigram LOOM_EMBEDDING_DIM=1024 LOOM_EMBEDDING_API_KEY=stub
+export LOOM_EMBEDDING_MODEL=stub-trigram LOOM_EMBEDDING_DIM=1024
 export LOOM_RERANK_ENDPOINTS_JSON='{"stub": "http://127.0.0.1:17998/rerank"}'
 export LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD)
 ```
@@ -608,11 +610,45 @@ knows the two runs cannot measure:
   (`--arm-field rewrite`) on a deployment that turns it on;
 - `memory_search_hyde_timeout_s`, which on a document search only the rewrite leg's model
   call reads: a call it cuts off gives no answer, so the leg is served off and the run
-  fails, and no harness run measures it.
+  fails, and no harness run measures it;
+- `search_fusion_weights` and `search_fusion_rrf_k` in runs that rank by one leg
+  (`search_mode: lexical`, or `semantic` without `rewrite: "on"`), which fuses nothing:
+  run each arm in hybrid mode, the default;
+- `search_prior_max_boost` in runs whose `prefer` names neither `current` nor
+  `authoritative`, the priors it bounds: run each arm with `--param prefer` naming one,
+  over documents that a source grade, a replacement or an archive tells apart;
+- `search_prior_recent_half_life_days` in runs whose `prefer` does not name `recent`, in
+  runs that rank by one leg, which serves the recency leg off, or under a recorded
+  `search_fusion_weights` that weighs the recency leg 0: run each arm in hybrid mode with
+  `--param prefer` naming `recent` and a recency weight above 0, over passages of
+  different ages.
 
-It checks no other setting: a weight of `search_fusion_weights` for a leg the runs never
-fire, or `search_prior_max_boost` on documents that no source grade, replacement or
-archive tells apart, changes no hit and still passes.
+Two runs whose recorded values the server serves as one value are refused as one arm,
+together with anything else the gate knows they cannot measure, and a refusal names every
+condition the recorded params and settings show unmet, so the rerun it asks for is not
+refused in turn: fusion weights in runs of one leg whose changed legs a hybrid run would
+not fuse either are refused with the hybrid runs that would fuse them, and a half-life
+arm with the fixes for each of its three conditions. A recorded `search_fusion_weights`
+that is not a string the server serves, as only a hand-edited report holds, is refused by
+name.
+
+Once both runs recorded `search_fusion_weights`, the gate reads the two values as the
+server does, a leg not named weighing 1, so two spellings of one set of weights are one
+arm. It refuses a change that weighs only legs the runs do not fuse, and names the runs
+that would fuse them. The runs do not fuse `live`, which no document search fuses; the
+lexical, exact-key and literal legs outside hybrid mode; the lexical leg under
+`lexical_weight: 0`; the literal leg without `literal: "auto"`, the default of
+`search.query` but not of `knowledge.search`, or when both reports count no query whose
+literal passes ran (`literal_ran: 0`), which asks for queries that name an identifier;
+the recency leg without `prefer: ["recent"]`; the rewrite leg without `rewrite: "on"`.
+
+It checks no other setting, nor what else the queries or the corpus decide: a weight for
+the exact-key leg when no query names a key, `search_prior_max_boost` on documents that
+no source grade, replacement or archive tells apart, as in either harness's corpus, or
+`search_prior_recent_half_life_days` or the `recency` weight on passages of one age,
+changes no hit and still passes. So does a change that multiplies the weight of every leg
+the runs fuse by one factor: it moves no hit in them, though it weighs those legs against
+the others anew, such as against the literal leg that `search.query` fuses by default.
 
 A field arm needs both reports to carry the knob's value in `params`
 (`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without one, `none`
@@ -1192,7 +1228,8 @@ and assigned traffic class; exit 0 means at least one call succeeded.
 replayed `assistant.ask` calls the server's model, so the run takes a spend cap and
 stops starting requests once the org's recorded provider spend reaches it. Point it at a
 private ClickHouse the run may load, and at a server from source with auth on,
-background workers off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072`:
+background workers off, `LOOM_EMBEDDING_MODEL=fake-ngram-3072` and
+`LOOM_EMBEDDING_DIM=3072`:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \

@@ -138,12 +138,18 @@ The integration suite runs against a live server, the way CI's `integration` job
 
 ```bash
 uv pip install --python .venv/bin/python --no-deps -e ./source_worker   # a test imports it
-bash dev/ci_start_clickhouse.sh                      # or the dev stack's ClickHouse
+bash dev/ci_start_clickhouse.sh                      # a ClickHouse of its own
+export LOOM_EMBEDDING_MODEL=fake-ngram-1024 LOOM_EMBEDDING_DIM=3072 LOOM_LLM_PROVIDER=fake
 make migrate
 LOOM_INSTANCE_LABEL=dev:$USER:tests LOOM_BACKGROUND_WORKERS=off make server &
 LOOM_BASE_URL=http://localhost:7777 make test-integration
 ```
 
+- The exported providers are CI's, which win over the stock `.env`'s local embedder: some
+  tests are calibrated to the fake embedder's vectors (`test_conflicts_stage.py` sets its
+  conflict threshold from them). The vector width is fixed when the tables are created, so
+  the suite runs on a ClickHouse of its own, not on the dev stack's, whose tables have the
+  `.env`'s width.
 - `tests/conftest.py` loads the repository's `.env` into the test process (filling only
   missing variables), so the tests and the server pick the same providers: rows written
   under one embedder are invisible to reads under another.
@@ -176,9 +182,17 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   the entries of `tests/mode_shapes.py`, and a change that takes one off a request path
   deletes its entry
   ([no impact between modes](../architecture/storage-authority.md#no-impact-between-modes)).
-- `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
+- `tests/integration/test_document_object_store_live.py` and
+  `tests/integration/test_governance_journal_bucket.py` also need an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
-  skips without it.
+  skip without it; the journal's cases need it to support object lock and create-if-absent
+  writes. `tests/integration/test_governance_journal_outage.py` needs that store and
+  `LOOM_PG_DSN`, and runs in the `integration-postgres` job.
+- `tests/integration/test_governance_journal_load.py` (`slow`) loads each journal store for
+  `LOOM_GOVERNANCE_JOURNAL_LOAD_S` seconds and skips without it. It needs the two-replica
+  stack (`dev/docker-compose.ch-replicas-2.yml`), `LOOM_PG_DSN`, that S3-compatible store
+  and `faketime` on the path; the nightly workflow (`.github/workflows/cell-nightly.yml`)
+  runs it for 600 seconds a store.
 - `tests/integration/test_read_op_parity.py` registers a live source on the test's
   ClickHouse for its `live.*` vectors, at the host `LOOM_CH_HOST` names (`127.0.0.1` when
   it is `localhost`): start the server with that host in `LOOM_LIVE_PRIVATE_HOSTS`, as CI's
@@ -270,9 +284,9 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   (or `dev/docker-compose.ch-replicas-3.yml`); the `two_replica_shape` and
   `three_replica_shape` fixtures in `tests/integration/_replica_shapes.py` create the
   replicated databases and start a server on the first replica, whose boot migrates them,
-  and a case may stop and start a replica. `two_replica_shape_pg` starts its server under
-  the Postgres authority, in databases of its own and a Postgres database it creates on
-  `LOOM_PG_DSN`'s server, and skips without `LOOM_PG_DSN`.
+  and a case may stop, kill and start a replica. `two_replica_shape_pg` starts its server
+  under the Postgres authority, in databases of its own and a Postgres database it creates
+  on `LOOM_PG_DSN`'s server, and skips without `LOOM_PG_DSN`.
   `docker compose -f <file> down -v` removes the stack.
 - **The oldest release.** The parts run on the release `latest` names. The
   `integration-oldest` job starts the newest patch release of the oldest minor Loom runs

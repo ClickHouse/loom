@@ -1203,7 +1203,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
-  `361_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
+  `364_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
   the last `loom` command of such a build stopped, or its last server when no such command
   ran after it (the file's `receipts_from`, below), and refuses a time later than now. The
   file holds every refusal fingerprint, the tombstone of each delete, clear and blacklist
@@ -1213,7 +1213,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   tombstone. It also names each erasure but a session's that the store completed and whose
   request is older than the ledger it reads, with its scope and its latest completion, by
   its `erasure.completed` receipt, which a saga writes before its completed row (a build
-  before migration 361 wrote it best effort after), or by its ledger row in the day before
+  before migration 364 wrote it best effort after), or by its ledger row in the day before
   the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
   and a refusal names no key: an expiry or a supersession of a key keeps a value its
   identity deleted under another key, and no time tells them apart (a `memory.clear`
@@ -1346,13 +1346,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 360 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 363 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga, and every build to 360 wrote any other saga's receipt the same way, so an
+  the saga, and every build to 363 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have no
   receipt once the ledger drops its row. The file holds erasures from the last beat of a
-  process of any build to 360 in `loom.instances`, which keeps it for good, plus the time
-  it may have run on after it, or from when migration `361_erasure_receipts.sql` was
+  process of any build to 363 in `loom.instances`, which keeps it for good, plus the time
+  it may have run on after it, or from when migration `364_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
   each saga it completes before its completed row. A `loom` command of such a build beats
@@ -1658,6 +1658,94 @@ skipped, the copy holding no such key or holding it deleted already, is not in i
 neither is an erasure the copy's ledger no longer keeps, but for a session's, whose
 completion the apply's run wrote to the copy's audit log. To restore a backup from before
 an earlier restore, apply the earlier restore's file first, then the later one.
+
+## Governance journal store
+
+The [governance journal](../architecture/governance-journal.md#the-journal-store) is the
+signed, append-only copy of every removal and governance change, which a restore reads to
+take out again what a removal took out after the point. Its store has to survive what
+ClickHouse loses, so it lives on the document bucket or in Postgres, never in ClickHouse.
+`governance_journal_store` names it (`bucket`, `postgres`, or `''` for the bucket when
+originals go to S3, else Postgres under the Postgres authority, else none), and
+`governance_journal_failure_domain` declares where it runs: another zone or account for
+the bucket, another cluster for Postgres. With an empty failure domain or one named
+`clickhouse`, `ops.health` and `loom doctor` warn that the recovery target is not met, and
+readiness passes. With no store (Loom Lite, or ClickHouse alone with originals outside S3),
+they warn the same way, and readiness lists `governance_journal` as failing, not required,
+which `ops.incidents` shows as a standing `warn` incident.
+
+On the document bucket the journal writes beside the originals, under
+`<LOOM_DOCUMENT_S3_PREFIX>-governance-journal/`: `seq/` holds the notes, 64 to an object,
+`id/` one marker per record, `control/` one per genesis, coverage or key rotation note, and
+`keys/data/` the month data keys. The bucket needs:
+
+- object lock and versioning, which object lock needs. A new bucket takes both at
+  creation (`--object-lock-enabled-for-bucket`, below). An existing bucket, such as one
+  that already holds the originals, takes versioning first and then object lock
+  ([upgrade step](upgrades.md#the-governance-journal-on-the-document-bucket));
+- no default retention rule, which would lock document originals an erasure must delete.
+  Each object under `seq/`, `id/` and `control/` is written once, create-if-absent, under a
+  compliance-mode retention of `governance_journal_object_lock_days` (400 by default; at
+  least the longest backup retention);
+- a bucket policy that lets only the server's identity put or delete objects under the
+  journal's prefix: `seq/`, `id/` and `control/`, whose lock a delete marker would hide,
+  and `keys/`, where any other writer could replace or destroy a month's data key;
+- the one-day noncurrent-version lifecycle on the document prefixes, with delete-marker
+  replication on a replicated bucket ([above](#the-portable-dump));
+- `keys/` outside the lock: a month's data key seals the person fields of that month's
+  records, so destroying the key leaves the notes whole and their person fields unreadable.
+  `loom secrets reseal` seals each key again under the current root, writing it only over
+  the version it read, and deletes its earlier versions.
+
+```bash
+aws s3api create-bucket --bucket acme-loom-documents --object-lock-enabled-for-bucket
+```
+
+A bucket without object lock refuses each locked write, the journal's first record
+included. Until it has object lock, `loom doctor` and `ops.health` fail the
+`governance_journal` check, and `LoomGovernanceJournalFailing` fires once the oldest
+outbox row is older than 60 seconds and keeps firing. The outbox keeps every row
+meanwhile, and the drainer journals each one once the bucket takes its writes. A store
+that cannot hold object lock, or does not refuse a second create-if-absent write, cannot
+hold the journal: under the Postgres authority, set `governance_journal_store` to
+`postgres`; with ClickHouse alone, move the originals to a bucket that can.
+
+In Postgres the journal is `loom.governance_journal`, with its head and the month data keys
+beside it. Triggers refuse every update, delete and truncate. An owner can disable them, so
+give the journal table to a role the server does not run as, and grant the server's role
+what it needs on it:
+
+```sql
+ALTER TABLE loom.governance_journal OWNER TO loom_journal_owner;
+GRANT SELECT, INSERT ON loom.governance_journal TO loom_server;
+```
+
+The head and the month data keys stay the server role's. The chain ends at the journal
+table's last row, so a head row moved off it fails verification, the drainer's passes and
+the health check. A later migration that changes the journal table runs as its owner.
+`loom doctor` warns while the server's role owns the table and fails while that role lacks a
+privilege it needs on any of the three tables. A Postgres store covers restores of
+ClickHouse only: a restore of that Postgres to an earlier point takes the journal back with
+it, and replays none of it.
+
+`loom doctor` prints a `governance_journal` line: the store, its genesis and coverage
+start, the declared failure domain, then the store's setup (object lock with no default
+retention, versioning and the create-if-absent refusal on a bucket; both triggers, the
+journal table's owner and the server role's privileges in Postgres), once the store
+answers. `FAIL` when the store is unreachable or misset, `WARN` when the recovery target is
+not met. Its `document_bucket_lifecycle` line checks the lifecycle rule.
+
+`loom reconcile` verifies the journal before any step: the key history whole, then each
+note from the last one appended an hour before the point, less the write margin, through
+the head. On the bucket an object of that range with a second version or a delete marker
+fails it too (`overwritten`), whatever its current version says. A journal that does not
+verify exits 4 and names the record and the fault, with the bucket object or the head row
+that shows a fault of the store; one that cannot be read exits 2; in both cases nothing is
+applied.
+
+`loom governance-journal export --out DIR` verifies the chain from record 1, then writes
+each note to `DIR/seq/<n>` and each audit key of the key history to `DIR/keys/<kid>.vkey`,
+so a third party checks the journal offline with a standard signed-note verifier.
 
 ## The Postgres journal and a ClickHouse restore
 

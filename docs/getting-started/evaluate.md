@@ -16,14 +16,14 @@ published claim.
 
 | Decision                                        | Data                                                           | Providers                                              | Typical output                                                                        |
 | ----------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------- |
-| Does Loom install and connect correctly?        | Four test facts and one document                               | Stock fake providers are enough                        | A fact survives a new session; source, history and audit rows appear in the dashboard |
+| Does Loom install and connect correctly?        | Four test facts and one document                               | Stock providers are enough                             | A fact survives a new session; source, history and audit rows appear in the dashboard |
 | Is memory useful for our agent?                 | 25–50 real questions with expected memory keys                 | Real embedder; real LLM for extraction or `memory.ask` | recall@k, rank@1, abstention, answer accuracy, latency and cost                       |
 | Is code intelligence useful for our repository? | Representative symbols, caller sets and issue-shaped questions | Real embedder; indexed repository                      | exact definitions, caller F1, file recall, abstention, tokens and latency             |
 | Can we reproduce a published result?            | The named public dataset and committed result artifact         | The pinned models or documented substitutes            | A comparable run with the same slice, reader, judge and search mode                   |
 
-Do not use the fake embedder (a checkout's `.env`) or the fake LLM to judge quality: they
+Do not use the fake embedder (`fake-ngram-*`) or the fake LLM to judge quality: they
 exist so the stack can boot without credentials and integration tests can be
-deterministic. The released stack's local embedder retrieves for real, so a first look at
+deterministic. The stock local embedder retrieves for real, so a first look at
 search is meaningful on it; judge answers and extraction with a real LLM.
 
 ## Before you run
@@ -60,7 +60,9 @@ quality.
 Pass only when the new session recalls the fact, the correction replaces the current
 answer, an unrelated question abstains, and the dashboard shows the writer and history.
 The result says nothing about production recall while health reports `fake_embedding` or
-`fake_llm`.
+`fake_llm`. With `llm_jobs_enabled: false` (`LOOM_LLM_PROVIDER=none`) the server extracts no
+facts, so recall rests on stored turns, explicit `memory.set` writes and the few facts a
+capture states without a model.
 
 ## 2. Evaluate your workload
 

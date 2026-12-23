@@ -1089,12 +1089,20 @@ def test_a_projected_list_entry_sends_no_stage_for_a_decided_row() -> None:
     assert lean(payload)["entries"] == [{"memory_key": "ci_cache", "value": "Pin exact versions"}]
 
 
+def _kinds_with_text(answer: dict[str, Any]) -> list[str]:
+    """The kinds of a worklist answer whose row carries any of the kind's text: why it
+    waits, the op and role that settle it, the role that lists it."""
+    text = ("reason", "settle_op", "settle_role", "listing_role")
+    return [k["kind"] for k in answer["kinds"] if any(name in k for name in text)]
+
+
 def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an assistant connection's `namespace.worklist` result is over the bound
     `Tools._request` refuses a result over, when its text and structured copies differ,
-    when its kind is not marked truncated, or when another connection's result is cut."""
+    when its kind is not marked truncated, when a kind it lists no row of carries its text,
+    or when another connection's result is cut or loses a kind's text."""
     import contextvars
 
     from server.observability.assistant_call import set_assistant_call
@@ -1121,17 +1129,21 @@ def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     assert 0 < len(structured["entries"]) < 5
     (row,) = (k for k in structured["kinds"] if k["kind"] == "upstream_changed")
     assert row["truncated"] is True
+    assert _kinds_with_text(structured) == ["upstream_changed"]
     whole = contextvars.copy_context().run(served, False)["structuredContent"]
     assert len(whole["entries"]) == 5
     (row,) = (k for k in whole["kinds"] if k["kind"] == "upstream_changed")
     assert row["truncated"] is False
+    assert _kinds_with_text(whole) == [k["kind"] for k in whole["kinds"]]
 
 
 def test_an_assistant_worklist_replay_is_cut_as_the_served_answer_was(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an idempotent replay of an assistant connection's `namespace.worklist`
-    call returns the stored answer whole, over the bound its first answer was cut to."""
+    call returns the stored answer whole, over the bound its first answer was cut to, or
+    with the text of a kind it lists no row of, which its first answer left out; or when
+    another connection's replay loses a row or a kind's text."""
     import contextvars
     from types import SimpleNamespace
 
@@ -1165,7 +1177,10 @@ def test_an_assistant_worklist_replay_is_cut_as_the_served_answer_was(
     cut = contextvars.copy_context().run(replayed, True)
     assert len(json.dumps(cut, ensure_ascii=False)) <= settings.assistant_max_tool_result_chars
     assert 0 < len(cut["entries"]) < 5
-    assert len(contextvars.copy_context().run(replayed, False)["entries"]) == 5
+    assert _kinds_with_text(cut) == ["upstream_changed"]
+    whole = contextvars.copy_context().run(replayed, False)
+    assert len(whole["entries"]) == 5
+    assert _kinds_with_text(whole) == [k["kind"] for k in stored["kinds"]]
 
 
 @pytest.mark.parametrize("op_name", ["memory.search", "knowledge.search"])

@@ -1607,13 +1607,20 @@ def _raw_content_values(row: Mapping[str, Any]) -> list[Any]:
     return values
 
 
+def raw_content_policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The policy row `insert_content_rows` checks for a raw content `row`: a caller that
+    leaves out the rows a deletion refuses (`without_forgotten`) asks about the same values
+    under the same identity as the insert's fence."""
+    return content_policy_row(row, _raw_content_values(row))
+
+
 async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]]) -> None:
     """Refuse raw content under the same policy checks as canonical memory. Under Postgres
     the send commits a content delivery row (`content_deliveries`) and takes no fence;
     under ClickHouse alone it holds the refusal fence."""
     if table not in {"loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections"}:
         raise ValueError("unsupported refusal-protected content table")
-    policy = [content_policy_row(row, _raw_content_values(row)) for row in rows]
+    policy = [raw_content_policy_row(row) for row in rows]
     if policy:
         async with publication(ch, policy, content=True):
             if table == "loom.memory_evidence":

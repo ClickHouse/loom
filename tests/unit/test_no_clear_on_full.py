@@ -98,6 +98,7 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/index/bootstrap.py::_MIRROR_JOBS": _PER_MIRROR,
     "server/code/app/index/compiler_tier.py::_unshared_logged": _PER_MIRROR,
     "server/code/app/index/compiler_tier.py::_last_runs": "code-keyed: a configured entry a compiler tier runs here, pruned to them at each pass",
+    "server/code/app/index/compiler_tier.py::_heap_caps_logged": "code-keyed: one per heap setting and the values the deployment sets",
     "server/code/app/index/maintainers.py::_UNSYNCED": "code-keyed: an operator entry whose sync waited for the registry's first read",
     "server/code/app/index/mirrors.py::_QUEUED": "in-flight: a mirror leaves when its clone starts",
     "server/code/app/index/mirrors.py::_MERGE_BELOW": "per-mirror: a ledger-merge cursor per mirror and entry on this host",
@@ -129,6 +130,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/fail_open.py::_FAIL_OPEN_SINCE_LOG": _CODE_KEYED,
     "server/core/fail_open.py::_FAIL_OPEN_TOTAL": _CODE_KEYED,
     "server/core/governance_journal.py::_WARNED": _CODE_KEYED,
+    "server/core/governance_journal_store.py::_OPENED": "code-keyed: one store per kind and mode",
     "server/core/grant_cache.py::_generation": "per-org: a change count per (org, kind), never dropped",
     "server/core/grant_cache.py::_loading": _IN_FLIGHT,
     "server/core/grant_cache.py::_marks": "per-org: a watermark mark per (org, kind), never dropped",
@@ -279,6 +281,7 @@ UNBOUNDED: dict[str, str] = {
     "server/tasks/workers/webhook_deliver.py::_warned_missing_secret": _CODE_KEYED,
     "server/tracker/app/similar.py::_BACKGROUND": _IN_FLIGHT,
     "server/tracker/domain/sources.py::_warned": _CODE_KEYED,
+    "server/workers/governance_journal_health.py::_GENESIS": "code-keyed: one per store kind",
     "server/workers/pg_publish_jobs.py::_after": "code-keyed: one org per publish kind",
     "server/workers/pg_publish_jobs.py::_partitions": "code-keyed: one entry per projection",
     "source_worker/loom_source_worker/sync.py::_claim_failed_logged_at": _CODE_KEYED,
@@ -317,6 +320,11 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/knowledge/app/turn_backfill.py::state.failures": (
         "the turn backfill's failure counts on a source's state row, at most FAILURES_KEPT:"
         " a dropped one starts its tries again"
+    ),
+    "server/core/governance_journal_store.py::cache": (
+        "a bucket store's parsed objects and their first record numbers, at most"
+        " _OBJECT_CACHE and _FIRST_CACHE: an object never changes, so a dropped one is read"
+        " again"
     ),
     "server/live/app/engines/clickhouse.py::self._held": (
         "the live ClickHouse runner's clients, at most CLIENTS_MAX: an evicted one is retired"

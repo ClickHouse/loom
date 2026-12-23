@@ -677,7 +677,9 @@ flushed, so a pass goes past it by at most the calls already in flight
 row judged, the model and the locks available) is followed at once by the next, for up to
 five minutes of a pass, instead of waiting the interval.
 `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` resolves at load: off when `LOOM_LLM_PROVIDER` or
-the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake`, else on; an explicit value wins.
+the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake` or `none`, else on; an explicit
+value wins. Over `none` a Models & keys configuration resolves it again by the same rule,
+and the judge stays `LOOM_CONFLICT_RESOLVER_MODEL`, which that configuration does not set.
 Without the model's key (one boot warning), writes are still marked, and the judge never
 takes the fake client that stands in for the key: the pass reads nothing, the worker
 warns once (and logs once when the key is back), and the rows stay owed, so they are
@@ -1932,8 +1934,9 @@ the hash binds it, so a rotated secret makes every earlier preview read as `chan
 cluster whose summary is stored, at the previewed key or the cluster's own, with the
 previewed text and `source_trace` `memory.consolidate`, is `already_applied` once its
 other members are gone; members still as previewed are retired and no second summary is
-written. The members that are gone are read in one read (`memory_repo.heads_by_ids`), and
-one that is live and not as previewed makes the cluster `changed`. A member that is itself
+written. The members that are gone are read in one read over every row
+(`memory_repo.heads_by_ids_for_write`): a write must see each member whatever its labels,
+and one that is live and not as previewed makes the cluster `changed`. A member that is itself
 such a summary and is still as previewed, beside every other member as previewed, is taken
 as a first apply: the cluster is written, as a new version of that row. A call cut off
 before its tombstones leaves the same state, and its resend writes one more version of
@@ -1946,6 +1949,17 @@ answers them. The row whose key the summary took keeps its id, is the output and
 a source; a member the run left live, or one deleted before the run reached it, is not a
 source; a run that wrote no summary records no id. Every row of one call carries the
 call's one time. The row's insert is not waited for and never fails the merge.
+
+Each row carries the agent and the user of the call that recorded it
+(`memory.consolidate` or `memory.consolidate_apply`). `consolidations.list` answers a
+namespace's rows, newest first, of every agent and user; its `agent` and `user_id` keep
+the list to one of each, and `*`, `-` or `''` in either names none
+(`handle_consolidations_list` in `server/memory/app/consolidate.py`). Over HTTP and the
+SDKs a call that omits `agent` lists every agent's runs: the Rust client sends none
+(`FILTERED_MEMORY` in `scripts/codegen/rust_identity.py`), and the other SDKs send `*` in
+place of their bound agent (`OpFacts.every_agent` in `scripts/codegen/common.py`). An
+MCP call that omits `agent`, or sends it empty, is filled with the connection's agent
+(`_fill_identity_defaults` in `server/transport/mcp_call.py`) and lists that agent's runs.
 
 A reader that holds a memory id tells a merged memory from a deleted one with
 `live_or_merged` (`server/memory/app/id_liveness.py`), which reads the head of each key
@@ -2721,6 +2735,15 @@ deletes, the step waits what is left of 130 s since the newest fill statement th
 postings worker started in its scope, which the namespace's `terms` row records: a
 statement that read a chunk before `chunks.supersede` ended would otherwise write its
 postings after the delete. With no fill that recent, it does not wait.
+
+The `chunk_ivf.delete` step follows `chunk_terms.erase` in both sagas. It deletes the
+scope's rows of `loom.chunk_ivf`, the coded copy of each chunk's vector, by lightweight
+delete under the legal-hold filter: those of the named namespaces, or, for a user, those
+whose row carries the user's `user_id`, which the copy takes from its chunk, in every
+namespace of the org. A partition of the table holds other namespaces' rows, so the step
+drops none. The census counts the table, so a copy row a write lands after the delete
+fails the saga and its resume runs the step again. A legal hold's release runs it for the
+released documents ([the coded copy](clickhouse.md#the-coded-copy-of-document-vectors)).
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of

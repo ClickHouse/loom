@@ -61,6 +61,10 @@ before ClickHouse applies it; watch `system.mutations`.
   ends early, at the last memory it embedded or left out, and its `next_cursor` goes on from
   there. One that neither embedded nor left out a memory by then, or that would start with a
   minute or less left, fails with 504: run it again, with a smaller `limit` if it fails again.
+  To check one memory after `loom reembed` or `memory.reindex`, read it with
+  `loom call memory.get --org <org> --namespace <ns> memory_key=<key> include_embedding_models:=true`:
+  `embedding_models` lists the models holding a vector of its current text, and vector
+  search finds it only when the configured model is among them.
 - **A model of another width.** On ClickHouse 26.8 or later a fresh install codes its
   vector columns (`Quantized`) where `enable_quantized_codec` can be on
   ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)), and a coded

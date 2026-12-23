@@ -103,6 +103,12 @@ LOOM_LLM_PROVIDER=fake
 | `LOOM_ADOPTION_TELEMETRY_ENABLED=false` | No [adoption report](../features/observability/telemetry.md#self-hosted-adoption) is built. Left on, each pass of its worker sends nothing and Health counts the collector's host as refused. |
 | `LOOM_LLM_PROVIDER=fake`                | The LLM is the fake client, which sends nothing, and Health lists `fake_llm`. Left unset, the provider is inferred from the model's name, then from a provider key present.                   |
 
+`LOOM_LLM_PROVIDER=none` in place of `fake` runs no server-side LLM job at all, and Health
+then reports `llm_jobs_enabled: false` and no `fake_llm` problem. Delete the
+`LOOM_LLM_MODEL` line with it (the stack's `env.example` and the checkout's `.env.example`
+set one), since the server refuses to start with a model beside `none` ([no server-side
+LLM](../getting-started/models-and-keys.md#no-server-side-llm)).
+
 **A saved model setup wins over these lines.** A setup saved in **Settings → Models &
 keys** sets the LLM and the embedder it names over the environment's at every start, and
 its calls to a hosted provider are then refused (`EGRESS_REFUSED`). Choose **Use
@@ -111,12 +117,12 @@ environment configuration** there first, which restores the startup settings
 
 Where the lines go:
 
-| Install              | Startup settings                                                                                                                         |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Loom Lite            | `loom.env` in the data directory (`~/.loom/lite/loom.env`), or the environment                                                           |
-| From source          | the environment, or `.env` in the working directory                                                                                      |
-| The standalone stack | `~/.loom/.env`, then `docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`, which recreates the server          |
-| The Helm chart       | `env` in the release's values for the first three lines and `llm.provider: fake` for the last, then `helm upgrade`, which rolls the pods |
+| Install              | Startup settings                                                                                                                                     |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Loom Lite            | `loom.env` in the data directory (`~/.loom/lite/loom.env`), or the environment                                                                       |
+| From source          | the environment, or `.env` in the working directory                                                                                                  |
+| The standalone stack | `~/.loom/.env`, then `docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`, which recreates the server                      |
+| The Helm chart       | `env` in the release's values for the first three lines and `llm.provider: fake` (or `none`) for the last, then `helm upgrade`, which rolls the pods |
 
 **The embedder is a setting of its own.** The four lines do not choose it, and a
 provider named in `LOOM_EMBEDDING_PROVIDER` (the chart's `embedding.provider`) is used
@@ -125,17 +131,21 @@ What each install starts with:
 
 - Loom Lite's defaults and the stack's `.env` already name the local model
   (`LOOM_EMBEDDING_MODEL=local`).
-- A server from source embeds with a fake embedder until that line is set
+- A server from source reads the same lines from a `.env` made from `.env.example`
+  (`LOOM_EMBEDDING_MODEL=local`, `LOOM_EMBEDDING_DIM=384`), and needs the
+  `local-embedder` extra for them; with no embedding model set at all it embeds with a
+  fake one
   ([what works without provider keys](../getting-started/models-and-keys.md#what-works-without-provider-keys)).
-  With it, leave `LOOM_EMBEDDING_DIM` unset or set it to 384: a width that is set is
-  kept, the `.env` made from `.env.example` sets 3072, and Health lists
-  `embedding_dim_mismatch` for a width that is not the model's. The width is fixed when
-  the tables are created, so set it before the first start; after a change of embedder
-  a namespace with rows needs `loom reembed` ([providers](deployment.md#providers)).
+  An existing `.env` keeps the embedder it names, and its tables keep their width. To
+  move it to `local`, choose that model in Settings → Models & keys, which rebuilds the
+  vector tables at its width, or set both lines and recreate the local database
+  (`make down-all`, or a fresh `dev/ci_start_clickhouse.sh` container): editing
+  `LOOM_EMBEDDING_DIM` alone leaves the tables at the old width
+  ([a model of another width](maintenance.md#re-embed-and-re-extract)).
 - The Helm chart sets `LOOM_EMBEDDING_MODEL` and `LOOM_EMBEDDING_DIM` from
   `embedding.model` and `embedding.dim`, by default a hosted model
   (`text-embedding-3-large`, 3072). Under the four lines that embedder's calls are
-  refused when its key is set, and without the key it is the fake embedder. To embed
+  refused when its key is set, and without the key the server refuses to start. To embed
   locally, leave `embedding.provider` empty and set `embedding.model: local` and
   `embedding.dim: 384`, the width of `bge-small`: the chart always sets the dimension,
   which has to be the model's. The image holds that model's files in `/app/models`, so
@@ -194,12 +204,13 @@ gives both, and what to do before a rollback.
      -H 'Content-Type: application/json' -d '{}' | jq .egress
    ```
 
-3. Read Health. `fake_llm` is `true` and the problems include `fake_llm`. `false` means
-   the line is not in this process's startup settings, or a saved model setup applies
-   over it ([settings](#settings)).
+3. Read Health. `fake_llm` is `true` and the problems include `fake_llm`; under `none`,
+   `llm_jobs_enabled` is `false` instead, and no `fake_llm` problem is listed. Anything
+   else means the line is not in this process's startup settings, or a saved model setup
+   applies over it ([settings](#settings)).
 
    ```bash
-   curl -s http://127.0.0.1:7777/v1/health | jq '{fake_llm, problems: [.problems[].code]}'
+   curl -s http://127.0.0.1:7777/v1/health | jq '{fake_llm, llm_jobs_enabled, problems: [.problems[].code]}'
    ```
 
    An `egress_refused` problem means a sender asked for a host that is not listed in the

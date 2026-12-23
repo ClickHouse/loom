@@ -144,6 +144,9 @@ async def test_the_plan_names_the_stream_route_and_its_body(ready, monkeypatch) 
     assert out.stream.body["sections"] == ["erasures", "audit"]
     # The body the route takes is a valid input.
     ComplianceExportInput.model_validate(out.stream.body)
+    # A default plan sends no sections: a replica of an older build streams its own default.
+    default = await pack.handle_compliance_export(_input())
+    assert "sections" not in default.stream.body and "read_rows" not in default.stream.body
 
 
 async def test_an_export_running_refuses_the_plan(ready, monkeypatch) -> None:

@@ -194,6 +194,9 @@ _EXPECTED_MUTATIONS = Counter(
         # Not a mutation: under the Postgres authority the upgrade's copy drops the refresh
         # grants' partition once Postgres holds them, metadata only.
         ("server/auth/oauth_store.py", "oauth_state", "DROP PARTITION"): 1,
+        # Not a mutation: the governance journal drainer drops a day of the outbox once the
+        # journal holds each of its rows, metadata only.
+        ("server/core/store/governance_outbox.py", "governance_outbox", "DROP PARTITION"): 1,
     }
 )
 

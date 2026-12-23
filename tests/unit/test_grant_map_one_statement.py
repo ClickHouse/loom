@@ -1,8 +1,8 @@
 """A person's grant-map miss under the Postgres authority is one statement: the person's
-rows of the registry's and the links' heads and the grants their spellings hold are read
-together, and nothing is sent to ClickHouse. The SQL itself runs in
-tests/integration/test_grant_cache_spellings.py and test_person_indexes_pg.py; a subject of
-one spelling is in tests/unit/test_pg_grants.py."""
+rows of the registry's and the links' heads, the verified aliases that tie them, and the
+grants their spellings hold are read together, and nothing is sent to ClickHouse. The SQL
+itself runs in tests/integration/test_grant_cache_spellings.py and
+test_person_indexes_pg.py; a subject of one spelling is in tests/unit/test_pg_grants.py."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.core import grant_cache, pg
+from server.core.principals import PUBLIC
 from tests.unit._registry_seams import Seams, install
 
 # The grant map's own read, not the suite's empty one.
@@ -52,10 +53,24 @@ async def test_a_persons_miss_is_one_postgres_statement(
         held=tuple(held),
     )
     (sql,) = seams.pg
-    for table in ("loom.namespaces", "loom.sso_links", "loom.namespace_grants"):
+    for table in ("loom.namespaces", "loom.sso_links", "loom.person_aliases"):
         assert table in sql, table
-    assert sent == [(ORG, "alice@example.com", True)]
+    assert "loom.namespace_grants" in sql
+    # The public principal, and the aliases one read takes: 8 persons, 50 aliases each.
+    assert sent == [(ORG, "alice@example.com", True, PUBLIC, 8 * 50)]
     assert seams.ch == []
+
+
+async def test_a_verified_alias_the_statement_holds_is_held_and_read(seams: Seams) -> None:
+    """The statement answers an alias that ties the person after the account's pair: it is
+    held, so a row under it sets the rank, and a grant written under it drops the entry."""
+    held = ["alice", "alice", "alice@example.com", "a.smith@old.example"]
+    _answer(seams, held, [], {"team": 2})
+    found = await grant_cache._read(ORG, "alice")
+    assert found.held == tuple(held)
+    assert "a.smith@old.example" in found.spellings
+    (sql,) = seams.pg
+    assert "a.state = 'verified'" in sql and "LIMIT $5" in sql
 
 
 async def test_a_person_with_no_grant_row_reads_no_ranks(seams: Seams) -> None:
