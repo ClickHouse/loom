@@ -16,8 +16,8 @@ knowledge.query, entity.history or live.query), and nothing else: it writes noth
 the server and calls no model. With --op search.query it sends search.query in place of
 knowledge.search, which reranks with the server's default reranker, a model call for
 each query and namespace when that reranker is a model, and both phases read at the
-present time, with no known_as_of. The server is --server, else
-LOOM_BASE_URL, never the one a sign-in stored. Unlabelled queries replay under the token
+present time, with no known_as_of. The server is --server, else LOOM_BASE_URL, never the
+one a sign-in stored. Unlabelled queries replay under the token
 `--principal-token default=env:VAR` names, else LOOM_API_KEY, else the file
 LOOM_API_KEY_FILE names, else `token` in ~/.loom/config.json, else, with
 LOOM_API_KEY_FILE unset, ~/.loom/token. A stored sign-in is never read: it is a person's

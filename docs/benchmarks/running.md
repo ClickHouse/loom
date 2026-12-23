@@ -2255,7 +2255,9 @@ cap, that call is followed, up to 10 pages, each sent the check's `audience`; th
 figure's lists from several pages are concatenated, less an entry naming an `address` an
 earlier page listed (a graph lists its item on every page), and counts summed. The
 answer's own `cut.next` reads on through the text and would read the figure again, so it
-is not followed.
+is not followed. Leave `links.limit` unset in a check: a limit cuts the item's node, not a
+block on the pointer's path, so the figure of an item with more links than the limit is
+`incomplete`, while a graph cut at the node cap is read on.
 
 | Signal       | Loom's figure                                                                                           | Row figures                                                                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, TypeVar, get_args
 
 from loom._not_applied import not_applied
+from loom.capabilities import Capabilities
 from loom.errors import (
     AuthInsufficient,
     AuthInvalid,
@@ -417,8 +418,8 @@ class _Run:
         self.reads: dict[tuple[str, str, str, str], asyncio.Future[_Read]] = {}
         self.coverage: dict[int, _Coverage] = {}
         self.retrieval: dict[int, _Retrieval] = {}
-        # Each op's request fields as the server lists them, read before the first check.
-        self.served: dict[str, frozenset[str]] = {}
+        # The ops `ops.capabilities` lists, read before the first check.
+        self.served: dict[str, dict[str, Any]] = {}
         self.signals: dict[int, SignalRow] = {}
 
     def as_of(self, q: RecordedQuery) -> str:
@@ -650,9 +651,10 @@ class _Run:
             frozenset(gaps),
         )
 
-    async def _served(self, checks: Sequence[RecordedCheck]) -> dict[str, frozenset[str]]:
-        """Each op's request fields from `ops.capabilities`, read under the first check
-        label's token: whether a check's op takes `known_as_of` is the server's to say."""
+    async def _served(self, checks: Sequence[RecordedCheck]) -> dict[str, dict[str, Any]]:
+        """The ops `ops.capabilities` lists, with their request fields, read under the
+        first check label's token: whether a check's op takes `known_as_of` is the
+        server's to say."""
         label = self.readers[min(label_of(c) for c in checks)]
         rid = request_id(self.digest, "capabilities", label, "")
         try:
@@ -663,7 +665,7 @@ class _Run:
             raise ReplayStopped(
                 f"ops.capabilities was not answered ({e.code}); the checks need it"
             ) from e
-        return signals.served_fields(result.data)
+        return Capabilities.from_response(result.data, None).ops
 
     async def check(self, i: int, c: RecordedCheck) -> None:
         """One recorded check under its principal's token: a refused read is an error row;

@@ -1,8 +1,8 @@
 """Every read a parity check may send is an op the server serves to a viewer and that
 writes nothing: the list, not the token, keeps the replay read-only, so a change that
 makes a listed op a write fails here. The server rules the SDK copies hold too: the most
-matches `entity.history` lists, and the fields each op refuses with `known_as_of`, which
-a check sends only for the present."""
+matches `entity.history` lists, and the fields and figures each op refuses, ignores or
+leaves out with `known_as_of`, which a check reads only for the present."""
 
 from __future__ import annotations
 
@@ -14,8 +14,12 @@ import pytest
 from loom.parity import signals
 from loom.parity.signals import CHECK_OPS
 
-from server.core.errors import PastTimeUnsupportedError
-from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeSearchInput
+from server.core.errors import PastTimeUnsupportedError, ValidationError
+from server.knowledge.api.models_knowledge import (
+    KnowledgeGetInput,
+    KnowledgeGetOutput,
+    KnowledgeSearchInput,
+)
 from server.knowledge.app import document_reads, past_time
 from server.memory.app import entity_history
 from server.operations.base import Role
@@ -32,15 +36,22 @@ SEARCH_ASKS: dict[str, Any] = {
     "live_sources": [{"namespace": "docs", "name": "tickets"}],
     "glossary": True,
 }
-# The same for `knowledge.get`, which refuses them before it reads. Of its other fields
-# read for the present, `links` comes back in `ignored_args`, `explain` loses its facets
-# and the past read itself refuses `include_superseded`.
+# The same for `knowledge.get`, which refuses them before it reads.
 GET_ASKS: dict[str, Any] = {
     "lines": {"start": 1, "end": 9},
     "chars": {"start": 0},
     "include_turns": True,
     "turns_cursor": "t1",
 }
+# Its fields a past answer does not apply: it names `links` in `ignored_args` and holds no
+# facets for `explain` to explain.
+GET_UNAPPLIED: dict[str, Any] = {"links": {"depth": 1}, "explain": "facets"}
+
+
+def get_input(**fields: Any) -> KnowledgeGetInput:
+    return KnowledgeGetInput.model_validate(
+        {"org": "acme", "namespace": "docs", "source_uri": "doc:a", "known_as_of": PAST, **fields}
+    )
 
 
 def test_every_check_op_is_a_served_viewer_read() -> None:
@@ -71,18 +82,38 @@ def test_a_search_field_read_for_the_present_is_refused_at_a_past_time(
 
 @pytest.mark.parametrize(("field", "value"), GET_ASKS.items())
 def test_a_get_field_read_for_the_present_is_refused_at_a_past_time(field: str, value: Any) -> None:
+    listed = {*GET_ASKS, *GET_UNAPPLIED, "include_superseded"}
+    assert listed == set(signals._PRESENT_FIELDS["knowledge.get"])
     assert signals._PRESENT_FIELDS["knowledge.get"][field](value)
-    sent = KnowledgeGetInput.model_validate(
-        {
-            "org": "acme",
-            "namespace": "docs",
-            "source_uri": "doc:a",
-            "known_as_of": PAST,
-            field: value,
-        }
-    )
+    sent = get_input(**{field: value})
     # In the order `knowledge.get` checks a request before it reads.
     with pytest.raises(PastTimeUnsupportedError):
         document_reads._check_turns(sent, past=True)
         document_reads._check_lines(sent, past=True)
         document_reads._check_chars(sent, past=True)
+
+
+async def test_a_past_get_refuses_deleted_rows() -> None:
+    assert signals._PRESENT_FIELDS["knowledge.get"]["include_superseded"](True)
+    with pytest.raises(ValidationError):
+        await past_time.get_past(get_input(include_superseded=True))
+
+
+async def test_a_past_get_ignores_links_and_holds_no_facets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A past read's answer names `links` in `ignored_args` and holds no facets, so a check
+    that asks for links, explained facets or a figure under `/facets` reads the present."""
+    assert all(signals._PRESENT_FIELDS["knowledge.get"][f](v) for f, v in GET_UNAPPLIED.items())
+
+    async def past(input: KnowledgeGetInput) -> KnowledgeGetOutput:
+        return KnowledgeGetOutput(found=True, source_uri=input.source_uri)
+
+    async def facets(*args: object) -> None:
+        raise AssertionError("a past read reads no facets")
+
+    monkeypatch.setattr(past_time, "get_past", past)
+    monkeypatch.setattr(document_reads, "_facets", facets)
+    answer = await document_reads.handle_knowledge_get(get_input(**GET_UNAPPLIED))
+    assert answer.ignored_args == ["links"]
+    assert all(getattr(answer, f) is None for f in signals._PRESENT_FIGURES["knowledge.get"])

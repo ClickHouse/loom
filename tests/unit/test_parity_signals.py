@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 import pytest
 from loom import cli
+from loom.capabilities import Capabilities
 from loom.parity import replay, report, signals
 from loom.parity.recording import RecordingError, read_id_map, read_recording
 
@@ -353,6 +354,7 @@ def test_a_check_of_what_its_op_answers_only_now_reads_the_present(
     sent without it, and its row says `live`."""
     OPERATIONS_BY_NAME[op].input_model.model_validate({**arguments, "org": "acme"})
     capabilities = json.loads((FIXTURES / "answers.json").read_text())["capabilities"]
+    served = Capabilities.from_response(capabilities, None).ops
     sent: list[dict[str, Any]] = []
 
     async def call(op: str, body: dict[str, Any], page: int) -> tuple[dict[str, Any], str]:
@@ -360,7 +362,7 @@ def test_a_check_of_what_its_op_answers_only_now_reads_the_present(
         return {}, f"r{page}"
 
     check = exposure(op, arguments, pointer)
-    row = asyncio.run(signals.run_check(call, signals.served_fields(capabilities), check, RECORDED))
+    row = asyncio.run(signals.run_check(call, served, check, RECORDED))
     assert ("known_as_of" in sent[0], row.as_of) == (timed, RECORDED if timed else "live")
 
 
@@ -779,6 +781,18 @@ async def test_report_is_deterministic_and_name_free(srv: ParityServer, tmp_path
     unsignalled = dataclasses.replace(result, signals=())
     assert report.verdict(result) == report.verdict(unsignalled) == "fail"
     assert report.gates(result) == report.gates(unsignalled)
+
+
+def test_a_figure_with_no_value_prints_a_dash_in_the_markdown() -> None:
+    """A persons row whose Loom side lists nobody has no precision, and a signal with no
+    compared row has no headline: null in the JSON, `-` in the Markdown."""
+    rows = [checked("persons-1", matches=[]), checked("facets-1", rows="malformed")]
+    assert rows[0].figures["precision"] is None and rows[1].state == "error"
+    block = {"rows": [dataclasses.asdict(r) for r in rows], "summary": signals.summary(rows)}
+    markdown = "\n".join(report._signals(block))
+    assert "None" not in markdown
+    assert markdown.count("precision -, recall 0.0") == 2  # the row and the summary
+    assert "| facets | 1 | 0 | 0 | 1 | agreement - |" in markdown
 
 
 async def test_a_recording_without_checks_reports_no_signals(

@@ -177,10 +177,37 @@ def _cell(value: object) -> str:
     if value is None:
         return "-"
     if isinstance(value, dict):
-        return ", ".join(f"{k} {v}" for k, v in sorted(value.items())) or "-"
+        return ", ".join(f"{k} {_cell(v)}" for k, v in sorted(value.items())) or "-"
     if isinstance(value, list):
         return ", ".join(_cell(v) for v in value) or "-"
     return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def _figures_text(row: dict[str, Any]) -> str:
+    """A signal row's figures in a few words: counts and ratios only, or its error."""
+    if row["state"] == "error":
+        return str(row["error"])
+    f, signal = row["figures"], row["signal"]
+    if signal == "links":
+        return f"relations equal {f['relations_equal']} of {f['relations']}"
+    if signal == "facets":
+        return (
+            f"agreement {f['agreement']}; values only in Loom {f['values_only_loom']}, "
+            f"only in the baseline {f['values_only_baseline']}"
+        )
+    if signal == "persons":
+        return (
+            f"matched {f['matched']}, only in Loom {f['loom_only']}, only in the baseline "
+            f"{f['baseline_only']}; precision {_cell(f['precision'])}, "
+            f"recall {_cell(f['recall'])}"
+        )
+    if signal == "exposure":
+        return f"Loom {f['loom']}, baseline {f['baseline']}, delta {f['delta']}"
+    said = "equivalent" if f["equivalent"] else "not equivalent"
+    return (
+        f"{said}; rows in Loom {f['loom_rows']}, in the baseline {f['baseline_rows']}; only in "
+        f"Loom {f['loom_only_rows']}, only in the baseline {f['baseline_only_rows']}"
+    )
 
 
 def _table(title: str, rows: Sequence[dict[str, Any]], columns: dict[str, str]) -> list[str]:
@@ -197,7 +224,7 @@ def _signals(block: dict[str, Any]) -> list[str]:
     nothing for a recording without checks."""
     if not block["rows"]:
         return []
-    rows = [{**r, "figures": signals.headline(r)} for r in block["rows"]]
+    rows = [{**r, "figures": _figures_text(r)} for r in block["rows"]]
     lines = _table(
         "Signals",
         rows,

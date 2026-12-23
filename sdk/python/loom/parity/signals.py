@@ -325,16 +325,6 @@ def parse_check(obj: Mapping[str, Any]) -> RecordedCheck:
     )
 
 
-def served_fields(answer: Mapping[str, Any]) -> dict[str, frozenset[str]]:
-    """Each op's request fields as `ops.capabilities` lists them."""
-    served: dict[str, frozenset[str]] = {}
-    for entry in answer.get("ops") or ():
-        if isinstance(entry, dict) and isinstance(entry.get("name"), str):
-            fields = entry.get("request_fields") or ()
-            served[entry["name"]] = frozenset(f for f in fields if isinstance(f, str))
-    return served
-
-
 def _tokens(pointer: str) -> list[str]:
     return [t.replace("~1", "/").replace("~0", "~") for t in pointer.split("/")[1:]]
 
@@ -403,7 +393,7 @@ def _continued(
 
 
 def _cut(
-    op: str, answer: Mapping[str, Any], pointer: str, read_on: Mapping[str, Any] | None = None
+    op: str, answer: Mapping[str, Any], pointer: str, read_on: Mapping[str, Any] | None
 ) -> bool:
     """Whether the answer says it holds part of the figure: the op's coverage block not
     complete (`history_coverage` on `knowledge.get`), a `knowledge.query` result not
@@ -636,22 +626,23 @@ def _reads_present(check: RecordedCheck) -> bool:
 
 async def run_check(
     call: CallFn,
-    served: Mapping[str, frozenset[str]],
+    served: Mapping[str, Mapping[str, Any]],
     check: RecordedCheck,
     when: str,
     *,
     detail: bool = False,
 ) -> SignalRow:
     """Read the check's figure and compare it with the baseline's. `known_as_of` is
-    `when` on an op whose served fields (`served_fields`) list it, unless the check asks
-    for what the op answers only for the present (`_reads_present`); any other check
-    reads the present and its row says `live`. The `cut.next` of a block on the figure's
-    path (`_continued`) is followed with the check's `_CARRIED` fields, up to
-    CHECK_PAGES_MAX pages in all, the figure's pages merged (`_merged`). A `live.query`
-    call that answered no rows is an error row naming its status and reason. `detail`
-    adds the links by relation, the facet values and the named-read rows one side alone
-    holds (`--show-queries`)."""
-    timed = "known_as_of" in served.get(check.op, ()) and not _reads_present(check)
+    `when` on an op whose `request_fields` in `served` (`Capabilities.ops`, read from
+    `ops.capabilities`) list it, unless the check asks for what the op answers only for
+    the present (`_reads_present`); any other check reads the present and its row says
+    `live`. The `cut.next` of a block on the figure's path (`_continued`) is followed
+    with the check's `_CARRIED` fields, up to CHECK_PAGES_MAX pages in all, the figure's
+    pages merged (`_merged`). A `live.query` call that answered no rows is an error row
+    naming its status and reason. `detail` adds the links by relation, the facet values
+    and the named-read rows one side alone holds (`--show-queries`)."""
+    listed = served.get(check.op, {}).get("request_fields") or ()
+    timed = "known_as_of" in listed and not _reads_present(check)
     fixed = {k: v for k, v in _NO_MODEL.items() if k in _request_fields(check.op)}
     fixed |= {k: check.arguments[k] for k in _CARRIED if k in check.arguments}
     if timed:
@@ -744,30 +735,3 @@ def summary(rows: Sequence[SignalRow]) -> dict[str, dict[str, Any]]:
             **_headline(signal, compared),
         }
     return out
-
-
-def headline(row: Mapping[str, Any]) -> str:
-    """One report row's figures (a `SignalRow` as a dict) in a few words, for the Markdown
-    report: counts and ratios only."""
-    if row["state"] == "error":
-        return str(row["error"])
-    f, signal = row["figures"], row["signal"]
-    if signal == "links":
-        return f"relations equal {f['relations_equal']} of {f['relations']}"
-    if signal == "facets":
-        return (
-            f"agreement {f['agreement']}; values only in Loom {f['values_only_loom']}, "
-            f"only in the baseline {f['values_only_baseline']}"
-        )
-    if signal == "persons":
-        return (
-            f"matched {f['matched']}, only in Loom {f['loom_only']}, only in the baseline "
-            f"{f['baseline_only']}; precision {f['precision']}, recall {f['recall']}"
-        )
-    if signal == "exposure":
-        return f"Loom {f['loom']}, baseline {f['baseline']}, delta {f['delta']}"
-    said = "equivalent" if f["equivalent"] else "not equivalent"
-    return (
-        f"{said}; rows in Loom {f['loom_rows']}, in the baseline {f['baseline_rows']}; only in "
-        f"Loom {f['loom_only_rows']}, only in the baseline {f['baseline_only_rows']}"
-    )
