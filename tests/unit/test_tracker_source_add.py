@@ -1358,7 +1358,7 @@ async def test_remove_retires_the_row_and_the_namespaces(_cfg, monkeypatch, stat
     assert ch.inserted["loom.qa_sources"][-1]["active"] is False
     assert KEY not in qs.endpoints() and rs.find(ORG, "clickstack") is None
     # The registry read that follows the removal drops the source's slot and closes its
-    # connection, without waiting for the close.
+    # connection.
     assert KEY not in qi._slots and await shielded.drain() == []
     assert closed == ["clickstack"]
     with pytest.raises(ValidationError) as ei:

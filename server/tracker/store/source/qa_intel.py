@@ -101,6 +101,15 @@ def socket_timeout_s(session_timeout_s: float) -> int:
     return int(max(float(session_timeout_s), largest_budget_s())) + 5
 
 
+def _session_timeout_s() -> float:
+    return max(0.1, float(settings.tracker_live_timeout_s))
+
+
+def _socket_wait_s() -> int:
+    """The socket timeout a client is built with."""
+    return socket_timeout_s(_session_timeout_s())
+
+
 def _slot(credential: str) -> _Slot:
     """The slot of a configured source, created on first use."""
     if credential not in _slots:
@@ -165,8 +174,12 @@ def _built_from(credential: str) -> tuple[Any, ...]:
 
 
 async def _close(client: Any) -> None:
+    """Close `client`, waiting for the reads in flight on it no longer than the socket
+    timeout a client is built with, which outlasts every read: a close left waiting would
+    keep the process from reporting its held tasks done."""
     try:
-        await client.close()
+        async with asyncio.timeout(_socket_wait_s()):
+            await client.close()
     except Exception:  # noqa: BLE001 — a failed close still drops the client
         pass
 
@@ -226,7 +239,7 @@ async def _build_client(credential: str) -> Any:
     ep = _sources.endpoint(credential)
     if ep is None:
         raise QaIntelUnavailable(f"unknown tracker credential {credential!r}")
-    timeout_s = max(0.1, float(settings.tracker_live_timeout_s))
+    timeout_s = _session_timeout_s()
     return await connect(
         ep.host,
         address=await _pinned_address(credential, ep.host),
@@ -237,7 +250,7 @@ async def _build_client(credential: str) -> Any:
         password=password,
         # A registry row's key holds its org: `org/name` reads as `org.name` in a query log
         client_name=f"loom-tracker-live-{credential.replace('/', '.')}",
-        send_receive_timeout=socket_timeout_s(timeout_s),
+        send_receive_timeout=_socket_wait_s(),
         query_settings={"max_execution_time": timeout_s},
     )
 
@@ -449,7 +462,10 @@ def close_removed() -> None:
     registered later under the key is another service), and close its client."""
     kept = _sources.endpoints()
     for credential in [c for c in _slots if c not in kept and c not in CREDENTIALS]:
-        _close_apart(credential, _slots.pop(credential).client)
+        slot = _slots.pop(credential)
+        # Emptied: a read that waited on the slot's lock is given no client from it.
+        client, slot.client, slot.built_from = slot.client, None, ()
+        _close_apart(credential, client)
 
 
 async def close() -> None:

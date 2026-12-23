@@ -269,9 +269,11 @@ async def test_no_read_waits_for_the_reads_in_flight_on_a_replaced_client(
     first.close = drained
     rotated = tracker_credentials_json(password="pw2")
     monkeypatch.setattr(settings, "tracker_credentials_json", rotated)
-    second = await asyncio.wait_for(qi._get_client(qi.CREDENTIAL), timeout=1)
-    assert second.kw["password"] == "pw2" and not first.closed
-    in_flight.set()
+    try:
+        second = await asyncio.wait_for(qi._get_client(qi.CREDENTIAL), timeout=1)
+        assert second.kw["password"] == "pw2" and not first.closed
+    finally:
+        in_flight.set()  # a failure above leaves no close waiting on the shared loop
     assert await _closes(built) == [1, 0]
 
 
@@ -460,9 +462,8 @@ async def test_a_client_built_with_no_password_goes_once_the_stored_one_does_not
 
 @pytest.mark.asyncio
 async def test_a_close_that_fails_still_replaces_or_drops_its_client(built, monkeypatch) -> None:
-    """Fails when a client whose close raises stays in its slot, or when the failure
-    reaches the read that replaced it or the registry read that dropped it (the refresh
-    loops catch nothing)."""
+    """Fails when a client whose close raises stays in its slot, or when the close lets
+    its error out of the task that runs it."""
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
     resolves(monkeypatch, lambda host: ["3.16.142.177"])
     registry_sources.reset_for_tests([_registered("gone")])
@@ -480,7 +481,52 @@ async def test_a_close_that_fails_still_replaces_or_drops_its_client(built, monk
         monkeypatch.setattr(registry_sources, "_read_rows", _no_rows)
         await registry_sources.refresh_db_sources(force=True, ch=object())
         assert key not in qi._slots and await shielded.drain() == []
-        await qi._close(gone)  # the close's task ends with no error left to retrieve
+        await qi._close(gone)  # what the held task runs: it lets no error out
+    finally:
+        registry_sources.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_never_returns_is_given_up(built, monkeypatch) -> None:
+    """Fails when the close of a replaced client waits without a bound: a read the driver
+    never counted as ended would keep the process from reporting its held tasks done."""
+    first = await qi._get_client(qi.CREDENTIAL)
+
+    async def hangs() -> None:
+        await asyncio.Event().wait()
+
+    first.close = hangs
+    monkeypatch.setattr(qi, "_socket_wait_s", lambda: 0.01)
+    rotated = tracker_credentials_json(password="pw2")
+    monkeypatch.setattr(settings, "tracker_credentials_json", rotated)
+    await qi._get_client(qi.CREDENTIAL)
+    assert await shielded.drain(timeout_s=2) == []
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_waited_on_a_dropped_slot_is_given_no_client(built, monkeypatch) -> None:
+    """Fails when the slot a registry read drops keeps its client: a read that waited on
+    the slot's lock while the client was built would be handed a client whose close is
+    already scheduled, or schedule a second close of it."""
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+    resolves(monkeypatch, lambda host: ["3.16.142.177"])
+    registry_sources.reset_for_tests([_registered("gone")])
+    try:
+        key = sources.registry_key("acme", "gone")
+        client = await qi._get_client(key)
+        slot = qi._slot(key)
+        built_from = slot.built_from
+        async with slot.building:  # held as by the read that builds the client
+            slot.client, slot.built_from = None, ()
+            waiter = asyncio.ensure_future(qi._get_client(key))
+            await asyncio.sleep(0)  # the waiter reaches the lock
+            slot.client, slot.built_from = client, built_from
+        # The lock is free and the waiter has not run: the source leaves the map first.
+        registry_sources.reset_for_tests()
+        qi.close_removed()
+        with pytest.raises(qi.QaIntelUnavailable):
+            await waiter
+        assert slot.client is None and await _closes([client]) == [1]
     finally:
         registry_sources.reset_for_tests()
 

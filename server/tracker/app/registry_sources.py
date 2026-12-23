@@ -213,7 +213,7 @@ async def _read(*, force: bool, ch: Any | None) -> bool:
         _warn_of_unopened(read)
         sources.set_registered(read)
         _LOADED_AT = now
-        # A source another process removed has left the map: its client goes with it.
+        # A source that left the map: its slot and client go with it.
         qa_intel.close_removed()
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
         degradations.partial("tracker", "sources_registry_unread", e)
