@@ -77,6 +77,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.source_sync_mirror": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_notion": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_notion_workspace": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_sync_notion_unshare": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_recording": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_slack": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.sources": (_OPENS, "add: adding_scope; update, check, rotate"),

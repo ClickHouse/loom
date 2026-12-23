@@ -43,6 +43,7 @@ from server.clients._checked_access import Credential
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import sha256_text
 from server.knowledge.app import source_sync as sync
+from server.knowledge.app import source_sync_notion_unshare as unshare
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import convert, failures
 from server.knowledge.domain.kinds.notion import reads_workspace
@@ -113,9 +114,18 @@ class _Turn:
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """List, fetch, convert and write one source's changed pages; retire those a
     complete full listing no longer has. A source with a workspace item takes the
-    workspace's traversal (`source_sync_notion_workspace.walk`), which is never full."""
+    workspace's traversal (`source_sync_notion_workspace.walk`), which is never full.
+    Either goes on with the source's id pass after its listing (`unshare.id_pass`), and a
+    turn that stops before it still measures the source against its unshare bound."""
     detail = json_object(state.get("detail", ""))
-    stamp = state.get("state_value", "")
+    result = await _turn(src, detail, state.get("state_value", ""), run)
+    unshare.measure(src, detail, result)
+    return result
+
+
+async def _turn(
+    src: KnowledgeSource, detail: dict[str, Any], stamp: str, run: sync.Pass
+) -> sync.TurnResult:
     result = sync.TurnResult()
     workspace = reads_workspace(src.items)
     result.full = not workspace and (
@@ -172,6 +182,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         if not await _sync_page(t, f, stored.get(f["id"]), run):
             break
     result.documents_seen = len(t.items)
+    # Before the full listing's retirement, which leaves the pages the pass retired.
+    await unshare.id_pass(src, token, detail, run, result)
     if trusted and result.complete:
         addresses = {f["id"]: sync.bound_source_uri(src, sync.source_uri_of(f)) for f in t.items}
         listed = {k: v for k, v in addresses.items() if v.startswith("https://")}

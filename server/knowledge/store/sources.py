@@ -1926,12 +1926,13 @@ async def slack_team_ids(
     return tuple(sorted(teams - {""})[:MAX_SLACK_TEAMS])
 
 
-async def slack_follow_details(*, limit: int) -> list[str]:
-    """The sync state `detail` of every active Slack source, `limit` at most, under the
-    Postgres authority (`loom.knowledge.slack_follow_lag_seconds`). On ClickHouse the
-    probe's own statement reads them."""
+async def active_details(kind: str, *, limit: int) -> list[str]:
+    """The sync state `detail` of every active source of `kind`, `limit` at most, under the
+    Postgres authority (the Slack follow gauge, `loom.knowledge.slack_follow_lag_seconds`,
+    and the page store unshare gauge, `loom.knowledge.unshare_pass_overdue_seconds`). On
+    ClickHouse each probe's own statement reads them."""
     await pg_cursors.require_done(SYNC_STATE_COPY)
-    return await pg_sources.slack_follow_details(SYNC_STATE_CONSUMER, limit=limit)
+    return await pg_sources.active_details(SYNC_STATE_CONSUMER, kind, limit=limit)
 
 
 def _team(config: Any) -> str:

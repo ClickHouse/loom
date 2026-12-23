@@ -58,6 +58,7 @@ from server.auth.reader_identity import check_persons, refused_persons
 from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients import _vendor
+from server.clients import notion as notion_client
 from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
 from server.core import ch, governance_journal, ifc, leases, pg, request_work, rmt_carry
@@ -123,6 +124,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceSyncNowOutput,
+    KnowledgeSourceUnshare,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
@@ -193,6 +195,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.item_links import ExtractorCount
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds import notion as notion_kind
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
 from server.knowledge.domain.legal_holds import hold_label
 from server.knowledge.domain.mcp_identity import ResourceIdentity
@@ -1185,6 +1188,10 @@ def _shown_sync(
         sync.status = schedule.BLOCKED
         sync.reason = exclusions.UNREADABLE
         sync.next_due_at = ""
+    if details and src.kind == "notion" and kinds.takes_options(src.kind, src.credential_mode):
+        bound = kinds.option(src, notion_kind.UNSHARE_BOUND.key)
+        if (unshare := notion_kind.unshare_shown(detail, bound, now)) is not None:
+            sync.unshare = KnowledgeSourceUnshare(**unshare)
     return sync
 
 
@@ -3327,6 +3334,31 @@ async def _set_profile(
     )
 
 
+async def _require_options_taken(
+    src: KnowledgeSource, sent: dict[str, Any], options: dict[str, Any]
+) -> None:
+    """Refuse kind options an update `sent` until every process runs the build that reads
+    them, and a page store source's unshare bound its rate budget cannot meet."""
+    # The items a change writes are gated in `_update_plan`, after it builds them.
+    await source_gates.require_fleet(source_gates.gate_of(src.kind, src.items, sent, src.config))
+    if src.kind == "notion" and notion_kind.UNSHARE_BOUND.key in sent:
+        await _require_unshare_met(src, options[notion_kind.UNSHARE_BOUND.key])
+
+
+async def _require_unshare_met(src: KnowledgeSource, bound_s: int) -> None:
+    """Refuse a page store source's unshare bound its rate budget cannot meet: one id pass
+    over the pages it stores fits in a quarter of its calls, every half bound
+    (`kinds.notion.unshare_min_bound`)."""
+    pages = await store.count_documents(src.org, *domain.home(src))
+    rps = source_draw.default_rps(src, notion_client.DOCUMENTED)
+    if bound_s < (smallest := notion_kind.unshare_min_bound(pages, rps)):
+        raise source_draw.cadence_refusal(
+            smallest,
+            f"unshare_bound_s: an id pass over this source's {pages:,} pages takes "
+            f"{smallest // 2:,} s of its rate budget",
+        )
+
+
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
@@ -3387,10 +3419,7 @@ async def _update(
     sent = sent_options(input.kind_options)
     options = kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
     if sent:
-        # The items a change writes are gated in `_update_plan`, after it builds them.
-        await source_gates.require_fleet(
-            source_gates.gate_of(src.kind, src.items, sent, src.config)
-        )
+        await _require_options_taken(src, sent, options)
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     if repo not in (None, src.repo):
         # The catalogue leg (a mirrored source's sync turn) retags the source's documents:

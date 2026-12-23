@@ -380,6 +380,52 @@ describe("EditSourceItemsDialog", () => {
     }
   });
 
+  it("sets a page store source's unshare bound in hours and minutes, and says what a refusal names", async () => {
+    const pages = {
+      ...SOURCE,
+      kind: "notion",
+      credential_mode: "shared" as const,
+      owned_by_caller: false,
+      access: "namespace" as const,
+      items: [{ type: "page", id: "0123456789abcdef0123456789abcdef" }],
+      kind_options: { author_tags: null, unshare_bound_s: 21_600 },
+    };
+    vi.mocked(updateKnowledgeSource).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message:
+          "unshare_bound_s: an id pass over this source's 50,000 pages takes 1,350 s of its rate budget; set at least 2,700 s",
+        detail: { reason: "cadence_unmeetable", smallest_s: 2700 },
+      }),
+    );
+    open(pages);
+    const hours = screen.getByRole("spinbutton", { name: "Unshare bound (hours)" });
+    const minutes = screen.getByRole("spinbutton", { name: "Unshare bound (minutes)" });
+    expect(hours).toHaveValue(6);
+    expect(minutes).toHaveValue(0);
+    fireEvent.input(hours, { target: { value: "0" } });
+    fireEvent.input(minutes, { target: { value: "10" } });
+    expect(screen.getByText(/Unshare bound: 15 min to 7 days/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    fireEvent.input(hours, { target: { value: "2" } });
+    fireEvent.input(minutes, { target: { value: "30" } });
+    await review();
+    expect(await screen.findByText(/unshare bound set to 2 h 30 min/)).toBeInTheDocument();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "notes", {
+      kind_options: { unshare_bound_s: 9000 },
+    });
+    // The refusal wrote nothing: the form names the smallest bound in hours and minutes.
+    expect(await screen.findByText(/meets an unshare bound of 45 min at the least/)).toBeInTheDocument();
+    cleanup();
+
+    // Another kind, and a server that does not answer the bound, have no field.
+    open({ ...pages, kind_options: { author_tags: null } });
+    expect(screen.queryByRole("spinbutton", { name: "Unshare bound (hours)" })).toBeNull();
+  });
+
   it("keeps the dialog open while an incremental save is pending", async () => {
     let reject!: (error: Error) => void;
     vi.mocked(updateKnowledgeSource).mockImplementationOnce(

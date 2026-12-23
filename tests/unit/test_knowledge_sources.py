@@ -623,8 +623,9 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     # recording source read by scope shows its window from its stored cursor.
     derived = {"revoked_purge_at", "window_phase", "window_end"}
     # A github source's, from each repository's state; empty for any other kind. A page
-    # store workspace source's traversal, from its stored state; null for any other.
-    derived |= {"repositories", "traversal"}
+    # store workspace source's traversal, and a page store source's id pass, from its
+    # stored state; null for any other.
+    derived |= {"repositories", "traversal", "unshare"}
     # Counted by the list from the source's held values, and when read from its waits;
     # never stored.
     counted = {"held_now", "failed_counts"}

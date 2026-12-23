@@ -377,6 +377,24 @@ def _register_slack_follow_gauge(meter: Any, probe: Callable[[], CodeSeries] | N
     )
 
 
+def _register_unshare_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """How far past its unshare bound the furthest page store source is. No probe, no
+    gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.unshare_pass_overdue_seconds",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "unshare_overdue_s")],
+        description="The most seconds an active page store source holding its own token is "
+        "past its unshare bound: since its last id pass ended (or, before one did, its first "
+        "started), less kind_options.unshare_bound_s; 0 when every such source is inside it, "
+        "no point when none has run a pass; nothing while source sync is off, nor under the "
+        "Postgres authority outside the process that runs the source sync worker or without "
+        "its fresh reading. The sync worker's WARNING line names the source",
+        unit="s",
+    )
+
+
 def _register_requalify_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
     """The worker sources whose qualification lost a word. No probe, no gauge. Cached
     five minutes."""
@@ -2094,6 +2112,7 @@ def register_state_gauges(
     agent_trusts_probe: Callable[[], CodeSeries] | None = None,
     index_cache_probe: Callable[[], CodeSeries] | None = None,
     slack_follow_probe: Callable[[], CodeSeries] | None = None,
+    unshare_probe: Callable[[], CodeSeries] | None = None,
     requalify_probe: Callable[[], CodeSeries] | None = None,
     recording_stall_probe: Callable[[], CodeSeries] | None = None,
     permission_recheck_probe: Callable[[], CodeSeries] | None = None,
@@ -2142,6 +2161,7 @@ def register_state_gauges(
         _register_storage_gauges(meter, storage_probe)
         _register_agent_trust_gauges(meter, agent_trusts_probe)
         _register_slack_follow_gauge(meter, slack_follow_probe)
+        _register_unshare_gauge(meter, unshare_probe)
         _register_requalify_gauge(meter, requalify_probe)
         _register_recording_stall_gauge(meter, recording_stall_probe)
         _register_permission_recheck_gauge(meter, permission_recheck_probe)

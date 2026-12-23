@@ -151,6 +151,9 @@ export interface KnowledgeSourceSync {
   /** The purge a revocation of a rolling source's credential started; null or absent when
    *  none was started, and from an older server. */
   revocation?: KnowledgeSourceRevocation | null;
+  /** A page store source that holds its own token: its id pass against its unshare bound;
+   *  null or absent for any other source, before its first turn and from an older server. */
+  unshare?: KnowledgeSourceUnshare | null;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -875,6 +878,9 @@ export interface KnowledgeSourceKindOptions {
   /** gdrive: whether a copy is derived again before its window ends; absent from an older
    *  server. */
   rolling_rederive?: boolean | null;
+  /** notion: the longest, in seconds, a page unshared from the integration is still
+   *  served; absent from an older server. */
+  unshare_bound_s?: number | null;
   /** slack: who reads the copies of the private channels it reads; absent for public channels. */
   private_channels?: { access: PrivateAccess } | null;
   /** slack: a person stated that the namespace's readers are its private channels' audience. */
@@ -974,6 +980,91 @@ export function rollingDaysValid(text: string): boolean {
   if (!/^\d+$/.test(t)) return false;
   const n = Number(t);
   return n >= ROLLING_DAYS_MIN && n <= ROLLING_DAYS_MAX;
+}
+
+/** A page store source's id pass against its unshare bound, as its sync turns left it. */
+export interface KnowledgeSourceUnshare {
+  bound_s: number;
+  /** When the last id pass ended; "" before one did. */
+  last_pass_at: string;
+  /** Seconds since then; null before one did. */
+  pass_age_s: number | null;
+  /** The pages the source stores, and the smallest bound its rate budget meets for them. */
+  pages: number;
+  smallest_bound_s: number;
+  /** Pages retired more than the bound after the pass before ended. */
+  missed: number;
+}
+
+/** A page store source's unshare bound, in seconds, as the server takes it. */
+export const UNSHARE_BOUND_MIN_S = 900;
+export const UNSHARE_BOUND_MAX_S = 604_800;
+export const UNSHARE_BOUND_LABEL = "Unshare bound";
+export const UNSHARE_BOUND_HELP =
+  "15 min to 7 days. A page unshared from the integration stops being served within this time; a shorter bound spends more of the source's rate budget.";
+export const UNSHARE_BOUND_PROBLEM = "Unshare bound: 15 min to 7 days, in whole hours and minutes.";
+
+/** `seconds` in hours and minutes: `2 h 30 min`, `2 h`, `45 min`; seconds under one. */
+export function hoursMinutes(seconds: number): string {
+  if (seconds < 60) return `${Math.max(0, Math.floor(seconds))} s`;
+  const minutes = Math.floor(seconds / 60);
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (!h) return `${m} min`;
+  return m ? `${fmtInt(h)} h ${m} min` : `${fmtInt(h)} h`;
+}
+
+/** A shared page store source's unshare bound as stored; null for any other source, and
+ *  from a server that does not answer it. */
+export function unshareBoundOf(s: Pick<KnowledgeSource, "kind" | "kind_options">): number | null {
+  const bound = s.kind === "notion" ? s.kind_options?.unshare_bound_s : undefined;
+  return typeof bound === "number" ? bound : null;
+}
+
+/** A bound in seconds as the hours and minutes fields show it; empty for none. */
+export function unshareFields(seconds: number | null): { hours: string; minutes: string } {
+  if (seconds === null) return { hours: "", minutes: "" };
+  return { hours: String(Math.floor(seconds / 3600)), minutes: String(Math.floor((seconds % 3600) / 60)) };
+}
+
+/** The unshare bound the hours and minutes fields hold, in seconds; null for text that is
+ *  no whole number or a bound out of range. An empty field reads as 0. */
+export function unshareSeconds(hours: string, minutes: string): number | null {
+  const [h, m] = [hours.trim() || "0", minutes.trim() || "0"];
+  if (!/^\d+$/.test(h) || !/^\d+$/.test(m)) return null;
+  const seconds = Number(h) * 3600 + Number(m) * 60;
+  return seconds >= UNSHARE_BOUND_MIN_S && seconds <= UNSHARE_BOUND_MAX_S ? seconds : null;
+}
+
+/** An update's refusal of an unshare bound the source's rate budget cannot meet: the
+ *  smallest bound it meets, in seconds; null for any other error. */
+export function cadenceSmallest(error: unknown): number | null {
+  if (!error || typeof error !== "object" || !("detail" in error)) return null;
+  const detail = (error as { detail: Record<string, unknown> }).detail ?? {};
+  return detail.reason === "cadence_unmeetable" && typeof detail.smallest_s === "number" ? detail.smallest_s : null;
+}
+
+/** What the form says of that refusal. */
+export function cadenceRefusalLine(smallest: number): string {
+  return `This source's rate budget meets an unshare bound of ${hoursMinutes(smallest)} at the least for the pages it stores. Set at least ${hoursMinutes(smallest)}, or raise its rate budget.`;
+}
+
+/** A page store source's unshare bound, for its details: the bound and the last id pass's
+ *  age, and a warning once the smallest bound its rate budget meets passes the bound; null
+ *  for any other source. */
+export function unshareLine(s: { sync?: { unshare?: KnowledgeSourceUnshare | null } | null }): {
+  text: string;
+  warn: string;
+} | null {
+  const held = s.sync?.unshare;
+  if (!held) return null;
+  const age = held.pass_age_s;
+  const text = `${hoursMinutes(held.bound_s)} · ${age === null ? "no id pass yet" : `last id pass ${hoursMinutes(age)} ago`}`;
+  const warn =
+    held.smallest_bound_s > held.bound_s
+      ? `The unshare bound ${hoursMinutes(held.bound_s)} is below what the rate budget meets for ${fmtInt(held.pages)} pages (${hoursMinutes(held.smallest_bound_s)}).`
+      : "";
+  return { text, warn };
 }
 
 /** A rolling source's window, for its details: whether copies are derived again within it,

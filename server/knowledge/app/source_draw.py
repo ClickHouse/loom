@@ -35,7 +35,7 @@ from typing import Any, Final
 from server.auth.single_user import acting_subject
 from server.clients import github_issues, recording, slack, upstream_draw
 from server.core import upstream_budget
-from server.core.errors import BadConfigError
+from server.core.errors import BadConfigError, ValidationError
 from server.core.upstream_budget import Declared
 from server.knowledge.domain import rate_budget
 from server.knowledge.domain.sources import KnowledgeSource, is_assigned
@@ -94,6 +94,18 @@ def check_rate_budget(kind: str, budget: Mapping[str, Any]) -> None:
         )
 
 
+def cadence_refusal(smallest_s: int, what: str) -> ValidationError:
+    """The refusal of a cadence or bound a source's rate budget cannot meet: 422
+    `cadence_unmeetable`, naming the smallest one it meets, `smallest_s` seconds, in
+    `detail.smallest_s`. `what` names the field refused and what the budget meets, and
+    the text ends with the value to set."""
+    return ValidationError(
+        f"{what}; set at least {smallest_s:,} s",
+        reason="cadence_unmeetable",
+        smallest_s=smallest_s,
+    )
+
+
 def declared_of(
     src: KnowledgeSource, detail: Mapping[str, Any] | None = None
 ) -> dict[str, Declared]:
@@ -106,6 +118,12 @@ def declared_of(
         else src.rate_budget
     )
     return _declared(src.kind, stored or {})
+
+
+def default_rps(src: KnowledgeSource, documented: Declared) -> float:
+    """The requests a second the source's calls of no named class run at: the rate it
+    declares, else `documented`, the store's published one."""
+    return (declared_of(src).get("default") or documented).rps
 
 
 def _declared(kind: str, budget: Mapping[str, Any]) -> dict[str, Declared]:

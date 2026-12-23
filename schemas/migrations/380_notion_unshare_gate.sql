@@ -1,0 +1,5 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- runs a page store source's id pass and reads its `unshare_bound_s` kind option
+-- (`NOTION_UNSHARE_MIGRATION` in server/knowledge/domain/sources.py).
+-- knowledge.source.update sets the option only once every live process runs this version
+-- (`machines.fleet_at`): an older build runs no id pass, so it would not hold the bound.

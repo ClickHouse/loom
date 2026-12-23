@@ -3113,6 +3113,9 @@ type KnowledgeSourceTeam = wire.KnowledgeSourceTeam
 // KnowledgeSourceTraversal is a model used by Loom operations.
 type KnowledgeSourceTraversal = wire.KnowledgeSourceTraversal
 
+// KnowledgeSourceUnshare is a model used by Loom operations.
+type KnowledgeSourceUnshare = wire.KnowledgeSourceUnshare
+
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
 

@@ -17450,6 +17450,22 @@ in ClickHouse as before.
      `tests/unit/test_clean_up_pass.py` and `tests/integration/test_clean_up_auto.py` check
      N's side; the mixed-version gate does not check this rule.
 
+747. **A page store source holds an unshare bound** (`380_notion_unshare_gate.sql`, no
+     statement; `sources.NOTION_UNSHARE_MIGRATION`). N runs an id pass in each `notion`
+     source's turn and keeps it in the sync state's `unshare` key; N-1 runs none, so a
+     source N-1 turns holds no bound. An update that sends `kind_options.unshare_bound_s`
+     answers 503 `OVERLOADED` (`retry_after_s` 30) until `machines.fleet_at` says every
+     live process runs the gate migration, so no N-1 process is live when a set bound is
+     stored. A source that keeps the default needs no row: every N process runs the pass
+     at 21,600 seconds. N-1 keeps the `unshare` key as it keeps any sync state key it does
+     not read, and keeps a stored `unshare_bound_s` as a key it does not know. The
+     `sync.unshare` field of `knowledge.source.list` and `.inspect` and the
+     `unshare_bound_s` of `kind_options` are additive: N-1 serves none, and an older SDK
+     ignores them. A retirement the pass decides is recorded as `lookup`, which N-1 reads.
+     Rolled back to N-1, no page is retired for being unshared until a full listing finds
+     it gone. `tests/unit/test_notion_unshare.py` checks the gate; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

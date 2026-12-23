@@ -1657,7 +1657,9 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
     def _frozen() -> Any:
         raise AssertionError("a read of ClickHouse's frozen copy")
 
-    async def _details(consumer: str, *, limit: int) -> list[str]:
+    async def _details(consumer: str, kind: str, *, limit: int) -> list[str]:
+        if kind != "slack":
+            return []
         times = {
             "slack_changes_reflected_at": "2026-12-14T12:00:00+00:00",
             "slack_reply_edits_reflected_at": "2026-12-15T11:00:00+00:00",
@@ -1674,7 +1676,7 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", True)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_cursors, "require_done", _copied)
-    monkeypatch.setattr(pg_sources, "slack_follow_details", _details)
+    monkeypatch.setattr(pg_sources, "active_details", _details)
     monkeypatch.setattr(sync_worker, "run_sync", _sync)
     monkeypatch.setattr(otel_probes, "_probe_client", _frozen)
     monkeypatch.setattr(otel_probes, "_slack_follow", None)

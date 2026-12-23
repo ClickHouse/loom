@@ -797,7 +797,7 @@ async def test_the_slack_follow_read_takes_each_active_slack_source_s_own_head(
 
     found = [
         json.loads(detail)["slack_changes_reflected_at"]
-        for detail in await pg_sources.slack_follow_details(SYNC_STATE_CONSUMER, limit=100_000)
+        for detail in await pg_sources.active_details(SYNC_STATE_CONSUMER, "slack", limit=100_000)
         if org in detail
     ]
     assert found == [f"{org}/live"]

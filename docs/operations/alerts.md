@@ -571,6 +571,32 @@ Causes and remedies:
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
 
+## LoomUnshareBoundMissed
+
+A `notion` source that holds its own token is past its unshare bound
+(`kind_options.unshare_bound_s`), for 15 minutes: its last id pass ended more than the
+bound ago (gauge `loom.knowledge.unshare_pass_overdue_seconds`, the seconds past it of the
+furthest source), or a pass retired pages more than the bound after the pass before it
+ended (counter `loom.knowledge.unshare_bound_missed`, any increase within an hour). A page
+unshared from the integration in that time may have been served past the bound
+([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
+
+First step: the workers' WARNING line names the source, as `unshare pass of
+<org>/<namespace>/<source>`; it never names a page.
+
+Causes and remedies:
+
+1. `loom knowledge source inspect --namespace <ns> --name <source>` prints its `unshare`
+   line: the bound, the last id pass's age and the smallest bound the source's rate
+   budget meets for the pages it stores.
+2. A source that grew past what its budget meets for the bound: set the bound to at
+   least that smallest one (`loom knowledge source update --kind-option
+unshare_bound_s=<seconds>`), or raise the source's rate budget.
+3. Turns of the source that end `rate_limited` or `credential_invalid` stop the pass
+   until the next turn: the source's `status` and `error` in `inspect` say which. A
+   turn the pass's budget cut resumes the pass at the next one; one that keeps being cut
+   needs a longer pass (`knowledge_source_sync_max_pass_seconds`).
+
 ## LoomRecordingDiscoveryStalled
 
 An active recording source that reads the meetings of named people has listed no window

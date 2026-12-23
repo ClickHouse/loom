@@ -21,13 +21,20 @@ Its sync state keeps the traversal as ids, counts and times, never titles:
   query failed n times. Page entries are bounded by NOTION_QUEUE_MAX; a page found past
   it waits in `child_pages` (`WAITING`).
 - `checkpoint_at`: when the last turn that left work in the queue ended; '' with none left.
+
+Every shared source also keeps its id pass under `unshare` (`UnsharePass`): ids, counts and
+times. The pass runs every half of the source's unshare bound (`UNSHARE_BOUND`): it lists
+the integration's page ids through the search, then looks up the stored pages the search
+no longer returns, so a page unshared from the integration stops being served within the
+bound. The search is documented incomplete: absence alone retires nothing.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, fields, replace
-from datetime import timedelta
+from dataclasses import asdict, dataclass, field, fields, replace
+from datetime import datetime, timedelta
+from math import ceil
 from typing import TYPE_CHECKING, Any, Final
 
 from server.core.datetimes import iso_utc_ms, parse_iso_aware
@@ -36,12 +43,13 @@ from server.knowledge.domain.kinds.base import (
     FACET_PREFIXES,
     KindLag,
     KindSpec,
+    OptionSpec,
     by_item_id,
     capabilities,
     last_complete,
 )
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
-from server.knowledge.domain.sources import ITEM_FIELDS
+from server.knowledge.domain.sources import ITEM_FIELDS, NOTION_UNSHARE_MIGRATION
 
 if TYPE_CHECKING:
     from _typeshed import DataclassInstance
@@ -49,11 +57,33 @@ if TYPE_CHECKING:
 document_id = by_item_id("page_id")
 synced_at = last_complete
 
+# The bounds of the unshare bound, in seconds: 15 minutes to 7 days.
+UNSHARE_BOUND_MIN_S: Final = 900  # not a setting: the option's wire bounds
+UNSHARE_BOUND_MAX_S: Final = 604_800
+
+
+def _bound(value: Any) -> int:
+    if type(value) is not int or not UNSHARE_BOUND_MIN_S <= value <= UNSHARE_BOUND_MAX_S:
+        raise ValueError
+    return value
+
+
+# The longest a page unshared from the integration may still be served, in seconds: an id
+# pass runs every half of it. Refused on update below what the rate budget meets
+# (`unshare_min_bound`).
+UNSHARE_BOUND = OptionSpec(
+    key="unshare_bound_s",
+    default=21_600,
+    parse=_bound,
+    expects=(f"a whole number of seconds, {UNSHARE_BOUND_MIN_S:,} to {UNSHARE_BOUND_MAX_S:,}"),
+    gate=NOTION_UNSHARE_MIGRATION,
+)
+
 SPEC = KindSpec(
     kind="notion",
     item_types=tuple(ITEM_FIELDS["notion"]),
     document_item_types=frozenset({""}),
-    options=(AUTHOR_TAGS,),
+    options=(AUTHOR_TAGS, UNSHARE_BOUND),
     author_tags_default=frozenset(),
     ceiling=Terms("allowed"),
     capabilities=capabilities(
@@ -302,6 +332,128 @@ def traversal_shown(state: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
+# What an id pass may spend: a share of the source's rate, the lookups it expects for the
+# stored pages the search misses, and the ids one search request answers.
+UNSHARE_SHARE: Final = 0.25  # not a setting: the rest of the rate is the content sync's
+LOOKUP_ALLOWANCE: Final = 0.01  # not a setting: the share of stored pages a search misses
+PAGE_IDS_PER_REQUEST: Final = 100  # not a setting: the store's search page size
+# A pass looks up this many times the allowance at most; the rest of the stored pages the
+# search missed wait for a later pass.
+LOOKUP_HEADROOM: Final = 4  # not a setting: room for a burst of unshared pages
+UNSHARE: Final = "unshare"
+UNSHARE_STEPS: Final = ("pages", "lookup", "done")
+
+
+def unshare_requests(pages: int) -> int:
+    """The requests one id pass over `pages` stored pages makes: the search's pages of ids
+    and the lookups of the pages it is expected to miss."""
+    return ceil(pages / PAGE_IDS_PER_REQUEST) + ceil(pages * LOOKUP_ALLOWANCE)
+
+
+def unshare_min_bound(pages: int, rate_rps: float) -> int:
+    """The smallest unshare bound a rate of `rate_rps` requests a second meets over `pages`
+    stored pages: a pass runs every half bound and spends UNSHARE_SHARE of the rate at
+    most, so unshare_requests(pages) * 2 / bound <= rate_rps * UNSHARE_SHARE. Rounded up
+    to a minute, and UNSHARE_BOUND_MIN_S at least."""
+    seconds = unshare_requests(pages) * 2 / (rate_rps * UNSHARE_SHARE)
+    return max(UNSHARE_BOUND_MIN_S, ceil(seconds / 60) * 60)
+
+
+def lookup_cap(pages: int) -> int:
+    """The stored pages one id pass looks up at most, of `pages`."""
+    return ceil(pages * LOOKUP_ALLOWANCE * LOOKUP_HEADROOM)
+
+
+@dataclass
+class UnsharePass:
+    """A source's id pass, as its sync state keeps it under UNSHARE. In `pages` it lists the
+    integration's page ids through the search, from `cursor`; in `lookup` it looks up
+    `missing`, the stored pages the search did not list; `done` waits until the next pass
+    is due (`unshare_due`)."""
+
+    step: str = "done"
+    started_at: str = ""
+    # When the last pass ended; '' before the first did.
+    done_at: str = ""
+    cursor: str = ""
+    # The page ids the search listed, kept only while a pass spans turns.
+    seen: list[str] = field(default_factory=list)
+    # The stored pages the search did not list that are still to be looked up.
+    missing: list[str] = field(default_factory=list)
+    # The last page a pass looked up: the next one starts after it, so pages the search
+    # keeps missing do not hold back the ones after them.
+    looked_up_to: str = ""
+    # The source's stored pages, and the smallest bound its rate meets for them, as its
+    # last turn counted them.
+    pages: int = 0
+    smallest_bound_s: int = 0
+    # Stored pages the last pass's search missed past its lookups, left to a later pass.
+    deferred: int = 0
+    # Pages retired more than the bound after the pass before had ended, all passes counted.
+    missed: int = 0
+    # When the source is past its bound: the end of the last pass, or before one ended the
+    # start of the first, plus the bound as the last turn read it; '' before any pass.
+    due_by: str = ""
+
+    @classmethod
+    def of(cls, raw: Any) -> UnsharePass:
+        """A stored pass, its ids that are no text left out; a fresh one when it is not one."""
+        if not isinstance(raw, Mapping):
+            return cls()
+        fresh = cls()
+        values: dict[str, Any] = {}
+        for f in fields(cls):
+            value = raw.get(f.name, getattr(fresh, f.name))
+            if isinstance(value, list):
+                value = [v for v in value if isinstance(v, str)]
+            if type(value) is not type(getattr(fresh, f.name)):
+                return cls()
+            values[f.name] = value
+        found = cls(**values)
+        return found if found.step in UNSHARE_STEPS else cls()
+
+    def state(self) -> dict[str, Any]:
+        """The pass as the sync state keeps it, an empty list of ids left out."""
+        return {k: v for k, v in asdict(self).items() if v != []}
+
+    def since(self) -> datetime | None:
+        """What the bound is counted from: the last pass's end, else the first's start."""
+        return _parsed(self.done_at) or _parsed(self.started_at)
+
+
+def unshare_due(p: UnsharePass, bound_s: int, now: datetime) -> bool:
+    """Whether a turn at `now` goes on with the id pass: one is under way, none has ended,
+    or half the bound has passed since the last one ended."""
+    done = _parsed(p.done_at)
+    return p.step != "done" or done is None or now >= done + timedelta(seconds=bound_s / 2)
+
+
+def unshare_overdue_s(p: UnsharePass, bound_s: int, now: datetime) -> int:
+    """How far past its bound a source is at `now`, in seconds; 0 inside it and before any
+    pass."""
+    since = p.since()
+    return 0 if since is None else max(0, int((now - since).total_seconds()) - bound_s)
+
+
+def unshare_shown(state: Mapping[str, Any], bound_s: int, now: datetime) -> dict[str, Any] | None:
+    """What a reader sees of a source's id pass: the bound, when the last pass ended and how
+    long ago (None before one did), the stored pages and the smallest bound the rate meets
+    for them, and the retirements counted past the bound; None for a source with none."""
+    raw = state.get(UNSHARE)
+    if not isinstance(raw, Mapping):
+        return None
+    p = UnsharePass.of(raw)
+    done = _parsed(p.done_at)
+    return {
+        "bound_s": bound_s,
+        "last_pass_at": p.done_at,
+        "pass_age_s": max(0, int((now - done).total_seconds())) if done else None,
+        "pages": p.pages,
+        "smallest_bound_s": p.smallest_bound_s,
+        "missed": p.missed,
+    }
+
+
 __all__ = [
     "CHANGES",
     "CHECKPOINT",
@@ -312,30 +464,42 @@ __all__ = [
     "HANDLED",
     "KEPT",
     "LISTED",
+    "LOOKUP_ALLOWANCE",
     "MARKS",
     "NOTION_QUEUE_MAX",
+    "PAGE_IDS_PER_REQUEST",
     "QUEUE",
     "RETRY",
     "SETTLED",
     "SPEC",
     "TRAVERSAL",
     "UNREAD",
+    "UNSHARE",
+    "UNSHARE_BOUND",
+    "UNSHARE_SHARE",
     "WAITING",
     "WALK_KEYS",
     "WINDOW_FLOOR",
     "Changes",
     "Exclusions",
     "Traversal",
+    "UnsharePass",
     "document_id",
     "entry",
     "excluded",
     "generation_in",
     "holder_of",
     "in_excluded_data_source",
+    "lookup_cap",
     "mark_of",
     "reads_workspace",
     "split_window",
     "state_in",
     "synced_at",
     "traversal_shown",
+    "unshare_due",
+    "unshare_min_bound",
+    "unshare_overdue_s",
+    "unshare_requests",
+    "unshare_shown",
 ]

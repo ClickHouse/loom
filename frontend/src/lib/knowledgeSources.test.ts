@@ -99,6 +99,12 @@ import {
   retireRetentionLines,
   waitingLine,
   DEPENDENCY_WORDS,
+  cadenceSmallest,
+  hoursMinutes,
+  unshareBoundOf,
+  unshareFields,
+  unshareLine,
+  unshareSeconds,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
 
@@ -1178,6 +1184,53 @@ describe("a rolling Drive source", () => {
     // Before the governance pass read the copies, and from an older server: no line.
     expect(rollingAgeLine({ ...drive, sync: {} })).toBe("");
     expect(rollingAgeLine({ ...drive, sync: null })).toBe("");
+  });
+});
+
+describe("a page store source's unshare bound", () => {
+  it("is answered only for a page store source whose server states it", () => {
+    expect(unshareBoundOf({ kind: "notion", kind_options: { author_tags: null, unshare_bound_s: 7200 } })).toBe(7200);
+    expect(unshareBoundOf({ kind: "notion", kind_options: { author_tags: null } })).toBeNull();
+    expect(unshareBoundOf({ kind: "notion", kind_options: null })).toBeNull();
+    expect(unshareBoundOf({ kind: "gdrive", kind_options: { unshare_bound_s: 7200 } })).toBeNull();
+  });
+
+  it("reads hours and minutes as seconds within 15 minutes and 7 days", () => {
+    expect(unshareSeconds("2", "30")).toBe(9000);
+    expect(unshareSeconds("", "15")).toBe(900);
+    expect(unshareSeconds("168", "")).toBe(604_800);
+    expect(
+      [
+        ["0", "14"],
+        ["168", "1"],
+        ["1.5", "0"],
+        ["x", "0"],
+        ["", ""],
+      ].map(([h, m]) => unshareSeconds(h, m)),
+    ).toEqual([null, null, null, null, null]);
+    expect(unshareFields(9000)).toEqual({ hours: "2", minutes: "30" });
+    expect(unshareFields(null)).toEqual({ hours: "", minutes: "" });
+  });
+
+  it("words a span in hours and minutes", () => {
+    expect([9000, 7200, 2700, 720, 30].map(hoursMinutes)).toEqual(["2 h 30 min", "2 h", "45 min", "12 min", "30 s"]);
+  });
+
+  it("names the smallest bound a refusal gives, and nothing for another error", () => {
+    expect(cadenceSmallest({ detail: { reason: "cadence_unmeetable", smallest_s: 2700 } })).toBe(2700);
+    expect(cadenceSmallest({ detail: { reason: "kind_options" } })).toBeNull();
+    expect(cadenceSmallest(new Error("x"))).toBeNull();
+  });
+
+  it("says in its details the bound, the last pass's age, and a bound the budget cannot meet", () => {
+    const held = { bound_s: 7200, last_pass_at: "", pass_age_s: 720, pages: 50_000, smallest_bound_s: 2700, missed: 0 };
+    expect(unshareLine({ sync: { unshare: held } })).toEqual({ text: "2 h · last id pass 12 min ago", warn: "" });
+    expect(unshareLine({ sync: { unshare: { ...held, pass_age_s: null, smallest_bound_s: 10_680 } } })).toEqual({
+      text: "2 h · no id pass yet",
+      warn: "The unshare bound 2 h is below what the rate budget meets for 50,000 pages (2 h 58 min).",
+    });
+    expect(unshareLine({ sync: { unshare: null } })).toBeNull();
+    expect(unshareLine({ sync: null })).toBeNull();
   });
 });
 

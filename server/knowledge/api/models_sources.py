@@ -1048,6 +1048,26 @@ class KnowledgeSourceTraversal(BaseModel):
     ancestry_unknown: int = 0
 
 
+class KnowledgeSourceUnshare(BaseModel):
+    """A `notion` source's id pass against its unshare bound, as its sync turns left it: times
+    and counts, no page id."""
+
+    # The source's unshare bound, in seconds (`kind_options.unshare_bound_s`).
+    bound_s: int = 0
+    # When the last id pass ended, ISO UTC; '' before one did.
+    last_pass_at: str = ""
+    # Seconds since the last id pass ended; null before one did. Past `bound_s`, a page
+    # unshared from the integration may be served past the bound.
+    pass_age_s: int | None = None
+    # The pages the source stores, and the smallest bound its rate budget meets for them, in
+    # seconds, as its last turn counted them; above `bound_s`, the passes run as often as
+    # the budget lets them and the source falls behind its bound.
+    pages: int = 0
+    smallest_bound_s: int = 0
+    # Pages retired more than the bound after the pass before ended, every pass counted.
+    missed: int = 0
+
+
 class KnowledgeSourceProbe(BaseModel):
     """What a probe that succeeded found; a probe that fails refuses the call."""
 
@@ -1681,6 +1701,13 @@ class KnowledgeSourceSync(BaseModel):
         "stands, the generation, its phase and counters. Null for other sources and before "
         "the first pass.",
     )
+    unshare: KnowledgeSourceUnshare | None = Field(
+        default=None,
+        description="notion holding its own token only: its id pass against its unshare "
+        "bound, when the last one ended, the pages it stores and the smallest bound the "
+        "rate budget meets for them. Null for other sources and before the source's first "
+        "turn.",
+    )
     held_now: int | None = Field(
         default=None,
         description="How many credential-shaped values the source's documents hold aside "
@@ -2019,6 +2046,18 @@ class KnowledgeSourceKindOptions(ClosedModel):
         description="github: a person states that the namespace's readers are the intended "
         "audience of the source's private repositories, required when the probe finds one "
         "it does not cover; refused over MCP (a person gives it).",
+    )
+    unshare_bound_s: int | None = Field(
+        default=None,
+        ge=900,
+        le=604_800,
+        description="notion only: the longest, in seconds, a page unshared from the "
+        "integration is still served. An id pass runs every half of it, listing the "
+        "integration's page ids through the search and looking up each stored page the "
+        "search no longer returns. An update below the smallest bound the source's rate "
+        "budget meets for its stored pages is refused (VALIDATION_FAILED, reason "
+        "cadence_unmeetable, naming it in smallest_s). Default 21,600 (6 hours); null keeps "
+        "the stored value on update.",
     )
 
 

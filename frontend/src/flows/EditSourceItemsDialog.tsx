@@ -24,6 +24,8 @@ import {
   authorTagsChoice,
   BACKFILL_PROBLEM,
   backfillDaysValid,
+  cadenceRefusalLine,
+  cadenceSmallest,
   CHANNEL_SHORT,
   commentsChoice,
   databaseNotDataSource,
@@ -33,6 +35,7 @@ import {
   channelName,
   detailsHidden,
   hasMiningSwitch,
+  hoursMinutes,
   isNotionExclusion,
   isRolling,
   isTrackerItem,
@@ -71,6 +74,13 @@ import {
   trackerItemSets,
   trackerItemText,
   trackerSetChanges,
+  UNSHARE_BOUND_HELP,
+  UNSHARE_BOUND_LABEL,
+  UNSHARE_BOUND_MAX_S,
+  UNSHARE_BOUND_PROBLEM,
+  unshareBoundOf,
+  unshareFields,
+  unshareSeconds,
   type KnowledgeSource,
   type KnowledgeSourceChannel,
 } from "../lib/knowledgeSources";
@@ -107,6 +117,9 @@ interface Props {
 
 /** A definite refusal: the server answered that it wrote nothing. A lost answer, a timeout,
  *  a conflict or a server error leaves the outcome unknown. */
+/** The hours field's top: the bound's, 7 days. */
+const UNSHARE_BOUND_MAX_HOURS = UNSHARE_BOUND_MAX_S / 3600;
+
 function refused(e: unknown): boolean {
   return e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 409;
 }
@@ -216,6 +229,15 @@ function EditSourceItems({
   const rollingDays = storedRolling !== null && rollingValid ? Number(rollingText.trim()) : null;
   const rollingDaysChanged = storedRolling !== null && rollingDays !== null && rollingDays !== storedRolling.days;
   const rederiveChanged = storedRolling !== null && rederive !== null && rederive !== storedRolling.rederive;
+  // A shared page store source's unshare bound likewise, in hours and minutes; null: the
+  // source holds none (another source, or a server that does not answer it).
+  const [storedUnshare, setStoredUnshare] = useState(() => unshareBoundOf(source));
+  const [unshareHours, setUnshareHours] = useState(() => unshareFields(storedUnshare).hours);
+  const [unshareMinutes, setUnshareMinutes] = useState(() => unshareFields(storedUnshare).minutes);
+  const unshare = storedUnshare === null ? null : unshareSeconds(unshareHours, unshareMinutes);
+  const unshareValid = storedUnshare === null || unshare !== null;
+  // The bound Save sends: the fields' once they change it.
+  const unshareSent = unshare !== null && unshare !== storedUnshare ? unshare : null;
   // A tracker source's team and workspace rows each have their data sets; `sets` holds the
   // rows edited here, by index, and Save sends each changed one again with its `include`.
   // Customer requests are offered, as on the add form, on a restricted place alone.
@@ -249,6 +271,7 @@ function EditSourceItems({
     ...(commentsChanged && comments !== null ? { include_comments: comments } : {}),
     ...(rollingDaysChanged ? { rolling_days: rollingDays } : {}),
     ...(rederiveChanged ? { rolling_rederive: rederive } : {}),
+    ...(unshareSent !== null ? { unshare_bound_s: unshareSent } : {}),
   };
   const switched = {
     ...(miningChanged && mining !== null ? { mine_decisions: mining } : {}),
@@ -264,6 +287,7 @@ function EditSourceItems({
     commentsChanged && `comments turned ${comments ? "on" : "off"}`,
     rollingDaysChanged && `rolling window set to ${fmtInt(rollingDays)} days`,
     rederiveChanged && `re-derivation turned ${rederive ? "on" : "off"}`,
+    unshareSent !== null && `unshare bound set to ${hoursMinutes(unshareSent)}`,
     setsChanged && `data sets changed for ${setChanges.length} ${setChanges.length === 1 ? "item" : "items"}`,
   ];
   const [review, setReview] = useState<{ stamp: string; links: KnowledgeSourceParsedLink[]; valid: boolean } | null>(
@@ -298,6 +322,7 @@ function EditSourceItems({
     proposeSent,
     rollingDays,
     rederive,
+    unshare,
     sets,
     excludedSourcesText,
     excludedCreatorsText,
@@ -317,6 +342,7 @@ function EditSourceItems({
     proposeChanged ||
     rollingDaysChanged ||
     rederiveChanged ||
+    unshareSent !== null ||
     setsChanged ||
     addedExclusions.length > 0;
   // A slack source's added channels and a wider window need the check's notice and the
@@ -340,6 +366,7 @@ function EditSourceItems({
   if (proposing) problems.push(...proposePatternProblems(proposeIncludeText, proposeExcludeText));
   if (storedDays !== null && !daysValid) problems.push(BACKFILL_PROBLEM);
   if (!rollingValid) problems.push(ROLLING_DAYS_PROBLEM);
+  if (!unshareValid) problems.push(UNSHARE_BOUND_PROBLEM);
   if (setChanges.some((item) => !(item.include as string[]).length))
     problems.push("Each team or workspace reads at least one data set.");
   if (workspace) problems.push(...notionExclusionProblems(excludedSourcesText, excludedCreatorsText, heldExclusions));
@@ -427,8 +454,9 @@ function EditSourceItems({
         setDatabase(pasted);
       } else if (save && refused(e)) {
         // A refusal wrote nothing: the review stands and the error says what to change.
+        const smallest = cadenceSmallest(e);
         if (lines) setRefusal(lines);
-        else setError(humanizeError(e));
+        else setError(smallest === null ? humanizeError(e) : cadenceRefusalLine(smallest));
       } else if (!save && lines) {
         setReview(null);
         setRefusal(lines);
@@ -460,6 +488,7 @@ function EditSourceItems({
       setStoredComments(comments);
       if (storedRolling !== null)
         setStoredRolling({ days: rollingDays ?? storedRolling.days, rederive: rederive ?? storedRolling.rederive });
+      if (unshareSent !== null) setStoredUnshare(unshareSent);
     }
     if (!missed.includes("backfill_days")) setStoredDays(days ?? storedDays);
     if (!missed.includes("add_items") && !missed.includes("remove_items")) {
@@ -572,6 +601,10 @@ function EditSourceItems({
       setStoredRolling(freshRolling);
       setRollingText(freshRolling === null ? "" : String(freshRolling.days));
       setRederive(freshRolling?.rederive ?? null);
+      const freshUnshare = unshareBoundOf(fresh);
+      setStoredUnshare(freshUnshare);
+      setUnshareHours(unshareFields(freshUnshare).hours);
+      setUnshareMinutes(unshareFields(freshUnshare).minutes);
       const freshDays = slack ? (fresh.backfill_days ?? null) : null;
       setStoredDays(freshDays);
       setDaysText(freshDays === null ? "" : String(freshDays));
@@ -884,6 +917,38 @@ function EditSourceItems({
             />
             <p id="source-rederive-help" className="mt-1 text-xs text-text-muted">
               {ROLLING_REDERIVE_HELP}
+            </p>
+          </div>
+        )}
+        {storedUnshare !== null && (
+          <div>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span>{UNSHARE_BOUND_LABEL}</span>
+              <div className="w-20">
+                <NumberField
+                  value={unshareHours}
+                  onChange={(v: string) => setUnshareHours(v)}
+                  min={0}
+                  max={UNSHARE_BOUND_MAX_HOURS}
+                  aria-label={`${UNSHARE_BOUND_LABEL} (hours)`}
+                  aria-describedby="source-unshare-help"
+                />
+              </div>
+              <span>h</span>
+              <div className="w-20">
+                <NumberField
+                  value={unshareMinutes}
+                  onChange={(v: string) => setUnshareMinutes(v)}
+                  min={0}
+                  max={59}
+                  aria-label={`${UNSHARE_BOUND_LABEL} (minutes)`}
+                  aria-describedby="source-unshare-help"
+                />
+              </div>
+              <span>min</span>
+            </div>
+            <p id="source-unshare-help" className="mt-1 text-xs text-text-muted">
+              {UNSHARE_BOUND_HELP}
             </p>
           </div>
         )}

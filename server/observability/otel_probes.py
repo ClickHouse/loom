@@ -456,17 +456,23 @@ def hold_slack_follow(rows: list[tuple[str, str, str]]) -> None:
 
 
 def _slack_follow_fresh() -> bool:
-    """Whether this process holds a reading of the source sync worker's no older than
-    twice the longest gap between the ends of two passes: the longer of the sync interval
-    and the idle interval, plus a whole pass. Only a process that runs the worker does:
-    every workers pod, else the workers child, each reading every Slack source."""
+    """Whether this process holds a reading of the source sync worker's Slack follow times
+    that is still fresh (`_sync_reading_fresh`)."""
     held = _slack_follow
+    return held is not None and _sync_reading_fresh(held[1])
+
+
+def _sync_reading_fresh(read_at: float) -> bool:
+    """Whether a reading the source sync worker took at `read_at` (time.monotonic()) is no
+    older than twice the longest gap between the ends of two passes: the longer of the sync
+    interval and the idle interval, plus a whole pass. Only a process that runs the worker
+    holds one: every workers pod, else the workers child, each reading every source."""
     gap = max(
         settings.knowledge_source_sync_interval_seconds,
         settings.knowledge_source_sync_idle_interval_seconds,
     )
     gap += settings.knowledge_source_sync_max_pass_seconds
-    return held is not None and time.monotonic() - held[1] <= 2 * gap
+    return time.monotonic() - read_at <= 2 * gap
 
 
 def _slack_follow_reading(now: Any = None) -> _Series | None:
@@ -497,6 +503,83 @@ def _probe_slack_follow(now: Any = None) -> _Series:
     rows = list(_probe_client().query(_SLACK_FOLLOW_SQL).result_rows)
     now = now or _dt.datetime.now(_dt.UTC)
     return {"slack_follow_lag_s": _slack_follow_series(rows, now, notice_bound_s=_notice_bound_s())}
+
+
+# How far past its unshare bound a page store source is: the time its sync state's id pass
+# says it passes the bound (`unshare.due_by`, written by every turn of a source that holds
+# its own token). Only active rows count; a page store row's `source_kind` names it.
+# ClickHouse-only: under the Postgres authority the source sync worker reads the states
+# after each pass (`hold_unshare`).
+# not a setting: a bound on one gauge's read, far above any deployment's page store sources.
+UNSHARE_LIMIT = 100_000
+_UNSHARE_SQL = f"""
+        SELECT JSONExtractString(detail, 'unshare', 'due_by') AS due_by
+        FROM loom.code_index_state FINAL
+        WHERE startsWith(state_key, 'knowledge_source:')
+          AND (org, namespace, state_key) IN (
+              SELECT org, namespace, concat('knowledge_source:', name)
+              FROM loom.knowledge_sources FINAL
+              WHERE active AND source_kind = 'notion')
+        LIMIT {UNSHARE_LIMIT}
+"""
+
+
+def _unshare_series(dues: list[str], now: Any) -> list[tuple[float, dict[str, str]]]:
+    """The most seconds a source is past its unshare bound at `now`, 0 when every one is
+    inside it; no point when no source holds a readable time."""
+    import datetime as _dt
+
+    over: list[float] = []
+    for due in dues:
+        try:
+            at = _dt.datetime.fromisoformat(str(due or ""))
+        except ValueError:
+            continue
+        if at.tzinfo is not None:
+            over.append(max(0.0, (now - at).total_seconds()))
+    return [(max(over), {})] if over else []
+
+
+# Under the Postgres authority, the times the source sync worker read after its last pass
+# (`hold_unshare`), with when it read them.
+_unshare: tuple[list[str], float] | None = None
+
+
+def hold_unshare(dues: list[str]) -> None:
+    """Under the Postgres authority, each active page store source's `unshare.due_by`, as
+    the source sync worker read them from Postgres after a pass."""
+    global _unshare
+    _unshare = (dues, time.monotonic())
+
+
+def _unshare_fresh() -> bool:
+    held = _unshare
+    return held is not None and _sync_reading_fresh(held[1])
+
+
+def _unshare_reading(now: Any = None) -> _Series | None:
+    """Under the Postgres authority, `loom.knowledge.unshare_pass_overdue_seconds` from the
+    worker's reading while it is fresh, against `now`; None (no observation) otherwise."""
+    import datetime as _dt
+
+    held = _unshare
+    if not settings.knowledge_source_sync_enabled or held is None or not _unshare_fresh():
+        return None
+    return {"unshare_overdue_s": _unshare_series(held[0], now or _dt.datetime.now(_dt.UTC))}
+
+
+setattr(_unshare_reading, "reads_here", _unshare_fresh)  # noqa: B010 — a function declares no field
+
+
+def _probe_unshare(now: Any = None) -> _Series:
+    """Under ClickHouse alone, `loom.knowledge.unshare_pass_overdue_seconds` from the
+    sources' sync state, against `now`; nothing while source sync is off."""
+    import datetime as _dt
+
+    if not settings.knowledge_source_sync_enabled:
+        return {"unshare_overdue_s": []}
+    dues = [str(r[0]) for r in _probe_client().query(_UNSHARE_SQL).result_rows]
+    return {"unshare_overdue_s": _unshare_series(dues, now or _dt.datetime.now(_dt.UTC))}
 
 
 # not a setting: a bound on one gauge's read, far above any deployment's recording sources.
@@ -996,6 +1079,7 @@ def _state_gauge_probes() -> dict[str, Any]:
         "slack_follow_probe": (
             _slack_follow_reading if pg.enabled() else _census_only(_probe_slack_follow)
         ),
+        "unshare_probe": _unshare_reading if pg.enabled() else _census_only(_probe_unshare),
         # Both tables stay in ClickHouse under either authority.
         "requalify_probe": _census_only(_probe_requalify),
         "recording_stall_probe": None if pg.enabled() else _census_only(_probe_recording_stall),
