@@ -48,6 +48,10 @@ from tests.unit.test_instance_transfers import _pass, _Store, ledger  # noqa: F4
 URL = "https://loom@ch.team-a:8443/loom"
 
 
+# When the source's row of a refusal was written.
+_TAKEN_AT = datetime(2030, 1, 1)
+
+
 @pytest.fixture(autouse=True)
 def _first_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each pass here runs with no abandon of it begun, and with the source not moved away
@@ -176,7 +180,9 @@ def test_a_pass_refuses_under_an_abandon_begun_or_orgs_an_absorb_elsewhere_took(
 
     def elsewhere(checked: Any, orgs: list[str]) -> None:
         asked.append(orgs)
-        raise ia._Taken("an absorb into b took acme", "absorb them from its stores", ": ", orgs)
+        raise ia._Taken(
+            "an absorb into b took acme", "absorb them from its stores", ": ", orgs, at=_TAKEN_AT
+        )
 
     monkeypatch.setattr(ia, "_refuse_absorbed_elsewhere", elsewhere)
     begun: dict[str, list[str]] = {}
@@ -184,8 +190,16 @@ def test_a_pass_refuses_under_an_abandon_begun_or_orgs_an_absorb_elsewhere_took(
     landed: list[str] = []
     monkeypatch.setattr(ia, "_landed", lambda client, db, key: key in landed)
     monkeypatch.setattr(
-        ia, "_landed_keys", lambda client, db, prefix: [k for k in landed if k.startswith(prefix)]
+        ia,
+        "_landed_rows",
+        lambda client, db, prefix: [
+            {"move_id": k, "updated_at": datetime(2029, 1, 1)}
+            for k in landed
+            if k.startswith(prefix)
+        ],
     )
+    # The source holds no fence of an absorb that landed here.
+    monkeypatch.setattr(ia, "_move_row", lambda client, db, key, role: None)
     with pytest.raises(ia.AbsorbRefused, match="^an absorb into b took acme: absorb them from"):
         ia.absorb(request)
     # An absorb of them begun here keeps what it copied: the refusal says how to let it go.
@@ -226,7 +240,7 @@ def test_a_pass_refuses_under_an_abandon_begun_or_orgs_an_absorb_elsewhere_took(
     # refused reads again.
     landed.clear()
     monkeypatch.setattr(ia, "_refuse_absorbed_elsewhere", lambda checked, orgs: None)
-    moved = ia._Taken("moved away", "Absorb from the stores it moved to")
+    moved = ia._Taken("moved away", "Absorb from the stores it moved to", at=_TAKEN_AT)
     gone = dataclasses.replace(_checked(), moved_away=moved)
     monkeypatch.setattr(ia, "_checked", lambda request, say: gone)
     with pytest.raises(

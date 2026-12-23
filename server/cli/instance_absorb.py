@@ -54,14 +54,16 @@ class AbsorbRefused(Exception):
 
 class _Taken(AbsorbRefused):
     """The refusal of a source, or of orgs, another deployment took: what happened (`fact`),
-    the orgs it took (`orgs`, None for every org of the source) and what to do, which
-    `_taken_elsewhere` replaces where this deployment serves any of those orgs as well."""
+    when the source's row of it was written (`at`), the orgs it took (`orgs`, None for
+    every org of the source) and what to do, which `_taken_elsewhere` replaces where this
+    deployment serves any of those orgs as well."""
 
     def __init__(
-        self, fact: str, advice: str, sep: str = ". ", orgs: list[str] | None = None
+        self, fact: str, advice: str, sep: str = ". ", orgs: list[str] | None = None, *, at: Any
     ) -> None:
         super().__init__(f"{fact}{sep}{advice}")
         self.fact = fact
+        self.at = at
         self.orgs = orgs
 
 
@@ -867,14 +869,18 @@ def _check_claimed(checked: _Checked, orgs: list[str], own: str, *, resuming: bo
         checked.pg_side.refuse_held(orgs)
 
 
-def _landed_keys(dst: Any, database: str, prefix: str) -> list[str]:
-    """The keys of the absorbs that ran their cutover here whose key starts with `prefix`."""
+def _landed_rows(dst: Any, database: str, prefix: str) -> list[dict[str, Any]]:
+    """The rows here of the absorbs that ran their cutover here whose key starts with
+    `prefix`, whole."""
+    from server.identity.store.deployment_moves import MOVE_COLUMNS
+
     rows = dst.query(
-        f"SELECT move_id FROM `{database}`.deployment_moves FINAL WHERE role = 'target' "
-        "AND state = 'moved' AND startsWith(move_id, {p:String}) ORDER BY move_id",
+        f"SELECT {', '.join(MOVE_COLUMNS)} FROM `{database}`.deployment_moves FINAL "
+        "WHERE role = 'target' AND state = 'moved' AND startsWith(move_id, {p:String}) "
+        "ORDER BY move_id",
         parameters={"p": prefix},
     ).result_rows
-    return [str(key) for (key,) in rows]
+    return [dict(zip(MOVE_COLUMNS, row, strict=True)) for row in rows]
 
 
 def _landed(dst: Any, database: str, key: str) -> bool:
@@ -1014,36 +1020,46 @@ def _abandon_line(absorb_id: str) -> str:
 
 def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: _Taken) -> AbsorbRefused:
     """`refused`, a refusal of a source or orgs another deployment took, with what to do
-    here. Where an absorb of the source serves any of those orgs here (`_served_from`),
-    both deployments serve them: the deletion of each on one of the two, in place of the
+    here. Where this deployment serves any of those orgs from the source as well
+    (`_served_from`), the deletion of each on one of the two deployments, in place of the
     refusal's own advice. Else the abandon of the absorb `absorb_id` while one lets it go."""
-    served = _served_from(checked, absorb_id)
-    if served is not None and refused.orgs is None:
-        both = ", ".join(served) or "its orgs"
-    else:
-        both = ", ".join(o for o in served or [] if o in (refused.orgs or []))
+    taken = refused.orgs
+    both = [o for o in _served_from(checked, absorb_id, refused) if taken is None or o in taken]
     if not both:
         return AbsorbRefused(f"{refused}{_abandon_hint(checked, absorb_id)}")
     return AbsorbRefused(
-        f"{refused.fact}. An absorb brought {both} here as well: keep each org on one "
-        "deployment, and delete it on the other with org.delete"
+        f"{refused.fact}. An absorb brought {', '.join(both)} here as well: keep each org on "
+        "one deployment, and delete it on the other with org.delete"
     )
 
 
-def _served_from(checked: _Checked, absorb_id: str) -> list[str] | None:
-    """The orgs this deployment serves from the source: those of each absorb of it that
-    landed here, whatever its key, and under the Postgres authority those the committed
-    copy of the absorb `absorb_id` brought; None when no absorb of the source serves here.
-    A pass's key need not be the key of the absorb that brought the orgs."""
+def _served_from(checked: _Checked, absorb_id: str, refused: _Taken) -> list[str]:
+    """The orgs this deployment serves from the source that the source still served when
+    the row `refused` names was written there: those of each absorb of the source that
+    landed here before that time, whatever its key, and under the Postgres authority those
+    the committed copy of the absorb `absorb_id` brought, while it has not landed. An
+    absorb that landed later read the stores the source moved to, or the orgs another
+    deployment left it; one whose fence the source holds (its row reads `copied`, this
+    absorb's own, `_same_absorb`) left the source refusing its orgs, which no later move
+    or absorb of the source serves. A pass's key need not be the key of the absorb that
+    brought the orgs."""
     from server.cli import consolidate_ch as cc
 
-    dst, target = checked.here
-    keys = _landed_keys(dst, target.database, _key_prefix(checked.deployment_id))
-    served = [o for key in keys for o in cc.recorded_orgs(cc.recorded(dst, target.database, key))]
-    if absorb_id not in keys and (copied := _served_here(checked, absorb_id)) is not None:
-        keys.append(absorb_id)
-        served += copied
-    return list(dict.fromkeys(served)) if keys else None
+    (src, source), (dst, target) = checked.there, checked.here
+    landed = _landed_rows(dst, target.database, _key_prefix(checked.deployment_id))
+    served: list[str] = []
+    for row in landed:
+        key = str(row["move_id"])
+        if as_aware_utc(row["updated_at"]) >= as_aware_utc(refused.at):
+            continue
+        fence = _move_row(src, source.database, key, "source")
+        if fence is not None and fence["state"] == "copied" and _same_absorb(fence, row):
+            continue
+        served += cc.recorded_orgs(cc.recorded(dst, target.database, key))
+    side = checked.pg_side
+    if side is not None and absorb_id not in {str(row["move_id"]) for row in landed}:
+        served += side.copied_orgs(absorb_id) or []
+    return list(dict.fromkeys(served))
 
 
 def _preflight(
@@ -1708,6 +1724,7 @@ def _refuse_moved_away(src: Any, database: str, dst: Any, here: str) -> None:
                 f"the source moved to {target} at {iso_utc_ms(moved_at)}: its stores hold "
                 "its copy of that time",
                 "Absorb from the stores it moved to",
+                at=moved_at,
             )
         if _own_absorb(dst, here, str(move_id), target, started_at):
             continue
@@ -1715,6 +1732,7 @@ def _refuse_moved_away(src: Any, database: str, dst: Any, here: str) -> None:
             f"an absorb into {target} took every org of the source at {iso_utc_ms(moved_at)}: "
             "its stores hold their copy of that time, and that deployment serves them",
             "Absorb from that deployment's stores",
+            at=moved_at,
         )
 
 
@@ -1744,6 +1762,7 @@ def _refuse_absorbed_elsewhere(checked: _Checked, orgs: list[str]) -> None:
                     "absorb them from its stores, or name the source's other orgs with --org",
                     ": ",
                     refused,
+                    at=at,
                 )
             continue
         if suspended is None:
@@ -1757,6 +1776,7 @@ def _refuse_absorbed_elsewhere(checked: _Checked, orgs: list[str]) -> None:
                 "or absorb them from that deployment's stores",
                 ": ",
                 refused,
+                at=at,
             )
 
 

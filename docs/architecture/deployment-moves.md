@@ -482,8 +482,12 @@ merge`.
   which no abandon undoes, and it says that both deployments serve them. A run of an
   absorb that landed here, whose key another deployment's fence names, is refused the
   same way. Any refusal of orgs another deployment took says so, naming those of them that
-  an absorb of the source that landed here brought, whatever that absorb's key, or that
-  the pass's committed Postgres copy brought (`instance_absorb._served_from`).
+  an absorb of the source that landed here before the source's row of it was written
+  brought, whatever that absorb's key, or that the pass's committed Postgres copy brought
+  (`instance_absorb._served_from`). An absorb that landed after that row read the stores
+  the source moved to, and one whose `copied` fence the source holds left the source
+  refusing its orgs: the source served neither's orgs when it was taken, so neither is
+  named.
 - **Under the Postgres authority** (`server/cli/consolidate_pg.py`), both sides run it,
   the source's orgs are read from its Postgres `loom.namespaces` (its ClickHouse holds a
   mirror a delivery behind), and the last pass also copies the orgs' Postgres rows, after

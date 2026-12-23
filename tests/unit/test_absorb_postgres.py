@@ -6,6 +6,7 @@ copy lands before the identity tables, so nobody of the orgs signs in to a half 
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,6 +20,9 @@ from server.core.sealed_columns import STORED, STORED_PG
 from server.erasure.store import org_scope
 from server.identity.domain import transfer_jobs
 from tests.unit._pg_tables import migrated_sql
+
+# When the source's row of a refusal was written.
+_TAKEN_AT = datetime(2030, 1, 1)
 
 
 def _pg_org_tables() -> dict[str, str]:
@@ -651,7 +655,9 @@ def test_a_source_moved_away_is_held_for_the_pass_before_the_checks_it_would_fai
     def unchecked(*args: object) -> None:
         raise AssertionError("a check the moved-away source fails ran")
 
-    moved = instance_absorb._Taken("the source moved to b", "Absorb from the stores it moved to")
+    moved = instance_absorb._Taken(
+        "the source moved to b", "Absorb from the stores it moved to", at=_TAKEN_AT
+    )
 
     def moved_away(*args: object) -> None:
         raise moved
