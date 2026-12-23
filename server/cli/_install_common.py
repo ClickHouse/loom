@@ -151,13 +151,18 @@ _OPENCODE_CONFIG_NAMES = (
 def opencode_config_dir() -> Path:
     """OpenCode's global config directory: $OPENCODE_CONFIG_DIR, else
     $XDG_CONFIG_HOME/opencode, else ~/.config/opencode (Windows too)."""
-    return Path(
-        os.environ.get("OPENCODE_CONFIG_DIR")
-        or os.path.join(
-            os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"),
-            "opencode",
+    return (
+        Path(
+            os.environ.get("OPENCODE_CONFIG_DIR")
+            or os.path.join(
+                os.environ.get("XDG_CONFIG_HOME")
+                or os.path.join(os.path.expanduser("~"), ".config"),
+                "opencode",
+            )
         )
-    ).expanduser().absolute()
+        .expanduser()
+        .absolute()
+    )
 
 
 def _opencode_config_path() -> Path:

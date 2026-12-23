@@ -317,7 +317,8 @@ def prune_bundles(
     records = resource_records(receipt)
     roots = {
         bundles_dir() / path.relative_to(bundles_dir()).parts[0]
-        for path in records if path.is_relative_to(bundles_dir())
+        for path in records
+        if path.is_relative_to(bundles_dir())
     }
     for root in sorted(roots):
         if root.name == keep:

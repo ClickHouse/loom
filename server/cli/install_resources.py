@@ -26,9 +26,13 @@ def resource_records(receipt: dict[str, Any]) -> dict[Path, list[dict[str, Any]]
 
 
 def owns_resource(path: Path, text: str, records: list[dict[str, Any]]) -> bool:
-    return bool(records) and not path.is_symlink() and all(
-        not record.get("previous_present") and record["fingerprint"] == fingerprint_text(text)
-        for record in records
+    return (
+        bool(records)
+        and not path.is_symlink()
+        and all(
+            not record.get("previous_present") and record["fingerprint"] == fingerprint_text(text)
+            for record in records
+        )
     )
 
 
@@ -81,7 +85,9 @@ def referenced(path: Path, kind: str, texts: list[str]) -> bool:
     if kind == "config_key":
         return any(_OURS.search(text) or str(path) in text for text in texts)
     aliases: tuple[str, ...] = (
-        str(path), path.as_uri(), str(path).replace(str(Path.home()), "~", 1)
+        str(path),
+        path.as_uri(),
+        str(path).replace(str(Path.home()), "~", 1),
     )
     if kind == "bundle_file":
         root = next((parent for parent in path.parents if parent.parent.name == "code-hook"), None)
