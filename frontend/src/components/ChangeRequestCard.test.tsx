@@ -133,14 +133,17 @@ describe("a change request card", () => {
     expect(screen.queryByText(/^Changed/)).toBeNull();
   });
 
-  // Fails if a newer version of the same text, as a verify writes, names the last edit,
-  // which is older than the ask, as made after it.
-  it("a newer version with the same text names no change", async () => {
+  // Fails if a newer version of the same text names the last editor as having changed it
+  // after the ask: a verify keeps the time of the last edit, a lock writes its own.
+  it.each([
+    ["a verify", "2026-12-01T10:00:00"],
+    ["a lock", "2026-12-03T10:00:00"],
+  ])("a newer version with the same text names no change: %s", async (_write, changed_at) => {
     const current = {
       ...request().current,
       version_text: "1766000000000000002",
       changed_by: "human:dana",
-      changed_at: "2026-12-01T10:00:00",
+      changed_at,
     };
     vi.mocked(post).mockRejectedValueOnce(
       new ApiError({ status: 409, code: "MEMORY_MOVED", message: "`deploy/freeze` changed.", detail: { current } }),

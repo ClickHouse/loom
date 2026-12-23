@@ -8,7 +8,6 @@ import {
   decideChangeRequest,
   movedTo,
 } from "../api/changeRequests";
-import { parseChTime } from "../lib/chTime";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { asSentence, refusalLine, toastCommitted } from "../lib/errorWords";
 import { formatValue } from "../lib/format";
@@ -69,8 +68,6 @@ export function changedLine({ changed_by, changed_at }: Pick<CurrentMemory, "cha
   return `Changed${changed_by ? ` by ${writerName(changed_by)}` : ""} on ${dayOf(changed_at)}, after this was suggested`;
 }
 
-const millis = (time?: string | null) => parseChTime(time)?.getTime() ?? 0;
-
 /** The id of a card's heading, which takes the focus when the card before it is decided. */
 export const cardHeadingId = (memoryId: string) => `change-request-${memoryId}`;
 
@@ -108,6 +105,9 @@ export function ChangeRequestCard({
   const [held, setLeft] = useState<Left | null>(null);
   const left = held?.card === card ? held : null;
   const current = left?.current ?? card.current;
+  // A newer version can hold the same text: a verify or a lock writes one.
+  const rewritten =
+    !current.withheld && !card.current.withheld && formatValue(current.value) !== formatValue(card.current.value);
   const key = card.memory_key;
 
   const open = async () => {
@@ -178,9 +178,7 @@ export function ChangeRequestCard({
         {card.suggestions.map((s, i) => {
           const isText = s.action === "text" && !current.withheld;
           const reason = current.withheld ? "" : (s.reason ?? "");
-          // A newer version can hold the same text, last changed before the ask.
-          const newer = left?.current;
-          const changed = changedLine(newer && millis(newer.changed_at) > millis(s.asked_at) ? newer : s);
+          const changed = changedLine(rewritten ? current : s);
           const which = card.suggestions.length > 1 ? ` change ${i + 1}` : "";
           return (
             <li key={s.fingerprint} className="space-y-2 text-sm">
