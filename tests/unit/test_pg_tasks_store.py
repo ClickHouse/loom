@@ -330,8 +330,9 @@ async def test_a_task_key_past_what_postgres_indexes_is_refused_before_any_state
 ) -> None:
     """Fails when a task whose org, inbox, poster and idempotency key take more than
     `pg.KEY_MAX_BYTES` together reaches the insert, where Postgres would refuse the btree
-    entry of `tasks_key` with no answer a caller can act on, or when a key at the bound is
-    refused. A poster's subject comes from its token, with no bound of its own."""
+    entry of `tasks_key` with no answer a caller can act on, when a key at the bound is
+    refused, or when the refusal names a key that no shorter one would save. A poster's
+    subject comes from its token, with no bound of its own."""
     fixed = sum(len(str(_record()[c]).encode()) for c in ("org", "inbox", "from_subject"))
     over = _record(idempotency_key="é" * ((pg.KEY_MAX_BYTES - fixed) // 2 + 1))
     async with pg_tasks.writing() as w:
@@ -343,6 +344,13 @@ async def test_a_task_key_past_what_postgres_indexes_is_refused_before_any_state
     async with pg_tasks.writing() as w:
         await pg_tasks.create(w, _record(idempotency_key="k" * (pg.KEY_MAX_BYTES - fixed)))
     assert [sql for sql in store.writes() if sql.startswith("INSERT INTO loom.tasks")]
+    # With no key, or a key that no shorter one would save, the poster is what to name.
+    long_poster = _record(from_subject="p" * pg.KEY_MAX_BYTES)
+    async with pg_tasks.writing() as w:
+        with pytest.raises(ValidationError) as e:
+            await pg_tasks.create(w, long_poster)
+    assert e.value.to_detail()["field"] == "from_subject"
+    assert "idempotency_key" not in e.value.message
 
 
 def test_a_row_maps_to_taskrow_as_clickhouse_only_reads_it() -> None:

@@ -487,7 +487,7 @@ async def triage_waiting(org: str, inbox: str) -> int:
 # A new row's columns, a question's `q_` columns among them (Postgres migration
 # 089_task_questions.sql): written from its brief, never changed after.
 _INSERTED = [*(c for c in COLUMNS if c not in ("version", "updated_at")), *QUESTION_COLUMNS]
-# The text columns of `tasks_key`, the widest index on a task's poster.
+# The text columns of `tasks_key`, the widest index on a task's poster, the key last.
 _KEY = ("org", "inbox", "from_subject", "idempotency_key")
 _CREATE = (
     f"INSERT INTO loom.tasks AS t ({', '.join(_INSERTED)}, version, updated_at, ended_at) "
@@ -541,13 +541,17 @@ async def create(w: Write, row: Mapping[str, Any]) -> TaskRow | None:
     row = {**row, **question_columns(str(row.get("kind") or ""), str(row.get("brief") or "{}"))}
     pg.refuse_unstorable({c: row.get(c) for c in _INSERTED})
     # `tasks_key` indexes these together, and every other index on the poster a part of
-    # them: past the btree entry limit Postgres would refuse the insert.
-    if pg.unstorable_key([str(row.get(c) or "") for c in _KEY]):
+    # them: past the btree entry limit Postgres would refuse the insert. The refusal names
+    # the key when a shorter one fits, else the poster, which a keyless create, a reassign
+    # or a question cannot shorten.
+    key = [str(row.get(c) or "") for c in _KEY]
+    if pg.unstorable_key(key):
+        poster = pg.unstorable_key(key[:-1])
         raise ValidationError(
-            f"the task's org, inbox, poster and idempotency_key take more than"
-            f" {pg.KEY_MAX_BYTES} bytes together, more than Postgres indexes: send a shorter"
-            " idempotency_key",
-            field="idempotency_key",
+            f"the task's org, inbox and poster{'' if poster else ' and idempotency_key'} take"
+            f" more than {pg.KEY_MAX_BYTES} bytes together, more than Postgres indexes"
+            + ("" if poster else ": send a shorter idempotency_key"),
+            field="from_subject" if poster else "idempotency_key",
         )
     rows = await w.rows(_CREATE, *(_bind(c, row.get(c)) for c in _INSERTED))
     return rows[0] if rows else None

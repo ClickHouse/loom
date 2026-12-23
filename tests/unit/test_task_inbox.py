@@ -795,6 +795,33 @@ async def test_accept_refuses_constraints_that_take_the_brief_past_its_cap(
 
 
 @pytest.mark.asyncio
+async def test_accept_names_a_stored_brief_already_past_its_cap(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accept with constraints on a brief stored past the cap blames the
+    constraints, which no shorter value would fit, or moves the task; an accept without
+    constraints still moves it."""
+    await _register(fake)
+    t = (await _post(fake)).task
+    big = {"objective": "x" * wire.TASK_OBJECT_MAX_BYTES}
+    fake.tasks[t.task_id]["brief"] = json.dumps(big)
+    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    events = len(fake.events)
+    with pytest.raises(HTTPException) as e:
+        await transitions.handle_task_accept(
+            wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id, constraints="")
+        )
+    assert e.value.status_code == 422 and e.value.detail["field"] == "constraints"
+    assert "the stored brief is" in e.value.detail["message"]
+    assert "accept without constraints" in e.value.detail["message"]
+    assert fake.tasks[t.task_id]["status"] == "triage" and len(fake.events) == events
+    out = await transitions.handle_task_accept(
+        wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id)
+    )
+    assert out.task.status == "todo" and out.task.brief == big
+
+
+@pytest.mark.asyncio
 async def test_a_task_and_an_inbox_stored_past_the_caps_still_serve(
     fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
