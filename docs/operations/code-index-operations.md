@@ -1198,7 +1198,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   `src/index.ts` and `src/index.d.ts` beside `src/index.js` among them, and for a target
   of another extension the declaration the compiler tries for it, `src/index.d.css.ts`
   for `src/index.css` and `src/data.d.json.ts` for `src/data.json`, or any module
-  below the source root a pattern target's entries lie in. A subpath import of a package
+  below the source root a pattern target's entries lie in. A link the window changes at
+  such a root or on the way to it counts whether either end shows a directory there: for
+  `./*` exported through `./current/*.js`, then `./fallback/*.js`, a window that deletes
+  the link `current` or leads it nowhere moves the import to `fallback/`, though neither
+  end lists `current/` as a directory. A subpath import of a package
   with no `exports` names no entry. The rewrite leaves a config whose `extends` chain it
   cannot follow as it is, and patches no project a config references unless it patches
   that project's config too, while the indexer builds such a project under its own

@@ -229,15 +229,16 @@ def package_tree(
 
 
 def _pattern_dirs(pkg_dir: Path, rel: str, files: Files) -> Iterator[tuple[Path, Iterator[str]]]:
-    """Each directory `files` holds of the forms of a pattern target whose part before its
-    `*` is `rel`, relative to the package in `pkg_dir` (`_in_package`), in order, with
-    what the `*` takes for each entry of it, listed as it is asked for (`_stars`): the
-    target's directory, and for one directly below a build directory its source form,
-    then the form without the build directory (`dist/*` → `dist/`, `src/`, then the
-    package's own directory; `dist/src/features/*/index.js` → `dist/src/features/`,
-    `src/src/features/`, then `src/features/`). The rewrite expands the pattern in the
-    first that lists an entry the `*` takes (`_expand_pattern`): an empty `dist/`, or one
-    that holds only a dot-file, lists none."""
+    """The directory of each form of a pattern target whose part before its `*` is `rel`,
+    relative to the package in `pkg_dir` (`_in_package`), in order, with what the `*`
+    takes for each entry of it, listed as it is asked for (`_stars`), nothing where
+    `files` holds no directory there: the target's directory, and for one directly below
+    a build directory its source form, then the form without the build directory
+    (`dist/*` → `dist/`, `src/`, then the package's own directory;
+    `dist/src/features/*/index.js` → `dist/src/features/`, `src/src/features/`, then
+    `src/features/`). The rewrite expands the pattern in the first that lists an entry
+    the `*` takes (`_expand_pattern`): an empty `dist/`, or one that holds only a
+    dot-file, lists none."""
     segs = rel.rstrip("/").split("/") if rel.strip("/") else []
     roots = [rel]
     if segs and segs[0] in _BUILD_DIRS:
@@ -249,8 +250,7 @@ def _pattern_dirs(pkg_dir: Path, rel: str, files: Files) -> Iterator[tuple[Path,
         base = pkg_dir / root if root else pkg_dir
         parent = base if root.endswith("/") or not root else base.parent
         prefix = "" if root.endswith("/") or not root else base.name
-        if files.is_dir(parent):
-            yield parent, _stars(files, parent, prefix)
+        yield parent, _stars(files, parent, prefix) if files.is_dir(parent) else iter(())
 
 
 def _takes(prefix: str, name: str) -> bool:
@@ -273,9 +273,11 @@ def _stars(files: Files, directory: Path, prefix: str) -> Iterator[str]:
 
 def _pattern_roots(pkg_dir: Path, rel: str, files: Files) -> list[Path]:
     """The directories of a pattern target's forms (`_pattern_dirs`) up to the one the
-    rewrite expands it in, that one included, each read up to its first entry the `*`
-    takes; every one where none lists one. An earlier one the window changes, such as a
-    link it retargets, moves the pattern as much (`_reads_through`)."""
+    rewrite expands it in, that one included, whether `files` holds them or not, each
+    read up to its first entry the `*` takes; every one where none lists one. An earlier
+    one the window changes, such as a link it retargets or deletes, moves the pattern as
+    much (`_reads_through`), though no tree may show it: a window's base reads a link the
+    window deletes as the file git records, with no directory behind it."""
     out = []
     for parent, stars in _pattern_dirs(pkg_dir, rel, files):
         out.append(parent)
@@ -414,8 +416,9 @@ def resolution_candidates(
     `src/index.d.css.ts` for `src/index.css`, whether `allowArbitraryExtensions` is set or
     not, as without it the compiler resolves the import to that file all the same and
     reports it. Also, where `roots`, the directories a pattern target's entries lie
-    in, in the checkout or another tree of it (`base`, such as a window's base): where
-    `keys` is given, the target's own, below which the compiler can take any entry;
+    in, whether the checkout or another tree of it (`base`, such as a window's base)
+    holds them or not, as neither shows the directory a link the window deletes led to:
+    where `keys` is given, the target's own, below which the compiler can take any entry;
     without, in each tree, every directory of the target's forms up to the one the
     rewrite expands the pattern in, that one included (`_pattern_roots`), `src/` after an
     empty `dist/`. A subpath import of a package with no `exports` names no entry.
@@ -459,11 +462,10 @@ def resolution_candidates(
     trees = (_ON_DISK, base)
     below: list[Path] = []
     for head in heads if roots else ():
-        own = pkg_dir / head.rpartition("/")[0]
         if keys is None:
             below += [found for t in trees for found in _pattern_roots(pkg_dir, head, t)]
-        elif any(t.is_dir(own) for t in trees):
-            below.append(own)
+        else:
+            below.append(pkg_dir / head.rpartition("/")[0])
     return list(dict.fromkeys(files)), list(dict.fromkeys(below))
 
 

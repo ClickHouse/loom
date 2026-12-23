@@ -3987,6 +3987,71 @@ def test_a_window_that_retargets_a_link_a_pattern_export_reads_through_moves_its
     assert moved.by_name == frozenset({""})
 
 
+@pytest.mark.parametrize(
+    ("head", "window", "options"),
+    [
+        ("current/", "deletes", {"module": "nodenext", "moduleResolution": "nodenext"}),
+        ("current/sub/", "deletes", {"module": "nodenext", "moduleResolution": "nodenext"}),
+        ("current/", "deletes", None),
+        ("current/", "leads-nowhere", {"module": "nodenext", "moduleResolution": "nodenext"}),
+        ("current/sub/", "a-directory", {"module": "nodenext", "moduleResolution": "nodenext"}),
+    ],
+    ids=["deleted", "deleted-above-the-root", "unknown-options", "dangling", "a-directory"],
+)
+def test_a_window_that_removes_a_link_a_pattern_export_reads_through_moves_its_import(
+    tmp_path: Path, head: str, window: str, options: dict[str, str] | None
+) -> None:
+    """`@x/lib` exports `./*` through `./current/*.js`, then `./fallback/*.js`, and
+    `index.ts` imports `@x/lib/api` by the package's own name, under `nodenext` or under
+    options that are unknown, as its config extends a file that does not exist. `current`
+    is a link to `v1`, and both `v1` and `fallback` hold `api.ts`. A window that deletes
+    the link, retargets it to nothing or puts a directory without `sub` in its place moves
+    the import to `fallback/api.ts`, though neither end of it lists the link as a
+    directory the pattern's root lies in: the member is selected and the config check
+    counts the window. A window that deletes a link no resolution passes moves nothing."""
+    lib = tmp_path / "packages/lib"
+    exports = {"./*": [f"./{head}*.js", "./fallback/*.js"]}
+    _write(lib, "package.json", json.dumps({"name": "@x/lib", "exports": exports}))
+    config = {"compilerOptions": options} if options else {"extends": "./missing.json"}
+    _write(lib, "tsconfig.json", json.dumps({**config, "include": ["index.ts"]}))
+    _write(lib, "index.ts", 'import { a } from "@x/lib/api";\nexport const x = a;\n')
+    for name in ("v1/api.ts", "v1/sub/api.ts", "fallback/api.ts"):
+        _write(lib, name, "export const a = 1;\n")
+    (lib / "current").symlink_to("v1")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/current").symlink_to("../packages/lib/v1")
+    base = _commit(tmp_path, "base")
+    (lib / "current").unlink()
+    changed, deleted = [], ["packages/lib/current"]
+    if window == "leads-nowhere":
+        (lib / "current").symlink_to("gone")
+        changed, deleted = deleted, []
+    elif window == "a-directory":
+        _write(lib, "current/other.ts", "export const o = 1;\n")
+        changed = ["packages/lib/current/other.ts"]
+    head_commit = _commit(tmp_path, window)
+    moved = _MOD.sources_moved_for(tmp_path, base, changed, deleted, ["packages/lib"])
+    assert moved.by_name == frozenset({"packages/lib"})
+    window_args = []
+    for flag, paths in (("--changed-file-list", changed), ("--deleted-file-list", deleted)):
+        listed = tmp_path / ".git" / flag.strip("-")  # where no later commit takes it
+        listed.write_bytes(b"".join(os.fsencode(path) + b"\0" for path in paths))
+        window_args += [flag, str(listed)]
+    for cmd, selected in (("filter", b"packages/lib\0"), ("has-config", b"")):
+        out = subprocess.run(
+            [sys.executable, str(_SCRIPT), cmd, "--checkout", str(tmp_path), "--base", base]
+            + [*window_args, "packages/lib"],
+            capture_output=True,
+        )
+        assert (out.returncode, out.stdout) == (0, selected), (cmd, out.stderr)
+    (tmp_path / "docs/current").unlink()
+    _commit(tmp_path, "docs")
+    gone = ["docs/current"]
+    assert _MOD.sources_moved_for(tmp_path, head_commit, [], gone, ["packages/lib"]).by_name == (
+        frozenset()
+    )
+
+
 def test_sources_moved_reads_only_the_packages_another_config_takes_aliases_of(
     tmp_path: Path,
 ) -> None:

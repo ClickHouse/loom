@@ -586,13 +586,32 @@ def test_a_pattern_target_s_roots_hold_where_the_rewrite_expands_it_at_either_en
     assert at_base.taken == 1  # `a.ts` or `b.js`
 
 
+@pytest.mark.parametrize("keys", [None, {"./*"}], ids=["every-form", "through-a-link"])
+def test_a_pattern_target_s_roots_hold_its_directory_where_no_tree_holds_it_as_one(
+    tmp_path: Path, keys: set[str] | None
+) -> None:
+    """`./*` exports `./current/*.js`, then `./fallback/*.js`, and neither the checkout nor
+    the base holds a `current` directory, as where a window deletes a link `current` to a
+    directory: the base reads the link as the file git records, and its target is unknown.
+    The roots hold `current` before `fallback`, so a link the window changes there counts
+    (`_reads_through`)."""
+    rewrite = _load("scip_ts_paths")
+    lib = tmp_path / "lib"
+    (lib / "fallback").mkdir(parents=True)
+    (lib / "fallback" / "api.ts").write_text("export const a = 1;\n")
+    data = {"name": "@x/lib", "exports": {"./*": ["./current/*.js", "./fallback/*.js"]}}
+    at_base = _Tree(lib, ["current", "fallback/api.ts"])
+    roots = rewrite.resolution_candidates(lib, data, at_base, keys)[1]
+    assert roots == [lib / "current", lib / "fallback"]
+
+
 def test_a_link_that_loops_or_passes_a_file_in_a_pattern_s_directory_is_no_file(
     tmp_path: Path,
 ) -> None:
     """`./*` exports `./dist/*.js` with no `dist/`, and `src/` holds `a.ts`, a link to
     itself and a link through `package.json`: the checkout's listing reads both links as
     entries that are no file, as `Path.is_file` does, so the rewrite maps `a` alone and the
-    move check reads `src/`, and neither raises."""
+    move check reads `src/` after the `dist/` it lacks, and neither raises."""
     rewrite = _load("scip_ts_paths")
     lib = tmp_path / "lib"
     (lib / "src").mkdir(parents=True)
@@ -604,7 +623,8 @@ def test_a_link_that_loops_or_passes_a_file_in_a_pattern_s_directory_is_no_file(
     listed = list(rewrite._ON_DISK.entries(lib / "src", lambda name: True))
     assert listed == [("a.ts", True), ("loop", False), ("notdir", False)]
     assert rewrite.package_sources("@x/lib", lib, data) == {"@x/lib/a": lib / "src" / "a.ts"}
-    assert rewrite.resolution_candidates(lib, data, rewrite._ON_DISK)[1] == [lib / "src"]
+    roots = rewrite.resolution_candidates(lib, data, rewrite._ON_DISK)[1]
+    assert roots == [lib / "dist", lib / "src"]
 
 
 @pytest.mark.parametrize("target", ["/dist/*.js", ".//dist/*.js"])
