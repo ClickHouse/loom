@@ -15821,6 +15821,25 @@ in ClickHouse as before.
      `tests/unit/test_governance_journal_evidence.py` checks a progress row without the
      fields; the mixed-version gate does not check this rule.
 
+693. **A user erasure's rewrite of the user's name on documents keeps an owed row's
+     lease in its `fenced_until`** (`document_people.scrub` under the Postgres
+     authority; no migration, no step name): N rewrites the heads and owed rows in pages
+     of `pg_erasure_page_rows`, sets the `fenced_until` of each `loom.knowledge_deliveries`
+     row it rewrites to the lease it read (a parked row keeps its own), and before its
+     first page waits out the latest `fenced_until` of the org's knowledge deliveries.
+     N-1 writes no such value. It reads the column only where a removal of the delivery
+     (an erasure, a purge, a writer's take-back) waits out its publishers
+     (`pg.LEASE_LEFT_S`), which then waits no longer than the lease the rewrite read, and
+     where a hold keeps the later of it and now; a claim, a park and a publication of the
+     row are the same on both builds, and a park sets the column again. N-1's rewrite is
+     one transaction that reads no fence: an erasure whose step N stopped between a page
+     and its wait and N-1 resumes does not wait out that page's publishers, as before N,
+     and a version such a publisher lands is counted by the census and rewritten by the
+     next attempt. A rollback needs no step: each fence lies inside a lease that ends.
+     `tests/unit/test_erasure_document_people_pages.py` and
+     `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -662,7 +662,14 @@ flowchart TD
   a write that replaces a document under another address holds the claims of both
   addresses, and the erasure's step waits for the writes in flight and rewrites again
   until no version names the user
-  ([living documents](../../architecture/living-documents.md#review-drafts)). The
+  ([living documents](../../architecture/living-documents.md#review-drafts)). Under the
+  Postgres authority each rewrite takes the heads and owed rows first, in pages of
+  `pg_erasure_page_rows` heads and as many owed rows, each followed by the wait for the
+  publishers that may still send an owed row it rewrote as it was. With its first page
+  each run also waits out the latest fence of the org's knowledge deliveries and the
+  insert bound after it, which covers the publishers of a run that stopped between a
+  page and its wait; another erasure's recent rewrite, a parked delivery or a
+  `loom reconcile` hold in the org within that bound delays the step. The
   rewrite is a step of its own, `document_people.scrub`, which a user erasure runs after
   the external backends and every delete but the removal from a `loom authority migrate`
   pre-copy, which follows the rewrite, and before it records its held documents and
