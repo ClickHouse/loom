@@ -1047,7 +1047,8 @@ def _init_discussion_instruments(meter: Any) -> None:
         name="loom.person.identified",
         description="Turn-map participants identified at a sync write, by basis: email or "
         "upstream_id (each once per participant), none, fleet_wait (a replica runs an older "
-        "build) or unavailable (the entity key or the record read failed)",
+        "build, or the replica heartbeats cannot be read) or unavailable (the entity key or "
+        "the record read failed)",
         unit="1",
     )
 

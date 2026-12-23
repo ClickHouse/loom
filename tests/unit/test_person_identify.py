@@ -14,7 +14,9 @@ import pytest
 from server.auth import aliases, machines
 from server.core import keyed_hash
 from server.memory.app import entity_key, person_identity
-from server.memory.app.person_identity import identities_open as gate_of_the_build
+
+# Taken at import, before the conftest's autouse fixture replaces the module attribute.
+from server.memory.app.person_identity import identities_open as real_identities_open
 from server.memory.domain.entity_kinds import EntitySpec, MatchKeySpec
 from server.memory.domain.person_identity import (
     IDENTITIES_MAX,
@@ -326,5 +328,5 @@ async def test_the_gate_waits_for_the_person_identity_mark(monkeypatch: pytest.M
         return False
 
     monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
-    assert await gate_of_the_build() is False
+    assert await real_identities_open() is False
     assert asked == [PERSON_IDENTITY_MIGRATION]

@@ -967,9 +967,10 @@ extraction that fails outright is not a drop: `set_from_messages` answers 502
 
 `loom.person.identified` counts a participant once for each basis its keys come from
 (`email`, `upstream_id`), or as `none`. A rising `fleet_wait` means a replica still runs
-an older build: maps are stored without keys until the rollout is done. A rising
-`unavailable` means the entity hash key is not loaded or a record read failed:
-participants keep only their own email's keys, or none, until the item's next write.
+an older build, or the replica heartbeats cannot be read: maps are stored without keys
+until the rollout is done and the heartbeats read. A rising `unavailable` means the
+entity hash key is not loaded or a record read failed: participants keep only their own
+email's keys, or none, until the item's next write.
 
 ### Run coordination
 

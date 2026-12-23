@@ -187,16 +187,16 @@ async def admitted(
     else:
         with decision_reads():
             accounts = await _accounts_in_clickhouse(ch, org, addresses, persons)
-    active = {
+    eligible = {
         str(a["owner_email"]).lower(): str(a["owner_email"])
         for a in accounts
         if (a["active"] or include_inactive) and a["verified"]
     }
     holders = _holders(accounts, addresses)
     return {
-        (person, address): active[person.lower()]
+        (person, address): eligible[person.lower()]
         for person, address in pairs
-        if person.lower() in active and holders.get(address, set()) <= {person.lower()}
+        if person.lower() in eligible and holders.get(address, set()) <= {person.lower()}
     }
 
 

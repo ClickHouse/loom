@@ -265,8 +265,8 @@ A sync write identifies each participant by its own identifiers alone
   source's registration namespace (a mirrored source's too), live or retired within
   `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS`. A store id names an account only inside its
   store, so no other origin's record is read, and a record with names and no contact key
-  links nothing: a display name never identifies anyone. A sync turn reads each store
-  id's record once, however many of its items the member is in.
+  links nothing: a display name never identifies anyone. A sync turn does not read again
+  a store id's record it has read, however many of its items the member is in.
 
 A participant keeps at most 16 keys, its email's first, and stores them sorted. A name, a
 turn label, an unverified email and a directory alias are never read, so a participant

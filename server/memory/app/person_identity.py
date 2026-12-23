@@ -106,8 +106,8 @@ async def identify(
 
 async def _held_back() -> str:
     """Why no participant is identified, '' when they are: `fleet_wait` until every live
-    replica runs PERSON_IDENTITY_MIGRATION, `unavailable` while the entity key cannot
-    load."""
+    replica runs PERSON_IDENTITY_MIGRATION or while their heartbeats cannot be read,
+    `unavailable` while the entity key cannot load."""
     if not await identities_open():
         return "fleet_wait"
     try:

@@ -358,11 +358,12 @@ async def _suppressed_maps(
     changes a stored text, so a map either changes is kept only when the text stays the
     same (a person who never spoke loses only their participant entry); else it reads
     `section` and names no one. A held document keeps its map as built for the
-    suppression, and a wait row has the release erase the turns. The holds are those of
-    `namespace`, for a mirrored source its mirror, which reads its namespace's source
-    targets. A document gone or written again since its map was built stays pending.
-    SuppressionUnreadable, HoldsUnreadable, OptOutUnreadable: the source fails the pass
-    and its maps stay pending."""
+    suppression, and a wait row has the release erase the turns; one whose text the
+    opt-out would change keeps it too, as the stored-map opt-out rewrite leaves a held map
+    until its release. The holds are those of `namespace`, for a mirrored source its
+    mirror, which reads its namespace's source targets. A document gone or written again
+    since its map was built stays pending. SuppressionUnreadable, HoldsUnreadable,
+    OptOutUnreadable: the source fails the pass and its maps stay pending."""
     # not served: the stored text is compared without the person's turns; the pass serves none
     suppress = await suppression.suppressor(src.org, src.namespace)
     optout = await discussion_writes.turn_optout(src)
@@ -403,7 +404,10 @@ async def _suppressed_maps(
             elif result.entries:
                 item = result.item
             item, _ = relabel(item, optout)
-            out.maps.append((row, item.turn_map if item.text == doc.content else _section(row)))
+            if item.text == doc.content:
+                out.maps.append((row, item.turn_map))
+            else:  # a held map keeps the turns its release erases
+                out.maps.append((row, tm if hold_ids else _section(row)))
     return out
 
 

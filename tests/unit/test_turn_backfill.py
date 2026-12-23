@@ -1268,6 +1268,25 @@ async def test_the_opt_out_list_drops_a_silent_attendee_and_a_listed_speakers_ma
     assert lists.reads == 1 and out.held == []
 
 
+async def test_a_held_documents_map_the_opt_out_would_change_keeps_the_held_turns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ana is both erased and on the list, and a hold keeps her turns: the map stays as
+    built, so the hold's release still finds the turns it erases."""
+    from tests.unit import speaker_world as sw
+    from tests.unit.test_discussion_writes import OptOuts
+
+    s = _Suppression(monkeypatch)
+    OptOuts(monkeypatch)
+    spoke = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)]))
+    s.holds = {"zoom://m/1": (6,)}
+    out = await bf._suppressed_maps(_speaker_src(), sw.NS, [spoke])
+    [(_, tm)] = out.maps
+    assert tm == spoke[1] and [t.speaker for t in tm.turns] == ["Ana Ruiz", "Ben Ode"]
+    [(uri, result, hold_ids)] = out.held
+    assert (uri, hold_ids, result.kept_for_holds) == ("zoom://m/1", (6,), 1)
+
+
 async def test_an_unreadable_opt_out_list_fails_the_sources_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
