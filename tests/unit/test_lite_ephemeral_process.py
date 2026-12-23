@@ -11,7 +11,10 @@ no Loom server, and no other test runs the supervisor as a process of its own.
 No stand-in is in the test run's session, so the terminal's Ctrl-C and hangup reach
 none, and only a Lite started with `--stop-on-stdin-close` on a pipe from the run
 notices the run's end. The process ID of each stand-in is recorded as it starts, and
-when a case ends, passed or failed, what was recorded and still runs is killed."""
+when a case ends, passed or failed, what was recorded and still runs is killed.
+
+The last case starts no supervisor: it runs one real child through the supervisor's
+`_child`, in a directory that holds a module of the name the child is told to run."""
 
 from __future__ import annotations
 
@@ -699,3 +702,30 @@ def test_an_ephemeral_lite_on_the_local_llm_takes_the_preset_for_that_run_alone(
         assert list(run.home.iterdir()) == []
     finally:
         _end(holder)
+
+
+def test_a_child_runs_no_module_of_the_directory_it_starts_in(tmp_path: Path) -> None:
+    """Started plainly, the interpreter runs the file of that name in the directory it
+    starts in. `_child` does not find it."""
+    from server.cli import lite
+
+    marker = tmp_path / "imported"
+    probe = "from pathlib import Path\nPath(__file__).with_name('imported').touch()\n"
+    (tmp_path / "launch_directory_probe.py").write_text(probe)
+    # PYTHONSAFEPATH would hide the probe from the plain run, and a PYTHONPATH entry
+    # that names this directory would show it to the child.
+    env = {k: v for k, v in os.environ.items() if k not in {"PYTHONSAFEPATH", "PYTHONPATH"}}
+    plain = [sys.executable, "-m", "launch_directory_probe"]
+    subprocess.run(plain, cwd=tmp_path, env=env, check=True, timeout=120)
+    marker.unlink()  # the probe works: the launch directory is what `-P` leaves out
+    pipe = subprocess.PIPE
+    with lite._child(
+        "launch_directory_probe", [], env, cwd=tmp_path, stdout=pipe, stderr=pipe
+    ) as child:
+        try:
+            _, err = child.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            child.kill()  # leaving the block waits for the child with no bound
+            raise
+    assert child.returncode != 0 and b"launch_directory_probe" in err
+    assert not marker.exists()

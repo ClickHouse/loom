@@ -282,9 +282,8 @@ def _child(
     module: str, args: list[str], env: dict[str, str], **kwargs: Any
 ) -> subprocess.Popen[bytes]:
     """Isolate children from the terminal. Windows uses a pipe to request a clean stop."""
-    # -P: `python -m` puts the directory it starts in first on the module path, and that
-    # is wherever `loom lite` was run. A file there must not stand in for an installed
-    # module of the same name.
+    # -P: without it `python -m` imports from the directory `loom lite` was run in, where a
+    # file would stand in for an installed module of the same name.
     command = [sys.executable, "-P", "-m"]
     if _WINDOWS:
         command.append("server.cli._lite_child")
