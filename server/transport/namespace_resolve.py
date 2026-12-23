@@ -337,13 +337,13 @@ def unknown_result(name: str, suggestions: list[str]) -> dict[str, Any]:
 
 def _code_default() -> str:
     """The namespace a code tool that names none reads in the code org
-    (`repos.default_code_namespace`); "" when there is none, when the page added or
-    retired it, or while the registry is not read."""
-    from server.code.domain.index.repos import RegistryUnread, default_code_namespace
+    (`repos.default_code_namespace`); "" when there is none, and when the page added or
+    retired it."""
+    from server.code.domain.index.repos import default_code_namespace
     from server.core.errors import ValidationError
     from server.settings import settings
 
     try:
         return default_code_namespace(str(settings.code_org))
-    except (RegistryUnread, ValidationError):
+    except ValidationError:
         return ""
