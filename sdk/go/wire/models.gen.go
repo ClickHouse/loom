@@ -13704,6 +13704,7 @@ type KnowledgeSourceSync struct {
 	TooLarge                      *int64                              `json:"too_large,omitempty"`
 	CommentsCut                   *int64                              `json:"comments_cut,omitempty"`
 	CommentsUnread                *int64                              `json:"comments_unread,omitempty"`
+	SkippedBlocks                 *map[string]int64                   `json:"skipped_blocks,omitempty"`
 	SecretsMasked                 *int64                              `json:"secrets_masked,omitempty"`
 	SecretsHeld                   *int64                              `json:"secrets_held,omitempty"`
 	DocumentsRefused              *int64                              `json:"documents_refused,omitempty"`

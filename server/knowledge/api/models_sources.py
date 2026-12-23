@@ -1583,6 +1583,13 @@ class KnowledgeSourceSync(BaseModel):
         "sync pass wrote without their comments, because the store refused or failed to "
         "list them; each gets them at its next change. 0 otherwise.",
     )
+    skipped_blocks: dict[str, int] = Field(
+        default_factory=dict,
+        description="notion only: the blocks the pages the last sync pass wrote left out, "
+        "summed by block type (child_database, file, pdf, audio, ...); a page's own count is "
+        "its copy's `skipped_blocks` metadata. Empty for other kinds and when no page the "
+        "pass wrote left one out.",
+    )
     secrets_masked: int = Field(
         default=0,
         description="The credential-shaped values the last sync pass masked in the "
@@ -3160,9 +3167,9 @@ class KnowledgeSourceDocument(BaseModel):
     )
     time_precision: str = Field(
         default="",
-        description="Its turn map's precision: turn, marker or section; '' with no map (as "
-        "for a document that is no meeting or chat) or for a caller not shown the source's "
-        "details.",
+        description="Its turn map's precision: turn, marker or section (a page store's page, "
+        "whose map holds its blocks' authors, is section); '' with no map (as for a document "
+        "that is no meeting, chat or page) or for a caller not shown the source's details.",
     )
 
     @model_serializer(mode="wrap")

@@ -2683,10 +2683,10 @@ async def source_revisions(
     store's file id it came from, the revision stamp of the ingested copy, and for a kind
     that keeps them (else "") when the copy was read (`read_at`), the exact hash of what
     was written (`text_sha256`), the item type the write stamped (`source_item_type`) and
-    the archive import job that wrote it (`import_job`),
-    and for a tracker copy its team or data set (`source_container`). A tag filter over
-    the namespace's key prefix like `source_documents`, read in pages of addresses
-    (`_revisions`), so no document is left out.
+    the archive import job that wrote it (`import_job`), and for a tracker copy its team or
+    data set (`source_container`). A tag filter over the namespace's key prefix like
+    `source_documents`, read in pages of addresses (`_revisions`), so no document is left
+    out.
 
     With `searchable_only`, only a document whose chunks are live counts: a write cut
     between its document row and its chunks leaves a version nobody can search, and

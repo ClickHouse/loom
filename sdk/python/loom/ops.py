@@ -27161,6 +27161,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     too_large: NotRequired[int]
     comments_cut: NotRequired[int]
     comments_unread: NotRequired[int]
+    skipped_blocks: NotRequired[dict[str, int]]
     secrets_masked: NotRequired[int]
     secrets_held: NotRequired[int]
     documents_refused: NotRequired[int]

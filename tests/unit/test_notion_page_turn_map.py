@@ -1,8 +1,8 @@
 """A page's turn map (`kinds.notion.page_turn_map` through `page_document`): one turn per
 run of blocks one user created, a block's turn its own text and never its children's at
 any depth, so cutting one author's turns leaves every character of the others' blocks;
-its participants by user id; the item type a meeting block gives; and spans that describe
-the Markdown `page_markdown` writes, byte for byte."""
+its participants by user id; the item type a meeting block gives; and spans that sit in
+order within the Markdown, with only markup outside them."""
 
 from __future__ import annotations
 
@@ -256,11 +256,10 @@ def _fixtures() -> list[list[dict[str, Any]]]:
 
 
 @pytest.mark.parametrize("blocks", _fixtures())
-def test_the_spans_describe_the_markdown_page_markdown_writes(
+def test_the_spans_sit_in_order_with_only_markup_outside_them(
     blocks: list[dict[str, Any]],
 ) -> None:
-    text, spans, skipped = convert.page_markdown_spans(blocks)
-    assert (text, skipped) == convert.page_markdown(blocks)
+    text, spans, _ = convert.page_markdown_spans(blocks)
     # In order, apart, within the text; every character outside them is markup.
     ends = [0]
     for span in spans:

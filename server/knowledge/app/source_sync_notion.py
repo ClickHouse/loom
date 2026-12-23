@@ -10,7 +10,7 @@ the listed revision (its last edit time) and was read at least 90 s after it is
 skipped without a fetch; one read sooner is read and written again with its new read
 time, so it is skipped once that is past the margin. A copy that names no item type,
 which a build that mapped no block's author wrote, is read and written again once too
-(`read_again`). A changed page's blocks are read and turned into Markdown
+(`refetch_unchanged`). A changed page's blocks are read and turned into Markdown
 (`convert.page_markdown_spans`), and the copy composed from them and the page's
 properties (`kinds.notion.page_document`) goes through the native write
 (`native_write.write_native`), whose speaker suppression drops the blocks of a person
@@ -463,11 +463,11 @@ def settled(revision: str, read_at: str) -> bool:
     return (read - edited).total_seconds() >= SETTLE_S
 
 
-def read_again(f: dict[str, Any], prior: dict[str, str] | None, uri: str) -> bool:
+def refetch_unchanged(f: dict[str, Any], prior: dict[str, str] | None, uri: str) -> bool:
     """Whether a page whose stored copy is `prior` is read and written again although its
     revision is unchanged: the copy was read too soon after that revision (a later edit
     may share the stamp), or it names no item type, so a build that mapped no block's
-    author wrote it and its turn map is missing. Every write now stamps one, so such a
+    author wrote it and its turn map is missing. Every write stamps one, so such a
     copy is read once."""
     if not prior or prior["source_uri"] != uri:
         return False
@@ -482,8 +482,9 @@ async def _sync_page(
     """Handle one listed page; False when the turn must stop listing."""
     uri = sync.bound_source_uri(t.src, sync.source_uri_of(f))
     fetch_and_write = functools.partial(_fetch_and_write, t, f, uri)
+    refetch = refetch_unchanged(f, prior, uri)
     if not await sync.sync_item(
-        t.src, f, uri, prior, run, t.result, fetch_and_write, refetch=read_again(f, prior, uri)
+        t.src, f, uri, prior, run, t.result, fetch_and_write, refetch=refetch
     ):
         return False
     # A rate limit or a refused token while listing the page's new children.
@@ -573,9 +574,9 @@ async def write_page(
 
 def _exact_hash(f: dict[str, Any], content: str, skipped: dict[str, int]) -> str:
     """A hash of exactly what a write stores for the page: its title, its text as written
-    (its leading property lines and its Markdown, whitespace included) and the blocks
-    left out. The mining step keys the
-    document by it, so a copy written again with the same text is not mined again."""
+    (its leading property lines and its Markdown, whitespace included) and the blocks left
+    out. The mining step keys the document by it, so a copy written again with the same text
+    is not mined again."""
     left_out = json.dumps(skipped, sort_keys=True)
     return sha256_text(f"{f['name']}\n{content}\n{left_out}")
 

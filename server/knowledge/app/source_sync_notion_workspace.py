@@ -12,8 +12,8 @@ every data source, then a queue of the pages, databases, data sources and window
 data source's rows by creation time found on the way. Each page is looked up once a
 generation (a query's row arrives whole); a read page's child pages and child databases
 join the queue, and a page whose stored copy has its revision has no block read, unless
-`source_sync_notion.read_again` asks for it: the pages and data sources it held when
-last read join the queue in its place. A window's rows are read a result page at a time;
+`source_sync_notion.refetch_unchanged` asks for it: the pages and data sources it held
+when last read join the queue in its place. A window's rows are read a result page at a time;
 a query the store answers incomplete is split by creation time until it answers whole,
 and one that fails is tried again by a later turn. Each page is handled once a
 generation, and its mark is written after its outcome, so a page a turn stops at is
@@ -586,7 +586,7 @@ async def _handle(
     prior = t.stored.get(page_id)
     read = _Read()
     fetch_and_write = functools.partial(_fetch_and_write, t, f, uri, read)
-    refetch = pages.read_again(f, prior, uri)
+    refetch = pages.refetch_unchanged(f, prior, uri)
     if not await sync.sync_item(
         t.src, f, uri, prior, t.run, t.result, fetch_and_write, refetch=refetch
     ):

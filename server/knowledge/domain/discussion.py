@@ -75,8 +75,9 @@ class Participant:
     # The source kind `store_id` is an upstream author id of (one of UID_KINDS); '' when
     # the map's builder keeps none.
     store_kind: str = ""
-    # The last editor of a passage another author created, and of no passage of their own
-    # there: the source attributes the edit to that passage's author.
+    # The last editor of a passage another author created: the source credits the edit to
+    # that author, and a speaker preview counts it only for a person with no passage of
+    # their own there.
     edits_unattributed: bool = False
 
     @property

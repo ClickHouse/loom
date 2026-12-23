@@ -210,8 +210,9 @@ def _rich(items: Any) -> str:
     return "".join(out).strip()
 
 
-def _plain(items: Any) -> str:
-    """A rich text array's text as written, for code."""
+def plain_text(items: Any) -> str:
+    """A rich text array's text as written, with no marks or links: a code block's, a
+    title's or a property's."""
     return "".join(
         str(i.get("plain_text") or "")
         for i in (items if isinstance(items, list) else [])
@@ -364,7 +365,7 @@ def _block_markdown(
         inner = _join((_own(block, text), children))
         return _prefixed(inner, _quoted) if inner[0] else _EMPTY
     if kind == "code":
-        code = _plain(body.get("rich_text")).strip("\n")
+        code = plain_text(body.get("rich_text")).strip("\n")
         lang = str(body.get("language") or "")
         return _own(
             block, _fence(code, "" if lang == "plain text" else lang) if code.strip() else ""
@@ -394,7 +395,7 @@ def _meeting_markdown(
     that holds no text is left out with its heading. The heading line is the block's own
     span, the summary's and the transcript's text one span each, of their section, and
     the notes keep their blocks' spans."""
-    title = " ".join(_plain(body.get("title")).split()) or "Meeting notes"
+    title = " ".join(plain_text(body.get("title")).split()) or "Meeting notes"
     held = block.get("meeting_sections")
     sections: Mapping[str, Any] = held if isinstance(held, Mapping) else {}
     parts = [_own(block, f"## {title}")]
@@ -800,6 +801,7 @@ __all__ = [
     "inner_blocks",
     "page_markdown",
     "page_markdown_spans",
+    "plain_text",
     "presentation_markdown",
     "slide_markdown",
     "unreadable_blocks",

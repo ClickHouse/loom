@@ -1905,6 +1905,8 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # A page store's: the blocks the pages the last turn wrote left out, by type.
+    "skipped_blocks": dict,
     # What the secret screen did over the last turn's writes.
     "secrets_masked": int,
     "secrets_held": int,

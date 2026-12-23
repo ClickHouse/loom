@@ -772,7 +772,7 @@ the speaker request's emails, chat member ids and names alone.
   through `native_write.write_native`, which runs the speaker suppression first, so a
   commenter or a block's creator an entry matches is left out of every later write and an
   author it matches leaves no `source_author` or `author:` tag. A page stored before its
-  kind's maps is read again at its next listing (`source_sync_notion.read_again`),
+  kind's maps is read again at its next listing (`source_sync_notion.refetch_unchanged`),
   through the same write.
 - **Turn-mapped pages.** A page of a page store is a discussion only when it holds a
   meeting block (`discussion_kind`, `meeting`), so only such a page's hits name speakers.

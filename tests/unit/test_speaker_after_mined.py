@@ -1,8 +1,8 @@
-"""`speaker_saga.after_mined`: after a document's decisions are mined, a namespace with
-no suppression entry costs one keyed read, a document that is no meeting, chat or page
-mapped by its blocks' authors never fails its mining over entries that cannot be read, and a held meeting's quoting decisions
-are written on its wait row before they are purged, and purged again by key from that row
-by each later pass until a purge confirms them."""
+"""`speaker_saga.after_mined`: after a document's decisions are mined, a namespace with no
+suppression entry costs one keyed read, a document that is no meeting, chat or page mapped
+by its blocks' authors never fails its mining over entries that cannot be read, and a held
+meeting's quoting decisions are written on its wait row before they are purged, and purged
+again by key from that row by each later pass until a purge confirms them."""
 
 from __future__ import annotations
 

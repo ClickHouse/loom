@@ -17531,7 +17531,7 @@ in ClickHouse as before.
      during the roll alternates between the two texts at most once per edit, and the
      text hash keeps the mining step from running twice on one text. N reads a stored
      copy that names no item type again at its unchanged revision, once
-     (`source_sync_notion.read_again`), so a copy written before the roll, or by N-1
+     (`source_sync_notion.refetch_unchanged`), so a copy written before the roll, or by N-1
      during it, gets its map at its next listing, by the first full listing after the
      roll at the latest: one page read per stored page. N keys each page participant
      `uid:notion:<id>` and its speaker reads admit every turn-mapped page
@@ -17542,7 +17542,10 @@ in ClickHouse as before.
      did not find, and deletes nothing on that account. N-1's write of a page applies the
      keep-out's version hold alone, as before; N reads that copy again at its next listing
      and writes it without a kept-out person's blocks. Rolled back to N-1: pages are
-     written as before, and N's maps stay at the revisions they map. The re-read is
+     written as before, and N's maps stay at the revisions they map. N answers a page
+     store's `sync.skipped_blocks`, the left-out blocks of the pages its last turn wrote;
+     N-1 neither writes nor answers it, so after a turn N-1 ran, N answers the sum of the
+     last turn N ran until its next turn replaces it. The re-read is
      checked by `tests/unit/test_notion_source_sync.py` and
      `tests/unit/test_notion_workspace_turn.py`; the mixed-version gate does not check
      this rule.

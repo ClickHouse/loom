@@ -4898,8 +4898,8 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   is handled again and no unchanged page's blocks are read twice. Each page is looked up
   once a generation (a query's row arrives whole); one whose stored copy has its revision
   has no block read, unless the page turn reads that copy again
-  (`source_sync_notion.read_again`), and what it held when last read joins the queue
-  instead. A page whose read or write fails on what may pass is marked to be handled
+  (`source_sync_notion.refetch_unchanged`), and what it held when last read joins the
+  queue instead. A page whose read or write fails on what may pass is marked to be handled
   again by the next turn, in any phase: until its wait gives up when its blocks or write
   fail, until it reads, is refused or is gone when its lookup fails; its stored copy
   counts as listed. A generation starts when the last one is done and the full interval
@@ -4975,7 +4975,8 @@ suppression first:
   speaker reads (`discussion.turn_mapped_doc`) but naming no speaker in a hit. No user
   id is written to the document's metadata.
 - **Counts.** A copy's `skipped_blocks` holds the blocks it left out by type; the turn's
-  sync state holds their sum over the pages it wrote, replaced each turn.
+  sync state holds their sum over the pages it wrote, replaced each turn, which the
+  source's `sync.skipped_blocks` answers (`KnowledgeSourceSync`).
 - **The one-time re-read.** No backfill can map a page stored before its map was kept,
   since its blocks' creators are not in its text: a stored copy with no
   `source_item_type` is read again at its unchanged revision, once, at its next listing

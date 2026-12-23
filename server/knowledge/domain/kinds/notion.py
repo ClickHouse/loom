@@ -43,8 +43,12 @@ from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.core.hashing import sha256_text
 from server.core.invisible_chars import strip_invisible
 from server.core.naming import slugify
-from server.knowledge.domain.catalog_card import TAG_VALUE_MAX
-from server.knowledge.domain.convert import MEETING_NOTES, BlockSpan, inner_blocks
+from server.knowledge.domain.catalog_card import (
+    RESERVED_PREFIX_START,
+    TAG_PREFIX_MAX,
+    TAG_VALUE_MAX,
+)
+from server.knowledge.domain.convert import MEETING_NOTES, BlockSpan, inner_blocks, plain_text
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
@@ -66,8 +70,9 @@ if TYPE_CHECKING:
 
 document_id = by_item_id("page_id")
 synced_at = last_complete
-# A page's own tags: its state, and each select's and multi-select's options by property.
-STATE_TAG, PROPERTY_TAG = "state:", "prop-"
+# A page's own tags: its state, and each select's and multi-select's options by property,
+# under the reserved start no admin sets a tag with.
+STATE_TAG, PROPERTY_TAG = "state:", RESERVED_PREFIX_START
 
 SPEC = KindSpec(
     kind="notion",
@@ -328,8 +333,8 @@ def traversal_shown(state: Mapping[str, Any]) -> dict[str, Any] | None:
 MAX_PROPERTY_TAGS: Final = 20  # not a setting: a bound on one page's facet tags
 MAX_LEAD_LINES: Final = 20  # not a setting: a bound on one page's leading lines
 MAX_LEAD_CHARS: Final = 1_000  # not a setting: a bound on one rich-text property's line
-# A property's slug in its tag prefix: `prop-` and 25 characters fit a tag's prefix.
-_SLUG_MAX: Final = 25
+# A property's slug in its tag prefix: what a tag's prefix holds after `prop-`.
+_SLUG_MAX: Final = TAG_PREFIX_MAX - len(PROPERTY_TAG)
 # What a property value's tag never holds: each run of these is one `-`.
 _VALUE_BREAKS = re.compile(r"[\s,\x00-\x1f\x7f-\x9f]+")
 
@@ -399,7 +404,7 @@ def page_facets(properties: Mapping[str, Any]) -> PageFacets:
                 if value := add(_option(raw)):
                     tags[f"{PROPERTY_TAG}{_slug(name)}:{value}"] = None
         elif kind == "rich_text":
-            text = _one_line(_plain(prop.get("rich_text")))[:MAX_LEAD_CHARS]
+            text = _one_line(plain_text(prop.get("rich_text")))[:MAX_LEAD_CHARS]
             if text:
                 lead.append(f"{_one_line(name)}: {text}")
     state = status or select
@@ -408,14 +413,6 @@ def page_facets(properties: Mapping[str, Any]) -> PageFacets:
     dropped["lead_over_limit"] = max(0, len(lead) - MAX_LEAD_LINES)
     return PageFacets(
         tuple(found[:MAX_PROPERTY_TAGS]), tuple(lead[:MAX_LEAD_LINES]), dict(+dropped)
-    )
-
-
-def _plain(rich: Any) -> str:
-    return (
-        "".join(str(r.get("plain_text") or "") for r in rich if isinstance(r, Mapping))
-        if isinstance(rich, list)
-        else ""
     )
 
 
@@ -488,11 +485,10 @@ def page_turn_map(
     of the platform's assistant and its transcript's labelled paragraphs one turn each of
     the speaker named. The participants are the page's creator (`creator`) and every
     block's creator and last editor, once each by user id (`store_kind` `notion`, no
-    email); one who last edited a block another id created is marked
-    `edits_unattributed`, since the store does not say what the edit changed. A page
-    holding a meeting block is a `meeting_transcript` timed by the meeting's start, any
-    other an `other_document`. With what it left unmapped: a transcript with no labelled
-    paragraph (`transcript_unlabelled`)."""
+    email); one who last edited a block another id created is marked `edits_unattributed`,
+    since the store does not say what the edit changed. A page holding a meeting block is
+    a `meeting_transcript` timed by the meeting's start, any other an `other_document`.
+    With what it left unmapped (`transcript_unlabelled`: a transcript naming no speaker)."""
     index: dict[str, int] = {}
     people: list[dict[str, Any]] = []
 

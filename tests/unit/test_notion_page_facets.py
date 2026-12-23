@@ -101,7 +101,7 @@ def test_a_value_with_nothing_left_is_dropped_and_counted() -> None:
     ("name", "slug"),
     [
         ("Release Train (EU)", "release-train-eu"),
-        ("A very long property name past the bound", "a-very-long-property-name"),
+        ("A very long property names past the bound", "a-very-long-property-names"),
         ("優先度", "p" + sha256_text("優先度")[:8]),
     ],
 )
@@ -109,6 +109,10 @@ def test_a_property_name_is_a_bounded_ascii_slug_else_a_hash(name: str, slug: st
     facets = kind.page_facets({name: _select("High")})
     assert facets.tags == ("state:high", f"prop-{slug}:high")
     assert catalog_card.TAG_RE.fullmatch(facets.tags[1])
+    # The longest slug fills a tag's prefix after the reserved start no admin sets.
+    prefix = facets.tags[1].split(":")[0]
+    assert prefix.startswith(catalog_card.RESERVED_PREFIX_START)
+    assert len(prefix) <= catalog_card.TAG_PREFIX_MAX
 
 
 def test_tags_past_the_bound_are_dropped_and_counted_the_state_among_them() -> None:
