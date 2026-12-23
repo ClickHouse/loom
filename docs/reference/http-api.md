@@ -260,8 +260,8 @@ SDK has one method per route, `agent.deployment.routes.<name>(body)`
 | `POST /v1/admin/prompts.evaluate` | `platform_admin` | Compute a should-promote verdict for one prompt version. |
 | `POST /v1/admin/ratelimit.set` | `platform_admin` | Install a per-(namespace\|org) rate-limit override, or a bot's own quota. |
 | `POST /v1/admin/requests.alerts` | `org_admin` | Current request alerts for a signed-in administrator's own organization. |
-| `GET /v1/admin/revocations` | `platform_admin` | The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to those written since (see `loom revoke-token --list`). |
-| `POST /v1/admin/revoke_subject` | `platform_admin` | Revoke every token and sign-in session of a subject, in every org and for good, and list the tokens it made revoked (see `loom revoke-token --subject`). |
+| `GET /v1/admin/revocations` | `platform_admin` | The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's, and its revocations and cutoffs in one org, org admin removals and org SCIM revocations, `?since=` to those written since (see `loom revoke-token --list`). |
+| `POST /v1/admin/revoke_subject` | `platform_admin` | Revoke every token and sign-in session of a subject in `org`, for good, and list the tokens it made there revoked (see `loom revoke-token --subject`). |
 | `GET /v1/admin/schema.status` | `platform_admin` | Report the gap between what migrations expect and what's in CH. |
 | `POST /v1/admin/security_canary.remove` | `platform_admin` | Disable the security canary's principal and erase and delete its namespaces. |
 | `POST /v1/admin/security_canary.results` | `platform_admin` | Read a security canary round: running, finished with each check, or unknown. |

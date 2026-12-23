@@ -319,11 +319,11 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(h, "_applies_by", no_estimate)
 
     def register(*, stored: int, days: int) -> tuple[Any, list[Any]]:
-        ch = _CH(_existing(retention_days=stored, warm_days=0, active=True))
+        # The stored owner is sent back, as a settings change sends it.
+        owner = "ana@acme.com"
+        ch = _CH(_existing(retention_days=stored, warm_days=0, active=True, owner_email=owner))
         monkeypatch.setattr(h, "get_client", lambda: ch)
-        body = NamespaceRegisterInput(
-            org=ORG, namespace=NS, owner_email="ana@acme.com", retention_days=days
-        )
+        body = NamespaceRegisterInput(org=ORG, namespace=NS, owner_email=owner, retention_days=days)
         return asyncio.run(h.handle_namespace_register(body)), ch.inserts
 
     return register

@@ -4311,7 +4311,8 @@ class Scenario:
                 "N-1, which has no source card, refuses a write of card fields alone with a "
                 f"422 BAD_CONFIG ({status} {detail.get('code')})",
             )
-        register = {**scope, "owner_email": "owner@example.com", "archived_on": "2026-01-31"}
+        # The token's own subject: N takes it as owner with no read, then answers the date.
+        register = {**scope, "owner_email": "sa:mixed-version", "archived_on": "2026-01-31"}
         status, detail = self.answer("N", "namespace.register", register)
         self.check(
             (status, detail.get("retry_after_s"), detail.get("reason"))

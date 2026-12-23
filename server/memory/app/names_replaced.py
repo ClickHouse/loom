@@ -100,7 +100,9 @@ SLICE_S: Final = 0.1
 STATEMENT_S: Final = 2.0
 # not a setting: the rows a build lists, the 4,000 provenance-and-conflicts.md states
 ROWS_READ: Final = 4_000
-# not a setting: the rows one slice of a build judges; any slice builds the same list
+# not a setting: the rows one slice of a build judges, which sizes one round's statements
+# and how often a running build caches what it reached; the build ends with the same rows
+# at any size, as each row is judged on its own
 BUILD_SLICE: Final = 300
 # not a setting: the newest replaced decisions that dropped a name a list keeps, the 2,000
 # provenance-and-conflicts.md states; an older one marks nothing

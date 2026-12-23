@@ -37,7 +37,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Mapping
 from itertools import product
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 
 from server.core.diagnostics import public_only
 from server.core.read_envelope import RERANK_CALL_SKIPS, Coverage, NoteReason, selected_legs
@@ -945,6 +945,15 @@ def _init_procedure_instruments(meter: Any) -> None:
     )
 
 
+# The causes of a content call served after its run's record failed to store
+# (`server.memory.app.run_reads`), the `reason` of `loom.run.reads_incomplete`.
+RunReadsIncompleteReason = Literal[
+    "store_unavailable", "label_state", "served_unknown", "answer_too_large"
+]
+RUN_READS_INCOMPLETE_REASONS: tuple[str, ...] = get_args(RunReadsIncompleteReason)
+RUN_READS_INCOMPLETE_OUTCOMES = ("marked", "unmarked")
+
+
 def _init_run_instruments(meter: Any) -> None:
     """The run coordination instruments."""
     global _run_progress_parts, _run_active_rows, _run_intent_overlaps, _run_links_resolved
@@ -1008,13 +1017,23 @@ def _init_run_instruments(meter: Any) -> None:
         description="Content and run.begin calls refused: the run's record was not stored",
         unit="1",
     )
-    # Content calls served while their record could not be stored, a person's call or one
-    # that wrote: each marks its runs incomplete.
+    # Content calls served after their record failed to store, a person's read or a call
+    # that wrote, by cause (`reason`, `RUN_READS_INCOMPLETE_REASONS`) and `outcome`:
+    # `marked` once each run key is marked incomplete, `unmarked` for a call that wrote
+    # whose marker failed too, served with its runs' records short of its reads and no
+    # marker saying so. No org or namespace attribute.
     _run_reads_incomplete = meter.create_counter(
         name="loom.run.reads_incomplete",
-        description="Content calls served with their runs marked incomplete",
+        description=(
+            "Content calls served after their run's record failed to store, by cause and "
+            "whether their runs were marked incomplete"
+        ),
         unit="1",
     )
+    # A zero for every cause and outcome, so the first increase after a start moves
+    # increase().
+    for reason, outcome in product(RUN_READS_INCOMPLETE_REASONS, RUN_READS_INCOMPLETE_OUTCOMES):
+        _run_reads_incomplete.add(0, attributes={"reason": reason, "outcome": outcome})
     # Rows of runs' records written, read rows and begin rows alike.
     _run_reads_recorded = meter.create_counter(
         name="loom.run.reads_recorded",
@@ -3415,12 +3434,15 @@ def count_run_label_refusal(*, reason: str) -> None:
 
 
 @public_only
-def count_run_reads_incomplete() -> None:
-    """Count one content call served with its runs marked incomplete."""
+def count_run_reads_incomplete(*, reason: RunReadsIncompleteReason, marked: bool) -> None:
+    """Count one content call served after its run's record failed to store, by cause and
+    by whether its runs were marked incomplete (`outcome`: `marked`, `unmarked`)."""
     if _run_reads_incomplete is None:
         return
     try:
-        _run_reads_incomplete.add(1)
+        _run_reads_incomplete.add(
+            1, attributes={"reason": reason, "outcome": "marked" if marked else "unmarked"}
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

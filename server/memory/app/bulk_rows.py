@@ -687,9 +687,10 @@ def _scoped_tags(state: _BulkWriteState, tags: list[str], entry_sha: str, held: 
 def _pinned_holder(
     state: _BulkWriteState, entry: Any, entry_sha: str, session: str
 ) -> PinnedHolder | None:
-    """The pinned row that holds an entry's key in the scope it takes over the stored row."""
+    """The pinned row that holds an entry's key in the scope it takes over the stored row,
+    whose team a private note keeps."""
     stored = _stored_held(state, entry.memory_key)
-    tags = _scoped_tags(state, entry.tags or [], entry_sha, stored)
+    tags = _scoped_tags(state, _carried_tags(state, entry), entry_sha, stored)
     return state.pinned_holders.get((entry.memory_key, fact_scope.scope_id(tags, session)))
 
 

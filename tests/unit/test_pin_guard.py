@@ -24,7 +24,12 @@ from server.identity.domain.read_scope import (
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import blacklist_guard, bulk_set, pin_guard, write
-from server.memory.app.bulk_rows import _bulk_build_rows, _bulk_skip_gate, _BulkWriteState
+from server.memory.app.bulk_rows import (
+    _bulk_build_rows,
+    _bulk_skip_gate,
+    _BulkWriteState,
+    _pinned_holder,
+)
 from server.memory.app.bulk_set import _apply_verdicts
 from server.memory.app.write import _guard_existing_row
 from server.memory.domain import fact_scope, review_policy
@@ -37,6 +42,7 @@ from server.memory.store.rows import (
     Identity,
     build_first_version_row,
     build_memory_version_row,
+    identity_key,
 )
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -340,6 +346,36 @@ async def test_a_pinning_write_asks_for_another_identitys_row(
     )
     await bulk_set._bulk_existing_lookup(None, batch, _BulkWriteState())
     assert asked[2:] == [True, True]
+
+
+@pytest.mark.pinned_holders
+async def test_a_batch_over_a_private_note_asks_for_the_pins_of_its_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key's row keeps its team, so a pinned memory of no team is no pin of it."""
+    note = _head(_THIRD, tags=["private-to:payments"])
+    scope_id = fact_scope.scope_id(note.tags, note.session_id)
+    pins = [_holder(), _holder(scope_id=scope_id)]
+
+    async def holders(
+        _ch: Any, _writer: Any, keys: Any, scope_ids: Any, **_: Any
+    ) -> dict[tuple[str, str], PinnedHolder]:
+        return {(k, h.scope_id): h for k in keys for h in pins if h.scope_id in scope_ids}
+
+    async def stored(*_: Any, **__: Any) -> dict[Any, MemoryRow]:
+        return {identity_key(note): note}
+
+    monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
+    monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", stored)
+    batch = MemoryBulkSetInput(
+        **_WRITER.model_dump(), entries=[{"memory_key": _KEY, "value": _OTHER}]
+    )
+    for held in (pins[1], None):
+        state = _BulkWriteState()
+        await bulk_set._bulk_existing_lookup(None, batch, state)
+        (entry,) = batch.entries
+        assert _pinned_holder(state, entry, sha256_value(_OTHER), batch.session_id) == held
+        pins = pins[:1]
 
 
 async def test_under_postgres_the_policy_is_captured_before_the_guard_asks_for_the_rule(

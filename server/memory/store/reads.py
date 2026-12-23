@@ -2634,15 +2634,18 @@ async def live_keys(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The identity and key of every live row of the namespace, as one statement reads
-    them: the rows memory.list serves with every identity at "*" and superseded and
-    duplicate rows included (a proposed row, on trial, is not), under the same label scope.
+    """The identity and key of every row memory.list serves with every identity at "*" and
+    superseded and duplicate rows included, as one statement reads them, under the same
+    label scope: no deleted row, no rejected row and no proposed row, which is on trial.
     At most `limit` + 1, so a caller can tell it was cut."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit) + 1}
     where = [
         "org = {org:String}",
         await label_scope.where(params, org=org, targets=[namespace]),
+        # list_by_namespace's predicates: an exporter reads a key outside its listing as
+        # a row its pages skipped.
+        "status != 'rejected'",
         "tombstoned_at IS NULL",
         "status != 'proposed'",
         *scope_where(scope, params),

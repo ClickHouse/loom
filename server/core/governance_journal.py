@@ -410,6 +410,15 @@ _PATHS: dict[str, PathRule] = {
             "restore, as the recovery point left it"
         ),
     ),
+    "memory.move_to_team": PathRule(
+        "replace",
+        _MEMORY_RETIRE,
+        "op",
+        reason=(
+            "the team's memory is the row a restore lacks; the private note stays live in a "
+            "restore, as the recovery point left it"
+        ),
+    ),
     "memory.consolidate": PathRule(
         "replace",
         _MEMORY,

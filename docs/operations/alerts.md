@@ -404,6 +404,7 @@ until it returns ([required receipts](../architecture/read-receipts.md#required-
       the lost replica until `distributed_ddl_task_timeout` and then fails, and the cluster
       the database names still lists it. Each statement refuses the replica's own name, so
       a mistyped name fails rather than dropping the live replica's metadata.
+
    3. Remove the lost host from the cluster `LOOM_CH_CLUSTER` names, in the returning
       replica's configuration, and wait until `system.clusters` no longer lists it: Loom
       reads every replica of that cluster and skips none, so while it lists the lost host
@@ -2019,13 +2020,14 @@ from the drill's report; the report file and its `.reconcile.json` hold the step
   names each such index (`<class>:<org>/<namespace>`) with `failed` or `not rebuilt`, and
   its `errors` name a build pass that failed. Indexes not rebuilt within the recovery time
   on a drill deployment smaller than production want its `vector_index_memory_budget_bytes`
-  and `vector_index_builds_in_flight` at production's. An index named `failed before the
-  drill` or `held before the drill` was so before the restore, and one named `switched off`
-  or `org takes no work` is one no worker would build; none of them fails a drill.
-- `every index is switched off on the drill deployment, and production builds … of the
-  indexes left to build`: the drill ran with `vector_index_memory_budget_bytes` at 0 while
-  the restored builds show production builds indexes, so it timed no rebuild. Set the
-  drill deployment's budget to production's and run the drill again.
+  and `vector_index_builds_in_flight` at production's. An index named
+  `failed before the drill` or `held before the drill` was so before the restore, and one
+  named `switched off` or `org takes no work` is one no worker would build; none of them
+  fails a drill.
+- `every index is switched off on the drill deployment, and production builds … of the indexes left to build`:
+  the drill ran with `vector_index_memory_budget_bytes` at 0 while the restored builds
+  show production builds indexes, so it timed no rebuild. Set the drill deployment's
+  budget to production's and run the drill again.
 - A step's error: `the restore exited …`, `the connection failed: …`,
   `the reconcile failed: …`, `the index rebuild failed: …`,
   `the <class> build pass failed: …` or `… noted failures: …`, `the warm-up failed: …`, or
@@ -2252,10 +2254,12 @@ a call served could not be stored, so nothing the call found was sent
 - A bot that can write is refused before its call runs, or once a read answered, an
   audited read (`knowledge.synthesize`) or one above the viewer role (`erasure.export`)
   included. A call that writes is refused only before it writes; one whose record fails
-  after it wrote is served, its run marked incomplete.
-- A person's call is served, its run marked incomplete. It is refused only when the run
-  the request names cannot be read, or when no marker lands either. Under `fleet_unread`
-  nothing is written for persons, since an older release may be serving.
+  after it wrote is served, its run marked incomplete, or, when no marker lands either,
+  left unmarked: `loom.run.reads_incomplete` counts those with `outcome` `unmarked`.
+- A person's call is served, its run marked incomplete. It is refused when the run the
+  request names cannot be read, and a read is refused when no marker lands either; a
+  write whose marker fails too is served unmarked. Under `fleet_unread` nothing is
+  written for persons, since an older release may be serving.
 
 `loom.run.label_refusals` counts the refusals of bots and persons alike, by `reason`:
 

@@ -150,13 +150,11 @@ from server.code.api.models_verify import (
 )
 from server.code.app import result_lessons
 from server.code.app.admin import handle_code_calibrate, handle_code_reindex
-from server.code.app.ask import handle_code_ask
 from server.code.app.backport import handle_code_backport_gap
 from server.code.app.backport_gaps import handle_code_backport_gaps
 from server.code.app.bisect import handle_code_bisect_candidates
 from server.code.app.blame import handle_code_blame_range
 from server.code.app.branch_diff import handle_code_branch_diff
-from server.code.app.catch_up import handle_code_catch_up
 from server.code.app.changed_paths import handle_code_changed_paths
 from server.code.app.citations import handle_code_verify_citations
 from server.code.app.context import (
@@ -189,6 +187,16 @@ from server.code.app.path_guards import handle_code_path_guards
 from server.code.app.paths_ingest import handle_code_paths_ingest, handle_code_paths_status
 from server.code.app.pr_check import handle_code_pr_check
 from server.code.app.read import handle_code_read
+from server.code.app.read_receipts import (
+    receipted_code_ask,
+    receipted_code_catch_up,
+    receipted_code_edit_context,
+    receipted_code_review_brief,
+    receipted_code_search,
+    receipted_code_symbol,
+    receipted_code_trace,
+    receipted_code_why,
+)
 from server.code.app.repo_admin import (
     handle_code_repo_add,
     handle_code_repo_add_branch,
@@ -204,25 +212,19 @@ from server.code.app.repo_admin import (
     repo_set_access_audit_subject,
 )
 from server.code.app.repos import handle_code_repos
-from server.code.app.review_brief import handle_code_review_brief
-from server.code.app.search.handler import handle_code_search
 from server.code.app.settings import handle_code_setting_facts
 from server.code.app.symbol import (
     handle_code_callees,
     handle_code_callers,
-    handle_code_edit_context,
     handle_code_enclosing,
     handle_code_examples,
     handle_code_history,
     handle_code_impact,
     handle_code_outline,
-    handle_code_symbol,
     handle_code_test_gate,
-    handle_code_trace,
     handle_code_verify,
 )
 from server.code.app.symbol_history import handle_code_symbol_history
-from server.code.app.why import handle_code_why
 from server.operations.base import Operation, Role
 from server.operations.reply_shape import OFFSET, ReplyShape
 
@@ -236,7 +238,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeSearchInput,
         output_model=CodeSearchOutput,
-        handler=result_lessons.WithLessons(handle_code_search, result_lessons.search_paths),
+        handler=receipted_code_search,
         idempotent=True,
         required_role=Role.VIEWER,
         # A call may expand its query and pick among its hits with a model, so a cut never
@@ -255,7 +257,7 @@ OPERATIONS: list[Operation] = [
         name="code.ask",
         input_model=CodeAskInput,
         output_model=CodeAskOutput,
-        handler=handle_code_ask,
+        handler=receipted_code_ask,
         idempotent=True,
         required_role=Role.VIEWER,
         # Cut where the reply is largest, with no continuation: each call may synthesize
@@ -267,7 +269,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeSymbolInput,
         output_model=CodeSymbolOutput,
-        handler=handle_code_symbol,
+        handler=receipted_code_symbol,
         idempotent=True,
         required_role=Role.VIEWER,
     ),
@@ -277,7 +279,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeEditContextInput,
         output_model=CodeSymbolOutput,
-        handler=handle_code_edit_context,
+        handler=receipted_code_edit_context,
         idempotent=True,
         required_role=Role.VIEWER,
     ),
@@ -376,7 +378,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         input_model=CodeWhyInput,
         output_model=CodeWhyOutput,
-        handler=handle_code_why,
+        handler=receipted_code_why,
         idempotent=True,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
@@ -389,7 +391,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         input_model=CodeCatchUpInput,
         output_model=CodeCatchUpOutput,
-        handler=handle_code_catch_up,
+        handler=receipted_code_catch_up,
         idempotent=True,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
@@ -454,7 +456,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         input_model=CodeReviewBriefInput,
         output_model=CodeReviewBriefOutput,
-        handler=handle_code_review_brief,
+        handler=receipted_code_review_brief,
         idempotent=True,
         required_role=Role.VIEWER,
         session_content_fields=_WORKING_TREE,
@@ -547,7 +549,7 @@ OPERATIONS: list[Operation] = [
         name="code.trace",
         input_model=CodeTraceInput,
         output_model=CodeTraceOutput,
-        handler=handle_code_trace,
+        handler=receipted_code_trace,
         idempotent=True,
         required_role=Role.VIEWER,
     ),
