@@ -47,6 +47,7 @@ from server.core import governance_journal, pg
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text, sha256_text
 from server.insights.domain import audit_verify as verify
+from server.insights.domain.audit_chain import checkpoint_body, epoch, naive_time
 from server.observability import audit, metrics
 from server.observability.audit import row_matches_hash
 from server.settings import settings
@@ -156,9 +157,9 @@ async def run_checkpoints(
     recount and the seal it leaves in place. The chain's gauges are set from the recount this leg
     made, and stand between the passes that skip it."""
     from server.auth import machines
-    from server.core import audit_keys
     from server.core.ch import get_client
     from server.insights.app import audit_chain as chain_app
+    from server.insights.app import audit_signing
     from server.insights.domain import audit_chain as chain_mod
     from server.insights.domain import audit_checkpoints as svc
     from server.insights.store import audit as audit_repo
@@ -167,7 +168,7 @@ async def run_checkpoints(
     now = (now or datetime.now(UTC)).replace(tzinfo=None)
     kw = {"ch": ch} if ch is not None else {}
     fleet = await machines.fleet_at(ch or get_client(), chain_mod.AUDIT_CHAIN_MIGRATION)
-    signing = fleet and await audit_keys.ready()
+    signing = fleet and await audit_signing.ready()
     receipts_from = await _receipts_from(**kw) if fleet else None
     chain = await audit_repo.latest_checkpoints(max(cfg.verify_windows, 1), **kw)
     coverage = await audit_markers.expiry_coverage(**kw)
@@ -350,33 +351,14 @@ def checkpoint_change(cp: Checkpoint) -> governance_journal.Change:
     (a pass that stopped before its progress row, an older build's progress row that drops
     the field) is the same record, and a window sealed again with any other contents, its
     note or receipts alone included, is another."""
-    from server.insights.domain.audit_chain import epoch
-
-    start = epoch(cp.window_start)
-    body = {
-        "window_start": start,
-        "window_end": epoch(cp.window_end),
-        "row_count": cp.row_count,
-        "rows_digest": cp.rows_digest,
-        "prev_checkpoint_hash": cp.prev_checkpoint_hash,
-        "checkpoint_hash": cp.checkpoint_hash,
-        "receipt_count": cp.receipt_count,
-        "receipts_digest": cp.receipts_digest,
-        "note": cp.note,
-        "key_id": cp.key_id,
-        "receipts_chain": cp.receipts_chain,
-    }
+    body = checkpoint_body(cp)
     return governance_journal.evidence_change(
         "audit.checkpoint",
-        f"{start}:{sha256_text(governance_journal.canonical(body))}",
+        f"{body['window_start']}:{sha256_text(governance_journal.canonical(body))}",
         filed_on="deployment",
         body=body,
         actor=ACTOR,
     )
-
-
-def _naive(epoch: int) -> datetime:
-    return datetime.fromtimestamp(epoch, UTC).replace(tzinfo=None)
 
 
 async def journal_checkpoints(p: verify.Progress) -> int:
@@ -386,11 +368,10 @@ async def journal_checkpoints(p: verify.Progress) -> int:
     checkpoint rows are inserted first, so a stop between the two is repaired by the next
     pass, which hands them again. A failed outbox write raises
     GovernanceOutboxUnavailable, and `p` does not move."""
-    from server.insights.domain.audit_chain import epoch
     from server.insights.store import audit as audit_repo
 
     after = p.journalled_through
-    start = _naive(0 if after is None else after + 1)
+    start = naive_time(0 if after is None else after + 1)
     sealed = await audit_repo.checkpoints_between(start, None, limit=JOURNAL_PER_PASS)
     last = sealed[-1].window_start if sealed else None
     if len(sealed) == JOURNAL_PER_PASS and sealed[0].window_start != last:
@@ -419,7 +400,7 @@ async def _rewound(p: verify.Progress, first_sealed: int | None) -> bool:
         return False
     if first_sealed is not None and first_sealed <= at:
         return True
-    held = await audit_repo.checkpoints_between(_naive(at), _naive(at + 1))
+    held = await audit_repo.checkpoints_between(naive_time(at), naive_time(at + 1))
     return p.journalled_record not in {checkpoint_change(cp).record_id for cp in held}
 
 
