@@ -599,6 +599,9 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, probes, ch=ch)
     # the digest match of those probes: the candidates, then the anchors of a long text
     await refusals.refused_sized(ch, [(probe, [3, 0]) for probe in probes])
+    # the sizes leg as a statement of its own, as a write reads it to name the rows of a
+    # batch a deletion refuses
+    await refusals._read_sizes(ch, probes)
     await past_time.holders_at(
         ORG, NS, ["k1"], record_ns, user_id="u1" if c["narrowed"] else None, scope=scope, ch=ch
     )

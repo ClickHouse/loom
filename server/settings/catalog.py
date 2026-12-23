@@ -10104,9 +10104,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.import_curated": 30000,
     # One embed_many over at most 256 chunks and two synchronous inserts, after the reads
     # that leave out what a previous deletion refuses, one for the chunks and one for the
-    # digests: a probe for each `(org, namespace, user_id)` group of the items when nothing
-    # is refused, about 2 * log2(n) more for each refused item of n, so a call with many
-    # refused items exceeds this budget.
+    # digests: a probe for each `(org, namespace, user_id)` group of the items, and one
+    # batched match of the items of a group that refuses, whatever share of them it is.
     "memory.import_evidence": 30000,
     # Eight reads per view (two of them the citation read, by sort key), the ledger and
     # the namespace's retention, plus the guide, the categories, the access check and,
