@@ -1677,6 +1677,15 @@ test("a decision's pointer runs on to what was decided", () => {
   const served = "Which store do we use? Decided ClickHouse because it is fast.";
   assert.equal(decided(`${statement} (#store)`), served);
   assert.equal(pointerOf("memory:ns/k", `- [memory:ns/k by=ann] ${statement}`), `- [memory:ns/k by=ann] ${served}`);
+  // An undecided decision's statement comes without its verb: a question runs on to what follows it.
+  const undecided = (said) => pointerOf("memory:ns/k", `- [memory:ns/k by=ann] (undecided) ${JSON.stringify(said)}`);
+  for (const gap of [" ", "\n\n"]) {
+    assert.equal(
+      undecided(`Which store do we use?${gap}ClickHouse because it is fast. Rejected: Redis.`),
+      "- [memory:ns/k by=ann] (undecided) Which store do we use? ClickHouse because it is fast.",
+    );
+  }
+  assert.equal(undecided("Which store do we use?"), "- [memory:ns/k by=ann] (undecided) Which store do we use?");
 });
 
 test("a pointer names the stored key where its brackets escape it", () => {
@@ -1690,6 +1699,11 @@ test("a pointer names the stored key where its brackets escape it", () => {
   assert.equal(
     pointerOf(cite, `- [${label} by=ann] {"rows": 512} (#${key})`),
     `- [${label} by=ann] {"rows": 512} (#${key})`,
+  );
+  // The escape of a last `%` opens with the key as stored.
+  assert.equal(
+    pointerOf("memory:ns/coverage-80%", '- [memory:ns/coverage-80%25 by=ann] "Use it." (#coverage-80%)'),
+    "- [memory:ns/coverage-80%25 by=ann] Use it. (#coverage-80%)",
   );
   // Text cut by the server without the key, and labels alone, name it too.
   const long = pointerOf(cite, `- [${label} by=ann] "${"word ".repeat(60)}`);

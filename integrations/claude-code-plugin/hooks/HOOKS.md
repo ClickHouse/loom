@@ -1874,16 +1874,17 @@ in.
   characters: its citation, its other labels, and the first sentence of its
   text. Text that does not fit ends with ` ...`, cut at a word unless that
   leaves over half of its room empty. A decision's text runs on to its
-  outcome, and the number that opens a list ends no sentence. A stored
-  string is printed as text, not as JSON. No label is cut or left out, and
-  the `(disputed: …)` that ends a definition's line stands before its text:
-  labels that leave under 20 characters for the text stand alone, however
-  long. The sentences that explain labels are left out, so the reader's own
-  write says `by=you`; so is the note after a `code_state` or on code that
-  moved, and so are the lines after a record's first, such as a meeting
-  decision's words to check, which the full record has. A procedure's line
-  carries its citation in place of its name. A key that the brackets
-  percent-escape stands as stored at the end of the line, as in
+  outcome where the line marks it (`→`, `Decided`, `Proposed`), a question
+  runs on to what follows it, and the number that opens a list ends no
+  sentence. A stored string is printed as text, not as JSON. No label is cut
+  or left out, and the `(disputed: …)` that ends a definition's line stands
+  before its text: labels that leave under 20 characters for the text stand
+  alone, however long. The sentences that explain labels are left out, so the
+  reader's own write says `by=you`; so is the note after a `code_state` or on
+  code that moved, and so are the lines after a record's first, such as a
+  meeting decision's words to check, which the full record has. A
+  procedure's line carries its citation in place of its name. A key that the
+  brackets percent-escape stands as stored at the end of the line, as in
   ` (#my key)`; in the citation of a record with a source resource the key
   is the part before `#<resource>`. The block is followed by
   `Read one in full with loom_memory_get (namespace and key are in the brackets).`,

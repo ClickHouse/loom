@@ -731,22 +731,25 @@ function splitKey(text, key, cited) {
   // The server writes `<` and `>` this way in all of a block's text, not in a citation.
   const keys = rowKeys(row.replaceAll("<", "&lt;").replaceAll(">", "&gt;"));
   const last = keys.find((k) => text.endsWith(` (#${k})`));
-  const shown = (last ? [last] : keys).some((k) => cited.includes(`/${k}`));
+  // To its end: the escape of a last `%` is `%25`, which opens with the key as stored.
+  const shown = (last ? [last] : keys).some((k) => [" ", "]", "#"].some((end) => cited.includes(`/${k}${end}`)));
   return [last ? text.slice(0, -` (#${last})`.length) : text, shown ? "" : ` (#${last || keys[0]})`];
 }
 
 /** The first sentence of `text`, on one line. The number that opens a list (`1. `) ends no
  *  sentence, and a decision's runs on to its outcome, which the server prints behind the
  *  scenario: ` → decided: …` in a decision's line (`decision`), `<scenario>. Decided …` in
- *  the statement its memory holds. */
+ *  the statement its memory holds. A question runs on to what follows it: the server prints
+ *  an undecided decision's statement without its verb. */
 function firstSentence(text, decision) {
   const from = Math.max(
     text.match(/^\d+\.\s/)?.[0].length ?? 0,
     text.search(/(?<=[.!?] )(?:Decided|Proposed) /),
     decision ? text.lastIndexOf(" → ") : 0,
   );
-  const end = [...text.matchAll(SENTENCE_END)].find((found) => found.index >= from);
-  return text.slice(0, end && end.index + end[0].length).replace(/\s+/g, " ");
+  const ends = [...text.matchAll(SENTENCE_END)].map((found) => found.index + found[0].length);
+  const end = ends.find((at) => at > from && !text.slice(0, at).trimEnd().endsWith("?"));
+  return text.slice(0, end).replace(/\s+/g, " ");
 }
 
 /** `sentence` in at most `room` characters: whole, or cut with POINTER_CUT, at a word unless
