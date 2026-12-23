@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.memory.api.models_common import HIGH_VALUE
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 
@@ -96,8 +97,10 @@ class LearningsReviewInput(BaseModel):
     # Empty on `rewrite`, and never text that begins `rewritten:` (422).
     reason: str = ""
     # On `rewrite`: the reviewer's text of the fact, at most 2,000 characters, not blank
-    # and not the draft's own text (422). Refused on `promote` and `reject` (422).
-    value: str = Field(default="", max_length=2000)
+    # and not the draft's own text (422). Refused on `promote` and `reject` (422). It is
+    # written as a `memory.set` value is, so one that reads as high keeps only its length
+    # in the ledger row.
+    value: Annotated[str, HIGH_VALUE] = Field(default="", max_length=2000)
     # Where a promotion lands: 'memory', 'knowledge' or 'both', but query_history,
     # knowledge_gap and curator_draft candidates allow only 'memory'; unset is
     # 'knowledge' for an assistant_turn rule and 'memory' otherwise.

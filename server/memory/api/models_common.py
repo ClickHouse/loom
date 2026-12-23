@@ -7,6 +7,7 @@ than duplicating.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -18,11 +19,39 @@ from server.core.naming import SENTINEL, named
 from server.memory.domain.conflicts import pinned_peer_text
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
 from server.memory.domain.past_time import StartBasis, Verdict
+from server.memory.domain.sensitivity import HIGH, holds_high_text, value_reads_high
+from server.operations.base import LedgerWithheld
 
 # Open string at the wire so operators can register custom taxonomies via
 # tag_registry. Core four (semantic/procedural/preference = searchable+embedded,
 # episodic = session-scoped) remain a runtime convention the handlers key off.
 MemoryType = str
+
+
+def _labelled_or_reads_high(value: Any, call: Mapping[Any, Any]) -> bool:
+    label = call.get("sensitivity")
+    return (isinstance(label, str) and label.strip().lower() == HIGH) or value_reads_high(value)
+
+
+def _holds_high_text(value: Any, call: Mapping[Any, Any]) -> bool:
+    return holds_high_text(value)
+
+
+def _an_entry_reads_high(value: Any, call: Mapping[Any, Any]) -> bool:
+    entries = value if isinstance(value, list) else [value]
+    return any(value_reads_high(e.get("value") if isinstance(e, dict) else e) for e in entries)
+
+
+# A point write's value, which the row is `high` for when the call labels it so or its
+# value reads as high (`value_reads_high`, the test the write's tier applies): the ledger
+# row keeps only its length then.
+HIGH_VALUE = LedgerWithheld(_labelled_or_reads_high)
+# A batch of point writes whose entries take no label: the row is `high` for an entry
+# whose value reads as high.
+HIGH_ENTRY = LedgerWithheld(_an_entry_reads_high)
+# Text a write keeps out of its listings or refuses when it reads as high (`reads_high`):
+# a conversation turn, a transcript, a correction's reason.
+HIGH_TEXT = LedgerWithheld(_holds_high_text)
 
 
 def version_number(v: int | str) -> int:

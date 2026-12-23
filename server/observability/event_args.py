@@ -25,9 +25,12 @@ Every event also carries `_sha256`: a digest of the whole argument object
 with the identity fields removed, so an exact repeat of a call is one
 equality on the map. The fields the op marks as carrying a credential are
 left out first, and so are the fields it marks `LEDGER_HIDDEN`, whose value
-its other records hold only as a keyed hash, and an argument that could be
-either under another name (`read_args`): the digest and the entries are the
-same whatever such an argument holds.
+the row keeps nothing of, and an argument that could be either under another
+name (`read_args`): the digest and the entries are the same whatever such an
+argument holds. A field the op marks `LedgerWithheld` is left out the same way
+when its mark withholds the text sent there, text a secret's screen or the
+`high` tier keeps from a reader the row has; the row keeps its length under
+`_withheld`.
 
 Pure: no I/O, never raises on odd input (a projection failure must not drop
 the event). Bounded: at most `_MAX_ENTRIES` keys, each value bounded.
@@ -44,6 +47,7 @@ from types import MappingProxyType
 from typing import Any
 
 from pydantic import BaseModel
+from pydantic.fields import FieldInfo
 
 from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import alias_keys, without_credentials
@@ -51,7 +55,7 @@ from server.core.fresh import outcome as fresh_outcome
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.audit import marks_credential
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
-from server.operations.base import LEDGER_HIDDEN
+from server.operations.base import LEDGER_HIDDEN, LedgerWithheld
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
 from server.settings.catalog import DOC_SETS_CEILING
 
@@ -713,6 +717,9 @@ def text_digest(value: Any) -> str:
 # The mark `redact_args` adds to the arguments of a call addressed at a restricted
 # namespace.
 _RESTRICTED = "_restricted"
+# The entry that names each field a row withholds by its mark, with its length
+# (`project_args`).
+WITHHELD_KEY = "_withheld"
 
 
 def namespace_is_restricted(org: str, namespace: str) -> bool:
@@ -761,6 +768,11 @@ def _declared(model: type[BaseModel]) -> frozenset[str]:
     return known_fields(model, include_forbidden=True) or frozenset()
 
 
+def _field_keys(info: FieldInfo, name: str) -> tuple[str, ...]:
+    """The keys a field of an input model is read under: its name and each alias."""
+    return (name, *alias_keys(info.alias), *alias_keys(info.validation_alias))
+
+
 @functools.cache  # by the model class: its fields are fixed once it is defined
 def _ledger_hidden(model: type[BaseModel]) -> frozenset[str]:
     """The keys of the fields of `model` marked `LEDGER_HIDDEN`: each under its name and
@@ -769,36 +781,107 @@ def _ledger_hidden(model: type[BaseModel]) -> frozenset[str]:
         key
         for name, info in model.model_fields.items()
         if any(m is LEDGER_HIDDEN for m in info.metadata)
-        for key in (name, *alias_keys(info.alias), *alias_keys(info.validation_alias))
+        for key in _field_keys(info, name)
     )
+
+
+@functools.cache  # by the model class: its fields are fixed once it is defined
+def _ledger_withheld(model: type[BaseModel]) -> tuple[tuple[str, LedgerWithheld], ...]:
+    """Each key of a field of `model` marked `LedgerWithheld`, with its mark."""
+    return tuple(
+        (key, mark)
+        for name, info in model.model_fields.items()
+        for mark in info.metadata
+        if isinstance(mark, LedgerWithheld)
+        for key in _field_keys(info, name)
+    )
+
+
+# not a setting: the characters of a marked field's text its mark reads on the event loop
+# (a detector pass is about 0.6 ms a thousand characters, run at the gate and at the row);
+# a longer text is withheld unread
+WITHHELD_READ_CHARS = 16 * 1024
+
+
+def _withholds(mark: LedgerWithheld, value: Any, text: str, call: dict[Any, Any]) -> bool:
+    """Whether `mark` withholds `value`, `text` being its canonical form: unread past
+    `WITHHELD_READ_CHARS`, and whenever its check fails, so an odd value never keeps a
+    digest the check would have withheld."""
+    if len(text) > WITHHELD_READ_CHARS:
+        return True
+    try:
+        return bool(mark.when(value, call))
+    except Exception:  # noqa: BLE001 — a check that cannot read the value withholds it
+        return True
+
+
+def _withheld(sent: dict[Any, Any], model: type[BaseModel]) -> dict[Any, int]:
+    """The keys of `sent` whose field `model` marks `LedgerWithheld` and whose mark
+    withholds the value sent there, each with the length of that value's canonical form.
+    A null holds no text and stays."""
+    out: dict[Any, int] = {}
+    for key, mark in _ledger_withheld(model):
+        if sent.get(key) is not None and key not in out:
+            text = _canonical(sent[key])
+            if _withholds(mark, sent[key], text, sent):
+                out[key] = len(text)
+    return out
+
+
+def _read(
+    raw: dict[Any, Any], model: type[BaseModel] | None
+) -> tuple[dict[Any, Any], dict[Any, int]]:
+    """`read_args(raw, model)`, and the keys it withheld by their mark (`_withheld`)."""
+    sent: dict[Any, Any] = without_credentials(model, raw, keep=_ANY_OP_KEYS)
+    if model is None:
+        return sent, {}
+    known = _declared(model)
+    hidden = _ledger_hidden(model)
+    # A model that marks a field `LEDGER_HIDDEN` drops every argument it does not declare.
+    drops_undeclared = bool(hidden)
+    withheld = _withheld(sent, model)
+    kept = {
+        key: value
+        for key, value in sent.items()
+        if key not in hidden
+        and key not in withheld
+        and (
+            _read_of_any_op(key, value)
+            if key in _ANY_OP_KEYS
+            else key in known
+            or not (drops_undeclared or (isinstance(key, str) and marks_credential(key)))
+        )
+    }
+    return kept, withheld
+
+
+def withholds_text(raw: dict[Any, Any], model: type[BaseModel]) -> bool:
+    """Whether the row of a call of an op whose input model is `model`, sent `raw`,
+    withholds a field by its `LedgerWithheld` mark."""
+    try:
+        return bool(_read(raw, model)[1])
+    except Exception:  # noqa: BLE001 — a call that cannot be read is taken to withhold one
+        return True
 
 
 def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, Any]:
     """The arguments `raw` of a call that the map of its row is built from, `model` being
-    the input model of the op called. Left out: the fields `model` marks as carrying a
-    credential, at any depth, and the fields it marks `LEDGER_HIDDEN`, whose value the
-    op's other records hold only as a keyed hash; every argument `model` does not
-    declare, when it carries a credential or marks such a field; and, whatever `model`
-    carries, an argument it does not declare whose name marks a credential
-    (`audit.marks_credential`). The undeclared ones are where such a value sent under
-    another name than its field's lands. A key of `_ANY_OP_KEYS` stays, whether `model`
-    declares it or not, with a value the server reads there (`_read_of_any_op`), and is
-    left out with any other. With no `model`, `raw` as it is."""
-    sent: dict[Any, Any] = without_credentials(model, raw, keep=_ANY_OP_KEYS)
-    if model is None:
-        return sent
-    known = _declared(model)
-    hidden = _ledger_hidden(model)
-    return {
-        key: value
-        for key, value in sent.items()
-        if key not in hidden
-        and (
-            _read_of_any_op(key, value)
-            if key in _ANY_OP_KEYS
-            else key in known or not (hidden or (isinstance(key, str) and marks_credential(key)))
-        )
-    }
+    the input model of the op called. Left out:
+
+    - the fields `model` marks as carrying a credential, at any depth;
+    - the fields it marks `LEDGER_HIDDEN`;
+    - each field it marks `LedgerWithheld` whose mark withholds the text sent there
+      (`_withheld`): a secret's screen or tier would keep that text from a reader the row
+      has, so the row keeps only its length (`project_args`);
+    - every argument `model` does not declare, when it carries a credential or marks a
+      field `LEDGER_HIDDEN`, since a value sent under another name than its field's lands
+      there; and, whatever `model` carries, an undeclared argument whose name marks a
+      credential (`audit.marks_credential`).
+
+    A key of `_ANY_OP_KEYS` stays, whether `model` declares it or not, with a value the
+    server reads there (`_read_of_any_op`), and is left out with any other. With no
+    `model`, `raw` as it is."""
+    return _read(raw, model)[0]
 
 
 def declared_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
@@ -862,16 +945,20 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
     garbage) and always returns a plain `dict[str, str]`. `model` is the input
     model of the op called, None for a name no op has: what `read_args` leaves
     out of its arguments is left out before anything is digested or rendered.
+    A field it withholds by its mark is named under `WITHHELD_KEY` with its
+    length (`name=<chars>`), and nothing else of it is kept.
     """
     if not isinstance(raw, dict) or not raw:
         return {}
     out: dict[str, str] = {}
     try:
-        sent = read_args(raw, model)
+        sent, withheld = _read(raw, model)
         # The identity keys are columns of the row, never part of the map.
         stripped = {k: v for k, v in sent.items() if k not in IDENTITY_KEYS}
         if stripped:
             out["_sha256"] = _digest(_canonical(stripped))
+        if lengths := _numeric_map({str(k): n for k, n in withheld.items()}):
+            out[WITHHELD_KEY] = lengths
         for key in sorted(stripped):
             if len(out) >= _MAX_ENTRIES:
                 break
@@ -1793,6 +1880,8 @@ __all__ = [
     "RESULT_PREFIX",
     "TEXT_KEYS",
     "UNPLACED_ROW_KEYS",
+    "WITHHELD_KEY",
+    "WITHHELD_READ_CHARS",
     "bounded_error",
     "coverage_columns",
     "declared_args",
@@ -1802,6 +1891,7 @@ __all__ = [
     "project_args",
     "project_result",
     "read_args",
+    "withholds_text",
     "request_work_columns",
     "request_work_stage_columns",
 ]

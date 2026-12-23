@@ -80,8 +80,10 @@ Spans go to `default.otel_traces` (in `LOOM_CLICKSTACK_DATABASE` when it is set)
 [Langfuse](../features/integrations/langfuse.md).
 
 > **Note:** the ledger never stores query text. `loom.agent_events` replaces every
-> free-text argument with a `sha256:<16 hex>/<length>` shape. To see what was asked, use
-> the search trace log below or your own client log.
+> free-text argument with a `sha256:<16 hex>/<length>` shape, and keeps only the length,
+> under `_withheld`, of a document's text or a text that reads as high
+> ([security](../architecture/security.md#secrets)). To see what was asked, use the search
+> trace log below or your own client log.
 
 ## 3. Explain a search answer
 

@@ -16385,13 +16385,15 @@ in ClickHouse as before.
      `tests/unit/test_usage_fold_worker.py` and `tests/integration/test_rank_by_use.py`
      check N's side; the mixed-version gate does not check this rule.
 
-712. **The ledger's digest of a call leaves out a value its op holds only as a keyed
-     hash** (no migration, no statement; the stored form is `args['_sha256']` of a
+712. **The ledger's digest of a call leaves out a field its op marks `LEDGER_HIDDEN`** (no
+     migration, no statement; the stored form is `args['_sha256']` of a
      `loom.agent_events` row): N builds the `args` map of a call and its digest without
      every input field its op marks `LEDGER_HIDDEN` (the `subjects` of `grants.resolve`,
      the `cases` of `knowledge.suites.publish`, the `case` of
      `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
-     `knowledge.source.update`) and without every argument such an op does not declare
+     `knowledge.source.update`) and without every argument such an op does not declare,
+     except a key the transports read and the mark of a restricted namespace, which stay
+     with a value the server reads there, as rule 662 keeps them
      (`event_args.read_args`); the row of a `policy.check` call reads the call it judges
      the same way. N-1 digests them, so its digest of a call that sends such a field, or
      an argument such an op does not declare, is another value; for every other call both
@@ -16547,6 +16549,38 @@ in ClickHouse as before.
      and of an HTTP `memory.search`'s taken-up hits, and the mixed-version gate checks
      that the stored entities are at N's version while both builds answer
      `insights.query`.
+
+718. **The ledger keeps only the length of a text its op marks `LedgerWithheld` when the
+     mark withholds it** (no migration, no statement; the stored forms are the `args` map
+     of a `loom.agent_events` row, its `_sha256`, and the answer's `out_content_sha256`
+     and `out_extract_prompt_keys` there): N builds the map and its digest without each
+     field whose `LedgerWithheld` mark withholds the text sent there, and keeps the text's
+     length under `_withheld` as `<field>=<chars>` (`event_args.read_args`). A mark
+     withholds every text where the call cannot tell what the store keeps from a reader: a
+     document's text, title, description and bytes (`knowledge.add`, `knowledge.upsert`,
+     `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`), a revision's
+     or a batch's value (`memory.update`, `memory.update_by_id`, `memory.amend`,
+     `memory.move`, `memory.bulk_set`, `memory.import`), a correction's plan and a
+     restore's payload. It withholds a text that reads as high elsewhere: a point write's
+     value, also one the call labels `high` (`memory.set`, `memory.pin`,
+     `learnings.review`), a `memory.append_batch` entry's value, a conversation's text, a
+     capture's messages, a curated import and a correction's reason and sources. With such
+     a field withheld, or left out by a restricted namespace's redaction where its mark
+     would withhold it, N's row keeps neither answer field. N-1 digests these fields and
+     keeps both answer fields, so for such a call each build stores another `_sha256`; for
+     every other call both store the same map. Each build writes its own rows and no build
+     rewrites one, so a row N-1 wrote, or a build before it, keeps its digest of such a
+     text, which a reader can test a guess against, until the ledger's retention removes
+     it (the window of rule 712). Two readers change while both builds serve. A history
+     rule whose leaf names `_sha256` in `args_equal` matches such a call only against the
+     rows of the build that judges it, until every replica runs N and the leaf's window
+     has passed, and a leaf that names a withheld field does not hold on N
+     (`skipped: args reference unresolved`). The mentor's counts of large `memory.set`
+     values read the length from `_withheld` where the value is withheld, and from the
+     digest of a row N-1 wrote (`server/insights/store/mentor.py`). Rolled back, N-1 reads
+     the rows N wrote for such a call as rows of another call, and digests the text again
+     in the rows it writes. `tests/unit/test_ledger_withheld_text.py` checks N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

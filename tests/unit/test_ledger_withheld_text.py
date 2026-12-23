@@ -1,0 +1,498 @@
+"""The ledger row of a call keeps nothing of a text a secret's screen or the `high` tier
+withholds from a reader the row has, so the row confirms no guess of that text.
+
+`loom.agent_events.args` keeps a text argument as `sha256:<16 hex>/<length>` and the whole
+call as `_sha256`, both unkeyed, and `erasure.export` hands the rows to a namespace admin.
+A document's screen stores a PIN as a placeholder, and a `high` memory value is kept from
+a reader below its tier, yet a digest of the text as sent would let that reader test every
+guess offline: ten thousand PINs is a loop. So the input marks each such field
+`LedgerWithheld` (`server/operations/base.py`): where its mark withholds the text sent
+there, the map and its digest are built without the field and the row keeps only its
+length under `_withheld` (`event_args.read_args`, `event_args.project_args`), and the
+answer's hashes of that text go too (`ledger._TEXT_HASH_RESULTS`). The policy gate, a
+`policy.check` dry run and the stored row read the call alike."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.core import ch as ch_core
+from server.identity.api.models_policy import PolicyCheckInput
+from server.identity.app import history_policy_ops, namespace_classification, policy_gate
+from server.knowledge.domain import screen
+from server.memory.api import models_common
+from server.memory.domain.sensitivity import resolve_sensitivity
+from server.observability import events, ledger
+from server.observability.event_args import (
+    IDENTITY_KEYS,
+    WITHHELD_KEY,
+    WITHHELD_READ_CHARS,
+    project_args,
+)
+from server.observability.events import AgentEvent, EventEmitter
+from server.observability.instance import stamps
+from server.observability.token_estimate import estimate_value
+from server.operations.base import LEDGER_WITHHELD, LedgerWithheld
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
+
+_IDENTITY = {"org": "acme", "namespace": "team", "agent": "a", "user_id": "-", "session_id": "-"}
+_SCOPE = {"org": "acme", "namespace": "team"}
+_PINS = [f"{n:04d}" for n in range(10_000)]
+_SECRET = "Door PIN: {pin}"
+_PLAIN = ("the lobby opens at nine", "the lobby opens at ten!")
+
+
+class _Emitter:
+    def __init__(self) -> None:
+        self.events: list[AgentEvent] = []
+
+    def emit(self, event: AgentEvent) -> None:
+        self.events.append(event)
+
+
+Stored = Callable[..., dict[str, str]]
+
+
+@pytest.fixture
+def stored(monkeypatch: pytest.MonkeyPatch) -> Stored:
+    """The `args` of the ledger row a call of an op is recorded with, given its body and
+    the answer it returned."""
+    emitter = _Emitter()
+    monkeypatch.setattr(ledger, "get_emitter", lambda: emitter)
+
+    def row_args(op_name: str, body: dict[str, Any], result: Any = None) -> dict[str, str]:
+        ledger.emit_agent_event(
+            op_name=op_name,
+            identity=_IDENTITY,
+            request_id="r",
+            latency_ms=1,
+            success=True,
+            error_code="",
+            raw_args=body,
+            result=result,
+        )
+        return emitter.events[-1].args
+
+    return row_args
+
+
+def _outsider_digest(value: Any) -> str:
+    """The digest a reader with no secret computes of a guessed argument object, as the
+    ledger digests one: key-sorted compact JSON, SHA-256, 16 hex."""
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _outsider_text_digest(text: str) -> str:
+    """The ledger's form of a text argument, as a reader with no secret computes it."""
+    return f"sha256:{hashlib.sha256(text.encode()).hexdigest()[:16]}/{len(text)}"
+
+
+def _without_identity(body: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in body.items() if key not in IDENTITY_KEYS}
+
+
+def _confirmed(row: dict[str, str], body_of: Callable[[str], dict[str, Any]]) -> list[str]:
+    """The guessed PINs a value of `row` confirms: the digest of the guessed text, of the
+    guessed call, or the full SHA-256 of the guessed text an answer hashes."""
+    values = set(row.values())
+    return [
+        pin
+        for pin in _PINS
+        if {
+            _outsider_text_digest(_SECRET.format(pin=pin)),
+            _outsider_digest(_without_identity(body_of(pin))),
+            hashlib.sha256(_SECRET.format(pin=pin).encode()).hexdigest(),
+        }
+        & values
+    ]
+
+
+def test_a_document_whose_pin_the_screen_removes_leaves_no_guess_to_confirm(
+    stored: Stored,
+) -> None:
+    """Fails when the row of a `knowledge.add` call holds a digest against which a reader
+    of the export confirms the PIN the document's screen removed, or when the row differs
+    with the PIN."""
+
+    def body(pin: str) -> dict[str, Any]:
+        return {
+            **_SCOPE,
+            "source_uri": "notes/door.md",
+            "title": "Door",
+            "content": _SECRET.format(pin=pin),
+        }
+
+    document = screen.document_key("acme", "team", "notes/door.md")
+    kept = screen.scan(
+        body("4471")["content"], policy="redact", hold_key=b"k" * 32, document=document
+    )
+    assert "4471" not in kept.text and kept.masked
+    row = stored("knowledge.add", body("4471"))
+    assert _confirmed(row, body) == []
+    assert not any("4471" in value for value in row.values())
+    assert row == stored("knowledge.add", body("9052"))
+
+
+def test_a_memory_value_the_tier_keeps_high_leaves_no_guess_to_confirm(stored: Stored) -> None:
+    """Fails when the row of a `memory.set` whose value the write keeps `high` holds a
+    digest of the value or of the call, or the answer's hash of the value, or differs
+    with the value; or when a value the tier keeps below `high` loses its digest."""
+
+    def body(pin: str) -> dict[str, Any]:
+        return {**_SCOPE, "agent": "a", "memory_key": "door", "value": _SECRET.format(pin=pin)}
+
+    def answer(pin: str) -> dict[str, Any]:
+        value = _SECRET.format(pin=pin)
+        return {"memory_id": "m1", "content_sha256": hashlib.sha256(value.encode()).hexdigest()}
+
+    assert resolve_sensitivity(None, _SECRET.format(pin="4471")) == "high"
+    row = stored("memory.set", body("4471"), answer("4471"))
+    assert _confirmed(row, body) == []
+    assert row[WITHHELD_KEY] == f"value={len(_SECRET.format(pin='4471'))}"
+    assert "value" not in row and "out_content_sha256" not in row
+    assert row == stored("memory.set", body("9052"), answer("9052"))
+    plain = {**_SCOPE, "agent": "a", "memory_key": "door", "value": _PLAIN[0]}
+    assert resolve_sensitivity(None, _PLAIN[0]) != "high"
+    kept = stored("memory.set", plain, {"content_sha256": "c" * 64})
+    assert kept["value"] == _outsider_text_digest(_PLAIN[0]) and WITHHELD_KEY not in kept
+    assert kept["out_content_sha256"] == "c" * 64
+
+
+def test_a_value_its_writer_labels_high_keeps_only_its_length(stored: Stored) -> None:
+    """Fails when the row of a `memory.set` that labels its value `high` holds a digest of
+    a value that no detector reads as high."""
+    body = {**_SCOPE, "agent": "a", "memory_key": "codename", "value": _PLAIN[0]}
+    row = stored("memory.set", {**body, "sensitivity": " High "})
+    assert row[WITHHELD_KEY] == f"value={len(_PLAIN[0])}" and "value" not in row
+    assert _outsider_text_digest(_PLAIN[0]) not in row.values()
+
+
+def test_a_revision_keeps_only_the_length_of_any_value(stored: Stored) -> None:
+    """Fails when the row of a `memory.update_by_id` holds a digest of its value: the
+    revision keeps the stored row's tier, which the call cannot tell."""
+    row = stored("memory.update_by_id", {"org": "acme", "memory_id": "m1", "value": _PLAIN[0]})
+    assert row[WITHHELD_KEY] == f"value={len(_PLAIN[0])}"
+    assert _outsider_text_digest(_PLAIN[0]) not in row.values()
+
+
+def _shaped(field: str, text: str) -> Any:
+    """`text` in the shape `field` takes: an entry's value, a message's content."""
+    if field == "entries":
+        return [{"memory_key": "door", "value": text}]
+    if field == "messages":
+        return [{"role": "user", "content": text}]
+    return text
+
+
+# Each field an input marks `LedgerWithheld`, and whether its mark withholds every value
+# (`LEDGER_WITHHELD`: the call cannot tell what the store withholds) or only one that
+# reads or is labelled high.
+_WITHHELD: list[tuple[str, str, bool]] = [
+    ("conversation.append", "content", False),
+    ("conversation.create", "title", False),
+    ("conversation.import", "content", False),
+    ("conversation.save_message", "content", False),
+    ("conversation.update", "title", False),
+    ("knowledge.add", "content", True),
+    ("knowledge.add", "description", True),
+    ("knowledge.add", "original_bytes_b64", True),
+    ("knowledge.add", "title", True),
+    ("knowledge.bulk_add", "entries", True),
+    ("knowledge.corrections.cancel", "reason", False),
+    ("knowledge.corrections.checkpoint", "external", False),
+    ("knowledge.corrections.checkpoint", "reason", False),
+    ("knowledge.corrections.close", "plan", True),
+    ("knowledge.corrections.close", "reason", False),
+    ("knowledge.ingest", "description", True),
+    ("knowledge.ingest", "title", True),
+    ("knowledge.update_metadata", "description", True),
+    ("knowledge.update_metadata", "title", True),
+    ("knowledge.upsert", "content", True),
+    ("knowledge.upsert", "description", True),
+    ("knowledge.upsert", "original_bytes_b64", True),
+    ("knowledge.upsert", "title", True),
+    ("learnings.review", "value", False),
+    ("memory.amend", "value", True),
+    ("memory.append_batch", "entries", False),
+    ("memory.bulk_set", "entries", True),
+    ("memory.import", "entries", True),
+    ("memory.import_curated", "content", False),
+    ("memory.move", "value", True),
+    ("memory.pin", "value", False),
+    ("memory.set", "value", False),
+    ("memory.set_from_messages", "messages", False),
+    ("memory.update", "value", True),
+    ("memory.update_by_id", "value", True),
+    ("namespace.restore", "payload", True),
+]
+_WITHHELD_IDS = [f"{op}:{field}" for op, field, _ in _WITHHELD]
+
+
+def _marks(op_name: str, field: str) -> list[LedgerWithheld]:
+    info = OPERATIONS_BY_NAME[op_name].input_model.model_fields[field]
+    return [m for m in info.metadata if isinstance(m, LedgerWithheld)]
+
+
+def test_every_field_an_input_marks_ledger_withheld_is_listed() -> None:
+    """Fails when an op's input gains or loses a `LedgerWithheld` field this file does not
+    list, or a listed field's mark withholds other values than the list says."""
+    marked = sorted(
+        (op.name, name)
+        for op in ALL_OPERATIONS
+        for name, info in op.input_model.model_fields.items()
+        if any(isinstance(m, LedgerWithheld) for m in info.metadata)
+    )
+    assert marked == sorted((op_name, field) for op_name, field, _ in _WITHHELD)
+    for op_name, field, always in _WITHHELD:
+        assert (_marks(op_name, field) == [LEDGER_WITHHELD]) is always, (op_name, field)
+
+
+@pytest.mark.parametrize(("op_name", "field", "always"), _WITHHELD, ids=_WITHHELD_IDS)
+def test_the_row_of_a_call_is_the_same_whatever_its_withheld_text_holds(
+    stored: Stored, op_name: str, field: str, always: bool
+) -> None:
+    """Fails when the row of a call whose marked field holds a PIN differs with the PIN,
+    keeps a digest of the PIN's text or of the call, or names the field other than by its
+    length; or when a mark that withholds only high text withholds a plain one."""
+
+    def body(pin: str) -> dict[str, Any]:
+        return {**_SCOPE, "agent": "a", field: _shaped(field, _SECRET.format(pin=pin))}
+
+    row = stored(op_name, body("4471"))
+    assert row == stored(op_name, body("9052"))
+    assert _confirmed(row, body) == []
+    assert field not in row and row[WITHHELD_KEY].startswith(f"{field}=")
+    plain = [stored(op_name, {**_SCOPE, "agent": "a", field: _shaped(field, t)}) for t in _PLAIN]
+    if always:
+        assert plain[0] == plain[1] and WITHHELD_KEY in plain[0]
+    else:
+        assert plain[0]["_sha256"] != plain[1]["_sha256"] and WITHHELD_KEY not in plain[0]
+
+
+def test_a_text_too_long_to_read_is_withheld_unread(stored: Stored) -> None:
+    """Fails when a value longer than the mark reads keeps its digest, or when one at that
+    length loses it."""
+
+    def row(chars: int) -> dict[str, str]:
+        return stored(
+            "memory.set", {**_SCOPE, "agent": "a", "memory_key": "k", "value": "a" * chars}
+        )
+
+    assert row(WITHHELD_READ_CHARS + 1)[WITHHELD_KEY] == f"value={WITHHELD_READ_CHARS + 1}"
+    assert WITHHELD_KEY not in row(WITHHELD_READ_CHARS)
+
+
+def test_a_check_that_fails_withholds_the_text(
+    stored: Stored, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mark whose check raises keeps the digest of the text it could not
+    read."""
+
+    def broken(value: Any) -> bool:
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(models_common, "value_reads_high", broken)
+    row = stored("memory.set", {**_SCOPE, "agent": "a", "memory_key": "k", "value": _PLAIN[0]})
+    assert row[WITHHELD_KEY] == f"value={len(_PLAIN[0])}"
+
+
+def test_a_restricted_namespace_keeps_no_answer_hash_of_a_withheld_text(
+    stored: Stored, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the row of a `memory.set` addressed at a restricted namespace, whose
+    redaction already left the value out, keeps the answer's hash of a value the tier
+    keeps high, or loses it for a plain value."""
+    monkeypatch.setattr(namespace_classification, "is_restricted_cached", lambda org, ns: True)
+    value = _SECRET.format(pin="4471")
+    full = hashlib.sha256(value.encode()).hexdigest()
+    body = {**_SCOPE, "agent": "a", "memory_key": "door"}
+    row = stored("memory.set", {**body, "value": value}, {"content_sha256": full})
+    assert "out_content_sha256" not in row and full not in row.values()
+    plain = stored("memory.set", {**body, "value": _PLAIN[0]}, {"content_sha256": full})
+    assert plain["out_content_sha256"] == full
+
+
+def test_a_capture_of_a_high_transcript_keeps_no_prompt_key(stored: Stored) -> None:
+    """Fails when the row of a `memory.set_from_messages` call whose transcript reads high
+    keeps the SHA-256 keys of the extractor prompts, which hold the transcript."""
+    messages = [{"role": "user", "content": _SECRET.format(pin="4471")}]
+    answer = {"extract_prompt_keys": ["d" * 64]}
+    row = stored("memory.set_from_messages", {**_SCOPE, "agent": "a", "messages": messages}, answer)
+    assert "out_extract_prompt_keys" not in row
+    plain = [{"role": "user", "content": _PLAIN[0]}]
+    kept = stored("memory.set_from_messages", {**_SCOPE, "agent": "a", "messages": plain}, answer)
+    assert "d" * 64 in kept["out_extract_prompt_keys"]
+
+
+@pytest.mark.parametrize(
+    ("op_name", "body"),
+    [
+        ("memory.set", {**_SCOPE, "agent": "a", "memory_key": "door", "value": "{secret}"}),
+        ("knowledge.add", {**_SCOPE, "source_uri": "notes/door.md", "content": "{secret}"}),
+    ],
+)
+def test_the_gate_judges_a_call_by_the_map_its_row_stores(
+    stored: Stored, op_name: str, body: dict[str, Any]
+) -> None:
+    """Fails when the context a rule's leaves read (`$args`) holds the withheld text or
+    differs with it, or holds another digest than the row of the same call."""
+    op = OPERATIONS_BY_NAME[op_name]
+
+    def sent(pin: str) -> dict[str, Any]:
+        secret = _SECRET.format(pin=pin)
+        return {k: secret if v == "{secret}" else v for k, v in body.items()}
+
+    judged = [policy_gate.context_for(op, _IDENTITY, sent(pin)).args for pin in ("4471", "9052")]
+    assert judged[0] == judged[1] and WITHHELD_KEY in judged[0]
+    assert not {"value", "content"} & judged[0].keys()
+    row = stored(op_name, sent("4471"))
+    assert judged[0]["_sha256"] == row["_sha256"]
+
+
+def test_the_row_of_a_dry_run_holds_nothing_of_the_withheld_text(stored: Stored) -> None:
+    """Fails when the row of a `policy.check` call that judges a `memory.set` of a high
+    value differs with the value or holds a digest of it."""
+
+    def body(pin: str) -> dict[str, Any]:
+        judged = {"memory_key": "door", "value": _SECRET.format(pin=pin)}
+        return {**_SCOPE, "operation": "memory.set", "args": judged}
+
+    row = stored("policy.check", body("4471"))
+    assert row == stored("policy.check", body("9052")) and "_sha256" in row
+    assert _confirmed(row, body) == []
+
+
+async def test_a_dry_run_compares_the_digest_the_gate_compares(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `policy.check` binds a leaf that compares `_sha256` to a digest that
+    changes with a high value of the call it is sent, or to another digest than the row
+    of that call stores."""
+    bound: list[Any] = []
+
+    class _Trace:
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            bound.append((params or {}).get("p_av0"))
+            return [{"protected_history": 0, "n": 0}]
+
+    async def flush_now() -> None:
+        return None
+
+    monkeypatch.setattr(ch_core, "get_client", lambda: _Trace())
+    monkeypatch.setattr(events, "get_emitter", lambda: SimpleNamespace(flush_now=flush_now))
+    monkeypatch.setattr(settings, "policy_mode", "enforce")
+    rule = {
+        "policy_id": "once",
+        "effect": "forbid",
+        "actions": ["memory.set"],
+        "condition": {
+            "op": "formerly",
+            "within": "1h",
+            "operation": ["memory.set"],
+            "args_equal": {"_sha256": "$args._sha256"},
+        },
+    }
+    rest = {**_SCOPE, "agent": "a", "memory_key": "door"}
+    for pin in ("4471", "9052"):
+        await history_policy_ops.handle_policy_check(
+            PolicyCheckInput(
+                org="acme",
+                namespace="team",
+                operation="memory.set",
+                args={**rest, "value": _SECRET.format(pin=pin)},
+                rules=[rule],
+            )
+        )
+    assert len(bound) == 2 and bound[0] == bound[1]
+    assert bound[0] == project_args(rest, OPERATIONS_BY_NAME["memory.set"].input_model)["_sha256"]
+
+
+async def test_the_ledger_row_of_a_high_memory_write_reads_back_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the row a `memory.set` of a high value writes to `loom.agent_events`,
+    read back from the insert, differs from the row the call should write in any column,
+    or holds anything of the value."""
+    ch = RecordingCH().install(monkeypatch, "server.observability.events")
+    emitter = EventEmitter()
+    monkeypatch.setattr(ledger, "get_emitter", lambda: emitter)
+    value = _SECRET.format(pin="4471")
+    full = hashlib.sha256(value.encode()).hexdigest()
+    answer = {"memory_id": "m1", "content_sha256": full}
+    before = datetime.now(UTC)
+    ledger.emit_agent_event(
+        op_name="memory.set",
+        identity=_IDENTITY,
+        request_id="req-1",
+        latency_ms=12,
+        success=True,
+        error_code="",
+        raw_args={**_SCOPE, "agent": "a", "memory_key": "door", "value": value},
+        result=answer,
+        memory_key="door",
+        transport="http",
+        slo_class="interactive",
+        budget_ms=500,
+    )
+    await emitter.flush_now()
+    (row,) = ch.inserted("agent_events")
+    assert before <= row["ts"] <= datetime.now(UTC)
+    assert row == {
+        **stamps(),
+        "ts": row["ts"],
+        **_IDENTITY,
+        "run_id": "",
+        "operation": "memory.set",
+        "request_id": "req-1",
+        "trace_id": "",
+        "latency_ms": 12,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "embedding_tokens": 0,
+        "upstream_cost_usd": 0.0,
+        "bytes_written": 0,
+        "success": True,
+        "error_code": "",
+        "memory_key": "door",
+        "impersonated_by": "",
+        "subject": "",
+        "kind": "request",
+        "args": {
+            "_sha256": _outsider_digest({"memory_key": "door"}),
+            WITHHELD_KEY: f"value={len(value)}",
+            "memory_key": "door",
+            "out_memory_id": "m1",
+            "consumer_source": "class",
+        },
+        "model": "",
+        "llm_calls": 0,
+        "transport": "http",
+        "slo_class": "interactive",
+        "status_class": "ok",
+        "budget_ms": 500,
+        "mirror_marked": 0,
+        # The estimated tokens of the answer: a count, nothing of the value.
+        "response_tokens": estimate_value(answer),
+        "prompt_id": "",
+        "tool_call_id": "",
+        "bot": "",
+        "audience": "",
+        "unpriced_calls": 0,
+        "cost_by_model": [],
+        # No token, no `consumer` argument: the class of no subject, and no traffic class.
+        "consumer": "anonymous",
+        "traffic_class": "",
+    }
+    assert "4471" not in json.dumps(row, default=str) and full not in json.dumps(row, default=str)

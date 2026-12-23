@@ -40,6 +40,12 @@ _LEDGER_AGENT = (
 _LEDGER_NS = (
     f"FROM {MASKED_EVENTS} WHERE {_SCOPE} AND {_WIN} AND kind != 'worker' AND {_AGENT_CALL}"
 )
+# The length of a `memory.set` value: the tail of its `sha256:<hex>/<chars>` leaf, or,
+# when the ledger withheld the value (`event_args.WITHHELD_KEY`), its `value=<chars>` entry.
+_SET_VALUE_CHARS = (
+    "toUInt32OrZero(if(args['value'] != '', splitByChar('/', args['value'])[-1], "
+    "extractKeyValuePairs(args['_withheld'], '=', ',')['value']))"
+)
 # A coding-agent plugin's prompt hook reads a repository's test cost row and its command
 # conventions row by their keys under the session's agent, whatever that agent does
 # (`HOOK_READ_KEYS`): counted among the agent's exact-key reads they would grade the agent
@@ -236,11 +242,9 @@ class ProfileReads:
                    countIf(operation IN {_in(self.searches)}
                            AND args['out_abstain'] = 'true') AS abstains,
                    countIf(operation = 'memory.set'
-                           AND toUInt32OrZero(splitByChar('/', args['value'])[-1])
-                               >= {{large:UInt32}}) AS large_sets,
+                           AND {_SET_VALUE_CHARS} >= {{large:UInt32}}) AS large_sets,
                    countIf(operation = 'memory.set'
-                           AND toUInt32OrZero(splitByChar('/', args['value'])[-1])
-                               >= {{huge:UInt32}}) AS huge_sets,
+                           AND {_SET_VALUE_CHARS} >= {{huge:UInt32}}) AS huge_sets,
                    countIf(operation IN {_in(self.sets)}
                            AND arrayExists(t -> match(lower(t), {{tracker_re:String}}),
                                            arrayFilter(t -> NOT match(t, {{path_tag_re:String}}),

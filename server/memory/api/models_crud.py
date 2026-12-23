@@ -27,6 +27,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
     AS_OF_HELP,
+    HIGH_VALUE,
     KNOWN_AS_OF_HELP,
     FileRefs,
     IdentityName,
@@ -66,7 +67,7 @@ from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
 from server.operations.reply_shape import ReplyResume
@@ -555,8 +556,9 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Coarse classification axis (drives procedural memory + tag_registry
     # policy lookups). Prefer `tags` for finer-grained discrimination.
     memory_type: MemoryType = "semantic"
-    # The fact itself: plain text, or a JSON object, list or scalar.
-    value: dict[str, Any] | list[Any] | str | int | float | bool
+    # The fact itself: plain text, or a JSON object, list or scalar. When it reads as high
+    # or `sensitivity` is `high`, the ledger row keeps only its length.
+    value: Annotated[dict[str, Any] | list[Any] | str | int | float | bool, HIGH_VALUE]
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
@@ -1539,8 +1541,11 @@ class MemoryUpdateByIdInput(BaseModel):
     org: str
     # The row's stable id (from `memory.set` or a read), org-wide.
     memory_id: str
-    # None = keep the current value (a tags/concepts-only rewrite).
-    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    # None = keep the current value (a tags/concepts-only rewrite). A revision is labelled
+    # no lower than the row it revises, so the ledger row keeps only the value's length.
+    value: Annotated[
+        dict[str, Any] | list[Any] | str | int | float | bool | None, LEDGER_WITHHELD
+    ] = None
     # Replace the row's tags / concept keys (None = keep). The whole row is
     # re-emitted either way (ReplacingMergeTree) and its embedding is
     # recomputed.
@@ -1675,8 +1680,11 @@ class MemoryUpdateInput(BaseModel):
     # The key to update, resolved across the namespace unless an identity field
     # below narrows it.
     memory_key: str
-    # None = keep the current value (a tags/concepts-only rewrite).
-    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    # None = keep the current value (a tags/concepts-only rewrite). A revision is labelled
+    # no lower than the row it revises, so the ledger row keeps only the value's length.
+    value: Annotated[
+        dict[str, Any] | list[Any] | str | int | float | bool | None, LEDGER_WITHHELD
+    ] = None
     # Narrows the key to rows written by this agent; "", "-" or "*" = any agent.
     agent: str = ""
     # Narrows the key to this user's rows; "" or "-" = any user.
@@ -1769,8 +1777,9 @@ class MemoryAmendInput(BaseModel):
     # The key to correct, resolved across the namespace unless an identity field below
     # narrows it.
     memory_key: str
-    # The corrected text for the period.
-    value: dict[str, Any] | list[Any] | str | int | float | bool
+    # The corrected text for the period. A correction is labelled no lower than the row it
+    # corrects, so the ledger row keeps only its length.
+    value: Annotated[dict[str, Any] | list[Any] | str | int | float | bool, LEDGER_WITHHELD]
     # Start of the period, inclusive; a time without an offset is UTC, cut to the second.
     valid_from: datetime
     # End of the period, exclusive: after `valid_from`, not in the future and not after

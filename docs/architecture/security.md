@@ -2182,13 +2182,14 @@ there, by whom and when; each call that tests guesses writes a row of its own, w
 names that admin as its actor and counts the guesses in `asked`. An admin of another
 namespace gets other values from their own calls, so the same address asked on two
 namespaces gives two values. A rotated root secret parts rows written before it from rows
-written after. The ledger row of the same call (`loom.agent_events`), which
+written after. The ledger row such a call writes (`loom.agent_events`), which
 `erasure.export` returns with its `args` to an admin of the namespace and to an org admin,
 keeps nothing of the spellings: `subjects` is marked `LEDGER_HIDDEN`, so the row's `args`
-and their unkeyed digest (`args._sha256`) leave it out ([Secrets](#secrets)), and no
-ledger row holds a value a guessed address can be tested against offline. `grants.list`,
-open to a viewer, shows a member's alias address in `also` when a grant row is stored
-under it.
+and their unkeyed digest (`args._sha256`) leave it out ([Secrets](#secrets)). Rows written
+before the upgrade keep their digest, which a guessed address can be tested against
+offline, until ledger retention removes them ([rolling upgrades](rolling-upgrades.md),
+rule 712). `grants.list`, open to a viewer, shows a member's alias address in `also` when
+a grant row is stored under it.
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential
@@ -4669,24 +4670,39 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`). The digest
   of a call's arguments (`args['_sha256']`) and every entry of the map are built without
   the fields the op marks as carrying a credential, without every argument that an op
-  which takes a credential does not declare, and without an undeclared argument whose
-  name marks a credential, so they are the same whatever such an argument holds. The
-  digest is unkeyed and names no org or namespace, so the same rule leaves out every
-  field an op marks `LEDGER_HIDDEN`, whose value its other records hold only as a hash
-  keyed by the root secret, and every argument such an op does not declare: the
-  addresses of a `grants.resolve` call, the cases of `knowledge.suites.publish` and
+  which takes a credential does not declare, and without an undeclared argument whose name
+  marks a credential, so they are the same whatever such an argument holds. The digest is
+  unkeyed and names no org or namespace, so the same rule leaves out every field an op
+  marks `LEDGER_HIDDEN`, and every argument such an op does not declare: the addresses of
+  a `grants.resolve` call, the cases of `knowledge.suites.publish` and
   `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
-  `knowledge.source.update`. A reader of the row, such as an admin given it by
-  `erasure.export`, tests no guess of such a value against it. A call left with no
-  argument to digest has no `_sha256`. The identity keys are columns of the row, never
-  part of the map. A key the transports read
-  or the mark of a restricted namespace stays, whether the op declares it or not, with
-  text, a number, a switch or nothing (the mark as the server writes it), and is left out
-  with an object or a list. The row of a `policy.check` call reads the call it judges the
-  same way, an identity key of that call under the same rule, without those keys and the
-  identity keys where the judged op does not declare them, and keeps no other argument
-  that `policy.check` does not declare, nor an `operation` that names no op. The `error`
-  entry of a call its input model refused names the field and the rule it broke.
+  `knowledge.source.update`. The op's audit row holds such a value only as a hash keyed by
+  the root secret, and the ledger row has other readers and a longer life than the records
+  that hold the value: a namespace admin reads the row through `erasure.export` but cannot
+  read a crawl source's selectors, and an erasure keeps the row's `_sha256` after a
+  suite's cases are gone. A reader of the row tests no guess of such a value against it. A
+  field an op marks `LedgerWithheld` holds text that a secret's screen stores masked or
+  the `high` tier keeps from a reader ([Sensitivity](#sensitivity)). Where its mark
+  withholds the text sent there, the map and the digest leave the field out and keep only
+  its length, under `_withheld`, and the row keeps no hash of that text from the answer
+  (`out_content_sha256`, `out_extract_prompt_keys`). A document's text, title, description
+  and bytes, and a revision's or a batch's value, are withheld always: the screen reads
+  the source's settings, and a revision keeps the stored row's tier, which the call does
+  not tell. A point write's value is withheld when the call labels it `high` or it reads
+  as high, and so are a conversation's text, a capture's messages and a correction's
+  reason when they read as high. The mark decides from the call alone, so the policy gate,
+  a `policy.check` dry run and the stored row agree; it reads at most 16 KiB of a text,
+  withholds a longer one unread, and withholds a text its check fails on. A reader of the
+  row, a viewer below the tier included, confirms no guess of such a text from it. A call
+  left with no argument to digest has no `_sha256`. The identity keys are columns of the
+  row, never part of the map. A key the transports read or the mark of a restricted
+  namespace stays, whether the op declares it or not, with text, a number, a switch or
+  nothing (the mark as the server writes it), and is left out with an object or a list.
+  The row of a `policy.check` call reads the call it judges the same way, an identity key
+  of that call under the same rule, without those keys and the identity keys where the
+  judged op does not declare them, and keeps no other argument that `policy.check` does
+  not declare, nor an `operation` that names no op. The `error` entry of a call its input
+  model refused names the field and the rule it broke.
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
   It catches prefixed provider keys and tokens, private-key blocks, chat tokens with a 24+

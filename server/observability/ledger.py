@@ -327,6 +327,39 @@ def _judged_call_read(op_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
         return rest
 
 
+# The fields of an answer that hash the text of the call: a memory write's
+# `content_sha256` of its value, and a capture's `extract_prompt_keys`, each the SHA-256
+# of a rendered prompt that holds the transcript.
+_TEXT_HASH_RESULTS: Final = ("content_sha256", "extract_prompt_keys")
+
+
+def _request_args(
+    op_name: str, identity: dict[str, Any], raw_args: dict[str, Any] | None
+) -> tuple[dict[str, str], bool]:
+    """The `args` map of the row of a call of `op_name` from the call's arguments, and
+    whether the row keeps no hash of the call's text from the answer
+    (`_TEXT_HASH_RESULTS`): when it withholds a text by its mark (`event_args.WITHHELD_KEY`),
+    or when a restricted namespace's redaction left out a text such a mark withholds."""
+    from server.observability.event_args import WITHHELD_KEY, project_args, withholds_text
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    if not raw_args:
+        return {}, False
+    op = OPERATIONS_BY_NAME.get(op_name)
+    model = op.input_model if op is not None else None
+    judged = _judged_call_read(op_name, raw_args)
+    # A request addressed at a restricted namespace
+    # leaves no text in the ledger — identifiers and the digest stay.
+    redacted = redact_args(
+        judged, str(identity.get("org") or ""), str(identity.get("namespace") or "")
+    )
+    args = project_args(redacted or {}, model)
+    if WITHHELD_KEY in args:
+        return args, True
+    # `redact_args` answers a call it redacts with a copy.
+    return args, redacted is not judged and model is not None and withholds_text(judged, model)
+
+
 def emit_agent_event(
     *,
     op_name: str,
@@ -386,7 +419,9 @@ def emit_agent_event(
     Absent accumulator → zero cost/token attribution. `raw_args` is the
     request's argument object; only its allow-listed projection reaches the
     row (event_args.project_args). Never the text, and nothing of a field the
-    op marks as carrying a credential or `LEDGER_HIDDEN` (`event_args.read_args`).
+    op marks as carrying a credential or `LEDGER_HIDDEN` (`event_args.read_args`),
+    nor more than the length of one its `LedgerWithheld` mark withholds, nor then a
+    hash of the call's text the answer holds (`_TEXT_HASH_RESULTS`).
     """
     from server.observability.consumer import startup_recall
 
@@ -396,7 +431,7 @@ def emit_agent_event(
     if startup_recall():
         return
     from server.observability import cost_accumulator, sli
-    from server.observability.event_args import project_args, project_result
+    from server.observability.event_args import RESULT_PREFIX, project_result
     from server.observability.token_estimate import estimate_value
     from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 
@@ -415,21 +450,7 @@ def emit_agent_event(
     # A name no op has declares no `run_id`: its row takes the run bound to the request.
     op = OPERATIONS_BY_NAME.get(op_name)
     run_id = run_id_of(raw_args, op.input_model.model_fields if op is not None else ())
-    # A request addressed at a restricted namespace
-    # leaves no text in the ledger — identifiers and the digest stay.
-    args = (
-        project_args(
-            redact_args(
-                _judged_call_read(op_name, raw_args),
-                str(identity.get("org") or ""),
-                str(identity.get("namespace") or ""),
-            )
-            or {},
-            op.input_model if op is not None else None,
-        )
-        if raw_args
-        else {}
-    )
+    args, unhashed = _request_args(op_name, identity, raw_args)
     if acc is not None and acc.cost_estimated:
         args.update(out_cost_estimated="true", out_model_usage_status="unknown")
     # A row with no request arguments of its own still names what it
@@ -444,6 +465,9 @@ def emit_agent_event(
         projected_result = project_result(
             result, op_name=op_name, names=keep_result_names, carried=carried
         )
+        if unhashed:
+            for name in _TEXT_HASH_RESULTS:
+                projected_result.pop(RESULT_PREFIX + name, None)
         args.update(projected_result)
         if success and op_name.startswith("code."):
             from server.observability.code_response import record_response_counts

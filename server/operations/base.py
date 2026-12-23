@@ -6,7 +6,7 @@ Adding an operation = creating one declaration; both transports auto-generate.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, Literal, get_args
@@ -101,16 +101,47 @@ class _LedgerHidden:
         return "LEDGER_HIDDEN"
 
 
-# An input field whose value the op's other records hold only as a hash keyed by the root
-# secret: the addresses a `grants.resolve` call asks about, a suite's cases, a crawl's
-# people. The `args` of the call's ledger row and their digest (`_sha256`) are built
-# without it, and without every argument the input does not declare, where such a value
-# can be sent under another name (`server.observability.event_args.read_args`): the
-# digest is unkeyed and names no scope, so with the value in it a reader of the row tests
-# guesses of the value offline. Written `Annotated[T, LEDGER_HIDDEN]` on a field of the
-# input model itself, as `EXAMPLE_HIDDEN` is, and read by identity from the field's
-# metadata, so the mark changes neither validation nor the schema.
+# An input field whose value the call's ledger row keeps nothing of: the addresses a
+# `grants.resolve` call asks about, a suite's cases, a crawl's people. The op's audit row
+# holds such a value only as a hash keyed by the root secret. The ledger row has other
+# readers and a longer life than the records that hold the value: a namespace admin reads
+# it through `erasure.export` but cannot read a crawl source's selectors, and an erasure
+# keeps its digest (`_sha256`) after the value is gone. That digest is unkeyed and names
+# no scope, so with the value in it such a reader tests guesses of the value offline. The
+# `args` of the row and their digest are built without the field, and without every
+# argument the input does not declare, where such a value can be sent under another name
+# (`server.observability.event_args.read_args`). Written `Annotated[T, LEDGER_HIDDEN]` on
+# a field of the input model itself, as `EXAMPLE_HIDDEN` is, and read by identity from the
+# field's metadata, so the mark changes neither validation nor the schema.
 LEDGER_HIDDEN = _LedgerHidden()
+
+
+@dataclass(frozen=True, eq=False)
+class LedgerWithheld:
+    """An input field whose text the op stores behind the secret screen or the `high`
+    sensitivity tier, or refuses when it reads as a secret: a document's text, a memory's
+    value, a conversation turn. The screen keys what it removes, and a `high` value is read
+    by key with an audit row per read, so neither is a dictionary oracle; an unkeyed digest
+    of the text as sent would be one, to every reader of the ledger row and to a viewer's
+    `policy.check`, which compares the digest of any text it is sent. When `when(value,
+    call)` holds for the field's value and the call's arguments, the row's `args` and their
+    digest (`_sha256`) are built without the field, and the row keeps only its length
+    (`server.observability.event_args.read_args`). `when` is a pure function of the call,
+    so the policy gate, a `policy.check` dry run and the stored row agree; where the call
+    cannot tell what the store withholds (a document's screen, which reads the source's
+    settings; a revision, whose tier carries over from the stored row), it always holds.
+    Written `Annotated[T, mark]` on a field of the input model itself, as `LEDGER_HIDDEN`
+    is."""
+
+    when: Callable[[Any, Mapping[Any, Any]], bool]
+
+
+def _always(value: Any, call: Mapping[Any, Any]) -> bool:
+    return True
+
+
+# The mark of a field the ledger row keeps only the length of, whatever it holds.
+LEDGER_WITHHELD = LedgerWithheld(_always)
 
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse

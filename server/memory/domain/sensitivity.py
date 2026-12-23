@@ -743,6 +743,26 @@ def reads_high(text: str) -> bool:
     )
 
 
+def holds_high_text(value: Any) -> bool:
+    """`reads_high` of the text `value` holds: a text itself, else every text and other
+    scalar it holds at any depth, each on a line of its own, so a shape two of them make
+    together reads too (a label in one message and its value in the next). Iterative, so
+    a deeply nested value cannot stop the caller."""
+    lines: list[str] = []
+    stack: list[Any] = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, dict):
+            for k, x in reversed(list(v.items())):
+                stack.append(x)
+                stack.append(str(k))
+        elif isinstance(v, list | tuple):
+            stack.extend(reversed(v))
+        elif v is not None:
+            lines.append(str(v))
+    return reads_high("\n".join(lines))
+
+
 def _written_spans(text: str) -> list[tuple[int, int, SpanKind]]:
     """The [start, end) ranges of `text` as written that `_reads_high_text` reads as high,
     each with its kind: every shape's match, each card number, and each `"key": value`

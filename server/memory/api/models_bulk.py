@@ -21,6 +21,8 @@ from server.core.naming import SENTINEL
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import (
     AS_OF_HELP,
+    HIGH_ENTRY,
+    HIGH_TEXT,
     KNOWN_AS_OF_HELP,
     ChecksHeld,
     MemorySetPeer,
@@ -36,7 +38,7 @@ from server.memory.domain.memory_stage import MemoryStage
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 # ============================================================
@@ -68,7 +70,9 @@ class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput):
     entry refuses the entire batch; this operation never splits the request.
     """
 
-    entries: list[_AppendBatchEntry] = Field(..., min_length=1, max_length=MAX_BULK_ENTRIES)
+    entries: Annotated[list[_AppendBatchEntry], HIGH_ENTRY] = Field(
+        ..., min_length=1, max_length=MAX_BULK_ENTRIES
+    )
 
 
 class _BulkSetEntry(BaseModel):
@@ -162,8 +166,9 @@ class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput):
     """
 
     # The entries to write, each with its own key, value and per-entry fields; all
-    # share the caller's identity.
-    entries: list[_BulkSetEntry] = Field(
+    # share the caller's identity. An entry that sends its stored value again keeps the
+    # stored row's level, so the ledger row keeps only the entries' length.
+    entries: Annotated[list[_BulkSetEntry], LEDGER_WITHHELD] = Field(
         ..., min_length=1, max_length=MAX_BULK_ENTRIES, fail_fast=True
     )
     # Treat this call's entries as one document and prepend a
@@ -233,8 +238,10 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
 
     # 400, not 100: an unattended session or a grouped batch of sessions is
     # longer than a chat turn, and topic segmentation exists
-    # to split exactly that into topic-sized extraction calls.
-    messages: list[_Message] = Field(..., min_length=1, max_length=400)
+    # to split exactly that into topic-sized extraction calls. A passage that reads as high
+    # is stored with no vector and read by key, so the ledger row keeps only the length of
+    # messages that read as high.
+    messages: Annotated[list[_Message], HIGH_TEXT] = Field(..., min_length=1, max_length=400)
     # Applied to every extracted fact, merged with the LLM-extracted tags.
     extra_tags: list[str] = Field(default_factory=list, fail_fast=True)
     # A downgrade every extracted fact is stored with in place of `extracted`: `imported`
@@ -690,8 +697,10 @@ class MemoryBulkGetOutput(AudienceEcho):
 class MemoryImportCuratedInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
-    # Raw markdown; caller fetches the doc (the server doesn't read the filesystem).
-    content: str = Field(..., min_length=1, max_length=2_000_000)
+    # Raw markdown; caller fetches the doc (the server doesn't read the filesystem). Each
+    # section is written as a `memory.set` value is, so markdown that reads as high keeps
+    # only its length in the ledger row.
+    content: Annotated[str, HIGH_TEXT] = Field(..., min_length=1, max_length=2_000_000)
     # Stored in source_trace for lineage.
     source_uri: str = Field(default="", max_length=512)
     # Heading depth to split on; h2 is the typical AGENTS.md / CLAUDE.md layout.

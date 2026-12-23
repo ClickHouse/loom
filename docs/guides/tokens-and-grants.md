@@ -610,15 +610,15 @@ in the Python SDK sends the same call.
   audit row, `grants.resolve`, holding the number of spellings asked and an HMAC of each
   distinct spelling, keyed by the root secret and bound to the org and the namespace; it
   holds no spelling and nothing of the answer
-  ([audit](../features/observability/audit.md)). The call's ledger row keeps nothing of
-  the spellings, so the ledger rows `erasure.export` returns hold no value to test a guess
-  against. A reader of the row without the root secret can confirm a guessed address only
-  by calling `grants.resolve` on that namespace, which takes the admin role there. Such an
-  admin can tell which of the addresses they guess were asked about on the namespace, by
-  whom and when, and each call that tests guesses writes an audit row of its own, which
-  names that admin as its actor; an admin of another namespace gets other values from
-  their own calls. `grants.list`, which a viewer may call, shows a member's alias address
-  in `also` when a row is stored under it.
+  ([audit](../features/observability/audit.md)). The ledger row such a call writes keeps
+  nothing of the spellings; rows written before the upgrade keep their digest until ledger
+  retention removes them. A reader of the audit row without the root secret can confirm a
+  guessed address only by calling `grants.resolve` on that namespace, which takes the
+  admin role there. Such an admin can tell which of the addresses they guess were asked
+  about on the namespace, by whom and when, and each call that tests guesses writes an
+  audit row of its own, which names that admin as its actor; an admin of another namespace
+  gets other values from their own calls. `grants.list`, which a viewer may call, shows a
+  member's alias address in `also` when a row is stored under it.
 - **A failed read fails the call.** When the grants or the account directory cannot be
   read, the answer is 503 `BACKEND_UNAVAILABLE` with `reason: "grant_directory_unread"`
   and `retryable: true`. A ClickHouse that is unreachable answers 503
