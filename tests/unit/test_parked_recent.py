@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -16,6 +19,7 @@ import pytest
 
 from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.diagnostics import codes_only
 from server.core.errors import CursorFiltersChangedError, LimitExceededError, RateLimitedError
 from server.core.read_envelope import Coverage, LegCoverage, ReplyBudget, bind_budget
 from server.knowledge.api.models_facets import FacetFieldCounts, FacetValueCount
@@ -23,6 +27,7 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import facet_reads, parked_reads
 from server.knowledge.app.knowledge_search import SearchRequest
 from server.knowledge.app.repo_docs import RepoSearchRequest
+from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.docset import FacetPredicate
@@ -594,31 +599,83 @@ def _counted_at_the_top(page: SearchOutput | None) -> None:
 async def test_a_page_answers_the_counts_of_the_filter_set_at_its_top_level(
     monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
 ) -> None:
-    """A later page of a listing that asked facet counts answers them at its top level,
-    as the first page does, with their scope and the leg that says what they left out:
-    the counts of the knowledge section run past the cursor, or, when the refs fill
-    `top_k` and the section does not run, the counts read alone under the section's
-    source access. Fails when a page leaves its counts inside the knowledge section,
-    answers no scope or drops the leg, or answers no counts when the section does not
-    run."""
-    from server.knowledge.app import knowledge_search
-
+    """A later page of a listing that asked facet counts answers those of the knowledge
+    section run past the cursor at its top level, as the first page does, with their
+    scope and the leg that says what they left out. Fails when a page leaves its counts
+    inside the knowledge section, answers no scope or drops the leg."""
     listing = _Listing(monkeypatch, counted=_COUNTED)
     _counted_at_the_top(
         await parked.search_query_recent_page(_call(), _counting([_ref("doc://a")]))
     )
     assert listing.searched == 1
-    alone: list[tuple[Any, Any]] = []
 
-    async def counted_alone(request: Any, read: Any) -> facet_reads.Counted:
-        alone.append((request, read))
-        return _COUNTED
 
-    monkeypatch.setattr(knowledge_search, "counted_alone", counted_alone)
+class _CountRead:
+    """The count statement of `facet_reads.counts`, in place of its read: the query and
+    the counts asked of it, and whether it ran in the private scope and on the org's scan
+    slots (`scan_slots.counting`, recorded). It answers the counts and the leg of
+    `_COUNTED`, or raises `refusal`."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, refusal: Exception | None = None) -> None:
+        from server.core import scan_slots
+        from server.knowledge.app import knowledge_search
+
+        self.asked: list[tuple[HybridSearchQuery, facet_reads.FacetAsk]] = []
+        self.scopes: list[tuple[bool, str]] = []
+        slots: ContextVar[str] = ContextVar("slots", default="")
+
+        @contextmanager
+        def counting(org: str) -> Iterator[None]:
+            token = slots.set(org)
+            try:
+                yield
+            finally:
+                slots.reset(token)
+
+        async def counts(q: HybridSearchQuery, ask: facet_reads.FacetAsk, plan: Any) -> Any:
+            self.asked.append((q, ask))
+            self.scopes.append((codes_only(), slots.get()))
+            if refusal is not None:
+                raise refusal
+            return facet_reads.CountsRead(_COUNTS, "access_lists")
+
+        monkeypatch.setattr(scan_slots, "counting", counting)
+        monkeypatch.setattr(facet_reads, "counts", counts)
+        monkeypatch.setattr(
+            knowledge_search, "get_embedder", lambda: SimpleNamespace(model_name="m")
+        )
+
+
+def _filling(monkeypatch: pytest.MonkeyPatch) -> tuple[_Listing, tuple[str, int, dict[str, Any]]]:
+    """A listing of the wiki's closed items with their components counted, whose knowledge
+    scope reads mirrors, and a page of it whose three refs fill `top_k`."""
+    closed = FacetPredicate("state", values=("closed",))
+    ask = facet_reads.FacetAsk(filters=(closed,), count_fields=("component",), count_values=10)
+    request = dataclasses.replace(_scoped(facets={"state": "closed"}), facets=ask)
     listing = _Listing(monkeypatch)
-    refs = [_ref(f"doc://{n}") for n in "abc"]
-    _counted_at_the_top(await parked.search_query_recent_page(_call(), _counting(refs)))
-    assert listing.searched == 0 and alone == [(listing.request.base, listing.read)]
+    listing.request = RepoSearchRequest(request, None, "", 0.0)
+    listing.read = ReadPlan(ORG, marked=True)
+    return listing, _counting([_ref(f"doc://{n}") for n in "abc"])
+
+
+async def test_a_page_whose_refs_fill_top_k_reads_its_counts_alone(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """When the refs fill `top_k` the knowledge section does not run, and the page reads
+    the counts alone (`knowledge_search.counted_alone`): one filters-only query at
+    `top_k` 1 over the section's scope, its source filter's homes and facet conditions
+    among the filters, in the private scope of a source access that reads mirrors and on
+    the org's scan slots; then answers them at its top level with their scope and leg.
+    Fails when the read leaves the source filter or the facets out, runs outside either
+    scope, or the page answers no counts."""
+    listing, found = _filling(monkeypatch)
+    read = _CountRead(monkeypatch)
+    _counted_at_the_top(await parked.search_query_recent_page(_call(), found))
+    [(q, ask)] = read.asked
+    assert listing.searched == 0 and read.scopes == [(True, ORG)]
+    assert q.namespaces == (NS,) and q.source_homes == ((NS, "source:team-wiki"),)
+    assert (q.top_k, q.list_all, q.docset.facets) == (1, True, ask.filters)
+    assert ask is listing.request.base.facets
 
 
 def _counts_unavailable(page: SearchOutput | None, code: str) -> None:
@@ -655,21 +712,15 @@ async def test_a_page_whose_scope_cannot_be_prepared_names_its_counts_unavailabl
 async def test_a_page_whose_count_read_is_refused_names_its_counts_unavailable(
     monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
 ) -> None:
-    """When the refs fill `top_k` and the counts read alone are refused, as when the org
-    holds all its scan slots, the page serves its refs and names the leg `facet_counts`
-    `unavailable` with the refusal's code, as a knowledge section run past the cursor
-    fails alone. Fails when the refusal fails the whole page."""
-    from server.knowledge.app import knowledge_search
-
-    async def counted_alone(request: Any, read: Any) -> facet_reads.Counted:
-        raise RateLimitedError("the org holds all its search slots")
-
-    monkeypatch.setattr(knowledge_search, "counted_alone", counted_alone)
-    listing = _Listing(monkeypatch)
-    refs = [_ref(f"doc://{n}") for n in "abc"]
-    page = await parked.search_query_recent_page(_call(), _counting(refs))
-    _counts_unavailable(page, "RATE_LIMITED")
-    assert listing.searched == 0
+    """When the refs fill `top_k` and the count read alone is refused, as when the org
+    holds all its scan slots, the refusal reaches the page from the count task
+    (`facet_reads.joined`), and the page serves its refs and names the leg
+    `facet_counts` `unavailable` with the refusal's code, as a knowledge section run
+    past the cursor fails alone. Fails when the refusal fails the whole page."""
+    listing, found = _filling(monkeypatch)
+    read = _CountRead(monkeypatch, RateLimitedError("the org holds all its search slots"))
+    _counts_unavailable(await parked.search_query_recent_page(_call(), found), "RATE_LIMITED")
+    assert listing.searched == 0 and len(read.asked) == 1
 
 
 async def test_a_version_4_page_is_read_by_its_principal_alone(

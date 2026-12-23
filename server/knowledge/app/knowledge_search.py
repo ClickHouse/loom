@@ -14,7 +14,7 @@ import heapq
 import logging
 import time
 from collections.abc import Collection
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import fanout, reach, sharing
@@ -138,6 +138,7 @@ if TYPE_CHECKING:
         Collection,
         Coroutine,
         Iterable,
+        Iterator,
         Mapping,
         Sequence,
     )
@@ -1441,19 +1442,24 @@ async def checked_knowledge_search(
 
 
 async def run_checked_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
+    # Under a plan prepared to count, the search counts what the request's per-item scope
+    # leaves out, none when it reads no left-out source, so the answer carries the scope's
+    # entry (`applied_entry`), with no number when the search does not finish
+    # (`ReadPlan.counting`).
+    with _reading(request, plan), plan.counting():
+        return await _run_search(request, plan)
+
+
+@contextmanager
+def _reading(request: SearchRequest, plan: ReadPlan) -> Iterator[None]:
+    """The scope of `request`'s reads under its source access `plan`, refused for a plan
+    of another org: private when the plan reads mirrors, and counted on the org's scan
+    slots for the ops that search documents without the knowledge.search op
+    (loom_search, memory.ask, source passages)."""
     if request.input.org != plan.org:
         raise ValueError("document read scope changed")
-    # The search's reads count on the org's scan slots for the ops that search documents
-    # without the knowledge.search op (loom_search, memory.ask, source passages). Under a
-    # plan prepared to count, the search counts what the request's per-item scope leaves
-    # out, none when it reads no left-out source, so the answer carries the scope's entry
-    # (`applied_entry`), with no number when the search does not finish (`ReadPlan.counting`).
-    with (
-        private_work() if plan.marked else nullcontext(),
-        scan_slots.counting(plan.org),
-        plan.counting(),
-    ):
-        return await _run_search(request, plan)
+    with private_work() if plan.marked else nullcontext(), scan_slots.counting(plan.org):
+        yield
 
 
 async def embed_query(embedder: Embedder, query: str) -> list[float]:
@@ -1516,7 +1522,7 @@ def _counting(
 async def counted_alone(request: SearchRequest, plan: ReadPlan) -> facet_reads.Counted:
     """`request`'s facet counts read with no search, under its source access `plan`:
     those a page of a listing answers when it reads no document past its cursor."""
-    with private_work() if plan.marked else nullcontext(), scan_slots.counting(plan.org):
+    with _reading(request, plan):
         return await facet_reads.joined(_counting(request, plan), plan)
 
 

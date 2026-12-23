@@ -1301,14 +1301,17 @@ async def _counted_alone(prepared: RepoSearchRequest | Exception, read: ReadPlan
     fails does: the error's code is the reason of their `unavailable` leg."""
     from server.knowledge.app.knowledge_search import counted_alone
 
-    error: Exception
     if isinstance(prepared, Exception):
-        error = prepared
-    else:
-        try:
-            return await counted_alone(prepared.base, read)
-        except LoomServerError as refused:  # the refusal `facet_reads.joined` raises
-            error = refused
+        return _counts_unavailable(prepared)
+    try:
+        return await counted_alone(prepared.base, read)
+    except LoomServerError as refused:  # the refusal `facet_reads.joined` raises
+        return _counts_unavailable(refused)
+
+
+def _counts_unavailable(error: Exception) -> Counted:
+    """The facet counts of a page that could not read them: none, and their leg
+    `unavailable` under `error`'s code."""
     return Counted(
         leg=LegCoverage(leg="facet_counts", state="unavailable", reason=error_code(error))
     )
