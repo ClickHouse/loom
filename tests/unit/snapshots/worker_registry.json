@@ -69,6 +69,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "security_canary",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.security_canary:run_pass"
@@ -1803,6 +1804,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "security_canary",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.security_canary:run_pass"
@@ -3077,6 +3079,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "security_canary",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.security_canary:run_pass"
@@ -5134,6 +5137,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "security_canary",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.security_canary:run_pass"
