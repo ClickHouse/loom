@@ -1132,8 +1132,8 @@ def _read_outcome_columns(result: dict[str, Any]) -> dict[str, str]:
     single-row read; `out_found_n` / `out_missing_n` ride a bulk read, so a
     found rate per operation per agent is one aggregate over the ledger;
     `out_section_hits` rides a sectioned search, `out_hits` an assistant op's found list
-    (`_hits_column`), and `out_served_n` what either handed back, abstained or not
-    (`_served_column`). Counts only — the keys themselves stay in the response."""
+    (`_hits_column`), and `out_served_n` how many items the reply carried, abstained or
+    not (`_served_column`). Counts only — the keys themselves stay in the response."""
     out: dict[str, str] = {}
     found = result.get("found")
     if isinstance(found, bool):
@@ -1332,20 +1332,37 @@ def _pack_size_columns(result: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def _found_count(op_name: str, result: dict[str, Any]) -> int | None:
-    """The rows of the output lists `ASSISTANT_FOUND_FIELD` names for `op_name`, summed
-    (`_found_rows`); None for an op it names none for, or an answer that holds none."""
+def _found_count(
+    op_name: str, result: dict[str, Any], kept: Mapping[str, tuple[int, int, int]] | None = None
+) -> int | None:
+    """The finds of the output lists `ASSISTANT_FOUND_FIELD` names for `op_name`, summed
+    (`_found_rows`), of each list the items `kept` names for it (`_held`); None for an op
+    it names none for, or an answer that holds none. A row that is no find counts 0: a
+    `code.symbol` answer of fuzzy candidates or of `absent` presence verdicts alone, and a
+    `namespace.worklist` answer whose kinds all total 0, count 0."""
     fields = ASSISTANT_FOUND_FIELD.get(op_name)
     if not fields:
         return None
-    lists = [_at(result, f) for f in fields]
-    if not any(isinstance(found, list) for found in lists):
+    lists = [_held(result, f, kept or {}) for f in fields]
+    if not any(found is not None for found in lists):
         return None
     return sum(
-        _found_rows(f, found)
-        for f, found in zip(fields, lists, strict=True)
-        if isinstance(found, list)
+        _found_rows(f, found) for f, found in zip(fields, lists, strict=True) if found is not None
     )
+
+
+def _held(
+    result: dict[str, Any], path: str, kept: Mapping[str, tuple[int, int, int]]
+) -> list[Any] | None:
+    """The list at the dotted `path` of `result` as the reply carried it: the answer's items
+    from `first` to `end` where `kept` names (first, end, held) for `path`, the reply of a
+    cut or of a continued page holding less of it (`reply_budget.Fitted.kept`), else all of
+    it; None where `result` holds no list."""
+    rows = _at(result, path)
+    if not isinstance(rows, list):
+        return None
+    span = kept.get(path)
+    return rows if span is None else rows[span[0] : span[1]]
 
 
 def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
@@ -1358,20 +1375,24 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "hits": "0" if result.get("abstain") is True else str(hits)}
 
 
-def _served_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
-    """`out_served_n`: how many items a read's answer handed back, whatever it abstained
-    on, where `out_hits` and `out_section_hits` read an abstention as no answer: every
-    section's hits of a sectioned search (`search.query`), the documents a `knowledge.get`
-    of several found, else the rows `_found_count` counts. A count only; nothing for an
-    answer that serves no such list."""
+def _served_column(
+    op_name: str, result: dict[str, Any], kept: Mapping[str, tuple[int, int, int]]
+) -> dict[str, str]:
+    """`out_served_n`: how many items the reply to a read carried, whatever the answer
+    abstained on, where `out_hits` and `out_section_hits` read an abstention as no answer
+    and count the whole answer: of a cut reply or a continued page, the items `kept` names
+    (`_held`). It counts the hits of the sections `_SEARCH_SECTIONS` names of a sectioned
+    search (`search.query`), the documents a `knowledge.get` of several found, and the
+    finds `_found_count` counts of the ops `ASSISTANT_FOUND_FIELD` names. A count only;
+    nothing for an answer that holds no such list, or of another op."""
     if op_name == "search.query":
-        lists = [sec.get("results") for sec in result.values() if isinstance(sec, dict)]
-        served = [len(hits) for hits in lists if isinstance(hits, list)]
+        lists = [_held(result, f"{name}.results", kept) for name in _SEARCH_SECTIONS]
+        served = [len(hits) for hits in lists if hits is not None]
         return {RESULT_PREFIX + "served_n": str(sum(served))} if served else {}
-    if op_name == "knowledge.get" and isinstance(items := result.get("items"), list):
+    if op_name == "knowledge.get" and (items := _held(result, "items", kept)) is not None:
         found = sum(1 for item in items if isinstance(item, dict) and item.get("found") is True)
         return {RESULT_PREFIX + "served_n": str(found)}
-    count = _found_count(op_name, result)
+    count = _found_count(op_name, result, kept)
     return {} if count is None else {RESULT_PREFIX + "served_n": str(count)}
 
 
@@ -1424,7 +1445,13 @@ def _found_rows(field: str, rows: list[Any]) -> int:
     return len(rows)
 
 
-def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dict[str, str]:
+def project_result(
+    result: Any,
+    *,
+    op_name: str = "",
+    names: bool = True,
+    kept: Mapping[str, tuple[int, int, int]] | None = None,
+) -> dict[str, str]:
     """Identifier-class fields of a handler's RESULT, prefixed `out_`.
 
     Temporal policies correlate on what a prior call RETURNED
@@ -1438,6 +1465,9 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
     alone: the row of a call no check placed in a namespace holds no key, id, path or
     other name its answer states. The counts, flags and measurements derived from the
     answer are kept either way.
+
+    `kept` names each list of the answer that the reply held less of, as (first, end,
+    held) (`reply_budget.Fitted.kept`): `out_served_n` counts the items the reply carried.
     """
     try:
         if hasattr(result, "model_dump"):
@@ -1448,7 +1478,7 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
         out.update(_retrieval_work_columns(result.get("retrieval_work")))
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
-        out.update(_served_column(op_name, result))
+        out.update(_served_column(op_name, result, kept or {}))
         if op_name == "memory.for_file":
             out.update(_documents_columns(result))
         # Before the identifier loop, so the map's entry cap never drops these keys.

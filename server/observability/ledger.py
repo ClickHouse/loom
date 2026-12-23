@@ -435,7 +435,13 @@ def emit_agent_event(
     # returned: the deferred consistency verdict is such a
     # row, and its `out_consistency` is the label every analysis groups by.
     if result is not None:
-        projected_result = project_result(result, op_name=op_name, names=keep_result_names)
+        from server.core import request_work
+
+        # The items of the answer the reply carried: a cut reply's, or a continued page's.
+        kept = request_work.reply_kept(op_name)
+        projected_result = project_result(
+            result, op_name=op_name, names=keep_result_names, kept=kept
+        )
         args.update(projected_result)
         if success and op_name.startswith("code."):
             from server.observability.code_response import record_response_counts

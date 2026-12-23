@@ -148,6 +148,11 @@ class RequestWork:
     # live hits (`reply_budget.ledger_cut`), "" when the reply was not cut (`note_reply`).
     reply_chars: int | None = None
     reply_cut: str = ""
+    # The op whose reply was fitted and each list of its answer the reply held less of, as
+    # (first, end, held): the answer's items the reply carried and all it held
+    # (`reply_budget.Fitted.kept`, `note_reply_kept`); empty when the reply held all of it.
+    reply_kept_op: str = ""
+    reply_kept: dict[str, tuple[int, int, int]] = field(default_factory=dict)
     # Milliseconds the gates waited on what the op's budget does not price (the comment
     # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
     # (`budgets.judged_budget_ms`).
@@ -523,6 +528,23 @@ def note_reply(chars: int | None, cut: str = "") -> None:
     bag = _current.get()
     if bag is not None:
         bag.reply_chars, bag.reply_cut = chars, cut
+
+
+def note_reply_kept(op_name: str, kept: Mapping[str, tuple[int, int, int]]) -> None:
+    """Note the lists of `op_name`'s answer that the call's reply held less of
+    (`reply_budget.Fitted.kept`), for its ledger row."""
+    bag = _current.get()
+    if bag is not None:
+        bag.reply_kept_op, bag.reply_kept = op_name, dict(kept)
+
+
+def reply_kept(op_name: str) -> dict[str, tuple[int, int, int]]:
+    """The lists of `op_name`'s answer that the call's reply held less of, each as (first,
+    end, held); empty for a reply that held all of it, or a row of another op."""
+    bag = _current.get()
+    if bag is None or bag.reply_kept_op != op_name:
+        return {}
+    return bag.reply_kept
 
 
 def count_once(name: str) -> bool:

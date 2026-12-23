@@ -15996,21 +15996,25 @@ in ClickHouse as before.
 698. **A call's result count, exception class, bot and mark in the analyst's event views**
      (no migration): N's two event views add `returned_items`, `error_class`, `bot` and
      `mirror_marked` ([the event columns](assistant.md#the-analysis-op)), and N's ledger
-     adds `out_served_n` to the `args` of a read that serves a list: how many items it
-     handed back, whatever it abstained on. The views compute the columns from the `args`,
+     adds `out_served_n` to the `args` of a `search.query`, a `knowledge.get` of several
+     documents and a call of an op `ASSISTANT_FOUND_FIELD` names: how many items its reply
+     carried, whatever it abstained on. The views compute the columns from the `args`,
      `success`, `slo_class`, `bot` and `mirror_marked` of a row. N-1 writes no
-     `out_served_n`, so a list-serving read N-1 recorded reads `returned_items` NULL, a
-     `knowledge.get` of several documents reads 1 or 0 from its `found`, and every other
-     column reads a row N-1 wrote as one N wrote. The views' text changes, so the analyst entity version is 13, and N-1, at version 12, never puts
-     its own views back over N's (rule 108). Until the first N process has written the
-     entities, a statement that names one of the four columns fails on every replica
-     (422, ClickHouse's `UNKNOWN_IDENTIFIER`), and after it both builds run it; N-1's
-     `insights.catalog` lists the views without them until that replica is upgraded.
-     After a rollback the entities stay at version 13: N-1's probe checks its key canary
-     and leaves the views to the newer version. `tests/unit/test_analysis_boundary.py`
-     pins the version to the digest of the views, `tests/unit/test_analysis_event_views.py`
-     checks the columns on N's views, and the mixed-version gate checks that the stored
-     entities are at N's version while both builds answer `insights.query`.
+     `out_served_n`, so such a read N-1 recorded reads `returned_items` NULL, its
+     `knowledge.get` of several documents reads 1 or 0 from `out_found`, and those rows
+     stay for the ledger's retention; every other column reads a row N-1 wrote as one N
+     wrote. The views' text changes, so the analyst entity version is 13, and N-1, at
+     version 12, never puts its own views back over N's (rule 108). Until the first N
+     process has written the entities, a statement that names one of the four columns
+     fails on every replica (422, ClickHouse's `UNKNOWN_IDENTIFIER`), and after it both
+     builds run it; N-1's `insights.catalog` lists the views without them until that
+     replica is upgraded. After a rollback the entities stay at version 13: N-1's probe
+     checks its key canary and leaves the views to the newer version.
+     `tests/unit/test_analysis_boundary.py` pins the version to the digest of the views,
+     `tests/unit/test_analysis_event_views.py` checks the columns on N's views,
+     `tests/unit/test_ledger_served_items.py` checks the count of a cut reply and of its
+     pages, and the mixed-version gate checks that the stored entities are at N's version
+     while both builds answer `insights.query`.
 
 ## What checks them
 

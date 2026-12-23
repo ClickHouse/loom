@@ -409,7 +409,8 @@ def test_a_read_records_what_it_served_whatever_it_abstained_on() -> None:
         assert served["out_served_n"] == "3", op
     listed = project_result({"entries": []}, op_name="memory.list")
     assert listed["out_served_n"] == "0"
-    # A sectioned search serves every section's hits, each abstaining or not.
+    # A sectioned search serves the hits of the sections that answer a recall, each
+    # abstaining or not; the profile section, which matches nearly any query, is no hit.
     sectioned = SearchOutput(
         memory={"abstain": True, "results": [{"memory_key": "a"}]},
         knowledge={"abstain": True, "results": [{"source_uri": "doc.md"}]},
@@ -418,7 +419,7 @@ def test_a_read_records_what_it_served_whatever_it_abstained_on() -> None:
         coverage=SEARCHED,
     )
     projected = project_result(sectioned, op_name="search.query")
-    assert (projected["out_section_hits"], projected["out_served_n"]) == ("0", "3")
+    assert (projected["out_section_hits"], projected["out_served_n"]) == ("0", "2")
     # A read of several documents serves those it found; one of a document keeps its flag.
     items = [{"found": True}, {"found": False}, {"found": None, "deferred": True}]
     several = project_result({"found": True, "items": items}, op_name="knowledge.get")
@@ -428,6 +429,49 @@ def test_a_read_records_what_it_served_whatever_it_abstained_on() -> None:
     assert abstained["out_served_n"].isdigit()
     assert "out_served_n" not in project_result({"found": True}, op_name="memory.delete")
     assert "out_served_n" not in project_result({"results": [{}]}, op_name="memory.bulk_get")
+
+
+def test_a_read_counts_the_items_its_reply_carried() -> None:
+    from server.observability.event_args import project_result
+
+    # `kept` names the answer's items a cut reply, or a continued page, carried.
+    entries = {"entries": [{"memory_key": f"k{i}"} for i in range(200)]}
+    cut = project_result(entries, op_name="memory.list", kept={"entries": (0, 60, 200)})
+    page = project_result(entries, op_name="memory.list", kept={"entries": (60, 120, 200)})
+    assert (cut["out_served_n"], page["out_served_n"]) == ("60", "60")
+    # `out_hits` counts the handler's answer either way.
+    assert cut["out_hits"] == page["out_hits"] == "200"
+    sections = {
+        "memory": {"results": [{}, {}, {}], "abstain": False},
+        "knowledge": {"results": [{}, {}], "abstain": True},
+        "conversations": {"results": [{}]},
+    }
+    kept = {"memory.results": (0, 3, 3), "knowledge.results": (0, 1, 2)}
+    sectioned = project_result(sections, op_name="search.query", kept=kept)
+    # A list the page served nothing of counts 0.
+    later = project_result(
+        sections,
+        op_name="search.query",
+        kept={"memory.results": (3, 3, 3), "knowledge.results": (1, 2, 2)},
+    )
+    assert (sectioned["out_served_n"], later["out_served_n"]) == ("5", "2")
+    items = {"found": True, "items": [{"found": True}, {"found": False}, {"found": True}]}
+    several = project_result(items, op_name="knowledge.get", kept={"items": (0, 2, 3)})
+    assert several["out_served_n"] == "1"
+
+
+def test_a_count_of_finds_reads_0_for_an_answer_of_rows_that_are_no_find() -> None:
+    from server.observability.event_args import project_result
+
+    def served(op: str, answer: dict[str, object]) -> str:
+        return project_result(answer, op_name=op)["out_served_n"]
+
+    # Fuzzy candidates, and presence verdicts that are not `present`, are no find.
+    assert served("code.symbol", {"definitions": [], "candidates": [{"name": "f"}]}) == "0"
+    assert served("code.symbol", {"presence": [{"verdict": "absent"}]}) == "0"
+    assert served("code.symbol", {"presence": [{"verdict": "present"}]}) == "1"
+    # A worklist kind is a find only when something of it waits.
+    assert served("namespace.worklist", {"kinds": [{"kind": "a", "total": 0}]}) == "0"
 
 
 def test_a_worklist_answer_is_a_find_only_when_a_kind_holds_a_waiting_thing() -> None:
