@@ -98,7 +98,9 @@ Use a disposable, authenticated deployment. The script uses the operator CLI in 
 checkout to mint expiring fixture credentials. The CLI needs the server's signing secret and
 access to its ClickHouse. The experiment uses a local CPU embedder and makes no LLM calls.
 The following Linux commands run from the repository root in a clean checkout, with the
-listed loopback ports free. Keep the environment in the same shell.
+listed loopback ports free. Keep the environment in the same shell. The first builds
+Pillow from source for the local embedder and needs the
+[JPEG and zlib headers](../development/local-development.md#prerequisites).
 
 ```bash
 uv sync --frozen --python 3.12 --extra local-embedder
@@ -232,7 +234,9 @@ times out, as every wait does with the workers off, ends the lane. The report's 
 section keeps each step's error, and each step after the one that ended the lane reads as
 not run. The run erases its namespaces when it ends, but the fixture's code index stays,
 and so do the namespaces' vocabulary entries and their code refs, which a namespace's
-erasure leaves. Run it on a ClickHouse started for it, as below.
+erasure leaves. Run it on a ClickHouse started for it, as below. The first command
+builds Pillow from source and needs the
+[JPEG and zlib headers](../development/local-development.md#prerequisites).
 
 ```bash
 uv sync --frozen --python 3.12 --extra local-embedder
