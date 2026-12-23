@@ -16724,7 +16724,20 @@ in ClickHouse as before.
      leaves nothing behind. `tests/unit/test_search_link_terms.py` checks the cursor
      digest and N's pages; the mixed-version gate does not check this rule.
 
-724. **Receipts of the history, grep, live, code, decision, run, timeline, related and
+724. **A tracker source's client follows the source's row in every process** (no
+     migration; no stored form; no wire change). N builds a source's client again at the
+     first read after its process holds another address or credential for the source,
+     and its registry refresh closes the client of a source it no longer holds. A
+     `tracker.source.rotate` or a `tracker.source.remove` that one replica served
+     reaches every N replica at its next registry refresh
+     (`LOOM_TRACKER_SOURCES_REFRESH_SECONDS`). N-1 drops a source's client only in the
+     process that served the rotation or the removal: each of its other processes signs
+     in to the source with the credential its client was built from until it restarts. A
+     rotation made during the rollout reaches such a process when N replaces it.
+     Rollback: nothing stored. `tests/unit/test_qa_intel_client.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+725. **Receipts of the history, grep, live, code, decision, run, timeline, related and
      inspect reads, of a write's conflict check and of a decision's resting documents**
      (rows of `loom.read_receipts` and `loom.read_receipts_private`; migration 371 holds
      no statement): N writes a `memory` receipt for each version `memory.history` lists,

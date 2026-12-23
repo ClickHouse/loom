@@ -96,6 +96,9 @@ _WRITE_OPS: Final = (
     "session.brief_save", "skill.decide", "skill.fork", "skill.save", "stewardship.review",
 )  # fmt: skip
 
+# knowledge.source.update receipts the items its dry run's preview lists, around that branch
+# alone (`records_receipts` in its handler); the rest of its answer is the source's
+# configuration.
 _CONFIG_OPS: Final = (
     "blacklist.list", "code.repo.set_documents", "code.repo_group.list", "code.repo_group.set",
     "conflicts.allowlist_list", "inbox.register", "knowledge.catalog",

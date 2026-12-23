@@ -1977,6 +1977,7 @@ jobs:
           tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
           tests/integration/test_memory_set_audit_ack.py::test_a_postgres_write_keeps_its_receipt_when_the_audit_emit_fails
+          tests/integration/test_memory_clean_up.py::test_a_listed_memory_expires_at_the_version_listed
           tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py

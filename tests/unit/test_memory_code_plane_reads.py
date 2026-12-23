@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.code.app.symbol.symbol import _member_lessons
 from server.code.domain.declaration import fingerprint_version
 from server.core.naming import RESERVED_NAME_PATTERN
 from server.identity.domain.read_scope import (
@@ -24,6 +25,11 @@ from server.identity.domain.read_scope import (
 )
 from server.memory.app import after_write, code_plane_reads
 from server.memory.app.read_receipts import records_receipts
+from server.memory.domain.code_change import (
+    DependencyChange,
+    dependency_fields,
+    without_dependencies,
+)
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.store.code_links import LINK_COLS
 from server.settings import settings
@@ -214,6 +220,7 @@ def _link(mid: str, *, qn: str = "src.a::Reader::read", state: str = "fresh", **
         "fingerprint_version": kw.get("version", fingerprint_version()),
         "checked_commit": kw.get("checked", "a" * 40),
         "covered": kw.get("covered", 0),
+        "deps_changed": kw.get("deps", []),
     }
 
 
@@ -303,19 +310,67 @@ async def _lessons(
 
 
 @pytest.mark.asyncio
-async def test_symbol_lessons_keep_whole_values_and_honor_an_opt_in_budget(monkeypatch) -> None:
+async def test_symbol_lessons_are_whole_until_an_opt_in_budget_fits_them(monkeypatch) -> None:
     links = [_link("m1"), _link("m2")]
     value = "Keep the original context object. " * 80 + "Source: https://example.com/design#context"
     excerpts = [dict(_excerpt("m1", "long"), excerpt=value), _excerpt("m2", "short")]
     definitions = [("src/a.py", "src.a::Reader::read", "h1")]
-    monkeypatch.setattr(settings, "code_result_lessons_tokens", 0)
+    monkeypatch.setattr(settings, "code_result_lessons_tokens", 180)
     whole = await _lessons(monkeypatch, links, excerpts, definitions)
     assert whole[0]["excerpt"] == value
     assert len(whole) == 2
     assert whole[1]["use_guidance"]["next_step"] == "validate_lead"
-    monkeypatch.setattr(settings, "code_result_lessons_tokens", 180)
-    bounded = await _lessons(monkeypatch, links, excerpts, definitions)
-    assert [row["memory_key"] for row in bounded] == ["short"]
+    fitted = code_plane_reads.fit_symbol_lessons(whole)
+    assert [row["memory_key"] for row in fitted] == ["short"]
+
+
+def _names_changed_code(lesson: dict[str, Any]) -> dict[str, Any]:
+    change = DependencyChange(path="src/b.py", symbol="src.b::f", changed_since="c" * 40)
+    return lesson | dependency_fields([change], 0)
+
+
+def test_the_changed_code_a_symbol_lesson_names_leaves_no_lesson_out(monkeypatch) -> None:
+    first, second = {"memory_key": "one", "excerpt": "One."}, {"memory_key": "two"}
+    marked = [_names_changed_code(first), _names_changed_code(second)]
+    for rows in (marked, [marked[0], second], [first, second], [first]):
+        cap = sum(map(code_plane_reads.lesson_tokens, rows))
+        monkeypatch.setattr(settings, "code_result_lessons_tokens", cap)
+        assert code_plane_reads.fit_symbol_lessons(marked) == rows
+
+
+@pytest.mark.asyncio
+async def test_a_capped_lesson_of_two_members_names_all_that_changed_or_nothing(
+    monkeypatch,
+) -> None:
+    # the first member's marks cost more than the second's
+    members = {
+        "src.a::Reader::read": ["src.b::f", "src.b::g"],
+        "src.a::Reader::close": ["src.b::h"],
+    }
+    mark = {"path": "src/b.py", "commit": "c" * 40, "at": datetime(2026, 3, 3)}
+    links = [
+        _link("m1", qn=qn, deps=[mark | {"name": name} for name in names])
+        for qn, names in members.items()
+    ]
+    links.append(_link("m2", qn="src.a::Reader::read"))
+    excerpts = [_excerpt("m1", "k1"), _excerpt("m2", "k2")]
+    definitions = [("src/a.py", qn, "h1") for qn in members]
+
+    async def served(cap: int) -> list[dict[str, Any]]:
+        monkeypatch.setattr(settings, "code_result_lessons_tokens", cap)
+        read = [await _lessons(monkeypatch, links, excerpts, definitions, qn=qn) for qn in members]
+        return code_plane_reads.fit_symbol_lessons(_member_lessons([*members], read, []))
+
+    def named(lessons: list[dict[str, Any]]) -> list[str]:
+        return [c["symbol"] for row in lessons for c in row.get("dependencies_changed", ())]
+
+    whole = await served(0)
+    assert named(whole) == ["src.b::f", "src.b::g", "src.b::h"]
+    total = sum(map(code_plane_reads.lesson_tokens, whole))
+    assert await served(total) == whole
+    alone = sum(code_plane_reads.lesson_tokens(without_dependencies(row)) for row in whole)
+    for cap in range(alone, total, 5):
+        assert named(await served(cap)) == []
 
 
 @pytest.fixture
@@ -905,15 +960,35 @@ async def test_a_lesson_names_what_the_memory_was_written_as_when_the_code_was_r
 
 
 @pytest.mark.asyncio
+async def test_a_lesson_names_on_trunk_the_changed_code_its_code_relies_on(monkeypatch) -> None:
+    mark = {"path": "src/b.py", "name": "src.b::f", "commit": "c2", "at": datetime(2026, 3, 3)}
+    links = [_link(mid, body=body, deps=[mark]) for mid, body in (("m1", "h1"), ("m2", "h0"))]
+    excerpts = [_excerpt("m1", "k1"), _excerpt("m2", "k2")]
+    defs = [("src/a.py", "src.a::Reader::read", "h1")]
+    fresh, changed = await _lessons(monkeypatch, links, excerpts, defs)
+    assert (fresh["code_state"], changed["code_state"]) == ("fresh", "changed")
+    assert fresh["dependencies_changed"] == [
+        {"path": "src/b.py", "symbol": "src.b::f", "changed_since": "c2"}
+    ]
+    assert fresh["dependencies_note"].startswith("Code it relies on changed: `f` in `src/b.py`")
+    assert "dependencies_changed_more" not in fresh
+    # the linked code itself changed, and a branch may not have the commit the mark names
+    elsewhere = await _lessons(monkeypatch, links, excerpts, defs, ns="code-a-26-8")
+    for lesson in (changed, *elsewhere):
+        assert not [k for k in lesson if k.startswith("dependencies_")]
+
+
+@pytest.mark.asyncio
 async def test_a_lesson_names_no_place_in_a_trunk_the_caller_may_not_read(monkeypatch) -> None:
     async def readable(org: str, nss: set[str]) -> set[str]:
         return set()
 
     monkeypatch.setattr("server.memory.app.code_link_reads.readable_namespaces", readable)
-    (lesson,) = await _lessons(
-        monkeypatch, [_renamed("m1")], [_excerpt("m1", "k1")], [], has_mirror=False
-    )
-    assert (lesson["code_state"], "code_moved" in lesson) == ("moved", False)
+    mark = {"path": "src/b.py", "name": "src.b::f", "commit": "c2", "at": datetime(2026, 3, 3)}
+    link = _renamed("m1") | {"deps_changed": [mark]}
+    (lesson,) = await _lessons(monkeypatch, [link], [_excerpt("m1", "k1")], [], has_mirror=False)
+    assert lesson["code_state"] == "moved"
+    assert lesson.keys().isdisjoint({"code_moved", "dependencies_changed", "dependencies_note"})
 
 
 @pytest.mark.asyncio
@@ -1096,6 +1171,20 @@ def test_symbol_request_budget_preserves_source_before_whole_lessons() -> None:
     assert unit.lessons == [lesson, short]
     unlimited, _, left_out = _budget_definitions([unit], 0)
     assert unlimited[0].lessons == [lesson, short] and left_out == 0
+
+
+def test_a_symbol_request_budget_takes_whole_lessons_before_the_changed_code_they_name() -> None:
+    from server.code.app.symbol.symbol import _budget_definitions
+    from server.code.domain.units import CodeUnit, estimate_unit_tokens
+
+    first, second = {"memory_key": "one", "excerpt": "One."}, {"memory_key": "two"}
+    notes = [_names_changed_code(first), _names_changed_code(second)]
+    unit = CodeUnit(path="src/a.py", symbol="a", body="def a(): ...\n", lessons=notes)
+    marked = unit.lessons
+    for lessons in (marked, [marked[0], second], [first, second]):
+        budget = estimate_unit_tokens(unit.model_copy(update={"lessons": lessons}))
+        (kept,), tokens, left_out = _budget_definitions([unit], budget)
+        assert (kept.lessons, tokens, left_out) == (lessons, budget, 0)
 
 
 async def test_unloaded_code_registry_keeps_recall_guidance_unknown(monkeypatch):

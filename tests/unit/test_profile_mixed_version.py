@@ -61,10 +61,10 @@ async def test_n_minus_1_derive_over_n_rows_writes_zero_rows(
 
 async def test_apply_keeps_rows_of_kinds_it_does_not_run(profile_world: ProfileWorld) -> None:
     profile_world.store(
-        SourceProfile.model_validate({"links": [FIXED_BY]}), 1, {"extractors": [{"default": "x"}]}
+        SourceProfile.model_validate({"links": [FIXED_BY]}), 1, {"facets": [{"field": "x"}]}
     )
     later = source_rules.profile_row(
-        SOURCE, "reference", "p_reference_a", {"id": "a"}, created_by="x", created_at=AT, version=1
+        SOURCE, "facet", "p_facet_a", {"id": "a"}, created_by="x", created_at=AT, version=1
     )
     profile_world.rows.append(later)
     answer = await source_profile.apply(
@@ -72,7 +72,7 @@ async def test_apply_keeps_rows_of_kinds_it_does_not_run(profile_world: ProfileW
     )
     assert answer.changed and answer.profile_version == 2
     values = profile_world.values()
-    assert values["p_profile"]["extractors"] == [{"default": "x"}]
+    assert values["p_profile"]["facets"] == [{"field": "x"}]
     assert values["p_profile"]["person_edges"] is True and values["p_profile"]["links"] == [
         FIXED_BY
         | {
@@ -83,16 +83,16 @@ async def test_apply_keeps_rows_of_kinds_it_does_not_run(profile_world: ProfileW
             "attributes": {},
         }
     ]
-    assert values["p_reference_a"] == {"id": "a"}
+    assert values["p_facet_a"] == {"id": "a"}
 
 
 def test_unknown_profile_field_is_refused_with_nothing_written() -> None:
     with pytest.raises(PydanticValidationError) as e:
         KnowledgeSourceUpdateInput.model_validate(
-            {"org": "acme", "namespace": NS, "name": "tickets", "profile": {"extractors": []}}
+            {"org": "acme", "namespace": NS, "name": "tickets", "profile": {"facets": []}}
         )
     (error,) = e.value.errors()
-    assert (error["type"], error["loc"]) == ("extra_forbidden", ("profile", "extractors"))
+    assert (error["type"], error["loc"]) == ("extra_forbidden", ("profile", "facets"))
 
 
 def _older(name: str, model: type[BaseModel], *dropped: str) -> Any:
@@ -134,3 +134,39 @@ async def test_links_only_body_keeps_trust(profile_world: ProfileWorld) -> None:
     }
     (rows,) = profile_world.inserts
     assert sorted(r["rule_id"] for r in rows) == ["p_profile", "p_trust_own"]
+
+
+TICKET = {
+    "id": "ticket_refs",
+    "pattern": r"\b(?P<project>[A-Z]{2,5})-(?P<number>[0-9]{1,6})\b",
+    "address": {"template": "https://tracker.example.com/{project}/{number}", "context": "none"},
+    "output": [{"type": "link", "relation": "references"}],
+}
+CONTAINER = {
+    "pattern": r"^https://tracker\.example\.com/(?P<project>[A-Z]+)/(?P<number>[0-9]+)$",
+    "prefix": "https://tracker.example.com/{project}/",
+}
+
+
+async def test_a_body_without_extractors_keeps_them_and_an_empty_list_clears_them(
+    profile_world: ProfileWorld,
+) -> None:
+    """A body a build before extractors sends names only the keys it knows: the stored
+    extractors and container rule stay. `extractors: []` removes every reference row and
+    `container: null` the container rule."""
+    profile_world.store(
+        SourceProfile.model_validate(
+            {"links": [FIXED_BY], "extractors": [TICKET], "container": CONTAINER}
+        ),
+        1,
+    )
+    await source_profile.apply(SOURCE, SourceProfile.model_validate({"links": [], "trust": []}))
+    values = profile_world.values()
+    assert values["p_reference_ticket_refs"]["position"] == 0
+    assert values["p_profile"]["container"] == CONTAINER and values["p_profile"]["links"] == []
+    await source_profile.apply(SOURCE, SourceProfile.model_validate({"extractors": []}))
+    values = profile_world.values()
+    assert "p_reference_ticket_refs" not in values
+    assert values["p_profile"]["container"] == CONTAINER
+    await source_profile.apply(SOURCE, SourceProfile.model_validate({"container": None}))
+    assert profile_world.values()["p_profile"]["container"] is None

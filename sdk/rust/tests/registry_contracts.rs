@@ -444,6 +444,51 @@ fn memory_auto_retirements() {
     );
 }
 #[test]
+fn memory_clean_up() {
+    let value: clickhouse_loom::MemoryCleanUpInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryCleanUpOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["groups"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.clean_up:groups"
+    );
+    assert_eq!(
+        encoded["rows"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.clean_up:rows"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.clean_up:next_cursor"
+    );
+    assert_eq!(
+        encoded["may_expire"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "memory.clean_up:may_expire"
+    );
+    assert_eq!(
+        encoded["why_not"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.clean_up:why_not"
+    );
+    assert_eq!(
+        encoded["receipts_since"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.clean_up:receipts_since"
+    );
+    assert_eq!(
+        encoded["degraded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.clean_up:degraded"
+    );
+}
+#[test]
 fn memory_move() {
     let value: clickhouse_loom::MemoryMoveInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"from_key\":\"sample\",\"to_key\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -6310,6 +6355,11 @@ fn knowledge_source_list() {
         encoded["revoked_sources"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.list:revoked_sources"
+    );
+    assert_eq!(
+        encoded["extractor_defaults"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.list:extractor_defaults"
     );
 }
 #[test]
