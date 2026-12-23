@@ -54,6 +54,10 @@ _SOURCE = (
 _MIRROR = "a read of a source copy at an identity the source's own permission check admitted"
 _HOLD = "a legal hold covers every row of its scope, whatever a reader may see"
 _SCHEMA = "a schema check, a view definition or a census count"
+_WITHHOLD = (
+    "a withhold's decision of the addresses a read leaves out: a row it reads past the "
+    "reader's condition only leaves more out"
+)
 _OPERATOR = "called only by the CLI, an operator's tool"
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
@@ -87,6 +91,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.document_purge:_purge_slice",
             "server.knowledge.store.document_purge:_written_since",
             "server.knowledge.store.documents:copies_under",
+            "server.knowledge.store.documents:fields_under",
             "server.knowledge.store.documents:holds_protected",
             "server.knowledge.store.documents:protected_in",
             "server.knowledge.store.documents:revision_by_ingestion",
@@ -112,7 +117,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.app.lexical_leg:_held_ranked",
             "server.knowledge.app.lexical_leg:_held_rows",
+            "server.knowledge.app.lexical_leg:_holding_copies",
             "server.knowledge.app.lexical_leg:_page",
             "server.knowledge.app.lexical_leg:_prune",
             "server.knowledge.app.lexical_leg:_ranked_postings",
@@ -147,6 +154,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.app.bm25:_corpus",
+            "server.knowledge.store.catalog:pushed_sets",
+            "server.knowledge.store.catalog:repo_sets",
             "server.knowledge.store.chunk_terms:_counts_sql",
             "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.past_time:retained_from",
@@ -197,6 +206,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.discussion_turns:source_document_count",
             "server.knowledge.store.discussion_turns:source_max_version",
             "server.knowledge.store.discussion_turns:unlinked_keys",
+            "server.knowledge.store.rolling:stale_addresses",
             "server.knowledge.store.source_governance:counts",
             "server.knowledge.store.source_governance:plan_items",
             "server.knowledge.store.source_governance:plan_threads",
@@ -208,19 +218,22 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:_copy_rows",
             "server.knowledge.store.sources:_count_by_source",
             "server.knowledge.store.sources:_live_chunk_keys",
+            "server.knowledge.store.sources:addresses_in",
             "server.knowledge.store.sources:assigned_copies",
             "server.knowledge.store.sources:assigned_held",
             "server.knowledge.store.sources:assigned_stored",
             "server.knowledge.store.sources:assigned_stored_at",
+            "server.knowledge.store.sources:container_counts",
             "server.knowledge.store.sources:copies_at",
             "server.knowledge.store.sources:copies_named",
             "server.knowledge.store.sources:count_assigned_copies",
             "server.knowledge.store.sources:count_documents",
-            "server.knowledge.store.sources:deleted_copies",
             "server.knowledge.store.sources:document_at",
             "server.knowledge.store.sources:page_addresses",
             "server.knowledge.store.sources:revalidation_page",
             "server.knowledge.store.sources:source_documents",
+            "server.knowledge.store.sources:sync_copies",
+            "server.knowledge.store.sources:written_by_others",
             "server.knowledge.store.store_check:stored_transcripts",
             "server.knowledge.store.store_check:transcripts_at",
         ),
@@ -242,6 +255,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.domain.legal_holds:held_documents_sql",
+            "server.knowledge.domain.legal_holds:originals_sql",
             "server.knowledge.store.legal_holds:document_rows",
             "server.knowledge.store.legal_holds:documents_page",
             "server.knowledge.store.legal_holds:held_count_of_source",
@@ -255,6 +269,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.legal_holds:source_tags_of",
         ),
         _HOLD,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.documents:held_addresses_sql",
+            "server.knowledge.store.documents:tags_of",
+        ),
+        _WITHHOLD,
     ),
     **dict.fromkeys(
         (
@@ -274,6 +295,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.speaker_matches:label_counts",
             "server.knowledge.store.speaker_matches:matching_by_hash",
             "server.knowledge.store.speaker_matches:pending_uris",
+            "server.knowledge.store.speaker_matches:retained_text",
             "server.knowledge.store.speaker_matches:titles_naming",
             "server.knowledge.store.speaker_matches:titles_naming_org",
             "server.knowledge.store.speaker_matches:top_labels",
@@ -550,6 +572,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.decision_people:tagged",
             "server.memory.store.decision_purge:delete_embeddings",
             "server.memory.store.decision_purge:delete_heads",
+            "server.memory.store.decision_purge:identities_at",
             "server.memory.store.decision_purge:shared_keys",
             "server.memory.store.decision_reviews:attested_without_records",
             "server.memory.store.decision_reviews:namespaces_with_attested_decisions",
@@ -573,6 +596,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:_live_vector_rows",
             "server.memory.store.embeddings:divergent_namespaces",
             "server.memory.store.embeddings:embedding_mirror_for_keys",
+            "server.memory.store.embeddings:holds_user_rows",
             "server.memory.store.embeddings:live_embedding_rows_for_key",
             "server.memory.store.embeddings:live_shared_embedding_rows_for_key",
             "server.memory.store.embeddings:namespace_vector_rows",

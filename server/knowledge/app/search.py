@@ -667,24 +667,13 @@ async def _held_where(
     also takes in the namespaces the request's audience cut (`q.audience_withheld`),
     whose every row the term leaves out, so a statement serves none of them and a counted
     one counts them in its own head."""
-    where, params = await _common_where(q, other_models=other_models)
+    cut = () if other_models else q.audience_withheld
+    scoped = dataclasses.replace(q, namespaces=(*q.namespaces, *cut)) if cut else q
+    where, params = await _common_where(scoped, other_models=other_models)
     held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
-    if other_models:
+    if not cut:
         return where, params, held
-    return where, *_taking_in_cut(q, params, held)
-
-
-def _taking_in_cut(
-    q: HybridSearchQuery, params: dict[str, Any], held: copy_freshness.Withheld
-) -> tuple[dict[str, Any], copy_freshness.Withheld]:
-    """The `params` of the scope of `q` taking in the namespaces its audience cut
-    (`q.audience_withheld`), and `held` leaving out every row of theirs; both as they are
-    when it cut none."""
-    if not q.audience_withheld:
-        return params, held
-    # Bound under the name the scope and its retirements read.
-    widened = params | {"nss": [*q.namespaces, *q.audience_withheld]}
-    return widened, dataclasses.replace(held, audience=frozenset(q.audience_withheld))
+    return where, params, dataclasses.replace(held, audience=frozenset(cut))
 
 
 def _leaving_out(

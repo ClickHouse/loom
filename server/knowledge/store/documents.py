@@ -837,6 +837,8 @@ async def set_members(
     wanted = sorted(set(addresses))
     if not wanted:
         return []
+    params: dict[str, Any] = {"org": org, "addresses": wanted}
+    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
     # No LIMIT: the addresses bound the answer at one live row each.
     return await query_all_sliced(
         ch or _default_client(),
@@ -845,8 +847,8 @@ async def set_members(
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} "
         "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
-        "AND superseded_at IS NULL",
-        {"org": org, "addresses": wanted},
+        f"AND {names} AND superseded_at IS NULL",
+        params,
         "addresses",
     )
 
