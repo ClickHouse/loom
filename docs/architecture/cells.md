@@ -2156,7 +2156,9 @@ would then refuse its reactivation too.
   read naming the org answers 403 `ORG_SUSPENDED`.
 - **Sign-ins.** A sign-in in the org mints nothing either, and just-in-time provisioning
   writes no account in it: each reads the org's state as a call does
-  (`login.refuse_unadmitted_org`), with no router from the deployment's own directory. A
+  (`login.refuse_unadmitted_org`; JIT through `tenancy.ensure_held`), with no router from
+  the deployment's own directory. The audit row of a refused sign-in gives `org not active`
+  or `org not registered` as its reason, whether the check or JIT refused it. A
   password sign-in (`/v1/auth/login`) answers 403 `ORG_SUSPENDED` with the message a call
   gets, and an MCP client's password form answers `access_denied` with it. A sign-in through
   the identity provider (the dashboard's, a device's, an MCP client's) or a device sign-in

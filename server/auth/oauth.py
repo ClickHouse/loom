@@ -1174,9 +1174,11 @@ def _note_vouched(
 
 
 class _Denied(NamedTuple):
-    """A verified email that signs in to no account, and why."""
+    """A verified email that signs in to no account: why, for the audit row, and what the
+    page shows in place of that reason with the usual advice ('' for none)."""
 
     reason: str
+    shown: str = ""
 
 
 async def no_account(
@@ -1192,14 +1194,15 @@ async def no_account(
     from server.auth import device, oidc
 
     if isinstance(resolved, _Denied):
-        reason = resolved.reason
+        reason, shown = resolved
     else:
         reason = "no loom account for this email" if email else "verified email required"
+        shown = ""
     await signin_denied(str(id_claims.get("email") or ""), reason)
     await oidc.revoke(upstream, provider=provider)
     if pending["kind"] == "device":
         await device.deny(pending.get("user_code", ""))
-    return denied_page(f"{reason}; ask your Loom operator for access")
+    return denied_page(shown or f"{reason}; ask your Loom operator for access")
 
 
 async def pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:
@@ -1293,7 +1296,7 @@ async def _account_for(
             email, connection=connection, platform_org=within, hd=str(pending.get("hd", ""))
         )
     except (OrgSuspendedError, OrgNotFoundError) as e:
-        return _Denied(e.message)
+        return _Denied(*_org_refusal(e))
     except SignInUnavailable as e:
         log.warning("oidc callback: the account could not be read: %s", e)
         await revoke_at(pending, upstream)
@@ -1398,13 +1401,18 @@ async def _sign_in_refusal(subject: str, org: str, verified_email: str) -> tuple
     if org:
         try:
             await refuse_unadmitted_org(org)
-        except OrgSuspendedError as e:
-            return "org not active", e.message
-        except OrgNotFoundError as e:
-            return "org not registered", e.message
+        except (OrgSuspendedError, OrgNotFoundError) as e:
+            return _org_refusal(e)
     if await scim.refuses_subject(subject, org=org, verified_email=verified_email):
         return _SIGN_IN_REFUSED, f"{_SIGN_IN_REFUSED}; ask your Loom operator for access"
     return "", ""
+
+
+def _org_refusal(e: OrgSuspendedError | OrgNotFoundError) -> tuple[str, str]:
+    """The audit reason and the page's text for a sign-in to an org a call is refused in,
+    whether the org check or JIT refused it."""
+    why = "org not active" if isinstance(e, OrgSuspendedError) else "org not registered"
+    return why, e.message
 
 
 def _link_cookie(ticket: str) -> str:
@@ -1591,7 +1599,8 @@ async def _declined_password_account(
     the operator, who frees the address by releasing that account. One in
     another org shares nothing with the JIT org, and the person goes on to an
     account of their own. Through an org's own connection the JIT org is that org, and on
-    an org host or under `oidc_jit_org_mode=personal` the org the sign-in names."""
+    an org host or under `oidc_jit_org_mode=personal` the org the sign-in names. A JIT org
+    a call is refused in is denied as at the callback (`_account_for`)."""
     from server.auth import device
     from server.auth.jit import jit_provision_for_email
     from server.auth.login import SignInUnavailable
@@ -1614,14 +1623,19 @@ async def _declined_password_account(
         subject={"namespaces": [a["namespace"] for a in declined]},
     )
     if any(a["org"] == (connection_org or within or settings.oidc_jit_org) for a in declined):
-        reason, advice = "another account uses this email", "ask your Loom operator to release it"
+        reason = "another account uses this email"
+        shown = f"{reason}; ask your Loom operator to release it"
         identity = None
     else:
-        reason, advice = "no loom account for this email", "ask your Loom operator for access"
+        reason = "no loom account for this email"
+        shown = f"{reason}; ask your Loom operator for access"
         try:
             identity = await jit_provision_for_email(
                 email, connection=connection, platform_org=within, hd=str(sign_in.get("hd", ""))
             )
+        except (OrgSuspendedError, OrgNotFoundError) as e:
+            reason, shown = _org_refusal(e)
+            identity = None
         except SignInUnavailable:
             await revoke_at(sign_in, upstream)
             return sign_in_unavailable(restart_url(sign_in))
@@ -1630,7 +1644,7 @@ async def _declined_password_account(
         await revoke_at(sign_in, upstream)
         if sign_in["kind"] == "device":
             await device.deny(sign_in["user_code"])
-        return denied_page(f"{reason}; {advice}")
+        return denied_page(shown)
     return await _signed_in_as(sign_in, identity, upstream, email)
 
 

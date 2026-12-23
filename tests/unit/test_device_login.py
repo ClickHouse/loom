@@ -1001,6 +1001,44 @@ def test_declining_while_jit_cannot_read_starts_again(bobs_password_account, mon
     assert revoked == ["idp-r1"]
 
 
+@pytest.mark.parametrize(
+    ("refused", "reason"),
+    [
+        (OrgSuspendedError("corp", "suspended"), "org not active"),
+        (OrgNotFoundError("corp"), "org not registered"),
+    ],
+)
+def test_declining_while_jit_refuses_the_org_is_denied_and_ends_the_grant(
+    bobs_password_account, _world, monkeypatch, refused, reason
+) -> None:
+    """Fails when JIT refusing its org on the link page answers the 503 'start again' page
+    and leaves the device grant pending, rather than the denied page with the org's message,
+    the IdP token revoked, the grant ended and the reason the org check records."""
+    from server.settings import settings
+
+    revoked: list[str] = []
+
+    async def org_refused(email: str, **kw: Any) -> None:
+        raise refused
+
+    async def revoke(token: str, **kw: Any) -> bool:
+        revoked.append(token)
+        return True
+
+    monkeypatch.setattr(settings, "oidc_jit_org", "corp")
+    monkeypatch.setattr(jit, "jit_provision_for_email", org_refused)
+    monkeypatch.setattr(oidc, "revoke", revoke)
+    c = _client()
+    grant = _start(c)
+    page = _sso_round_trip(c, grant["user_code"])
+    r = c.post("/oauth/link", data={"ticket": _ticket(page.text), "decision": "not_mine"})
+    assert r.status_code == 403 and html.escape(refused.message) in r.text
+    assert revoked == ["idp-r1"]
+    assert _error(_poll(c, grant["device_code"])) == "access_denied"
+    denied = [kw["subject"] for n, kw in _world["events"] if n == "auth.signin_denied"]
+    assert denied == [{"provider": "oidc", "reason": reason}]
+
+
 def test_linked_accounts_that_disagree_make_no_new_one(sso, monkeypatch) -> None:
     # The email's linked accounts resolve to nobody (two owners): JIT must not
     # add a third beside them.
@@ -1440,7 +1478,9 @@ def test_jit_writes_nothing_in_an_org_that_is_not_active_and_says_why(
     written.assert_not_awaited()
     assert revoked == ["idp-r1"]
     assert _error(_poll(c, grant["device_code"])) == "access_denied"
-    assert [n for n, _ in _world["events"]] == ["auth.signin_denied"]
+    # The reason the org check records, whether or not JIT ran.
+    denied = [("auth.signin_denied", {"provider": "oidc", "reason": "org not active"})]
+    assert [(n, kw["subject"]) for n, kw in _world["events"]] == denied
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
