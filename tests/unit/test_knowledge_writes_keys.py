@@ -28,7 +28,6 @@ from server.cli.ops import _rewrite_body
 from server.core.errors import BackendUnavailableError
 from server.knowledge.api.models_knowledge import KnowledgeAddInput, KnowledgeBulkAddInput
 from server.knowledge.app import (
-    anchoring,
     document_effects,
     ingest_run,
     key_outputs,
@@ -71,7 +70,9 @@ TICKETS: dict[str, Any] = {
     "address": {"template": "https://tracker.example.com/{project}/{number}", "context": "none"},
     "output": [{"type": "link", "relation": "references"}],
 }
-FILLER = " ".join(f"word{n}" for n in range(3_000))
+# several chunks of text within the characters a deployment's rules read of an item
+# (`extraction.DEPLOYMENT_SCAN_CHARS`), so every match in it is read
+FILLER = " ".join(f"word{n}" for n in range(800))
 # a cloud access key id the secret screen finds
 CLOUD = "AKIA" + "Q7" * 8
 
@@ -339,7 +340,7 @@ def _document_keys(store: _Store, profile: SourceProfile) -> frozenset[str]:
     row = DocumentRow(**store.documents[-1])
     assert row.hidden_json
     stored = StoredProfile(profile, 1)
-    extractors = source_profile.compiled_extractors(stored, source="decks")
+    extractors = source_profile.compiled_extractors(profile).compiled
     return key_outputs.document_keys(stored, extractors, row, known_numbers={})
 
 
@@ -383,7 +384,7 @@ def test_document_keys_of_an_ingested_file_are_none() -> None:
     output, so a check of the key outputs' keys on stored chunks finds them current; a
     defect: the keys a sync write of its text would give."""
     stored = StoredProfile(KEYED, 1)
-    extractors = source_profile.compiled_extractors(stored, source="decks")
+    extractors = source_profile.compiled_extractors(KEYED).compiled
     row = DocumentRow(
         org="o",
         namespace="n",
@@ -448,11 +449,13 @@ def test_document_keys_matches_the_write_beside_a_held_value(
     assert _document_keys(store, profile) == written
 
 
-@pytest.mark.parametrize(("chars", "threaded"), [(4_096, False), (40_000, True)])
-async def test_key_matching_runs_off_the_loop_past_the_threshold(
-    monkeypatch: pytest.MonkeyPatch, chars: int, threaded: bool
+@pytest.mark.parametrize("chars", [4_096, 40_000])
+async def test_key_matching_runs_in_a_worker_thread_however_short_the_text(
+    monkeypatch: pytest.MonkeyPatch, chars: int
 ) -> None:
-    assert (chars > anchoring.PARSE_IN_THREAD_CHARS) is threaded
+    """As the derive's extractors do: a deployment's rule may scan even a short text
+    slowly, so no key match holds the event loop; a defect: a short write matched on
+    the loop."""
     _governed(monkeypatch)
     real = key_outputs.key_spans
     ran_in: list[int] = []
@@ -465,14 +468,15 @@ async def test_key_matching_runs_off_the_loop_past_the_threshold(
     content = ("error 62 " + "x" * 91 + "\n")[:100] * (chars // 100)
     got = await _keyed(content)
     assert got.chunks[0].keys == ("error_code:62",)
-    assert (ran_in != [threading.get_ident()]) is threaded
+    assert len(ran_in) == 1 and ran_in[0] != threading.get_ident()
 
 
 async def test_a_large_write_matches_keys_in_one_worker_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A 1 MiB sync write under 64 key extractors, its one match at the end, so each
-    extractor scans the whole body: the matching runs in one worker thread."""
+    """A 1 MiB sync write under 64 key extractors, its one match at the start: the
+    matching runs in one worker thread, and the deployment's rules read no more than
+    their share of the body, so the match past it gives no key."""
     many = [{**ERROR_KEYS, "id": f"error_codes_{n}"} for n in range(64)]
     _governed(monkeypatch, SourceProfile.model_validate({"extractors": many}))
     real = key_outputs.key_spans
@@ -484,7 +488,7 @@ async def test_a_large_write_matches_keys_in_one_worker_thread(
 
     monkeypatch.setattr(key_outputs, "key_spans", spans)
     line = "the deploy stopped after the retry loop gave up on the queue\n"
-    content = line * ((1 << 20) // len(line)) + "error 62"
+    content = "error 62\n" + line * ((1 << 20) // len(line)) + "error 63"
     got = await _keyed(content)
     assert got.chunks[0].keys == ("error_code:62",)
     assert len(threads) == 1 and threads[0] != threading.get_ident()

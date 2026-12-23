@@ -14,6 +14,7 @@ not run whose links are not held."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -309,15 +310,31 @@ def test_an_extractor_of_keys_alone_takes_none_of_the_derives_limit() -> None:
     assert dropped == {extraction.KEY_CAPPED: 1}
 
 
-def test_a_key_scan_stopped_at_the_budget_is_counted_once_per_extractor() -> None:
-    """A defect: key matches past the scan budget dropped with no count."""
+def test_a_key_scan_stopped_short_is_counted_once_per_extractor() -> None:
+    """A defect: key matches past the scan budget or the reads dropped with no count."""
     other = {**CODES, "id": "late_codes"}
     many = "error 1 " * (reference_rules.SCAN_FLOOR + 10)
     inp = _input(_profile(CODES, other), many)
     facts = extraction.item_facts(inp, extraction.NO_CONTAINER)
     keys, dropped = extraction.key_matches(facts, inp.extractors, limit=10)
     assert [k.value for k in keys] == ["1"]
-    assert dropped == {extraction.KEY_SATURATED: 2}
+    assert dropped == {extraction.KEY_READ_IN_PART: 2}
+
+
+def test_a_deployments_key_rules_read_at_most_their_characters_of_the_body() -> None:
+    """A key output's scan is bounded as the derive's is: a deployment's rule reads
+    DEPLOYMENT_SCAN_CHARS of the body and is counted read in part past them, while a rule
+    Loom ships reads the body whole. A defect: a deployment's rule scans a long body
+    whole on the write path."""
+    text = "x " * extraction.DEPLOYMENT_SCAN_CHARS + "error 62"
+    inp = _input(_profile(CODES), text)
+    facts = extraction.item_facts(inp, extraction.NO_CONTAINER)
+    keys, dropped = extraction.key_matches(facts, inp.extractors, limit=10)
+    assert keys == [] and dropped == {extraction.KEY_READ_IN_PART: 1}
+    (own,) = inp.extractors
+    shipped = CompiledExtractor(replace(own.spec, origin="default"), own.compiled)
+    keys, dropped = extraction.key_matches(facts, [shipped], limit=10)
+    assert [k.value for k in keys] == ["62"] and dropped == {}
 
 
 def _keys_of(text: str, hidden: list[tuple[int, int]], *, limit: int = 10) -> Any:

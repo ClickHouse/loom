@@ -22,6 +22,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from server.core.errors import ValidationError
 from server.core.ttl_cache import TtlCache
@@ -1042,6 +1043,20 @@ async def test_a_preview_without_key_outputs_answers_no_keys(
     got = await source_profile.preview(SOURCE, _profile(extractors=[TICKET]))
     (item,) = got.items
     assert item.keys is None and item.keys_total is None and "keys" not in got.totals
+
+
+async def test_a_preview_with_link_edges_off_lists_keys_and_no_matches(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write keys its chunks whether or not `link_edges` is on, so the dry run lists
+    the keys while it runs no link or mention extractor. A defect: a profile that turns
+    links off previews no key its writes store."""
+    _sampling(monkeypatch, [_ticket("https://tracker.example.com/acme/41", "error 62 in ENG-12")])
+    p = _profile(extractors=[TICKET, ERROR_KEYS], link_edges=False)
+    got = await source_profile.preview(SOURCE, p)
+    (item,) = got.items
+    assert [(k.kind, k.value) for k in item.keys or ()] == [("error_code", "62")]
+    assert item.matches is None and "matched" not in got.totals and got.totals["keys"] == 1
 
 
 async def test_a_preview_runs_its_key_step_in_the_contributors_worker_thread(

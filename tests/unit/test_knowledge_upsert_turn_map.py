@@ -550,5 +550,5 @@ def test_a_recut_states_kinds_only_where_a_write_would(
     monkeypatch.setattr(ingest_run, "fleet_at_cached", fleet_at)
     live = _head(author_kind=head_kind)
     r = ingest_run._Recheck(live, hidden_text.Rendered(TEXT, (), {}), True, None, "")  # type: ignore[arg-type]
-    rows, _ = asyncio.run(ingest_run._recut_rows({}, r, version=4))
+    rows, _, _ = asyncio.run(ingest_run._recut_rows({}, r, version=4, keys=None))
     assert [row["author_kind"] for row in rows] == kinds
