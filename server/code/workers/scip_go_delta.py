@@ -542,9 +542,10 @@ async def _answered(
     symbol or an edge alone (`live_scip_rowed_paths`), read under the pass's claim on the
     tier's rows (`claim_tier_rows`): a pass that held them before can have written the
     first rows of a file and stopped before its move, at the watermark's own commit (an
-    apply no claim marks). A full run reads them once its harness ran (`_apply_run`,
-    `_build`), so the claim lands before its first apply would take it, and a full run
-    that applies nothing holds the rows from this read through its later runs' builds."""
+    apply no claim marks). A full run reads them once its harness ran (`_apply_run`), so
+    the claim lands before its first apply would take it, and the pass then holds the rows
+    from this read through its later runs' builds; a held full run reads them after every
+    run (`_build`)."""
     if not base:
         await claim_tier_rows(repo, cfg.org, cfg.namespace)
         with own_write_reads():

@@ -245,9 +245,10 @@ async def _run_entry[R: TierResult](
     # The watermark reset is one of the entry's writes: under its lock too.
     skips = len(result.skipped)
     try:
-        # Its first apply, or its first read of the marks when it applies nothing,
-        # claims the tier's compiler rows of the entry, across processes, until the run
-        # ends, before the gc (`tier_rows`), and so does the reset of its watermark.
+        # Its first apply, or its first read of the marks when it applies nothing (a Go
+        # full run's read of the files with compiler rows), claims the tier's compiler
+        # rows of the entry, across processes, until the run ends, before the gc
+        # (`tier_rows`), and so does the reset of its watermark.
         async with tier_rows(watermark, cfg.org, cfg.namespace):
             try:
                 # False: leave the record
@@ -844,7 +845,8 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
     a batch that publishes while the pass builds writes past that, so it keeps the
     watermark and the next pass builds from the batch's (the previous build's batch takes
     the move's version when ClickHouse's clock is not past the row: rolling-upgrades rule
-    673). The pass's claim, at its first apply or its first read of the marks, finds that
+    673). The pass's claim, at its first apply or its first read of the marks (a Go full
+    run's read of the files with compiler rows), finds that
     batch's row, and the pass applies, marks and moves nothing (`entry_lock.built_from`,
     `claim_tier_rows`)."""
     from server.core.ch import own_write_reads

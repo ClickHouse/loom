@@ -42,7 +42,8 @@ A tier's native pass and an uploaded batch of the tier never write the entry's c
 rows at once, in one process or on two hosts: each holds the lease
 `scip_rows:<watermark>:<org>/<namespace>` while it writes them, every take a holder of
 its own. The pass takes it at its first apply, or its first read of the marks when it
-applies nothing, waiting while a batch holds it, and holds it to the end of its run
+applies nothing (a Go full run, before its read of the files with compiler rows, after
+its build), waiting while a batch holds it, and holds it to the end of its run
 (`tier_rows`); the batch takes it without waiting, from its apply through its move, and
 stays pending while a pass holds it (`batch_held`). Neither takes the entry's own lease,
 which the `entry-lock` wrapper holds while its upload's batch applies, nor a pass's
@@ -348,8 +349,9 @@ class NamedBatch(NamedTuple):
 
 class _RowsClaim:
     """A pass's claim on its tier's compiler rows of one entry: the rows lease it takes at
-    its first apply, or its first read of the marks when it applies nothing
-    (`claim_tier_rows`), None until then, held renewed by `held` to the end of its run, and
+    its first apply, or its first read of the marks when it applies nothing (a Go full
+    run, before its read of the files with compiler rows) (`claim_tier_rows`), None until
+    then, held renewed by `held` to the end of its run, and
     the version of the watermark's row the pass built from (`built_from`), None until it
     read it, the watermark's commit it built from (`base`), and whether the pass named
     its apply under the tier's `applying_key` (`name_pass_apply`) and its move has not
@@ -365,7 +367,7 @@ class _RowsClaim:
 
 
 # The claim the native pass the current task runs takes at its first apply, or its first
-# read of the marks (`tier_rows`).
+# read of the marks or, in a Go full run, of the files with compiler rows (`tier_rows`).
 _claim: contextvars.ContextVar[_RowsClaim | None] = contextvars.ContextVar(
     "loom_tier_rows_claim", default=None
 )
@@ -374,8 +376,9 @@ _claim: contextvars.ContextVar[_RowsClaim | None] = contextvars.ContextVar(
 @contextlib.asynccontextmanager
 async def tier_rows(watermark: str, org: str, namespace: str) -> AsyncIterator[None]:
     """Run a native pass of the tier whose watermark is `watermark` on the entry
-    (`run_tier`): its first apply, or its first read of the marks when it applies nothing,
-    claims the tier's compiler rows of the entry, taking their lease (`rows_lease_name`)
+    (`run_tier`): its first apply, or its first read of the marks when it applies nothing
+    (a Go full run's read of the files with compiler rows, after its build), claims the
+    tier's compiler rows of the entry, taking their lease (`rows_lease_name`)
     once no uploaded batch of the tier, of any process, holds it (`claim_tier_rows`), and
     the claim holds, renewed, until the block ends, after the pass's move. So no batch
     applies or moves between the pass's apply and its move, and the pass applies nothing
@@ -422,7 +425,8 @@ def built_version(org: str, namespace: str) -> int | None:
 
 async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str) -> None:
     """Take the claim of the native pass the current task runs on the entry, at its first
-    apply, or before its first read of the marks when it applies nothing: the tier's rows
+    apply, or before its first read of the marks when it applies nothing (a Go full run,
+    before its read of the files with compiler rows): the tier's rows
     lease, waited for while a batch of the tier holds it or the lease store does not answer
     (`_wait_for_rows`), and held to the end of the run (`tier_rows`). Then read
     the watermark's row again: one past the row the pass built from (`built_from`) was

@@ -3473,7 +3473,8 @@ build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 673). A b
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds, from its first apply or, after a full run, from that run's read of the
-files with compiler rows, whether or not the full run applies anything. A batch that publishes while a native pass builds keeps the watermark, so
+files with compiler rows, whether or not the full run applies anything. A batch that
+publishes while a native pass builds keeps the watermark, so
 the next native pass runs every module again, and uploads that land more often than a full
 build takes keep the native tier building in full. Feed one entry's Go tier from one
 source to avoid all three: when a producer uploads it, name the entry's tiers in
