@@ -684,13 +684,16 @@ async def sweep() -> list[str]:
 def _sweep_root(root: str, named_mirrors: set[str], named_checkouts: set[str]) -> list[str]:
     root = os.path.abspath(root)
     # one set: a mirror's name starts with its repository's, which can start `checkout-`
-    kept = {os.path.realpath(p) for p in named_mirrors | named_checkouts if p}
+    kept = {way for p in named_mirrors | named_checkouts if p for way in _links_of(p)}
     removed: list[str] = []
     now = time.time()
     for path in sorted(glob.glob(os.path.join(glob.escape(root), "*"))):
         name = os.path.basename(path)
-        if now - os.path.getmtime(path) < _SWEEP_MIN_AGE_S:
-            continue
+        try:
+            if now - os.path.getmtime(path) < _SWEEP_MIN_AGE_S:
+                continue
+        except OSError:
+            continue  # a link that leads nowhere, or gone since the listing
         if not os.path.isdir(path):
             if not name.endswith(_LOCK_SUFFIXES):
                 continue
@@ -710,6 +713,24 @@ def _sweep_root(root: str, named_mirrors: set[str], named_checkouts: set[str]) -
             removed.append(path)
             logger.info("mirror sweep: removed %s (no active entry names it)", path)
     return removed
+
+
+def _links_of(path: str) -> set[str]:
+    """Where `path` leads and each link it goes through, with their parents resolved. As in
+    the kernel 40 links are the limit; the next one of a loop counts as a plain name."""
+    parts = os.path.join(os.getcwd(), path).split(os.sep)
+    real, links, left = os.sep, set(), 40
+    while parts:
+        here = os.path.normpath(os.path.join(real, parts.pop(0)))
+        if left and os.path.islink(here):
+            links.add(here)
+            left -= 1
+            target = os.readlink(here)
+            real = os.sep if os.path.isabs(target) else real
+            parts = target.split(os.sep) + parts
+        else:
+            real = here
+    return {real, *links}
 
 
 def _is_kept(path: str, kept: set[str]) -> bool:

@@ -792,6 +792,71 @@ async def test_the_sweep_keeps_the_directories_an_entry_s_links_lead_to(
     assert removed == {"checkout-code-gone", "o__gone.git"}
 
 
+def _entry_with_checkout(monkeypatch: pytest.MonkeyPatch, root: Any, checkout: str) -> None:
+    """One operator entry, no registry row: its `scip_checkout_dir` is `checkout`, in `root`.
+    It excludes every tier, so no tier's own checkout is named beside it."""
+    from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
+    from server.code.store import index as store
+
+    class _Repo:
+        async def registry_rows(self) -> list[dict[str, Any]]:
+            return []
+
+    cfg = _Cfg(str(root / "o__cfg.git"), "code-cfg")
+    cfg.scip_checkout_dir = str(root / checkout)
+    cfg.scip_excluded_producers = TIER_PRODUCERS
+    monkeypatch.setattr(settings, "code_repos_root", str(root))
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(store, "CodeRepo", _Repo)
+    _repos(monkeypatch, [cfg])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "named", ["checkout-code-cfg", "checkout-old/link", "checkout-old/up/tree"]
+)
+async def test_the_sweep_keeps_the_directory_that_holds_a_link_on_the_way(
+    monkeypatch, tmp_path, named: str
+) -> None:
+    """The entry reaches a tree outside the root through a link in a directory no entry
+    names: by a link to that link, by the link itself, or by a path that goes through one."""
+    root, data = tmp_path / "self", tmp_path / "data"
+    (data / "tree").mkdir(parents=True)
+    for name in ("checkout-old", "checkout-code-gone"):
+        _old(root / name)
+    (root / "checkout-old" / "link").symlink_to(data / "tree", target_is_directory=True)
+    (root / "checkout-old" / "up").symlink_to("../../data", target_is_directory=True)
+    (root / "checkout-code-cfg").symlink_to("checkout-old/link", target_is_directory=True)
+    t = time.time() - 2 * mirrors._SWEEP_MIN_AGE_S
+    for path in (root / "checkout-old", data / "tree"):
+        os.utime(path, (t, t))
+    _entry_with_checkout(monkeypatch, root, named)
+    removed = [os.path.basename(p) for p in await mirrors.sweep()]
+    assert (root / named).is_dir()
+    assert removed == ["checkout-code-gone"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", ["checkout-loop-a", "checkout-missing", "checkout-other"])
+async def test_the_sweep_goes_on_past_a_link_that_leads_nowhere(
+    monkeypatch, tmp_path, named: str
+) -> None:
+    """A loop of links and a link to a missing path have no age to read. The sweep leaves
+    them, named by the entry or not, and removes what no entry names."""
+    root = tmp_path / "self"
+    _old(root / "checkout-code-gone")
+    links = {
+        "checkout-loop-a": "checkout-loop-b",
+        "checkout-loop-b": "checkout-loop-a",
+        "checkout-missing": "checkout-none",
+    }
+    for name, target in links.items():
+        (root / name).symlink_to(target)
+    _entry_with_checkout(monkeypatch, root, named)
+    assert [os.path.basename(p) for p in await mirrors.sweep()] == ["checkout-code-gone"]
+    assert all((root / name).is_symlink() for name in links)
+
+
 @pytest.mark.asyncio
 async def test_a_mirror_named_like_a_temp_dir_is_swept_as_a_mirror(monkeypatch, tmp_path) -> None:
     """A self-service name never holds a dot, so such a mirror is no entry's; it
