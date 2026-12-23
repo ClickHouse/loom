@@ -774,7 +774,7 @@ def test_roster_sizes_derive_from_the_registry():
 
 # ---------------------------------------------------------------- budget
 
-# The most the coding and compact listings may reach: 704 and 352 tokens over 9,800
+# The most the coding and compact listings may reach: 805 and 352 tokens over 9,800
 # and 3,700. The working ceilings below rise toward these as tools land, never past
 # them; the reply size hint's 24 coding tokens, the 18 of code.callers' pointer to
 # code.diagram, the 16 of code.impact's count and code.rename_plan's 285 coding and 202
@@ -784,29 +784,31 @@ def test_roster_sizes_derive_from_the_registry():
 # `proposed` and `namespace` field descriptions of memory.set, the 25 of `loom_search`'s
 # sentences on what its coverage says of an empty answer, the 9 of the clause that ends
 # its `contains` description, the 28 of its sentence on reading a document hit without
-# `next` whole, the 6 of `knowledge.cut.next` in its paging rule, and the 4 of
-# `vocabulary` among `loom_context_pack`'s `only_sections`.
-CODING_CEILING_END = 10_504
+# `next` whole, the 6 of `knowledge.cut.next` in its paging rule, the 4 of
+# `vocabulary` among `loom_context_pack`'s `only_sections`, and the 101 of memory.set's
+# `stage` and `only_for` with the sentence that names them: how an agent saves an idea or a
+# one-off without making it a rule.
+CODING_CEILING_END = 10_605
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_500
+CODING_CEILING = 10_601
 COMPACT_CEILING = 4_034
-CORE_CEILING = 5_378
-CORE_CODE_CEILING = 8_847
+CORE_CEILING = 5_479
+CORE_CODE_CEILING = 8_948
 
 # The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
 # set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
-# `loom_op` with the read-surface text. It may reach 3,650 tokens, with `loom_search` at
-# most 1,600, `loom_fetch` 800, `loom_query` 900 and `loom_op` 350. On a connection that
+# `loom_op` with the read-surface text. It may reach 3,550 tokens, with `loom_search` at
+# most 1,600, `loom_fetch` 700, `loom_query` 900 and `loom_op` 350. On a connection that
 # joins it to another roster, `loom_search` carries the union of both schemas, at most
 # 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
 # and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
 # context listing and 200 for the union. The texts measure `loom_search` at 1,232 tokens on
-# `context` and 1,622 on `core+context`, `loom_fetch` at 774 (139 of them its `links`
-# option: 9 for its description, the rest the names and bounds of its five fields),
-# `loom_query` at 872 and `loom_op` at 230 and 228.
-CONTEXT_CEILING_END = 3_650
+# `context` and 1,622 on `core+context`, `loom_fetch` at 672 (33 of them its `links` option,
+# listed as an object alone with a sentence that names its options, and 4 the items its
+# LIMITS line admits with `links`), `loom_query` at 887 and `loom_op` at 230 and 228.
+CONTEXT_CEILING_END = 3_550
 CONTEXT_SEARCH_END = 1_600
-CONTEXT_FETCH_END = 800
+CONTEXT_FETCH_END = 700
 CONTEXT_QUERY_END = 900
 CONTEXT_OP_END = 350
 UNION_SEARCH_END = 1_800
@@ -816,14 +818,14 @@ CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
 # What `loom_fetch` on `context` keeps free under CONTEXT_FETCH_END: room for the clause
 # the `links` description gains when `links.derived` is served.
 CONTEXT_FETCH_HEADROOM = 20
-CONTEXT_CEILING = 3_140
-CORE_CONTEXT_CEILING = 7_318
-CORE_CODE_CONTEXT_CEILING = 10_788
-CODING_CONTEXT_CEILING = 12_730
+CONTEXT_CEILING = 3_035
+CORE_CONTEXT_CEILING = 7_319
+CORE_CODE_CONTEXT_CEILING = 10_789
+CODING_CONTEXT_CEILING = 12_731
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
-# in the compact shapes, measured at 8,998 tokens.
-CODING_CONTEXT_PLUGIN_CEILING = 9_020
+# in the compact shapes, measured at 8,980 tokens.
+CODING_CONTEXT_PLUGIN_CEILING = 8_995
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -941,6 +943,9 @@ def test_listing_budget_chars_over_four():
     # listing here and the atomic one: an agent reads each document hit's links in the
     # search instead of one fetch per hit.
     # The coding and tasks listings, at their ceilings, leave it out.
+    # memory.set's `stage` and `only_for`, with the sentence of its text that names them
+    # (101 tokens; 92 on the atomic listing, whose text does not), on every listing here:
+    # an agent saves an idea or a one-off without making it a rule.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -972,7 +977,7 @@ def test_listing_budget_chars_over_four():
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
     # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_771
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_863
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1141,6 +1146,7 @@ def test_listing_hashes_match_the_snapshot(monkeypatch: pytest.MonkeyPatch):
     for name in (
         "search_top_k_max",
         "knowledge_fetch_max_items",
+        "knowledge_links_traverse_max_seeds",
         "live_query_max_calls",
         "live_result_max_bytes",
         "live_handle_ttl_s",
@@ -1481,7 +1487,8 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # ends `loom_search`'s `contains` description (9 tokens).
     # `loom_context_pack`'s `only_sections` value `vocabulary` (3 tokens).
     # `loom_search`'s paging rule names `knowledge.cut.next` (6 tokens).
-    assert _tok({"tools": union}) <= 13_279
+    # memory.set's `stage` and `only_for`, with the sentence that names them (101 tokens).
+    assert _tok({"tools": union}) <= 13_380
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

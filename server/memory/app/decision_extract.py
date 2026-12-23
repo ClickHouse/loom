@@ -2804,7 +2804,8 @@ async def _put_back(report: ExtractReport, row: MemoryRow, edge: LineageEdge) ->
     version keeps the edge dropped: none (a namespace erasure or a purge took the key's
     versions and the edge's quotes), a cascade tombstone, a standing row (rewritten, which
     the next run's backfill gives an edge), or a `memory.delete_version` tombstone, which
-    may be another run's retire of the row and would then read as a person's delete. A
+    may be another run's retire of the row and would then read as a person's delete (a
+    delete's marker only: no run withdraws, so a withdrawal's tombstone is a principal's). A
     principal's own `memory.delete_version` that wins the race, a delete ClickHouse does
     not hold yet (the Postgres authority's publisher lag) and a put-back that fails
     (reported as refused) leave the edge dropped too: nothing writes it again, so that

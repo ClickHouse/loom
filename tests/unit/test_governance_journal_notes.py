@@ -150,7 +150,7 @@ def test_a_destroyed_month_key_raises_and_opening_creates_none(
     record = _records(st)[1]
     assert asyncio.run(journal_store.open_body(st, record))["actor"] == "alice@example.com"
 
-    st.drop_data_key("2026-03")
+    asyncio.run(st.destroy_data_key("2026-03"))
     with pytest.raises(DataKeyDestroyed) as raised:
         asyncio.run(journal_store.open_body(st, record))
     assert raised.value.period == "2026-03"
@@ -220,7 +220,7 @@ def test_a_keep_out_entry_seals_its_person_hashes_and_keeps_address_hashes_plain
         assert sealed_row[key] == body["rows"][0]["fields"][""]["row"][key]
     opened = asyncio.run(journal_store.open_body(st, stored))
     assert opened["body"] == body
-    st.drop_data_key(next(k for k in st.objects if k.startswith("keys/data/"))[-7:])
+    asyncio.run(st.destroy_data_key(asyncio.run(st.data_key_periods())[0]))
     with pytest.raises(DataKeyDestroyed):
         asyncio.run(journal_store.open_body(st, stored))
 

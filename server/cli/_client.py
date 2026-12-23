@@ -750,7 +750,8 @@ OWN_OPTIONS: Final = (("--server-url", "server_url"), ("--profile", "profile"), 
 # printed through `sdk_words`.
 SDK_OPTIONS: Final = (("--org", "org"), ("--server", "server_url"), ("--profile", "profile"))
 # For a printed command that takes no `--org` as the org of a call: `loom login`
-# (`login_words`), where it selects a cell, and a `loom call` whose fields name the org.
+# (`login_words`), where it selects a cell, a `loom call` whose fields name the org, and
+# `loom erasure status`, addressed by an id.
 SDK_SERVER_OPTIONS: Final = SDK_OPTIONS[1:]
 # The rows that carry a server address, by either side of the row: the option's
 # spellings, and the names a command's parsed arguments hold a server under.
@@ -972,15 +973,15 @@ def _profile_read(args: object) -> str:
 
 
 def sdk_words(args: object, options: Sequence[tuple[str, str]] = SDK_OPTIONS) -> list[str]:
-    """`session_words` for a printed `loom call` or `loom proposals`. A run given
-    `--profile` names the profile, whose session names its server, and so does a run
-    signed by the session of the profile it read from `LOOM_PROFILE` (`connect` keeps
-    the name), beside the `--server-url` it was given. Any other run given no
-    `--server-url` names the server `connect` resolved, unless that command, given no
-    `--server`, resolves the same one from the default profile's stored session or the
-    default. A server from the config file or the `.env` file is named: the shell the
-    line runs in need not read the same files, nor hold the `LOOM_BASE_URL` or
-    `LOOM_PROFILE` of this run."""
+    """`session_words` for a printed command of the SDK (`loom call`, `loom proposals`,
+    `loom erasure status`). A run given `--profile` names the profile, whose session
+    names its server, and so does a run signed by the session of the profile it read
+    from `LOOM_PROFILE` (`connect` keeps the name), beside the `--server-url` it was
+    given. Any other run given no `--server-url` names the server `connect` resolved,
+    unless that command, given no `--server`, resolves the same one from the default
+    profile's stored session or the default. A server from the config file or the `.env`
+    file is named: the shell the line runs in need not read the same files, nor hold the
+    `LOOM_BASE_URL` or `LOOM_PROFILE` of this run."""
     if getattr(args, "profile", None):
         return session_words(args, options)
     profile = str(getattr(args, "profile_signed", None) or "")

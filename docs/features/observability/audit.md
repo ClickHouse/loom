@@ -189,14 +189,14 @@ these rows as a viewer, gets other values from their own calls, and the same add
 on two namespaces gives two values. Rows written before and after a rotation of the root
 secret no longer match. The row holds nothing of the answer: any viewer of the namespace
 reads it, and a count of the spellings answered would tell, for a call of one spelling,
-whether that address is a member's. The ledger row of the same call (`loom.agent_events`)
-is not keyed: it keeps an unkeyed digest of the call's arguments (`args._sha256`), which
-leaves out the org and the namespace, so one call gives one digest on every namespace and
-in every org. `erasure.export` returns those ledger rows with their `args`, the digest
-included, to an admin of the namespace (scope `namespace`) and to an org admin (scopes
-`user_id` and `namespace_list`), as a ClickHouse grant on the table does. Such a reader can
-test a guessed call against it offline, such as a call of one guessed address, with no
-`grants.resolve` call and no audit row but the export's own.
+whether that address is a member's. The ledger row of the same call (`loom.agent_events`),
+which `erasure.export` returns with its `args` to an admin of the namespace (scope
+`namespace`) and to an org admin (scopes `user_id` and `namespace_list`), keeps nothing of
+the spellings. The input marks `subjects` `LEDGER_HIDDEN`, so the row's `args` and their
+unkeyed digest (`args._sha256`) are built without it and without every argument the op
+does not declare (`server.observability.event_args.read_args`). A call that sends no other
+argument has no `_sha256` at all, so no ledger row holds a value a guessed address can be
+tested against offline.
 
 ## The row
 

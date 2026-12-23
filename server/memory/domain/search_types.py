@@ -152,7 +152,7 @@ class SearchQuery:
     lexical_compounds: tuple[str, ...] = ()
     # Decayed-reinforcement boost: weight * log1p(reinforcement_count-1) *
     # exp(-days_since_last_reinforced / half_life), capped. 0 disables. Makes
-    # recall + positive-outcome signals feed ranking, and fade over time.
+    # reported use and evidence feed ranking, and fade over time.
     reinforcement_weight: float = 0.0
     # Rank-relative recency over the fused pool on a
     # recency-intent query; 0.0 = off.

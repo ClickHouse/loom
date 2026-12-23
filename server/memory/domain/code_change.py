@@ -17,6 +17,11 @@ Under every policy, a memory that a search still serves ranks lower than its mat
 (`rank_down`) on its first page when its worst link is changed, unresolved or missing.
 A memory a person pinned, locked or verified is only flagged.
 
+`memory.verify` clears the marks of a memory made up to that moment (`standing`): every
+read then takes a changed, unresolved or missing link as `fresh`, for the rank and the
+visibility too, and `memory.get` alone still says where the check left its code. The
+stored link keeps its state, and a later change marks the memory again.
+
 A link that sits at another name or path than the memory was written against is named
 on the reads that serve its links (`relocation`, `note`) while the text still says the
 old name. Under every policy the link pass brings that text up to a rename or move a
@@ -48,9 +53,10 @@ from types import SimpleNamespace
 from typing import Any, Final, Literal, get_args
 
 from server.core.datetimes import UNIX_EPOCH, to_naive_utc
+from server.core.hashing import hash_text
 from server.memory.domain.lock import effective_mode
 from server.memory.domain.search_types import TIER_COMPONENTS
-from server.memory.domain.trust import verification_state
+from server.memory.domain.trust import attests, verification_state
 
 # a served link's states from best to worst: a memory shows its worst link's
 CodeState = Literal["fresh", "moved", "changed", "unresolved", "missing"]
@@ -96,6 +102,55 @@ def mark_time(was: Mapping[str, Any], link: Mapping[str, Any], now: datetime) ->
     return marked_at(was) if same else now
 
 
+def clear_times(head: Mapping[str, Any]) -> tuple[datetime | None, datetime | None]:
+    """When somebody last said that the memory `head` (a head, with `sha`, or a read's row,
+    with `content_sha256`) is still true, and when the attestation that binds its current
+    text was made; None for one it does not have."""
+    sha = hash_text(head.get("content_sha256") or head.get("sha"))
+    bound = attests(head.get("verified_by"), head.get("verified_sha256"), sha)
+    return head.get("confirmed_at"), head.get("verified_at") if bound else None
+
+
+def standing(
+    links: Sequence[Mapping[str, Any]], confirmed_at: datetime | None, verified_at: datetime | None
+) -> list[dict[str, Any]]:
+    """The link rows `links` as a read shows them, in their order: a stale mark made no
+    later than the last time somebody said the memory is still true (`clear_times`) is
+    cleared. Its link reads `fresh` with `confirmed`, and keeps the state the last check
+    left under `stored_state`; a changed callee marked by then is left out. A mark of the
+    same second counts as seen. The stored links do not change."""
+    until = max((to_naive_utc(t) for t in (confirmed_at, verified_at) if t), default=None)
+    out = []
+    for a in links:
+        cleared = until is not None and a["state"] in STALE and marked_at(a) <= until
+        callees = [d for d in a["deps_changed"] if until is None or d["at"] > until]
+        out.append(
+            {
+                **a,
+                "confirmed": cleared,
+                "deps_changed": callees,
+                # the callees past the listed ones are older than those
+                "deps_more": a["deps_more"] if len(callees) == len(a["deps_changed"]) else 0,
+                **(_CLEARED | {"stored_state": a["state"]} if cleared else {}),
+            }
+        )
+    return out
+
+
+_CLEARED: Final = {"state": "fresh", "changed_since": ""}
+
+
+def confirmed(link: Mapping[str, Any]) -> bool:
+    """Whether `standing` cleared the mark of `link`."""
+    return bool(link.get("confirmed"))
+
+
+def located(link: Mapping[str, Any]) -> bool:
+    """Whether `link` is at a definition or file, so that its path, name and lines are
+    current. Clearing a mark finds no code: a link whose code is gone still is at none."""
+    return (link.get("stored_state") or link.get("state")) in LOCATED
+
+
 def shown(state: str) -> str:
     """The state a `context.pack` memory line or a `memory.for_file` line shows for a
     memory in `state`: '' for `fresh`, the one state a reader has nothing to do about,
@@ -138,7 +193,7 @@ def relocation(link: Mapping[str, Any]) -> tuple[str, str] | None:
     path or name; None for one where it was written, renamed back, or not found."""
     was = written_as(link)
     here = (str(link.get("path") or ""), str(link.get("qualified_name") or ""))
-    if link.get("state") not in LOCATED or not was[0] or was == here:
+    if not located(link) or not was[0] or was == here:
         return None
     return was
 

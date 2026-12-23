@@ -61,6 +61,9 @@ class Move[R: FollowRow]:
     # for a link that enters a stale state, the newest commit that changed its code, where
     # its `changed_since` is the first; '' when the history cannot tell
     latest: str = ""
+    # for a link that stays `changed` over another text, the commit of that edit, where its
+    # `changed_since` is the first edit's
+    edited_at: str = ""
 
 
 @dataclass(frozen=True)

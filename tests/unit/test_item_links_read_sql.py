@@ -1,10 +1,12 @@
 """The links read's statements on clickhouse-local over the production tables: each key's
 rows in key order, a page past the one before, the newest version of each assertion,
-the owner namespaces and the one authority rule; and the index analysis of each read,
-which prunes by its key and starts a later page at its position's granule."""
+the owner namespaces and the one authority rule, the rows live and holding at a past
+time and the aliases each item owns; and the index analysis of each read, which prunes
+by its key and starts a later page at its position's granule."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -165,23 +167,49 @@ async def test_a_downgraded_extractor_is_served_as_a_lead(tmp_path: Path) -> Non
     }  # fmt: skip
 
 
-async def test_an_item_is_linked_by_the_aliases_it_asserts_for_itself(tmp_path: Path) -> None:
-    """Fails when an item takes every alias it asserts: one it asserts for another item
-    would link it by that item's address."""
+async def test_end_rows_as_of_reads_the_rows_live_then_and_holding_then(tmp_path: Path) -> None:
     ch = item_link_rows.kept(tmp_path)
+    hour = timedelta(hours=1)
+
+    def at(to: str, asserted: timedelta, *, version: int = 1, **kw: Any) -> dict[str, Any]:
+        removed = kw.pop("removed_after", None)
+        a = LinkAssertion(
+            "references", SEED, to, Basis.STATED, Authority.STRONG, "stated:text", **kw
+        )
+        return link_row(
+            ItemRef(ORG, "pub", SEED, 1), a, writer("ana"), asserted_at=AT + asserted,
+            version=version, removed_at=None if removed is None else AT + removed,
+        )  # fmt: skip
+
     await insert(
         ch,
-        "loom.address_aliases",
+        "loom.item_links",
         [
-            item_link_rows.alias(SEED, "kb://old/seed.md", SEED),
-            item_link_rows.alias(SEED, "kb://old/other.md", "kb://docs/other.md"),
-            item_link_rows.alias(SEED, "kb://gone/seed.md", SEED, removed=True),
+            at("kb://docs/early.md", timedelta(0)),
+            at("kb://docs/late.md", 2 * hour),
+            at("kb://docs/gone.md", timedelta(0)),
+            at("kb://docs/gone.md", timedelta(0), version=2, removed_after=hour),
+            at("kb://docs/window.md", timedelta(0), valid_from=AT + 4 * hour,
+               valid_to=AT + 6 * hour),
         ],
-    )
+    )  # fmt: skip
 
-    got = await store.owned_alias_addresses(ORG, {("pub", SEED): [SEED]}, ch=ch)
+    async def seen(when: timedelta, *, holding: bool = False) -> set[str]:
+        t = AT + when
+        rows = await read(ch, at=t, valid_at=t if holding else None)
+        return {r.other_address.removeprefix("kb://docs/") for r in rows}
 
-    assert got == {("pub", SEED): ["kb://old/seed.md"]}
+    assert await seen(-hour) == set()
+    # Retracted an hour in: live before, gone after; the newest version is the one tested.
+    assert await seen(hour / 2) == {"early.md", "gone.md", "window.md"}
+    assert await seen(3 * hour) == {"early.md", "late.md", "window.md"}
+    # Holding then: an open end holds at any time, a window only inside it.
+    assert await seen(3 * hour, holding=True) == {"early.md", "late.md"}
+    assert await seen(5 * hour, holding=True) == {"early.md", "late.md", "window.md"}
+    assert await seen(6 * hour, holding=True) == {"early.md", "late.md"}
+    assert {r.other_address for r in await read(ch)} == {
+        "kb://docs/early.md", "kb://docs/late.md", "kb://docs/window.md"
+    }  # fmt: skip
 
 
 async def test_source_kinds_reads_by_name_and_by_id(tmp_path: Path) -> None:

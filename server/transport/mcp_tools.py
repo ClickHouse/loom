@@ -76,6 +76,7 @@ from server.operations.toolsets import (
     toolset_parts,
 )
 from server.settings.catalog import LINKS_EXPAND_CEILING
+from server.transport.code_answers import ABSTAIN_REPO_NOT_INDEXED, ABSTAIN_UNKNOWN_NAMESPACE
 from server.transport.lean_results import lean_search_result
 from server.transport.mcp_config import (
     _DESTRUCTIVE_NAME_TOKENS,
@@ -133,6 +134,7 @@ from server.transport.mcp_schemas import (
     strip_model_docstring,
     structured_output_schema,
 )
+from server.transport.schema_empty import without_empty_values
 
 log = logging.getLogger(__name__)
 
@@ -342,6 +344,18 @@ def search_output_schema() -> dict[str, Any]:
     return schema
 
 
+def _op_output_schema(op: Operation) -> dict[str, Any]:
+    """The `outputSchema` of an op's tool."""
+    schema = structured_output_schema(op.output_model)
+    if op.name == "code.search":
+        # The transport may answer in place of the op, with codes the op does not have.
+        schema["properties"]["abstain_code"]["enum"] += [
+            ABSTAIN_REPO_NOT_INDEXED,
+            ABSTAIN_UNKNOWN_NAMESPACE,
+        ]
+    return schema
+
+
 def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
     return [
         dict(LOOM_OP_DESCRIPTOR),
@@ -411,7 +425,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": list(get_args(SearchInput.model_fields["recipe"].annotation)),
                         "default": "",
                         "description": (
-                            "Retrieval profile. Empty is Loom's default; fast is cheapest, "
+                            "Retrieval profile. Leave it out for Loom's default; fast is cheapest, "
                             "quality widens hybrid recall, verbatim/code favor lexical matches."
                         ),
                     },
@@ -645,6 +659,7 @@ def _context_description(op_name: str) -> str:
         CONTEXT_TOOL_DESCRIPTIONS[op_name]
         .replace("{top_k_max}", str(settings.search_top_k_max))
         .replace("{items_max}", str(settings.knowledge_fetch_max_items))
+        .replace("{seeds_max}", str(settings.knowledge_links_traverse_max_seeds))
         .replace("{calls_max}", str(settings.live_query_max_calls))
         .replace("{result_mib}", str(settings.live_result_max_bytes // 2**20))
         .replace("{handle_ttl_s}", str(settings.live_handle_ttl_s))
@@ -1086,7 +1101,7 @@ async def _tools_descriptor(
             "inputSchema": input_schema,
         }
         if profile == "full":  # the one profile that sends it
-            descriptor["outputSchema"] = structured_output_schema(op.output_model)
+            descriptor["outputSchema"] = _op_output_schema(op)
         descriptors.append(descriptor)
     if not is_assistant(toolset) and (not code_only or context):
         descriptors.extend(
@@ -1099,6 +1114,8 @@ async def _tools_descriptor(
     )
     _with_result_size_hints(descriptors)
     _name_ops_in_descriptors(descriptors, listed, writes=writes, full=profile == "full")
+    for d in descriptors:
+        d["inputSchema"] = without_empty_values(d["inputSchema"])
     return apply_schema_profile(descriptors, profile)
 
 

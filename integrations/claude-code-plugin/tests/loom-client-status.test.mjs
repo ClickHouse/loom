@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { hostEnv, withEnv } from "./host-env.mjs";
+import { hostEnv, withEnv, withTmpdir } from "./host-env.mjs";
 
 import { execFileSync } from "node:child_process";
 import http from "node:http";
@@ -13,6 +13,8 @@ import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { TEST_QUERY, pointersStatus } from "../lib/pointers-status.mjs";
 import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
 import { syncGapLine } from "../lib/instructions.mjs";
+import { processIdentity, publishProject } from "../lib/mcp-project.mjs";
+import { noteAdded, noteCall } from "../lib/recall-gate.mjs";
 import { askedStatePath, repoIdentity } from "../lib/loom-client.mjs";
 import { writeJsonFile } from "../lib/tmp-state.mjs";
 
@@ -240,10 +242,10 @@ test("the source line warns when the MCP header helper sends another token than 
 });
 
 /** The status script of `plugin` run as a process in a scratch home that
- *  holds `config`. `hookEnv`: what the SessionStart hook of the Claude Code
+ *  holds `config` and what `setup(home)` leaves there. `hookEnv`: what the SessionStart hook of the Claude Code
  *  copy saw and saved there. `checkout`: {root, entry}, the folder it runs
  *  in and the lookup the hooks cached for it. */
-async function statusProcess(plugin, config, env, hookEnv = {}, checkout = {}) {
+async function statusProcess(plugin, config, env, hookEnv = {}, checkout = {}, setup = () => {}) {
   const { spawn } = await import("node:child_process");
   const { saveInstall } = await import("../lib/plugin-options.mjs");
   const script = fileURLToPath(new URL(`../../${plugin}/bin/loom-client-status.mjs`, import.meta.url));
@@ -255,6 +257,7 @@ async function statusProcess(plugin, config, env, hookEnv = {}, checkout = {}) {
   const asked = { serverUrl: "http://127.0.0.1:9", token: config.token };
   if (checkout.entry) writeCache(checkout.root, checkout.entry, home, asked);
   if (checkout.sync) writeJsonFile(askedStatePath("instructions-sync", checkout.root, home, asked), checkout.sync);
+  setup(home);
   try {
     return await new Promise((resolve) => {
       const child = spawn(process.execPath, [script], {
@@ -941,6 +944,34 @@ test("pointers: a lookup or a search the server does not answer warns, and no to
     ["WARN", "not checked: the server, token and auth checks above must pass first"],
   );
   assert.deepEqual(none.ops(), []);
+});
+
+test("this session's recall", async () => {
+  const config = { url: "http://127.0.0.1:9", token: token(Math.floor(Date.now() / 1000) + 3600) };
+  const line = async (setup, env = {}) =>
+    JSON.parse(await statusProcess("claude-code-plugin", config, env, {}, {}, setup)).checks.find(
+      (c) => c.name === "recall",
+    );
+  // The session is the one SessionStart published for the client's process: here, this test's.
+  const publish = (home) =>
+    publishProject({ cwd: home, session_id: "s1" }, { client: processIdentity(process.pid), tmp: home });
+  const recalled = (home) =>
+    withTmpdir(home, () => {
+      noteCall("s1", { kind: "prompt", answered: true });
+      noteAdded("s1", { kind: "prompt", notes: 2 });
+    });
+  const both = (home) => {
+    publish(home);
+    recalled(home);
+  };
+  assert.deepEqual(await line(both), {
+    name: "recall",
+    grade: "PASS",
+    detail: "Recall this session: 2 notes added.",
+  });
+  assert.equal(await line(recalled), undefined, "no session is found");
+  assert.equal(await line(publish), undefined, "nothing happened");
+  assert.equal(await line(both, { LOOM_MODE: "code" }), undefined);
 });
 
 test("status names the memory-free subagents of the variable, else of the option a session saved, and prints no line without one", async () => {

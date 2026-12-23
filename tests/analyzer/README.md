@@ -27,7 +27,8 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      optional field with a typed dummy) + the plane repositories
   knowledge_sources.py
                      checked sources: mirror access reads, chunk and search-candidate
-                     statements, document reads and discovery, source history
+                     statements, document reads and discovery, source history,
+                     item link end and alias reads
   workers.py         pure *_sql builders and constants, recall builder, worker passes,
                      admin readers, boot reads
   tracker.py         tracker links, daily roll-up, backport report and record-vector readers

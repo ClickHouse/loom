@@ -1178,7 +1178,8 @@ when its rule is `approval` and its directory row is a repository's. `code.repos
 lists any repository, whatever its rule, to its members and requesters; to a caller who
 may not read it, it lists none whose directory row is missing, deleted or unread. Over
 MCP, a code or tracker tool that names a restricted repository the caller may not read,
-by its namespace, its repository or a near name, gets `UNKNOWN_NAMESPACE` unless
+by its namespace, its repository or a near name, gets the answer of an unknown name
+([MCP](../../reference/mcp.md#code-reads-that-find-nothing)) unless
 `code.repos` lists it to the caller. A name that does not exist gets the same answer,
 except for a token whose claim covers every namespace or names that one, whose call on a
 name that does not exist runs. A

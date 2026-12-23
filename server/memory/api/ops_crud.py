@@ -59,7 +59,7 @@ from server.memory.app.handlers import (
     handle_memory_delete,
     handle_memory_delete_version,
     handle_memory_get,
-    handle_memory_get_by_id,
+    handle_memory_get_by_id_op,
     handle_memory_pin,
     handle_memory_touch,
     handle_memory_unpin,
@@ -72,7 +72,7 @@ from server.memory.app.query import (
 from server.memory.app.read_receipts import memory_list_items, records_receipts
 from server.memory.app.restore import handle_memory_restore
 from server.memory.app.update import handle_memory_update, handle_memory_update_by_id
-from server.memory.app.verify import handle_memory_verify
+from server.memory.app.verify import handle_memory_verify, verify_audit_subject
 from server.memory.app.write import handle_memory_set
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
@@ -232,7 +232,7 @@ memory_get_by_id = Operation(
     name="memory.get_by_id",
     input_model=MemoryGetByIdInput,
     output_model=MemoryGetByIdOutput,
-    handler=records_receipts()(handle_memory_get_by_id),
+    handler=records_receipts()(handle_memory_get_by_id_op),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -310,6 +310,7 @@ memory_verify = Operation(
     # An attestation is a statement about truth made by a named actor —
     # the audit row is the record of who said so.
     audit=True,
+    audit_subject=verify_audit_subject,
     # A transport may fill `namespace` on a call by memory_id, so the transport
     # authorizes none; the handler authorizes the named namespace for a key and the
     # id's own namespace for an id. `row_scoped` admits a token scoped to namespaces

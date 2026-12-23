@@ -546,11 +546,13 @@ coverage projection. No statement is added per turn.
   pass that read its candidates before the pause landed may still ask the source once.
 - **Live legs.** A live search leaves a paused connected source out and answers it
   `unavailable` when the request names it; a fresh read answers `unavailable`
-  (`fresh._refusal`, after the connected-owner check, so another person still reads
-  `not_permitted`). So a permission recheck serves the hit as last synced and names it
-  in `recheck_unavailable`, and a copy past the source's recheck age is withheld as
-  `recheck_unavailable`, as for a source that gives no answer. A live leg is an upstream
-  call like a turn's, and a pause is used when the upstream must not be called.
+  (`fresh._reread`, after every refusal of the read, so another person, a read for an
+  audience and a copy whose reader reads no access list still read `not_permitted` or
+  `no_binding`, as for an unpaused source). So a permission recheck serves the hit as
+  last synced and names it in `recheck_unavailable`, and a copy past the source's
+  recheck age is withheld as `recheck_unavailable`, as for a source that gives no
+  answer. A live leg is an upstream call like a turn's, and a pause is used when the
+  upstream must not be called.
 - **Copies.** A pause stops no clock, and a paused source takes no listing. A mirrored
   source's copies are served only while its last listing started within
   `knowledge_source_acl_stale_seconds` (`ReadPlan.listing_current`), so a pause longer
@@ -565,11 +567,11 @@ coverage projection. No statement is added per turn.
   the freshness gauges leave it out.
 - **Governance.** A pause and a resume are a namespace admin's, sent alone
   (`paused_alone`, or the other change's own reason when it is one set alone), and a
-  crawl source's need its current operator too, judged again on the row read under the
-  sources lease. The row's governed write records the field `sync_paused`, a pause as
-  restrictive and a resume as widening, and the update's audit row names `paused`. A
-  connected item update writes over the row it reads under its publication guard, so a
-  pause stored during its probe is kept.
+  crawl source's need its current operator too, as every change of one does. The row's
+  governed write records the field `sync_paused`, a pause as restrictive and a resume as
+  widening, and the update's audit row names `paused`. A connected item update writes
+  over the row it reads under its publication guard, so a pause stored during its probe
+  is kept.
 
 An act that names the source (an item update's probe, `check`, `push_configure`, a
 credential rotation's probe) calls the upstream as it does for any source. So does a
@@ -2680,7 +2682,10 @@ the public fallback. No reranking provider receives the provisional pools.
   with agent and operation `-`. `sql_v1_agent_events` and the signed
   `analysis_agent_events` view mask every field that can depend on an admitted item
   before predicates run: model, tokens, cost, work, `llm_calls`, success, error code
-  and status class. Trusted budget and history-policy reads cover both streams too.
+  and status class, and the view's `returned_items` and `error_class`, which it computes
+  from the masked argument map and which read NULL and '' on a marked row; the view's
+  `mirror_marked` names the row as marked. Trusted budget and history-policy reads cover
+  both streams too.
   User erasure scrubs both stores under `agent_events.scrub`; the private store has
   the ordinary ledger's retention and tiering policy. The
   [storage cutover](rolling-upgrades.md#analyst-event-storage-cutover) preserves

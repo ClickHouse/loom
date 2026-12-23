@@ -410,9 +410,7 @@ async def test_decisions_for_paths_merges_paths_worst_state_and_orders_constrain
     assert "(its code changed" in rows[1]["line"]
     # one read per path, in the trunk
     assert [i.path for i in seen] == ["src/a.cpp", "src/b.cpp"]
-    assert all(
-        i.namespace == "code-widgets" and i.extra_namespaces == ["code-widgets"] for i in seen
-    )
+    assert all(i.namespace == "code-widgets" and i.extra_namespaces == [] for i in seen)
     # conflicted rows are live: memory.for_file shows them, so the check reads them too
     assert all(i.tags == [] and i.include_conflicted for i in seen)
     # each path reads up to memory.for_file's ceiling; the cut is made after the merge
