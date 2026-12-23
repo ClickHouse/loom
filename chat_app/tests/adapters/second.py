@@ -58,6 +58,12 @@ class SecondPlatform:
     def scopes_used(self) -> frozenset[str]:
         return frozenset()
 
+    async def granted_scopes(self) -> frozenset[str]:
+        return frozenset()
+
+    def down_for(self) -> float:
+        return 0.0
+
     def emit(self, event: PlatformEvent) -> None:
         self._queue.put_nowait(event)
 

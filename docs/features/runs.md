@@ -4,8 +4,8 @@ A run is one execution of a task, such as "triage issue 1234". `run.begin` opens
 agent passes that id on its writes (`memory.set`, `memory.update`, `observe.record`); `run.complete` closes it with
 a status, the memories the agent relied on, and optionally a reflection. A body `run_id` on a read (`memory.search`,
 `memory.ask`) filters to the run's own rows, so reads are labelled instead: by the `X-Loom-Run-Id` header over HTTP
-(`run_scope` in the Python SDK), and by the session's run over MCP, which a run opened there records
-([MCP sessions](#mcp-sessions)). A memory that a successful run relied on
+(`run_scope` in the Python SDK), and by the session's run over MCP, which a run opened there records, unless an SDK's
+connection claims a run of the caller ([MCP sessions](#mcp-sessions)). A memory that a successful run relied on
 ranks higher next time; one that a failed run relied on loses the boost it earned.
 
 While it is active, a run also carries a live state its client reports: the repository
@@ -2186,8 +2186,8 @@ worker closes such a run once no request has named it for
   a run when its request ledger row carries the run's id, under any token and in any
   namespace: a `run_id` in the body, or the `X-Loom-Run-Id` header over HTTP. Over MCP
   a read is labelled with the session's run, so there only a call that passes the
-  run's `run_id`, or a `decision.record` that takes the run `X-Loom-Run-Id` claims,
-  names it.
+  run's `run_id`, a `decision.record` that takes the run `X-Loom-Run-Id` claims, or a
+  call of an SDK's connection that takes it, names it.
 - **What the close records.** `status` is `completed` and `metadata.closed_by` is
   `idle`. The close judges nothing: its outcome is `none`, so no memory is credited, and
   the run's memories are kept whatever `LOOM_MEMORY_RUN_COMPLETE_RETAIN` says.
@@ -2212,8 +2212,9 @@ deployment that runs no background workers anywhere closes none.
 ## MCP sessions
 
 An MCP session gets an implicit run without asking: its first run-scoped tool
-call begins one, and `DELETE /mcp` or the `mcp_session_run_sweep` worker closes
-it (see [MCP](../reference/mcp.md)). A call is run-scoped when its op takes a
+call that does not take a claimed run (below) begins one, and `DELETE /mcp` or the
+`mcp_session_run_sweep` worker closes it (see [MCP](../reference/mcp.md)). A call is
+run-scoped when its op takes a
 `run_id` (`run.*` and `code.*` apart), or when it is a read that writes a
 [read receipt](../architecture/read-receipts.md), so a session that only reads
 documents has a run too. The startup recall an `initialize` makes begins none, so a
@@ -2242,6 +2243,26 @@ run's own namespace. A positive check is kept for 60 seconds for the caller's MC
 so a decision recorded in that window can carry a run that closed in it. A connection
 without the header, such as the Codex plugin's, names its run with `run_id`; over HTTP a
 `decision.record` carries only the `run_id` it names.
+
+A connection that declares `x-loom-caller-type: sdk`, as the SDKs' toolset helper
+(`agent.tools(toolset=...)`) does, takes the claimed run on every call that names no run
+or names the claimed one, as the helper's writes do, on the same check: the call's ledger
+rows, receipts and exposure rows are filed under it, and a write the session's run would
+be stamped into carries it instead, as the same call over HTTP would. A read's input is
+left as it is, since a `run_id` there filters. Such a
+connection keeps a negative answer for the same 60 seconds, so a claim that does not hold,
+such as a run of another namespace or one that closed, is read once a minute rather than on
+every call; a decision checks a negative answer again. Negative answers are kept apart
+from the runs that hold, in a smaller cache, so a connection that claims a new run on each
+call never pushes another caller's run out. Any other caller type, such as the
+`agent` the coding-agent plugins declare on their tool calls, keeps the session's run on
+every call but a decision.
+
+A call that takes the claimed run, a decision or a call of an SDK's connection, begins no
+session run: the session's run exists for the calls that fall back to it. A toolset
+helper whose claim holds therefore leaves no empty `mcp-` run behind, its writes that
+name the claimed run included, and the first call whose claim does not hold, that claims
+none or that names another run, begins the session's run.
 
 `run.begin` over MCP opens a second run under an id of its own, which the
 agent passes on its writes. A `run_id` on a read filters to the run's own rows,

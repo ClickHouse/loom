@@ -527,6 +527,44 @@ What an agent framework holds between turns:
   the configured namespace and user scope, resolves the key across writing agents
   and sessions, and preserves ambiguity and hash-precondition refusals. The default six tools
   do not include `loom_update`.
+- `bot.tools(toolset="context")` returns a `ToolsetTools`: the tools the server's MCP
+  listing carries on `toolset` (`context`, or a `+` union such as `core+context`), each
+  call run as an MCP `tools/call`. The session, run and audience rules are in
+  [a server toolset as the model's tools](../features/integrations/frameworks.md#a-server-toolset-as-the-models-tools).
+  - Options: `user_id`, `session_id`, `run_id`, `raise_errors` (default `False`),
+    `reply_chars` (the connection's reply budget, 1 to 1,000,000) and `client` (sent as
+    `X-Loom-Client`, default `"loom-sdk"`). `only`, `code_namespace` and
+    `max_result_chars` beside `toolset` raise, as do `raise_errors`, `reply_chars` and
+    `client` without it.
+  - `await tools.load()` (or `async with`) opens the session and reads the listing once,
+    and raises `NotAppliedError` on a server that does not name the toolset it serves.
+    A `load()` that fails ends the session it opened. `close()` ends the session,
+    logging a failure rather than raising it.
+  - `definitions(fmt)` gives the listed names, descriptions and input schemas as the
+    server sent them. `listing_sha256()` is the SHA-256 of `canonical_json` over each
+    tool's name, description and input schema, equal to the server's hash of the listing.
+    `instructions` is the text `initialize` answered with, the tools' guide and the
+    caller's profile, for the model's system prompt.
+  - `await execute(name, arguments, prompt_id=..., tool_call_id=...)` returns the text an
+    MCP client of the same connection reads, waiting as long as an HTTP call of the
+    tool's op does (130 s for `loom_query` while `timeout_s` is unset). A refusal returns
+    its text, or with `raise_errors=True` raises its typed error. An answer without a
+    field the call sent raises `NotAppliedError` in both modes.
+  - The Agent's name is the connection's MCP client name, which the server takes as its
+    agent; a name that is not lower-case letters, digits and hyphens, or that the server
+    aliases (`codex-mcp-client`), is logged as a warning. The Agent's namespace (on an op
+    the SDK knows, not a search, code or tracker op) and the scope's `user_id` and
+    `session_id` go into a call's arguments that leave them out.
+  - `run_id`, or else the enclosing `run_scope`'s or the Agent's automatic run, goes as
+    `X-Loom-Run-Id`, and into a write that names no run, as over HTTP.
+  - The audience of the innermost `with_audience` block around a call, else the Agent's
+    `audience`, goes into the `audience` argument of each call of an op that answers
+    content, since MCP refuses the header. With an audience, a call that runs no op the
+    SDK knows, such as `loom_activate` or a newer op by its own tool or through `loom_op`,
+    and `instructions` raise `LoomError`.
+  - The `tools=` argument of `loom_tools` (OpenAI Agents SDK, AG2) and `loom_toolset`
+    (Pydantic AI) takes a loaded helper in place of the verbs, and raises beside
+    `user_id`, `session_id`, `run_id`, `only` or `max_result_chars`.
 - `await bot.code.pointer_block(prompt, namespace="code-repo")` returns the code
   pointer block to put above a coding agent's task prompt, or `""`, built by the
   coding-agent plugins' rule: the same query, and the same gate and text for the same
@@ -649,16 +687,30 @@ system prompt of an agent with no plugin; `part="reference"` lists every plane.
 A bot registered to read as people (`delegation` on, a key in `LOOM_CLIENT_KEY_*`) gets a
 token that reads as one person from `agent.delegation`, a `DelegationClient`:
 
-- `await agent.delegation.token_for(person, *, client_state="", refused="")` answers a
-  `DelegatedToken` (`access_token`, `expires_at` in Unix seconds, `consent_expires_at`, and
-  `renewal_link` within the renewal notice). It hands out the cached token while it has
-  30 s left, and exchanges the person's refresh grant with a fresh proof of the bot's key
-  otherwise, or when `refused` is the token a call just answered 401 for. With no grant, or
-  one whose consent was revoked or ended, it raises `DelegationRequired` (an
-  `AuthInvalid`) whose `consent_link` the bot shows that person alone. `client_state` rides
-  through the approval to the return URL.
-- `await agent.delegation.redeem(code, person=person)` turns the `code` the approval sent
-  the return URL into the person's grant.
+- `await agent.delegation.token_for(person, *, audience=None, client_state="", refused="")`
+  answers a `DelegatedToken` (`access_token`, `expires_at` in Unix seconds,
+  `consent_expires_at`, `renewal_link` within the renewal notice, and `aud_principal`, the
+  audience the token is bound to). It hands out the cached token for the person and
+  `audience` while it has 30 s left, and exchanges the person's refresh grant with a fresh
+  proof of the bot's key otherwise, or when `refused` is the token a call just answered 401
+  for. With no grant, or one whose consent was revoked or ended, and no `audience` asked,
+  it exchanges a person assertion for a `person` that is an address, which an org admin's
+  group consent answers for a member of the group. Otherwise, or when no group consent
+  covers the person, it raises `DelegationRequired` (an `AuthInvalid`) whose
+  `consent_link` the bot shows that person alone, one that asks for `audience` when it was
+  asked. `audience` binds the token to one of the audiences the consent names, needed when
+  it names several; a group consent binds none. `client_state` rides through the approval
+  to the return URL.
+- `await agent.delegation.consent_link(person, *, audiences=(), client_state="")` answers a
+  consent link for `person`; `audiences` (`group:<id>`, `everyone`, `public`) binds every
+  token of the consent to one of them
+  ([a consent bound to audiences](../guides/tokens-and-grants.md#a-consent-bound-to-audiences)).
+- `await agent.delegation.redeem(code, person=person, audience=None)` turns the `code` the
+  approval sent the return URL into the person's grant.
+
+A server a release behind signs no audience and binds no token: `consent_link` with
+`audiences`, and `token_for` or `redeem` whose token is not bound to the `audience` asked,
+raise `NotAppliedError` and cache no token.
 
 The return URL is `LOOM_DELEGATION_RETURN_URL`, one of the bot's registered redirect URIs;
 `token_for` raises `ValueError` without one, and `AuthInvalid` for an agent with no bot key.

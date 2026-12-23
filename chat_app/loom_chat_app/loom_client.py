@@ -30,7 +30,7 @@ from loom.errors import LoomError
 from loom.machine import MachineLogin
 
 from loom_chat_app import inventory, logs
-from loom_chat_app.config import LoomConfig
+from loom_chat_app.config import RENEW_AHEAD_S, ChatAppConfig, ConfigError
 
 AGENT_NAME = "chat-app"
 # The header naming a person Loom has no account for, which a trusted caller asking as
@@ -38,10 +38,6 @@ AGENT_NAME = "chat-app"
 UNMAPPED_HEADER = "X-Loom-Unmapped-Person"
 # Seconds an OVERLOADED answer waits when Loom names no wait.
 OVERLOADED_WAIT_S = 5.0
-# Seconds before the app's token ends that it is renewed. Loom refuses an answer whose
-# token ends sooner than an answer may run, so a renewal five minutes ahead would leave
-# the token's last minutes refusing every question.
-RENEW_BEFORE_S = 960
 
 
 @dataclass(frozen=True)
@@ -241,15 +237,15 @@ def classify(f: LoomFailure, *, help_pointer: str, lease_ttl_s: int, backoff_s: 
 
 
 class LoomClient:
-    def __init__(self, cfg: LoomConfig) -> None:
-        self._cfg = cfg
+    def __init__(self, app: ChatAppConfig) -> None:
+        self._cfg = cfg = app.loom
         # One login per process, which renews the bot's token before it runs out.
         self._login = (
             MachineLogin(
                 str(cfg.url),
                 cfg.client_id,
                 key_file=str(cfg.key_file),
-                renew_before_s=RENEW_BEFORE_S,
+                renew_before_s=app.readiness.token_min_left_s + RENEW_AHEAD_S,
             )
             if cfg.key_file is not None
             else None
@@ -259,6 +255,16 @@ class LoomClient:
         self._agent = self._build_agent(None) if self._login is not None else None
         # Streams open on each agent: an agent replaced by a new token closes after its last.
         self._streams: dict[loom.Agent, int] = {}
+
+    @property
+    def bot_agent(self) -> loom.Agent:
+        """The agent on the bot's login, whose key a code redemption and a delegation
+        exchange prove. The config refuses delegation with a token file."""
+        agent = self._agent
+        if self._login is None or agent is None:
+            detail = "consented delegation needs the bot's key"
+            raise ConfigError("delegation_needs_key", "delegation.enabled", detail)
+        return agent
 
     def _build_agent(self, bearer: str | None) -> loom.Agent:
         """An agent on the bot's login, else on `bearer`, which is never blank. Either is
@@ -370,6 +376,18 @@ class LoomClient:
                 )
         except LoomError as e:
             raise LoomFailure.of(e, request_id) from e
+
+    async def health_ready(self, *, request_id: str) -> int:
+        """The status `/v1/health/ready` answers; `LoomFailure` when Loom answered an
+        error or could not be reached."""
+        try:
+            async with self._agent_now(request_id) as agent:
+                resp = await agent.transport.request(
+                    "GET", "/v1/health/ready", request_id=request_id
+                )
+        except LoomError as e:
+            raise LoomFailure.of(e, request_id) from e
+        return resp.status_code
 
     async def call(
         self,

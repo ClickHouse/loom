@@ -50,7 +50,7 @@ async def service(
     make_config: Callable[..., ChatAppConfig],
 ) -> AsyncIterator[tuple[ChatAppConfig, LoomClient]]:
     cfg = make_config(identity=SERVICE)
-    client = LoomClient(cfg.loom)
+    client = LoomClient(cfg)
     yield cfg, client
     await client.close()
 
@@ -139,7 +139,7 @@ async def test_under_refuse_the_live_check_asks_loom_nothing(
     make_config: Callable[..., ChatAppConfig], fake_loom: FakeLoom
 ) -> None:
     cfg = make_config()
-    client = LoomClient(cfg.loom)
+    client = LoomClient(cfg)
     try:
         await app.live_checks(cfg, client)
     finally:

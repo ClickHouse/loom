@@ -3041,6 +3041,11 @@ A reader sees a mirrored document when all of these hold:
    document's owning source read within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` (by
    its `source-id` tag), or that email's domain is in its `domains`, or its `anyone` is
    set.
+4. When the source sets a `recheck_after_s` and its last complete listing started longer
+   ago than that, the source, asked live for this reader once the read has closed its
+   mirror streams, admits the reader. A copy the source denies is left out, and one it
+   gives no answer for is withheld
+   ([a source's recheck age](../features/knowledge.md#a-sources-recheck-age)).
 
 Search and listing ask one thing more of a copy the list admits only through `domains`
 or `anyone`, an org-wide or link-shared one: unless the source sets `discover_org_wide`,

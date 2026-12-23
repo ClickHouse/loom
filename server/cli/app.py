@@ -13,6 +13,7 @@ from server.cli._apply import add_apply_flags
 from server.cli.access import _add_mint_token_parser, _add_revoke_token_parser, _cmd_claim_release
 from server.cli.authority_migrate import add_parser as _add_authority_parser
 from server.cli.cell import _add_cell_parser
+from server.cli.compliance_chain import add_parser as _add_compliance_parser
 from server.cli.dispatch import run_parsed
 from server.cli.doctor import (
     _DOCTOR_HELP,
@@ -323,9 +324,11 @@ def _add_sso_parsers(sub: Any) -> None:
 
 # Every subcommand `main` registers, in `loom --help` order (the order the
 # parsers are added is the order argparse lists them).
-# The SDK's commands (`SDK_COMMANDS`) come first in `loom --help`; the server package's
-# client and operator commands follow.
+# The server's `compliance` family comes first, so an SDK command of that name keeps the
+# server's parser (`add_login_parsers` skips it); the SDK's commands (`SDK_COMMANDS`)
+# follow, then the server package's client and operator commands.
 _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
+    _add_compliance_parser,
     add_login_parsers,
     _add_module_parsers,
     _add_reembed_parser,
@@ -362,15 +365,24 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
 
 def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else argv
+    if raw[:2] == ["compliance", "verify-chain"]:
+        # Routed before the SDK's names, which may come to hold `compliance`: this command
+        # reads the server's ClickHouse, so it takes the checkout's .env as every server
+        # command does.
+        from server.cli import compliance_chain
+        from server.cli._entrypoint import _load_dotenv_like_the_container
+
+        _load_dotenv_like_the_container()
+        return compliance_chain.main(raw[2:])
     if raw and raw[0] in SDK_COMMANDS:
         # Before the checkout's .env, which describes the server and would
         # otherwise override the user's own session (LOOM_API_KEY, LOOM_BASE_URL).
         return run_sdk_command(raw)
     parser = argparse.ArgumentParser(
         prog="loom",
-        description="Loom — vendor-neutral agent memory plane on ClickHouse. The SDK's "
-        "commands, from `login`, come first; the server package's client and operator "
-        "commands follow.",
+        description="Loom — vendor-neutral agent memory plane on ClickHouse. `compliance` "
+        "and the SDK's commands, from `login`, come first; the server package's client and "
+        "operator commands follow.",
     )
     parser.add_argument("--version", action="version", version=f"loom {_version()}")
     sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")

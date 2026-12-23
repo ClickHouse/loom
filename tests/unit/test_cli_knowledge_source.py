@@ -50,6 +50,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"item": [], "remove_item": [], "kind_option": [], "rolling_days": None}
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
+    base |= {"recheck_after_s": None}
     return SimpleNamespace(**(base | kw))
 
 

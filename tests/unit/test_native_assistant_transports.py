@@ -902,14 +902,17 @@ def test_native_host_calls_loom_before_the_first_model_turn(monkeypatch):
             invoked.append(operation)
             return _Out()
 
+        tool = "loom_" + name.replace(".", "_")
+        # The search's own input model: the reply budget's parker for a search reads it.
         operation = replace(
             mcp_call.TOOLS_BY_NAME["loom_test_refusal_probe"],
             name=name,
+            input_model=mcp_call.TOOLS_BY_NAME[tool].input_model,
             handler=handler,
             idempotent=True,
             required_role=Role.VIEWER,
         )
-        monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_" + name.replace(".", "_"), operation)
+        monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, tool, operation)
 
     async def readable(auth, org, ns):
         assert auth.subject == principal.subject

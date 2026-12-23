@@ -400,6 +400,44 @@ still uses the Agent's namespace. Code results remain valid JSON under `maxResul
 with explicit omissions. See [code tools](../guides/code-tools.md) for request bounds,
 model guidance and uncertainty.
 
+`bot.tools(scope, { toolset, raiseErrors, replyChars, client })` returns a
+`ToolsetTools`: the tools the server's MCP listing carries on `toolset` (`context`, or a
+`+` union such as `core+context`), each call run as an MCP `tools/call`. The session, run
+and audience rules are in
+[a server toolset as the model's tools](../features/integrations/frameworks.md#a-server-toolset-as-the-models-tools).
+
+- Options: `replyChars` (the connection's reply budget, 1 to 1,000,000), `raiseErrors`
+  and `client` (sent as `X-Loom-Client`, default `loom-sdk`). `only`, `codeNamespace`
+  and `maxResultChars` beside `toolset` throw, as do `raiseErrors`, `replyChars` and
+  `client` without it.
+- `await tools.load()` opens the session and reads the listing once, and throws
+  `NotAppliedError` on a server that does not name the toolset it serves. A `load()`
+  that fails ends the session it opened. `close()` ends the session, logging a failure
+  rather than throwing it.
+- `definitions(format)` gives the listed names, descriptions and input schemas as the
+  server sent them. `listingSha256()` resolves to the SHA-256 of `canonicalJson` over
+  each tool's name, description and input schema, which equals the server's hash of the
+  listing. `instructions` is the text `initialize` answered with, the tools' guide and
+  the caller's profile, for the model's system prompt.
+- `execute(name, args, { promptId, toolCallId })` returns the text an MCP client of the
+  same connection reads, waiting as long as an HTTP call of the tool's op does (130 s
+  for `loom_query` while `timeoutMs` is unset). A refusal returns its text, or with
+  `raiseErrors` throws its typed error, picked by the refusal's code when it names no
+  status. An answer without a field the call sent throws `NotAppliedError` in both
+  modes.
+- The Agent's name is the connection's MCP client name, which the server takes as its
+  agent; a name that is not lower-case letters, digits and hyphens, or that the server
+  aliases (`codex-mcp-client`), is logged as a warning. The Agent's namespace (on an op
+  the SDK knows, not a search, code or tracker op) and the scope's `userId` and
+  `sessionId` go into a call's arguments that leave them out; `agentId` is refused.
+- The scope's `runId` goes as `X-Loom-Run-Id`, and into a write that names no run, as
+  over HTTP.
+- The Agent's audience (`withAudience`), else the client's `audience`, goes into the
+  `audience` argument of each call of an op that answers content, since MCP refuses the
+  header. With an audience, a call that runs no op the SDK knows, such as
+  `loom_activate` or a newer op by its own tool or through `loom_op`, and `instructions`
+  throw `LoomError`.
+
 `bot.pointerBlock(prompt, { namespace: "code-repo" })` returns the code pointer block
 to put above a coding agent's task prompt, or `""`, built by the coding-agent plugins'
 rule: the same query, and the same gate and text for the same answer. `topK` (1 to 5,
@@ -425,16 +463,30 @@ A bot registered to read as people (`delegation` on, a key in `LOOM_CLIENT_KEY_*
 client sends a `MachineLogin`) gets a token that reads as one person from a `Delegation`:
 `agent.delegation`, or `new Delegation(agentOrClient, { store, returnUrl })`.
 
-- `tokenFor({ person, clientState, refused })` resolves a `DelegatedToken` (`accessToken`,
-  `expiresAt` in epoch milliseconds, `consentExpiresAt`, and `renewalLink` within the
-  renewal notice). It hands out the cached token while it has 30 s left, and exchanges the
-  person's refresh grant with a fresh proof of the bot's key (`MachineLogin.clientAssertion()`)
-  otherwise, or when `refused` is the token a call just answered 401 for. With no grant, or
-  one whose consent was revoked or ended, it rejects with `DelegationRequired` (an
-  `AuthError`) whose `consentLink` the bot shows that person alone. One call per person
-  runs at a time, so concurrent turns share one exchange.
-- `redeem({ code, person })` turns the `code` the approval sent the return URL into the
-  person's grant.
+- `tokenFor({ person, audience, clientState, refused })` resolves a `DelegatedToken`
+  (`accessToken`, `expiresAt` in epoch milliseconds, `consentExpiresAt`, `renewalLink`
+  within the renewal notice, and `audPrincipal`, the audience the token is bound to). It
+  hands out the cached token for the person and `audience` while it has 30 s left, and
+  exchanges the person's refresh grant with a fresh proof of the bot's key
+  (`MachineLogin.clientAssertion()`) otherwise, or when `refused` is the token a call just
+  answered 401 for. With no grant, or one whose consent was revoked or ended, and no
+  `audience` asked, it exchanges a person assertion (`MachineLogin.personAssertion()`) for
+  a `person` that is an address, which an org admin's group consent answers for a member of
+  the group. Otherwise, or when no group consent covers the person, it rejects with
+  `DelegationRequired` (an `AuthError`) whose `consentLink` the bot shows that person
+  alone, one that asks for `audience` when it was asked. `audience` binds the token to one
+  of the audiences the consent names, needed when it names several; a group consent binds
+  none. One call per person runs at a time, so concurrent turns share one exchange.
+- `consentLink({ person, audiences, clientState })` resolves a consent link for `person`;
+  `audiences` (`group:<id>`, `everyone`, `public`) binds every token of the consent to one
+  of them
+  ([a consent bound to audiences](../guides/tokens-and-grants.md#a-consent-bound-to-audiences)).
+- `redeem({ code, person, audience })` turns the `code` the approval sent the return URL
+  into the person's grant.
+
+A server a release behind signs no audience and binds no token: `consentLink` with
+`audiences`, and `tokenFor` or `redeem` whose token is not bound to the `audience` asked,
+reject with `NotAppliedError` and cache no token.
 
 `returnUrl` defaults to `LOOM_DELEGATION_RETURN_URL`, one of the bot's registered redirect
 URIs. Grants and PKCE verifiers live in a `GrantStore` (`get`, `put` and `drop` by key, each
@@ -516,7 +568,9 @@ const receipts = await collect(auditReads(loom, { org, person: "ana@example.com"
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/ai-sdk` returns `AgentTools`
 as an AI SDK `ToolSet`, built with `tool()` and `jsonSchema()` from `ai`, an optional peer
-dependency (`ai` 7.x). See
+dependency (`ai` 7.x). `loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools`
+in their place, and throws beside a scope, `only`, `maxResultChars` or `codeNamespace`.
+See
 [Frameworks](../features/integrations/frameworks.md#ai-sdk).
 
 ## LangChain.js adapter
@@ -545,6 +599,8 @@ Writes need a nonempty namespace, and a ranked search asks for at most `searchTo
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/mastra` returns `AgentTools`
 as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer
 dependency (`@mastra/core` 1.83.x, whose dependencies need Node 22.22 or later).
+`loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools` in their place, and
+throws beside a scope or the verbs' options.
 `LoomMemoryStorage(agent, { resourceId, storeId? })` from the same entry point implements
 the native `MemoryStorage` domain. Bind one canonical end-user resource to each instance;
 it becomes the actual Loom `user_id` for threads, messages and resource working memory.
@@ -562,7 +618,8 @@ cloning, run fencing or atomic working-memory merge. See
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/openai-agents` returns
 `AgentTools` as function tools built with `tool()` from `@openai/agents`, an optional peer
-dependency. See [Frameworks](../features/integrations/frameworks.md#openai-agents-sdk).
+dependency. `loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools` in their
+place, and throws beside a scope or the verbs' options. See [Frameworks](../features/integrations/frameworks.md#openai-agents-sdk).
 
 ## Strands adapter
 

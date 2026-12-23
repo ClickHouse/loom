@@ -2983,6 +2983,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("audience", "audience"),
         ],
     ),
+    ("delegation.consent_link", &[("audiences", "audiences")]),
     (
         "erasure.list",
         &[("person_email", ""), ("reply_offset", "")],
@@ -44740,6 +44741,8 @@ impl AdminConsentSetInput {
 pub struct DelegationConsentLinkOutput {
     pub url: String,
     pub expires_at: String,
+    #[serde(default = "default_delegation_consent_link_output_audiences")]
+    pub audiences: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44760,6 +44763,12 @@ pub struct DelegationConsentLinkInput {
     )]
     pub client_state: Option<String>,
     pub code_challenge: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub audiences: Option<Vec<String>>,
 }
 impl DelegationConsentLinkInput {
     pub fn new(
@@ -44773,6 +44782,7 @@ impl DelegationConsentLinkInput {
             return_url: return_url.into(),
             client_state: None,
             code_challenge: code_challenge.into(),
+            audiences: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -44785,6 +44795,10 @@ impl DelegationConsentLinkInput {
     }
     pub fn client_state(mut self, client_state: impl Into<String>) -> Self {
         self.client_state = Some(client_state.into());
+        self
+    }
+    pub fn audiences(mut self, audiences: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.audiences = Some(audiences.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -44856,6 +44870,10 @@ pub struct DelegationRow {
     #[serde(default = "default_delegation_row_opted_out")]
     pub opted_out: bool,
     pub namespaces: Vec<String>,
+    #[serde(default = "default_delegation_row_audiences")]
+    pub audiences: Vec<String>,
+    #[serde(default = "default_delegation_row_audience_names")]
+    pub audience_names: Vec<String>,
     pub granted_at: String,
     pub expires_at: String,
     #[serde(deserialize_with = "required_nullable")]
@@ -65372,6 +65390,8 @@ pub struct KnowledgeSourceAccessRule {
     pub permission_lag_bound_s: Option<Integer>,
     #[serde(default = "default_knowledge_source_access_rule_capped")]
     pub capped: bool,
+    #[serde(default = "default_knowledge_source_access_rule_recheck_after_s")]
+    pub recheck_after_s: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70750,6 +70770,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub recheck_after_s: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceUpdateInput {
@@ -70798,6 +70824,7 @@ impl KnowledgeSourceUpdateInput {
             reads_as: None,
             dry_run: None,
             preview_sha256: None,
+            recheck_after_s: None,
             include_per_item: None,
         }
     }
@@ -71118,6 +71145,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
         self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
+    pub fn recheck_after_s(mut self, recheck_after_s: impl Into<Integer>) -> Self {
+        self.recheck_after_s = Some(Some(recheck_after_s.into()));
+        self
+    }
+    pub fn recheck_after_s_null(mut self) -> Self {
+        self.recheck_after_s = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -147613,6 +147648,9 @@ fn default_decision_review_queue_output_degraded() -> Vec<String> {
 fn default_admin_consent_list_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_delegation_consent_link_output_audiences() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_delegation_row_kind() -> DelegationRowKind {
     serde_json::from_str("\"person\"").expect("schema default")
 }
@@ -147621,6 +147659,12 @@ fn default_delegation_row_group() -> String {
 }
 fn default_delegation_row_opted_out() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_delegation_row_audiences() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_delegation_row_audience_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_delegation_list_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -150759,6 +150803,9 @@ fn default_knowledge_source_access_rule_permission_lag_bound_s() -> Option<Integ
 }
 fn default_knowledge_source_access_rule_capped() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_access_rule_recheck_after_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_add_output_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")

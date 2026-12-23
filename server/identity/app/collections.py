@@ -10,11 +10,17 @@ from typing import Any
 from server.auth import namespace_rows, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
+from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import account_change, collections_change
 from server.core import governance_journal, grant_cache, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import AuthInsufficientError, CollectionNameTakenError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    CollectionNameTakenError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import validate_namespace_name
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
@@ -414,10 +420,19 @@ async def _moved(
 
 
 async def handle_collection_list(input: CollectionListInput) -> CollectionListOutput:
-    """The collections the caller can read, by name, one page at a time."""
+    """The collections the caller can read, by name, one page at a time. A read they need
+    that failed without an outage leaves only the caller's own (`sharing.readable`):
+    answered 503, retryable, since a shorter list would read as every one it reads."""
     auth = current_auth()
     tree = await sharing.tree(input.org)
-    names = await sharing.readable(auth, input.org) if auth is not None else sorted(tree.parent)
+    if auth is None:
+        names = sorted(tree.parent)
+    else:
+        names, cut = await noting_failures(sharing.readable(auth, input.org))
+        if cut:
+            raise BackendUnavailableError(
+                "which collections you can read cannot be told yet", retryable=True
+            )
     names = [ns for ns in names if ns > (input.cursor or "")]
     page = names[: input.limit]
     if auth is None:

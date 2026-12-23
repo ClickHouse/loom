@@ -800,8 +800,17 @@ projection failures and changes none of these settings, and the admin uses the d
 `platform_admin` role, and every op of the `org`, `person` and `instance` groups whatever
 role it declares, is hidden from MCP, or reviewed with why an agent calls it
 (`tests/unit/test_mcp_org_admin_ops_hidden.py`). An op of another group that declares a
-lower role and asks an org admin's reach in its handler is outside that check:
-`erasure.request` for a user or a list of namespaces stays callable.
+lower role and asks an org admin's reach in its handler is outside that check.
+`erasure.request` is one, and it declares a field only a person gives
+(`Operation.person_fields`): over MCP it serves the `session` scope, and a call with
+`scope_type` `user_id`, `namespace`, `namespace_list` or `speaker` answers `OP_NOT_ON_MCP`
+naming the field, after the op's role check and before the handler runs, so no saga
+starts. Such an erasure deletes past the session an agent works in, and a person asks for
+it on the dashboard or with `loom erasure`. The ops that erase the namespace they remove
+(`collection.delete`, `code.repo.remove`, `code.repo.remove_all`) are hidden from MCP, so
+no call there starts an erasure wider than one session: a census walks every op's handler
+to the erasure saga and fails on one MCP serves that is not closed this way
+(`tests/unit/test_mcp_starts_no_wide_erasure.py`).
 
 What this does not stop: MCP is one transport. An agent that runs commands in a shell
 holding an org admin's `loom login` session acts as that admin, and `loom call` sends these
@@ -3879,7 +3888,10 @@ The `audit_verifier` worker recomputes the hash of every row once its window has
 closed, oldest window first under a durable watermark, and seals closed windows into
 `loom.audit_checkpoints`, chained by `prev_checkpoint_hash`, so a deleted row shows as a
 short recount. The chain is over windows because per-row chains fork under concurrent
-writers. An audit insert that fails is logged and fails only the two ops that depend on
+writers. A checkpoint also seals the window's read receipts and carries a note signed with
+the [audit key](#audit-key). An erasure and a revocation purge mark each receipt before
+they delete it and retention's reach is marked ahead of it, so a recount tells a lawful
+removal from tampering. An audit insert that fails is logged and fails only the two ops that depend on
 their record (a `memory.restore` that undoes a retirement, and `namespace.restore`;
 [audit limits](../features/observability/audit.md#limits-and-failure-modes)).
 Settings, the verifier's reports and offline verification are in

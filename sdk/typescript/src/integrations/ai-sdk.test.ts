@@ -1,6 +1,7 @@
 import { generateText, stepCountIs } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
+import { FakeMcp, LISTING, toolResult } from "../../test/fake-mcp.js";
 import { Agent } from "../agent.js";
 import { LOOM_TOOL_SPECS } from "../tools.js";
 import { loomTools } from "./ai-sdk.js";
@@ -61,6 +62,18 @@ describe("loomTools (AI SDK adapter)", () => {
     });
     await generateText({ model, tools: loomTools(agent, {}, { only: ["loom_recall"] }), prompt: "seat?" });
     expect(calls[0].body).toMatchObject({ query: "seat", top_k: 3 });
+  });
+
+  it("serves a loaded toolset helper's tools under their listed names", async () => {
+    const fake = new FakeMcp({ onCall: () => toolResult({ found: true }, "listed result") });
+    const agent = fake.agent();
+    const tools = await agent.tools({}, { toolset: "context" }).load();
+    const set = loomTools(agent, {}, { tools });
+    expect(Object.keys(set)).toEqual(LISTING.map((t) => t.name));
+    expect(await set.loom_search.execute?.({ query: "q" }, { toolCallId: "c1", messages: [] } as never)).toBe(
+      "listed result",
+    );
+    expect(fake.calls()).toHaveLength(1);
   });
 
   it("keeps a subset with only", () => {

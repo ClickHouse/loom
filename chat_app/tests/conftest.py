@@ -1,4 +1,5 @@
-"""Fixtures: a turn store of each backend, the in-memory platform and a fake Loom.
+"""Fixtures: a turn store of each backend, the in-memory platform, a fake Loom, and a
+config with consented delegation on a bot key.
 
 The Postgres cases need LOOM_CHAT_APP_TEST_DSN; each runs in a schema of its own, dropped
 after the test. The embedded store's clock is the wall clock plus an offset a test moves.
@@ -8,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import secrets
+import socket
 import sqlite3
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -17,7 +20,10 @@ from pathlib import Path
 from typing import Any
 
 import asyncpg
+import loom
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from fake_loom import FakeLoom
 from loom_chat_app import metrics
 from loom_chat_app.adapters.base import MessageRef, PlatformEvent, ThreadMessage
@@ -25,6 +31,7 @@ from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import LoomClient
+from loom_chat_app.readiness import State
 from loom_chat_app.store.base import Store
 from loom_chat_app.store.embedded import EmbeddedStore, iso
 from loom_chat_app.store.postgres import PostgresStore
@@ -32,6 +39,10 @@ from loom_chat_app.store.postgres import PostgresStore
 DSN = os.environ.get("LOOM_CHAT_APP_TEST_DSN", "")
 needs_postgres = pytest.mark.skipif(not DSN, reason="LOOM_CHAT_APP_TEST_DSN is not set")
 T0 = datetime(2026, 5, 4, 9, 0, tzinfo=UTC)
+# A replica whose every readiness check passes.
+READY = State(0.0, (), (), ("handbook",))
+# The bot's redirect URI that reaches the consent callback.
+RETURN_URL = "https://chat.example.com/delegation/callback"
 
 
 class ManualClock:
@@ -61,7 +72,13 @@ class Backend:
     path: Path | None = None  # the embedded file
     dsn: str = ""  # the Postgres DSN, with the test's schema
     schema: str = ""
-    tables: tuple[str, ...] = ("chat_turns", "chat_feedback_fallback", "chat_app_meta")
+    tables: tuple[str, ...] = (
+        "chat_turns",
+        "chat_feedback_fallback",
+        "chat_delegation",
+        "chat_prompts",
+        "chat_app_meta",
+    )
 
     async def pg(self, sql: str, *args: Any) -> list[Any]:
         conn = await asyncpg.connect(self.dsn)
@@ -216,6 +233,7 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
                 "identity": {"email_domains": ["example.com"], **(identity or {})},
                 "limits": limits or {},
                 "ui": ui or {},
+                "readiness": {"status_file": str(tmp_path / "ready.json")},
             }
         )
 
@@ -223,8 +241,52 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
 
 
 @pytest.fixture
+def delegation_config(tmp_path: Path, fake_loom: FakeLoom) -> ChatAppConfig:
+    """A config on a bot key with consented delegation, its key files under tmp_path."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    key_file = tmp_path / "bot.pem"
+    key_file.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    state_key = tmp_path / "state-key"
+    state_key.write_text(secrets.token_urlsafe(48))
+    return ChatAppConfig.model_validate(
+        {
+            "loom": {
+                "url": fake_loom.url,
+                "org": "acme",
+                "namespace": "handbook",
+                "client_id": "chat-bot",
+                "key_file": str(key_file),
+            },
+            "platform": {"adapter": "testing"},
+            "store": {"embedded_file": str(tmp_path / "turns.db")},
+            "identity": {"email_domains": ["example.com"]},
+            "readiness": {"status_file": str(tmp_path / "ready.json")},
+            "delegation": {
+                "enabled": True,
+                "return_url": RETURN_URL,
+                "state_key_file": str(state_key),
+            },
+        }
+    )
+
+
+@pytest.fixture
+async def bot(delegation_config: ChatAppConfig) -> AsyncIterator[loom.Agent]:
+    """The agent on the bot's login, which redeems codes at the fake Loom."""
+    client = LoomClient(delegation_config)
+    yield client.bot_agent
+    await client.close()
+
+
+@pytest.fixture
 async def loom_client(make_config: Callable[..., ChatAppConfig]) -> AsyncIterator[LoomClient]:
-    client = LoomClient(make_config().loom)
+    client = LoomClient(make_config())
     yield client
     await client.close()
 
@@ -241,6 +303,7 @@ def make_runner(
         ui: dict[str, Any] | None = None,
         identity: dict[str, Any] | None = None,
         limits: dict[str, Any] | None = None,
+        readiness: Callable[[], State] = lambda: READY,
         **store: Any,
     ) -> Runner:
         return Runner(
@@ -248,6 +311,7 @@ def make_runner(
             backend.store,
             platform,
             loom_client,
+            readiness,
             holder=holder,
         )
 
@@ -295,6 +359,13 @@ def ask(
         "",
         f"tag-{key}",
     )
+
+
+def free_port() -> int:
+    """A local TCP port no socket holds now."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
 
 
 async def eventually(check: Callable[[], Awaitable[bool] | bool], within_s: float = 10.0) -> None:
