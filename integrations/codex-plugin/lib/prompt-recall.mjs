@@ -621,17 +621,20 @@ const callValue = (value) =>
     (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 
+/** The keys `row` can name, what follows the namespace in a citation: a source resource can
+ *  follow the key at a `#` (`<key>#<resource>`), and a key can hold a `#` of its own. */
+const rowKeys = (row) => [row, ...[...row.matchAll(/#/g)].map((found) => row.slice(0, found.index))];
+
 /** The server's mark that ends `text`, as [the line before it, its call], when the call
  *  opens with the namespace and key of the row `key` cites (`memory:<namespace>/<key>`,
  *  or `memory:<namespace>/<key>#<resource>` for a row with a source resource), as the
  *  server's does; null otherwise: a mark that names another row, or no call, is the
- *  record's own text (a quoted line). A key can hold a `#`, so each cut at one is tried. */
+ *  record's own text (a quoted line). */
 function serverRest(text, key) {
   const rest = text.match(SERVER_REST);
   const row = String(key).match(/^memory:([^/]*)\/(.+)$/s);
   if (!rest || !row) return null;
-  const keys = [row[2], ...[...row[2].matchAll(/#/g)].map((found) => row[2].slice(0, found.index))];
-  const named = keys.some((k) => {
+  const named = rowKeys(row[2]).some((k) => {
     const head = `memory.get(namespace=${callValue(row[1])}, memory_key=${callValue(k)}`;
     return rest[2] === `${head})` || rest[2].startsWith(`${head}, `);
   });
@@ -698,9 +701,14 @@ const READ_ONE = "Read one in full with loom_memory_get (namespace and key are i
 // `(code moved: …) `. The names and paths it quotes can hold parentheses.
 const CODE_NOTE = /^\((?:its code |the code it |code moved:)(?:[^()]|\([^()]*\))*\) /;
 
-// A stored string as a line prints it: JSON text, with the record's key after it or
-// not, or cut by the server before its closing quote.
-const JSON_STRING = /^"((?:[^"\\]|\\.)*)(?:"(?: \(#.*\))?)?$/;
+// What the server ends a record's line with after its text and the mark serverRest reads: a
+// cut that names no call, the call that lists every claim of a disputed definition, and the
+// label of a dispute whose claims are not all printed, which alone is captured.
+const LINE_END = /(?: \[cut here\])?(?: \(every claim: memory\.definitions\.disputes\))?(?: (\(disputed: [^()]*\)))?$/;
+
+// A stored string as a line prints it: JSON text, or what the server's cut kept of it,
+// which can end inside an escape (`\u04`).
+const JSON_STRING = /^"((?:[^"\\]|\\u[\da-fA-F]{4}|\\[^u])*)(?:"|\\(?:u[\da-fA-F]{0,3})?)?$/;
 
 /** The text of a record as its writer stored it: the string `text` opens as JSON, else
  *  `text` itself (an object, a decision's words). */
@@ -713,34 +721,75 @@ function storedText(text) {
   }
 }
 
+/** `text`, a record's after its labels, as [the text without the key it can end with, that
+ *  key as ` (#<key>)` when the brackets `cited` show it only escaped, else ""]: a read takes
+ *  the stored key. `key` is the record's citation. A key with a line break stays escaped,
+ *  since the rest of it would stand as a line of its own. */
+function splitKey(text, key, cited) {
+  const [, row] = key.match(/^(?:memory|decision):[^/]*\/(.+)$/) || [];
+  if (!row) return [text, ""];
+  // The server writes `<` and `>` this way in all of a block's text, not in a citation.
+  const keys = rowKeys(row.replaceAll("<", "&lt;").replaceAll(">", "&gt;"));
+  const last = keys.find((k) => text.endsWith(` (#${k})`));
+  const shown = (last ? [last] : keys).some((k) => cited.includes(`/${k}`));
+  return [last ? text.slice(0, -` (#${last})`.length) : text, shown ? "" : ` (#${last || keys[0]})`];
+}
+
+/** The first sentence of `text`, on one line. The number that opens a list (`1. `) ends no
+ *  sentence, and a decision's runs on to its outcome, which the server prints behind the
+ *  scenario: ` → decided: …` in a decision's line (`decision`), `<scenario>. Decided …` in
+ *  the statement its memory holds. */
+function firstSentence(text, decision) {
+  const from = Math.max(
+    text.match(/^\d+\.\s/)?.[0].length ?? 0,
+    text.search(/(?<=[.!?] )(?:Decided|Proposed) /),
+    decision ? text.lastIndexOf(" → ") : 0,
+  );
+  const end = [...text.matchAll(SENTENCE_END)].find((found) => found.index >= from);
+  return text.slice(0, end && end.index + end[0].length).replace(/\s+/g, " ");
+}
+
+/** `sentence` in at most `room` characters: whole, or cut with POINTER_CUT, at a word unless
+ *  that leaves over half of the room empty (a URL, a language written without spaces). */
+function cutSentence(sentence, room) {
+  // The server's cut and this one can leave the first half of a surrogate pair.
+  const wellFormed = (text) => text.replace(/[\ud800-\udbff]$/, "");
+  if (sentence.length <= room) return wellFormed(sentence);
+  const most = room - POINTER_CUT.length;
+  const word = sentence.lastIndexOf(" ", most);
+  return `${wellFormed(sentence.slice(0, word > most / 2 ? word : most))}${POINTER_CUT}`;
+}
+
 /** `line`, a record's or a turn's, as its pointer: its labels and the first sentence of
- *  its text, in POINTER_LINE characters, the text cut at a word. No label is cut or left
- *  out: labels that leave the text no room stand alone, however long. The note on the
- *  record's code goes: its `code_state` label and the record itself say it. `key` is
- *  the record's citation. No sentence explains the labels here, so the reader's own
- *  write says `by=you`, and a procedure's line, which names it by its title, takes the
- *  citation it is read by. */
+ *  its text, in POINTER_LINE characters. No label is cut or left out, the dispute that ends
+ *  a definition's line among them: labels that leave the text no room stand alone, however
+ *  long. The note on the record's code goes: its `code_state` label and the record itself
+ *  say it. So do the lines after the record's first, such as a meeting decision's words to
+ *  check, which the full record has. `key` is the record's citation. No sentence explains
+ *  the labels here, so the reader's own write says `by=you`, and a procedure's line, which
+ *  names it by its title, takes the citation it is read by. "" for a line the server cut
+ *  inside its brackets: a citation cut short names no record. */
 function pointerLine(line, key) {
-  const [opening] = line.split("\n", 1);
-  const [first] = serverRest(opening, key) || [opening];
-  const [labels] = first.match(LABELS) || [""];
+  const decision = key.startsWith("decision:");
+  // A decision's scenario can hold line breaks: the server indents what follows one.
+  const [opening] = line.split(decision ? /\n(?! {2})/ : "\n", 1);
+  const { index, 1: disputed } = opening.match(LINE_END);
+  const unmarked = opening.slice(0, index);
+  const [first] = serverRest(unmarked, key) || [unmarked];
+  const [labels] = first.match(LABELS) || [];
+  if (!labels) return "";
   const rest = first.slice(labels.length).trimStart().replace(CODE_NOTE, "");
   const [served] = rest.match(LABEL_LEAD) || [""];
-  const text = storedText(rest.slice(served.length).replace(CODE_NOTE, "")).trim();
-  const end = text.matchAll(SENTENCE_END).next().value;
-  const sentence = text.slice(0, end && end.index + end[0].length).replace(/\s+/g, " ");
   const mine = key.startsWith("memory:") && namesNoWriter(first);
   const cited = labels.replace(/^- \[[^\]\s]+/, (cite) => {
     if (key.startsWith("procedure:")) return `- [${key}`;
     return mine ? `${cite} by=you` : cite;
   });
-  const head = cited && `${cited} ${served}`;
-  const room = POINTER_LINE - head.length;
-  if (room < POINTER_TEXT_MIN) return head.trimEnd();
-  if (sentence.length <= room) return `${head}${sentence}`.trimEnd();
-  const most = room - POINTER_CUT.length;
-  const word = sentence.lastIndexOf(" ", most);
-  return `${head}${sentence.slice(0, word > 0 ? word : most)}${POINTER_CUT}`;
+  const [text, named] = splitKey(rest.slice(served.length).replace(CODE_NOTE, ""), key, cited);
+  const head = `${cited} ${served}${disputed ? `${disputed} ` : ""}`;
+  const room = POINTER_LINE - head.length - named.length;
+  const said = room < POINTER_TEXT_MIN ? "" : cutSentence(firstSentence(storedText(text).trim(), decision), room);
+  return `${`${head}${said}`.trimEnd()}${named}`;
 }
 
 /** The past-session turns of the pack's `conversations` block as one part of the
@@ -884,8 +933,8 @@ export function renderRecall(
     }
     if (part.lines.length) parts.push(part);
   }
-  const records = parts.length;
-  if (!records && first && !pointers) {
+  const anyRecord = parts.length > 0;
+  if (!anyRecord && first && !pointers) {
     const { text, cites, key, ...part } = first;
     const line = cutRecord(text, text.length - (partText([{ ...part, lines: [text] }]).length - room), key);
     if (line) {
@@ -905,7 +954,7 @@ export function renderRecall(
   if (!parts.length) return { text: "", seen: next, whole };
   // A turn is no memory: its section's header names the call that reads one.
   const block = recalledDataBlock(partText(parts));
-  return { text: `${RECALL_HEADER}\n${block}${records ? closing : ""}`, seen: next, whole };
+  return { text: `${RECALL_HEADER}\n${block}${anyRecord ? closing : ""}`, seen: next, whole };
 }
 
 /** Body for the per-prompt context.pack. Carries the session id and the

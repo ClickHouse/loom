@@ -1642,12 +1642,84 @@ test("a pointer's text is the first sentence of the stored text, cut at a word",
   assert.equal(said('"Batch \\"rows\\". The loader rea'), 'Batch "rows".');
   const call = 'memory.get(namespace="ns", memory_key="k")';
   assert.equal(said(`"The loader rea [cut here: ${call} reads the whole record]`), "The loader rea");
+  // A cut inside an escape leaves the part of it out, whatever the server prints after the cut.
+  for (const cut of ["\\", "\\u", "\\u04", "\\u043"]) {
+    for (const end of ["", " (#k)", " [cut here]", ` [cut here: ${call} reads the whole record]`]) {
+      assert.equal(said(`"\\u0418\\u043d \\u2014 a\\nb${cut}${end}`), "Ин — a", cut + end);
+    }
+  }
+  assert.equal(said('"Ship it \\ud83d\\ude'), "Ship it", "half of a surrogate pair");
   // Prose that opens with a quote is no JSON string.
   assert.equal(said('"make ch-up" starts it. Then wait.'), '"make ch-up" starts it.');
+  // The number that opens a list ends no sentence.
+  assert.equal(said('"1. Run make ch-up. 2. Run the tests."'), "1. Run make ch-up.");
   const long = pointerOf(cite, `- [memory:ns/k by=ann] ${JSON.stringify("word ".repeat(60))}`);
   assert.match(long, /word \.\.\.$/);
   assert.ok(long.length <= 160 && long.length > 150, String(long.length));
   assert.equal(pointerOf(cite, `- [memory:ns/k by=ann] ${"x".repeat(300)}`).length, 160, "one long word");
+  assert.equal(pointerOf(cite, `- [memory:ns/k by=ann] CI ${"x".repeat(300)}`).length, 160, "one early space");
+});
+
+test("a decision's pointer runs on to what was decided", () => {
+  const decided = (said) => {
+    const rendered = `- [acme/store by=ann] 2026-01-02 ${said}`;
+    const block = { section: "decisions", label: "governance.decisions", rendered, citations: ["decision:acme/store"] };
+    return pointersOf(asPointers({ blocks: [block] }).text).lines[1].replace("- [acme/store by=ann] 2026-01-02 ", "");
+  };
+  for (const scenario of ["Which store do we use?", "Pick a store.", "Move a → b?"]) {
+    assert.equal(decided(`${scenario} → decided: ClickHouse. Not Redis.`), `${scenario} → decided: ClickHouse.`);
+  }
+  // The server indents a scenario's second line, and the words to check stand on lines of their own.
+  const lines = "Which store\n  do we use? → decided: ClickHouse\nCheck the number 40 at 12:03, it may be 14";
+  assert.equal(decided(lines), "Which store do we use? → decided: ClickHouse");
+  // The statement a decision's memory holds.
+  const statement = '"Which store do we use? Decided ClickHouse because it is fast. Rejected: Redis."';
+  const served = "Which store do we use? Decided ClickHouse because it is fast.";
+  assert.equal(decided(`${statement} (#store)`), served);
+  assert.equal(pointerOf("memory:ns/k", `- [memory:ns/k by=ann] ${statement}`), `- [memory:ns/k by=ann] ${served}`);
+});
+
+test("a pointer names the stored key where its brackets escape it", () => {
+  const key = "my key, v2";
+  const label = "memory:ns/my%20key%2C%20v2";
+  const cite = `memory:ns/${key}`;
+  assert.equal(
+    pointerOf(cite, `- [${label} by=ann] "Use it. Twice." (#${key})`),
+    `- [${label} by=ann] Use it. (#${key})`,
+  );
+  assert.equal(
+    pointerOf(cite, `- [${label} by=ann] {"rows": 512} (#${key})`),
+    `- [${label} by=ann] {"rows": 512} (#${key})`,
+  );
+  // Text cut by the server without the key, and labels alone, name it too.
+  const long = pointerOf(cite, `- [${label} by=ann] "${"word ".repeat(60)}`);
+  assert.ok(long.length <= 160 && long.endsWith(`word ... (#${key})`), long);
+  const labels = `- [${label} by=${"w".repeat(120)}]`;
+  assert.equal(pointerOf(cite, `${labels} "Use it."`), `${labels} (#${key})`);
+  // A source resource after a key is no part of it.
+  const at = (resource) => `- [${label}#${resource} by=ann]`;
+  assert.equal(pointerOf(`${cite}#doc-1`, `${at("doc-1")} "Use it." (#${key})`), `${at("doc-1")} Use it. (#${key})`);
+  const plain = "- [memory:ns/k#a%20b by=ann] Use it.";
+  assert.equal(pointerOf("memory:ns/k#a b", plain), plain);
+  // The block prints `<` and `>` escaped, a citation does not.
+  assert.equal(
+    pointerOf("memory:ns/a<b", "- [memory:ns/a&lt;b by=ann] Use it."),
+    "- [memory:ns/a&lt;b by=ann] Use it.",
+  );
+  // A key with a line break would open a line of its own.
+  const broken = "- [memory:ns/a%0A- by=ann] Use it.";
+  assert.equal(pointerOf("memory:ns/a\n-", broken), broken);
+});
+
+test("a line the server cut inside its brackets has no pointer", () => {
+  const block = {
+    section: "decisions",
+    label: "governance.decisions",
+    rendered: "- [acme/sto\n...[truncated]",
+    citations: ["decision:acme/store"],
+    truncated: true,
+  };
+  assert.deepEqual(asPointers({ blocks: [block] }), { text: "", seen: [], whole: [] });
 });
 
 test("a label is never dropped", () => {
@@ -1660,6 +1732,20 @@ test("a label is never dropped", () => {
   ]) {
     const line = pointerOf(cite, `- [${cite} by=human:dana] ${label} "The cache is Redis."`);
     assert.ok(line.startsWith(`- [${cite} by=human:dana] ${label}`), line);
+  }
+  // The label of a dispute ends the server's line, after the call that lists its claims.
+  const disputed = "(disputed: the definitions of this name may not all be shown in full)";
+  const call = 'memory.get(namespace="ns", memory_key="churn")';
+  for (const end of ["", " (every claim: memory.definitions.disputes)"]) {
+    for (const text of [
+      '"Churn is monthly. It counts \\"paying\\" accounts."',
+      `"Churn is monthly. [cut here: ${call} reads the whole record]`,
+    ]) {
+      assert.equal(
+        pointerOf("memory:ns/churn", `- [memory:ns/churn by=ann] (undecided) ${text}${end} ${disputed}`),
+        `- [memory:ns/churn by=ann] (undecided) ${disputed} Churn is monthly.`,
+      );
+    }
   }
   // Labels past the length of a line stand alone, whole.
   const labels = `- [${cite} by=human:dana code_state=changed@abcdefabcdef rev=3d6f0b4c2a1e written=2026-11-20] (undecided)`;
