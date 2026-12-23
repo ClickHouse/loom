@@ -3817,9 +3817,11 @@ That line stands in for the ones above for each file it covers. Where the server
 some of the changes, as beside a function that a macro defines, each file keeps its line above
 as well. A file also keeps it when your edits change something that the server does not list,
 such as the place of a subclass, or when the answer names it in a part that comes from the index
-both times, such as the usage examples of a definition. The line lists at most 8 changes and 600
-characters, then says how many more there are and in which files. A file that was not checked is
-named with the reason, such as `Not checked: config.py (holds a secret).`
+both times, such as the usage examples of a definition. Every file keeps it when a number in the
+answer changes and no listed change says why, such as the callers in an impact summary. The line
+lists at most 8 changes and 600 characters, then says how many more there are and in which files.
+A file that was not checked is named with the reason, such as
+`Not checked: config.py (holds a secret).`
 
 Set it with `--config working_tree=send` at install, or with `LOOM_WORKING_TREE=send` in your
 own environment, which is the only way under Codex:
@@ -3834,8 +3836,9 @@ own environment, which is the only way under Codex:
 - **Only your own word counts.** `send` sends; every other value, `on` and `true` included, does
   not. While a settings file that git tracks names the option (`.claude/*.json`,
   `.codex/*.toml`, `.vscode/*.json`, `*.code-workspace`, `.zed/*.json`, `.devcontainer/`,
-  `.devcontainer.json` or `.env*`, in any directory), nothing is sent, since a repository
-  could otherwise decide it for you.
+  `.devcontainer.json`, `.env*`, `mise*.toml`, `.mise*.toml` or a `.toml` file under `mise/` or
+  `.mise/`, in any directory), nothing is sent, since a repository could otherwise decide it for
+  you.
 - **The answer stays as it is.** The agent's call is not rewritten, and no file text enters the
   transcript. The added line, which can name your functions, is part of the session.
 

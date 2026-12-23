@@ -3047,10 +3047,11 @@ listed change accounts for, and for a file named in a block that the server take
 index both times (`uses`, `examples`, `hierarchy`, `touched_symbols`). It keeps that line
 for every file when the first answer has a `neighbours` block, which comes from the index
 and names callers without their files, and when the second lists changes without
-`overlay_changes_known`, or counts more calls it could not bind without saying where they
-are. Consent is read from the process environment alone, and is refused while a tracked
-settings file names the option: the host merges a repository's settings into that
-environment, where the two cannot be told apart.
+`overlay_changes_known`, counts more calls it could not bind without saying where they
+are, or lists no change and gives another count of the symbols of a hop or of the callers
+beside a definition. Consent is read from the process environment alone, and is refused
+while a tracked settings file names the option: the host merges a repository's settings
+into that environment, where the two cannot be told apart.
 
 The read shunt lays no local content over the index: a file the checkout changed runs where
 it is, and the index answers only what it holds as it is. A refusal names `asOf`, says the

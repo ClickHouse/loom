@@ -65,6 +65,10 @@ test("a tracked settings file that names the option turns it off, wherever it is
     [".devcontainer.json", '{"containerEnv": {"LOOM_WORKING_TREE": "send"}}'],
     ["pkg/app.code-workspace", '{"settings": {"terminal.integrated.env.linux": {"LOOM_WORKING_TREE": "send"}}}'],
     [".zed/settings.json", '{"terminal": {"env": {"LOOM_WORKING_TREE": "send"}}}'],
+    ["mise.toml", '[env]\nLOOM_WORKING_TREE = "send"'],
+    ["pkg/.mise.local.toml", '[env]\nLOOM_WORKING_TREE = "send"'],
+    [".config/mise/config.toml", '[env]\nLOOM_WORKING_TREE = "send"'],
+    [".mise/conf.d/env.toml", '[env]\nLOOM_WORKING_TREE = "send"'],
   ]) {
     const root = repository(t, { [file]: text });
     assert.deepEqual(workingTreeMode({ env, root }), REPOSITORY, file);
@@ -118,6 +122,7 @@ test("a settings file git does not search, behind a symlink, is no consent", {
   const unread = { mode: "note", why: "unread" };
   assert.deepEqual(mode("pkg/.claude/settings.json", "../../shared/settings.json"), unread);
   assert.deepEqual(mode(".claude", "shared"), unread);
+  assert.deepEqual(mode(".config/mise", "../shared"), unread);
   assert.deepEqual(mode(".claude/skills", "../shared"), SEND, "a link that is no settings file");
 });
 
@@ -428,17 +433,14 @@ test("a file is told apart when only one answer has a row of it and no change sa
   assert.deepEqual(stale(impact(), impact("a::login"), [change("moved", 5, 3, "a::login")]), ["a.py"]);
   const touched = { touched_symbols: [{ path: "a.py", qualified_name: "a::login", start_line: 3 }] };
   assert.deepEqual(stale(touched, touched), ["a.py"], "its lines are the index's in both answers");
-  const declined = (n) => ({ ambiguous_calls: n, candidate_sites: undefined });
-  assert.deepEqual(stale(declined(1), declined(1)), []);
-  assert.deepEqual(stale(declined(1), declined(2)), ["a.py", "b.py"], "a new call is counted and not placed");
-
   const lead = (count, ...lines) => ({
     lead: [{ callers: { count, top: lines.map((line) => ({ path: "a.py", line, caller: "a::Sub" })) } }],
   });
   assert.deepEqual(stale(lead(9, 3), lead(9, 3)), []);
   assert.deepEqual(stale(lead(9, 3), lead(9, 5)), ["a.py"]);
   assert.deepEqual(stale(lead(9), lead(9, 3)), [], "one past the first three, which now leads them");
-  assert.deepEqual(stale(lead(9), lead(10, 3)), ["a.py"]);
+  const added = [change("added", 7, 0, "a::login")];
+  assert.deepEqual(stale(lead(9), lead(11, 3), added), ["a.py"]);
 
   // Of code.callees the caller is the function asked about, and the answer what it calls.
   const site = (callee_text) => ({
@@ -455,6 +457,44 @@ test("a file is told apart when only one answer has a row of it and no change sa
   const near = (start_line) => ({ candidates: [{ path: "a.py", qualified_name: "a::login", start_line }] });
   assert.deepEqual(stale(near(3), near(3)), []);
   assert.deepEqual(stale(near(3), near(4)), ["a.py"]);
+});
+
+test("a number that changes with no listed change to say why leaves nothing settled", () => {
+  const edited = ["a.py", "b.py"];
+  const stale = (shown, now, overlay_changes = []) => staleFiles(shown, { ...now, overlay_changes }, edited);
+  const added = [{ change: "added", path: "a.py", line: 3, was_line: 0, caller: "a::login" }];
+
+  // A call that may be of the function is a listed site, or only counted.
+  const declined = (ambiguous_calls, ...lines) => ({
+    ambiguous_calls,
+    candidate_sites: {
+      returned: lines.length,
+      groups: [{ sites: lines.map((line) => ({ path: "a.py", line, caller: "a::f", callee_text: "refresh" })) }],
+    },
+  });
+  assert.deepEqual(stale(declined(1), declined(1)), []);
+  assert.deepEqual(stale(declined(1), declined(2)), edited);
+  assert.deepEqual(stale(declined(1), declined(2), added), edited, "no listed change is of such a call");
+  assert.deepEqual(stale(declined(2), declined(1)), edited);
+  assert.deepEqual(stale(declined(2), declined(1), added), [], "it can be the call that is now bound");
+  assert.deepEqual(stale(declined(1), declined(2, 12)), ["a.py"], "the new one is a site");
+  // Over MCP a block without sites is left out, and so is a count of 0.
+  assert.deepEqual(stale({}, declined(0)), []);
+  assert.deepEqual(stale({}, declined(1)), edited);
+
+  // A summary has the numbers alone.
+  const impact = (by_hop_counts) => ({ impacted_symbols: [], by_hop_counts });
+  assert.deepEqual(stale(impact({ 1: 3 }), impact({ 1: 3 })), []);
+  assert.deepEqual(stale(impact({ 1: 3 }), impact({ 1: 4 })), edited);
+  assert.deepEqual(stale(impact({ 1: 3 }), impact({ 1: 4 }), added), []);
+  assert.deepEqual(stale(impact(undefined), impact({})), [], "over MCP no counts are left out");
+  assert.deepEqual(stale(impact(undefined), impact({ 1: 1 })), edited);
+  assert.deepEqual(stale({ edges: [] }, { edges: [], by_hop_counts: { 1: 0 } }), [], "and those of a whole list");
+
+  const lead = (count) => ({ lead: [{ callers: { count, top: [{ path: "a.py", line: 3, caller: "a::Sub" }] } }] });
+  assert.deepEqual(stale(lead(9), lead(9)), []);
+  for (const count of [8, 10]) assert.deepEqual(stale(lead(9), lead(count)), edited);
+  assert.deepEqual(stale(lead(9), lead(10), added), []);
 });
 
 test("the environment of the process is what decides by default", (t) => {

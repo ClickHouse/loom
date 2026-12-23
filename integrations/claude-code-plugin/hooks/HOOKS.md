@@ -1670,11 +1670,12 @@ in.
     and only while no settings file that git tracks names the option
     (`workingTreeMode`): one `git grep` over `.claude/*.json`, `.codex/*.toml`,
     `.vscode/*.json`, `*.code-workspace`, `.zed/*.json`, `.devcontainer/`,
-    `.devcontainer.json` and `.env*`, in the checkout and in the repository the
-    session started in. It runs after git's comparison, so a slow search takes
-    no line that git alone gives. A search that fails is no consent, nor is one
-    that meets a tracked symlink or submodule in place of such a file or
-    folder, which `git grep` does not read.
+    `.devcontainer.json`, `.env*` and mise's (`mise*.toml`, `.mise*.toml`, and
+    each `.toml` file under `mise/` or `.mise/`), in the checkout and in the
+    repository the session started in. It runs after git's comparison, so a
+    slow search takes no line that git alone gives. A search that fails is no
+    consent, nor is one that meets a tracked symlink or submodule in place of
+    such a file or folder, which `git grep` does not read.
   - The files are those the person changed, committed or not, in a language
     whose calls the index reads and under the indexed prefixes: newest change
     first, 20 files and 1 MB in all (`workingFiles`). A symlink is not
@@ -1693,7 +1694,11 @@ in.
     `touched_symbols`, which the server takes from the index both times. An
     answer with `neighbours`, which come from the index too and name callers
     without their files, keeps the line of every file. So does a citation that
-    the second answer judges another way, with no listed change to name it. A
+    the second answer judges another way, with no listed change to name it, and
+    a number that differs while no change is listed: the symbols of each hop
+    (`by_hop_counts`), the callers beside a definition, or the calls that may
+    be of the function and are not among the sites shown. More of those calls
+    keep it beside listed changes too, since the server lists none of them. A
     doc comment from the compiler tier is not compared: it is worded
     differently from the source.
   - No time left in the hook's 2.4 s, a timeout, a refusal or a server that

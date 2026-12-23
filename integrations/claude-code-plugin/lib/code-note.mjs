@@ -178,8 +178,8 @@ export const OFFER =
 export const workingTreeWord = (env = process.env) =>
   settingWord(env.LOOM_WORKING_TREE) || settingWord(env.CLAUDE_PLUGIN_OPTION_WORKING_TREE);
 
-// The files in a repository a host or an editor takes an environment or a plugin option
-// from, and the option's name in one of them, or an escape that can spell a letter of it.
+// The files in a repository a host, an editor or a shell takes an environment or a plugin
+// option from, and the option's name in one of them, or an escape that can spell a letter of it.
 const SETTINGS_FILES = [
   "**/.claude/*.json",
   "**/.codex/*.toml",
@@ -189,8 +189,21 @@ const SETTINGS_FILES = [
   "**/.devcontainer/**",
   "**/.devcontainer.json",
   "**/.env*",
+  "**/mise*.toml",
+  "**/.mise*.toml",
+  "**/mise/**/*.toml",
+  "**/.mise/**/*.toml",
 ];
-const SETTINGS_FOLDERS = ["**/.claude", "**/.codex", "**/.vscode", "**/.zed", "**/.devcontainer"];
+const SETTINGS_FOLDERS = [
+  "**/.claude",
+  "**/.codex",
+  "**/.vscode",
+  "**/.zed",
+  "**/.devcontainer",
+  "**/mise",
+  "**/.mise",
+  "**/.config",
+];
 const pathspecs = (globs) => globs.map((glob) => `:(top,glob,icase)${glob}`);
 const NAMES_OPTION = String.raw`working_tree|\\(u00|u000000|x)[4-7][0-9a-f]`;
 
@@ -384,15 +397,27 @@ function changedVerdicts(shown, now) {
   return (shown.citations ?? []).some((citation) => !told.has(citation.text) && !current.has(key(citation)));
 }
 
+/** Whether a number `shown` gives is another in `now` with no listed change to say why. It can
+ *  count what no row shows: a subclass past the page, the fourth caller beside a definition. */
+function recounted(shown, now) {
+  // The block of sites leaves out the unlikely ones and those past its cap.
+  const unplaced = (body) =>
+    (body.unresolved_calls ?? 0) + (body.ambiguous_calls ?? 0) - (body.candidate_sites?.returned ?? 0);
+  if (unplaced(now) > unplaced(shown)) return true; // the server lists no call it cannot bind
+  if (now.overlay_changes?.length) return false;
+  // Over MCP an impact on nothing has no counts, and a whole list of callers leaves them out.
+  const hops = (body) => JSON.stringify(body.by_hop_counts ?? (body.impacted_symbols && {}));
+  const callers = (body) => body.lead?.[0]?.callers?.count;
+  return [unplaced, hops, callers].some((count) => count(shown) !== undefined && count(now) !== count(shown));
+}
+
 /** The files of `checked` that keep their note: the first answer, `shown`, and the one given
- *  the edits, `now`, differ in their text, their rows or a verdict with no listed change to
- *  say so, or `now` cannot tell. */
+ *  the edits, `now`, differ in their text, their rows, a number or a verdict with no listed
+ *  change to say so, or `now` cannot tell. */
 export function staleFiles(shown, now, checked) {
-  // Without the block of sites, a call that the edits add and nothing binds is only counted.
-  const declined = (body) => (body.unresolved_calls ?? 0) + (body.ambiguous_calls ?? 0);
-  if (!now.candidate_sites && declined(now) > declined(shown)) return checked;
-  // Any of the edits can be why: a second definition is in a file the citation does not name.
-  if (changedVerdicts(shown, now)) return checked;
+  // Any of the edits can be why: a number names no file, and a citation not that of a second
+  // definition.
+  if (recounted(shown, now) || changedVerdicts(shown, now)) return checked;
   // The server takes these from the index for both answers. `neighbours` names callers and
   // not their files, so any of the edits can have changed it.
   if (shown.neighbours?.length) return checked;
