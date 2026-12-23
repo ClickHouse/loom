@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth.answer_tokens import ANSWER_JTI_PREFIX
 from server.core import background, instances, request_work
 from server.core.diagnostics import private_work
 from server.core.read_envelope import ReplyBudget, bind_budget
@@ -3159,15 +3160,21 @@ def test_the_card_reads_match_the_audience_and_person_of_the_bound_reach(
     assert (written.person, written.audience) == ("ana", ("group:support",))
 
 
+# A token a bot holds by alice's delegation, as an answer token minted from it keeps it.
+_DELEGATED: dict[str, Any] = {"act": "sa:helper", "creator": "alice", "delegation_id": "d-1"}
+
 # The token claims of a request whose receipts do not name every party of its principal
 # set: a token another party minted for the subject, one a trusted bot holds for a person
-# but another party minted, a token minted from the caller's own that names no bot (the
-# assistant's per-answer token, whose creator is its subject), a bearer that is not the
-# bot a receipt names, or one that reads for an end user.
+# but another party minted, a token minted from the caller's own that names no bot, the
+# assistant's per-answer token minted from a bot's delegation token and one delegated
+# from it, which name the caller's bot and person, a bearer that is not the bot a receipt
+# names, or one that reads for an end user.
 _ACTING: list[dict[str, Any]] = [
     {"creator": "root"},
     {"creator": "root", "impersonated_by": "sa:helper"},
     {"creator": "alice", "parents": ("t-caller", "sid")},
+    {**_DELEGATED, "token_id": f"{ANSWER_JTI_PREFIX}1", "parents": ("d-1", "sid")},
+    {**_DELEGATED, "parents": ("d-1", "sid", f"{ANSWER_JTI_PREFIX}1")},
     {"impersonated_by": "operator"},
     {"subject": "sa:helper", "is_service_account": True, "impersonated_by": "sa:other"},
     {"agent_principal": "agent:planner"},

@@ -22,9 +22,10 @@ from typing import Any
 import pytest
 
 from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
-from tests.integration._delegation import add_grant, add_namespace, delegation_token
+from tests.integration._delegation import add_grant, add_namespace
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
+from tests.unit.delegation_tokens import delegation_token
 
 DESCRIPTION = "Quarterly ledger review notes kept by the finance team."
 NAMES = ("ledger-notes", "ledger-plans", "ledger-specs", "ledger-calls", "ledger-mail")
@@ -264,8 +265,9 @@ async def test_a_bots_card_reads_for_one_person_move_only_that_persons_order(
     else:
         monkeypatch.setattr(prior, "auth_delegation_enabled", True)
         await _delegating(org, ns, name, (first, second))
+        delegated = {"act": f"sa:{name}", "parent_subjects": [f"sa:{name}"]}
         sent = {
-            person: (delegation_token(org, person, name, {ns: "viewer"}), "")
+            person: (delegation_token(person, org, ns_roles={ns: "viewer"}, **delegated), "")
             for person in (first, second)
         }
 

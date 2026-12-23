@@ -2,8 +2,7 @@
 integration tests: an org with two people who sign in with a password, two standard
 namespaces and a restricted one, a bot registered with `delegation: consented` (`world`),
 and the steps of the consent flow (`consent_link`, `signed_in`, `decide`). A module that
-uses `world` defines the `served` fixture it runs on, at `ORIGIN`. `delegation_token`
-mints the token a consent's exchange gives a bot, without the flow."""
+uses `world` defines the `served` fixture it runs on, at `ORIGIN`."""
 
 from __future__ import annotations
 
@@ -205,18 +204,6 @@ async def world(served: tuple[Any, httpx.AsyncClient], mint_test_token: Any) -> 
     await add_grant(ch, org, w.ordinary, w.ada, "viewer")
     await add_bot(w, w.bot)
     return w
-
-
-def delegation_token(org: str, person: str, bot: str, ns_roles: dict[str, str]) -> str:
-    """A token that reads as `person` for bot `bot` under a new consent, with the claims
-    the token exchange mints (`consent.token_claims`)."""
-    from server.auth.jwt import mint_token
-
-    since = int(time.time())
-    claims = consent.token_claims(
-        person, f"sa:{bot}", uuid.uuid4().hex, ns_roles, since=since, ttl=300
-    )
-    return mint_token(person, org, list(ns_roles), [], **claims)
 
 
 async def call_op(

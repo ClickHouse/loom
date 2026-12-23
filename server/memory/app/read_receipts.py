@@ -717,13 +717,14 @@ async def recorded(
 def principal_recorded(auth: AuthInfo | None) -> bool:
     """Whether the receipts a request writes tell it from another caller's. They name its
     subject, the bot behind it, the person it reads for and its audience (`_principal`),
-    and no other party, so they cannot when its token names a creator that is not the
-    person a bot it names reads for, when a bearer acts for another subject and is not
-    the bot they name (`agents.bot_is_bearer`), or when it reads for an end user (an
-    end-user token's agent, `read_user_id`, `read_scope`, an unmapped person a trusted
-    caller names, or a user other than its subject it names to the transport, which
-    `_read_as` files a receipt under)."""
-    from server.auth import agents, unmapped_person
+    and no other party, so they cannot for the assistant's per-answer token, whose reads
+    they would name as its caller's own (`answer_tokens.is_answer_token`), when its token
+    names a creator that is not the person a bot it names reads for, when a bearer acts
+    for another subject and is not the bot they name (`agents.bot_is_bearer`), or when it
+    reads for an end user (an end-user token's agent, `read_user_id`, `read_scope`, an
+    unmapped person a trusted caller names, or a user other than its subject it names to
+    the transport, which `_read_as` files a receipt under)."""
+    from server.auth import agents, answer_tokens, unmapped_person
     from server.observability.genai import admitted_identity
 
     # A trusted caller naming an unmapped person reads for them, whichever user it names:
@@ -736,13 +737,16 @@ def principal_recorded(auth: AuthInfo | None) -> bool:
         return named_user is None
     # A delegation token (`act`) and a strict acting-for call (the bot is the bearer)
     # name the person as their creator and the bot that reads for them. Any other creator
-    # is a party the receipts do not name, as on the assistant's per-answer token: minted
-    # from its caller's token, it names a creator and no bot.
+    # is a party the receipts do not name.
     reads_for_creator = auth.creator == auth.subject and (auth.act or agents.bot_is_bearer(auth))
-    minted_by_another = auth.creator and not reads_for_creator
+    unnamed_creator = auth.creator and not reads_for_creator
     unnamed_bearer = auth.impersonated_by and not agents.bot_is_bearer(auth)
+    # The assistant's per-answer token keeps its caller's subject, bot and person, even
+    # when minted from a delegation token: its receipts would file the assistant's reads
+    # as the caller's own.
     return named_user in (None, auth.subject) and not (
-        minted_by_another
+        answer_tokens.is_answer_token(auth)
+        or unnamed_creator
         or unnamed_bearer
         or auth.agent_principal
         or auth.read_user_id

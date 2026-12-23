@@ -224,7 +224,7 @@ _REFUSED = {
 
 
 async def test_a_viewers_read_is_served_and_every_write_and_ask_is_refused_unchanged(
-    tenant: Tenant, ch_client: Any
+    tenant: Tenant, ch_client: Any, mint_test_token: Any
 ) -> None:
     """Through the helper on `context`: a viewer's `insights.query` through `loom_op` is
     served as an MCP client of the connection reads it, and a writer's writes and question
@@ -232,17 +232,11 @@ async def test_a_viewers_read_is_served_and_every_write_and_ask_is_refused_uncha
     the memory, the grants and the audit log stay as they were."""
     from loom.errors import LoomError
 
-    from server.auth.jwt import mint_token
-
     kept = tenant.post(
         "memory.set", {"agent": "toolset-bot", "memory_key": "kept", "value": "the window holds"}
     )
-    admin = mint_token(
-        subject="toolset-admin",
-        org=tenant.org,
-        namespaces=[tenant.ns],
-        roles=["admin"],
-        ttl_seconds=600,
+    admin = mint_test_token(
+        org=tenant.org, namespaces=[tenant.ns], roles=["admin"], subject="toolset-admin"
     )
     admin_tenant = Tenant(tenant.base, tenant.org, tenant.ns, admin)
     granted = {"subject": "reader@example.com", "role": "viewer"}
@@ -250,18 +244,10 @@ async def test_a_viewers_read_is_served_and_every_write_and_ask_is_refused_uncha
     grants_before = admin_tenant.post("grants.list", {})["rows"]
     audit_before = await settled_audit_rows(ch_client, tenant.org)
 
-    viewer = Tenant(
-        tenant.base,
-        tenant.org,
-        tenant.ns,
-        mint_token(
-            subject="toolset-viewer",
-            org=tenant.org,
-            namespaces=[tenant.ns],
-            roles=["viewer"],
-            ttl_seconds=600,
-        ),
+    viewer_token = mint_test_token(
+        org=tenant.org, namespaces=[tenant.ns], roles=["viewer"], subject="toolset-viewer"
     )
+    viewer = Tenant(tenant.base, tenant.org, tenant.ns, viewer_token)
     sql = {"sql": "SELECT 1 AS one"}
     async with _agent(viewer) as agent, agent.tools(toolset="context") as tools:
         served = await tools.execute("loom_op", {"op": "insights.query", "arguments": sql})

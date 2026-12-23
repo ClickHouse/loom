@@ -122,7 +122,8 @@ async def test_a_delegated_search_reads_only_what_the_person_also_reads(world: W
     r = await _search(w, setup.delegated)
     assert _served(r) == {setup.uris[w.ordinary]}
     assert setup.second not in r.text and setup.uris[setup.second] not in r.text
-    assert r.json()["namespaces_unread_count"] == 0
+    # A default search names no namespaces, so it counts none unread.
+    assert "namespaces_unread_count" not in r.json()
     answer = await _loom_search(w, setup.delegated)
     assert setup.uris[w.ordinary] in answer, answer[:600]
     assert setup.second not in answer and setup.uris[setup.second] not in answer
