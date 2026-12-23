@@ -5214,6 +5214,36 @@ def test_a_run_after_one_whose_rewrite_failed_rewrites_the_partitions_it_left_ow
     assert rewritten == ["owed"]
 
 
+@pytest.mark.parametrize(
+    "apply, left",
+    [
+        (False, "not counted"),
+        (True, "not all deleted, or a key partition was not rewritten"),
+    ],
+)
+def test_a_purged_heads_step_that_fails_says_what_the_run_may_have_left(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool, left: str
+) -> None:
+    """The applied step ends with the rewrite of every key partition that owes one, so a
+    run that found no head of a purged document, or deleted each one, can fail at the
+    rewrite alone: its failure line names the rewrite beside the delete. The dry run
+    rewrites nothing and says the heads were not counted. The error's text, which could
+    quote a stored value, is not printed."""
+
+    async def failing(ch: Any, *, apply: bool) -> int:
+        raise RuntimeError("loom.content_keys_7 was not rewritten in 3 tries")
+
+    monkeypatch.setattr(knowledge_reconcile, "delete_purged_heads", failing)
+    steps: list[cli_restore.StepTime] = []
+    assert asyncio.run(cli_restore._purged_heads(_CH(), apply=apply, steps=steps)) is False
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err.splitlines() == [
+        "  failed: RuntimeError",
+        f"loom reconcile: the heads of purged documents were {left}; run again",
+    ]
+    assert [(step.step, step.rows) for step in steps] == [("purged_heads", None)]
+
+
 def test_a_replay_s_audit_row_names_no_mirror_of_its_list_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

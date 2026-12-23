@@ -496,9 +496,11 @@ async def _purged_heads(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
     """After a Postgres restore, the head of each document whose privacy removal record
     reads `purged` deleted with its deliveries and its source's content key, and taken
     from its org's document count (`restore_reconcile.delete_purged_heads`): the record is
-    in ClickHouse, which the restore left as it was. The dry run counts them. False, with
-    the failure printed, when they were not all deleted or counted; then nothing else
-    runs."""
+    in ClickHouse, which the restore left as it was. The applied run then rewrites every
+    key partition that owes a rewrite; the dry run counts the heads. False, with the
+    failure printed, when the heads were not all deleted or counted, or when a key
+    partition was not rewritten, which fails a run that found no such head too; then
+    nothing else runs."""
     from server.core import governance_journal
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
 
@@ -508,9 +510,10 @@ async def _purged_heads(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
     ):
         found = await _run_entry(knowledge_reconcile.delete_purged_heads(ch, apply=apply))
         if found == "failed":
-            state = "deleted" if apply else "counted"
+            # The applied run ends with the rewrite of every key partition that owes one.
+            left = "all deleted, or a key partition was not rewritten" if apply else "counted"
             print(
-                f"loom reconcile: the heads of purged documents were not {state}; run again",
+                f"loom reconcile: the heads of purged documents were not {left}; run again",
                 file=sys.stderr,
             )
             return False
