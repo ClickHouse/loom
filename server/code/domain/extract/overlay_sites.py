@@ -62,7 +62,9 @@ _AROUND_MODULE = frozenset(
 )
 # The parts of a text: each byte of it is of one
 _IN_CODE, _IN_STRING, _IN_PROSE, _IN_IMPORT = range(4)
-_PARTS = re.compile(rb"\x00+|\x01+|[\x02\x03]+")
+_PARTS = re.compile(rb"\x00+|\x01+|\x02+|\x03+")
+# The languages whose compiler-tier indexer writes a `calls` row where a function imports one
+_IMPORT_ROWS = ("python", *_SCRIPTS)
 
 
 def lists_calls(lang: str) -> bool:
@@ -174,24 +176,31 @@ def sent_text(pf: ParsedFile) -> SentText:
     source = _script_of(pf)
     parts = bytearray(len(source))
     aliases: dict[str, tuple[str, ...]] = {}
+    imports: set[int] = set()  # the ids of the nodes that import without a statement
     stack = [(pf.tree.root_node, False)]
     while stack:
         node, in_string = stack.pop()
-        part = _IN_IMPORT if _names_module(node, source) else _part_of(node.type)
+        renamed: list[tuple[str, str]] = []
+        if node.type == "variable_declarator":
+            nodes, renamed = _imported_by_value(node, source)
+            imports.update(n.id for n in nodes)
+        part = _IN_IMPORT if node.id in imports or _exports_from(node) else _part_of(node.type)
         if part or in_string:  # what a string interpolates is code
             size = node.end_byte - node.start_byte
             parts[node.start_byte : node.end_byte] = bytes([part]) * size
         if part == _IN_IMPORT:
-            for name, alias in _import_aliases(node, source):
-                aliases[name] = (*aliases.get(name, ()), alias)
+            renamed = _ALIAS.findall(node_text(node, source))
         elif part != _IN_PROSE:
             stack.extend((child, part == _IN_STRING) for child in node.named_children)
-    code, quoted = [], []
+        for name, alias in renamed:
+            aliases[name] = (*aliases.get(name, ()), alias)
+    code, quoted, imported = [], [], []
     for run in _PARTS.finditer(parts):
         text, part = source[run.start() : run.end()], parts[run.start()]
         blank = b" " + b"\n" * text.count(b"\n")
         code.append(text if part == _IN_CODE else blank)
         quoted.append(text if part == _IN_STRING else blank)
+        imported.append(text if part == _IN_IMPORT and pf.lang in _IMPORT_ROWS else blank)
     defaults: dict[str, str] = {}
     if pf.lang in _SCRIPTS:
         from server.code.domain.extract.lang_sfc import default_import_bindings
@@ -200,6 +209,7 @@ def sent_text(pf: ParsedFile) -> SentText:
     return SentText(
         code=b"".join(code).decode("utf-8", "replace"),
         quoted=b"".join(quoted).decode("utf-8", "replace"),
+        imported=b"".join(imported).decode("utf-8", "replace"),
         aliases=aliases,
         defaults=defaults,
     )
@@ -226,28 +236,30 @@ def _part_of(node_type: str) -> int:
     return _IN_STRING if _STRING.search(node_type) else _IN_CODE
 
 
-def _names_module(node: Any, source: bytes) -> bool:
-    """Whether a script's node imports without an import statement."""
-    if node.type == "export_statement":  # `export { x } from "./x"`
-        return node.child_by_field_name("source") is not None
-    if node.type != "variable_declarator":
-        return False
-    value = node.child_by_field_name("value")  # `const { x } = require("./x")`
+def _exports_from(node: Any) -> bool:
+    """Whether a script's node is `export { x } from "./x"`."""
+    return node.type == "export_statement" and node.child_by_field_name("source") is not None
+
+
+def _imported_by_value(declarator: Any, source: bytes) -> tuple[list[Any], list[tuple[str, str]]]:
+    """What a script's declarator imports by its value, as `const { x: y } = require("./x")`
+    and `const y = (await import("./x")).x as Y` do; nothing for any other value. The nodes
+    that write the names and the module, since the rest is code (`import(ENTRY)`), and what it
+    renames: (the name in its module, the name in this file)."""
+    value, members = declarator.child_by_field_name("value"), []
     while value is not None and value.type in _AROUND_MODULE:
+        if (member := value.child_by_field_name("property")) is not None:
+            members.append(member)
         value = value.named_child(0)
     called = value.child_by_field_name("function") if value is not None else None
-    return called is not None and node_text(called, source) in ("require", "import")
-
-
-def _import_aliases(node: Any, source: bytes) -> list[tuple[str, str]]:
-    """What an import renames: (the name in its module, the name in this file)."""
-    if node.type != "variable_declarator":
-        return _ALIAS.findall(node_text(node, source))
-    name, value = node.child_by_field_name("name"), node.child_by_field_name("value")
-    if name.type == "object_pattern":  # `const { x: y } = require("./x")`
-        return _PAIR.findall(node_text(name, source))
-    member = value.child_by_field_name("property")  # `const y = require("./x").x`
-    return [(node_text(member, source), node_text(name, source))] if member is not None else []
+    if called is None or node_text(called, source) not in ("require", "import"):
+        return [], []
+    name, given = declarator.child_by_field_name("name"), value.child_by_field_name("arguments")
+    if name.type == "object_pattern":
+        renamed = _PAIR.findall(node_text(name, source))
+    else:
+        renamed = [(node_text(m, source), node_text(name, source)) for m in members[:1]]
+    return [name, *members, *(a for a in given.named_children if a.type == "string")], renamed
 
 
 def lane_names(pf: ParsedFile, lane_sites: Iterable[Any]) -> set[str]:

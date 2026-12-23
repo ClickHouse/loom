@@ -114,10 +114,11 @@ class Definition:
 
 @dataclass(frozen=True, slots=True)
 class SentText:
-    """The sent text as a name is looked for in it: both parts have its lines."""
+    """The sent text as a name is looked for in it: each part has its lines."""
 
     code: str = ""  # without its comments, imports and strings
     quoted: str = ""  # what its strings hold
+    imported: str = ""  # its imports, in a language whose compiler tier has rows there
     aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # `x as y`: x -> (y,)
     # a name the file gives another module's default export -> the module as written
     defaults: Mapping[str, str] = field(default_factory=dict)
@@ -173,6 +174,11 @@ def bare(qualified: str) -> str:
 def _constructor(callees: Iterable[str]) -> str:
     """The own name of a constructor among `callees`, '' when none is one."""
     return next((name for c in callees if (name := _segments(c)[1])), "")
+
+
+def _of_module(qualified: str) -> bool:
+    """Whether a module holds `qualified` itself, and no class of it."""
+    return norm(qualified).count("::") == 1
 
 
 def inside(name: str, scope: str) -> bool:
@@ -538,11 +544,12 @@ class _Merge:
             self._group(e.edge_kind, caller, e.to_qualified_name).parsed.append(e)
 
     def settle(self) -> None:
-        """Find each call of a group in the sent text: by a parsed edge of its target, then
-        by one the parser is not sure of, then by a call site no edge uses, then by its
-        name on a line, last at a site that does not write its name. A call not found is
-        removed; a parsed edge left over is new."""
+        """Find each call of a group in the sent text: at an import in its function, then by a
+        parsed edge of its target, then by one the parser is not sure of, then by a call site
+        no edge uses, then by its name on a line, last at a site that does not write its name.
+        A call not found is removed; a parsed edge left over is new."""
         for group in self.groups.values():
+            self._keep_imports(group)
             for target in dict.fromkeys(e.to_qualified_name for e in group.parsed):
                 edges = [e for e in group.parsed if e.to_qualified_name == target]
                 calls = [c for c in group.calls if c.calls(target)]
@@ -566,6 +573,26 @@ class _Merge:
                     self._remove(r)
             for e in group.parsed:
                 self._add(e, group)
+
+    def _keep_imports(self, group: _Group) -> None:
+        """Place the rows the compiler writes where a function imports what it calls. Such a
+        row stands for no parser row, names a definition of a module and comes before those of
+        the calls, so the first ones go to the imports. When the parser binds the name to
+        another definition only, the import has changed and no row is placed."""
+        if group.kind != "calls":
+            return
+        around, caller = self.now.function_at, group.caller
+        lines = [n for n in self._imports.get(group.name, ()) if around(n) == caller]
+        sure = {e.to_qualified_name for e in group.parsed if e.confidence >= SURE}
+        if not lines or (sure and not any(c.calls(t) for c in group.calls for t in sure)):
+            return
+        rows = [c for c in group.calls if not c.by_parser and all(map(_of_module, c.callees))]
+        for call, line in zip(rows, lines, strict=False):
+            self._found(group, call, line)
+
+    @cached_property
+    def _imports(self) -> dict[str, list[int]]:
+        return _lines_by_word(self.text.imported.split("\n"))
 
     def _not_lost(self, calls: list[_Call]) -> list[_Call]:
         """The calls whose target the change leaves: a namesake that stays is no removed one."""

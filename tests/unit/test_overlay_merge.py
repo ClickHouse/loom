@@ -518,6 +518,15 @@ def run():
             [],
             id="below a docstring line that starts with a star",
         ),
+        pytest.param(
+            "pkg/app.py",
+            "def run(store):\n    from pkg.load import parse\n    parse(store.load())\n",
+            0,
+            "# a note",
+            [],
+            [("pkg.app::run", "pkg.store::Store::load", 3)],
+            id="method below the import of a module of its name",
+        ),
     ],
 )
 def test_a_comment_line_above_a_call_the_parse_cannot_bind_only_moves_it(
@@ -543,21 +552,60 @@ def test_a_comment_line_above_a_call_the_parse_cannot_bind_only_moves_it(
         '{ load: fetch } = require("./api")',
         '{ "load": fetch = other } = require("./api")',
         'fetch = require("./api").load',
+        'fetch = (require("./api").load)',
         '{ load: fetch } = await import("./api")',
         'fetch = (await import("./api")).load',
+        'fetch = (await import("./api")).load as Loader',
     ],
 )
 def test_the_calls_of_a_name_that_an_expression_imports_move_and_leave(binding: str) -> None:
     """Two functions import it, which makes no two sites of one call."""
+    path = "web/app.ts" if " as " in binding else "web/app.js"
     imports = f"  const {binding};\n"
     was = "async function run() {\n" + imports + "  fetch();\n  fetch();\n}\n"
     was += "async function stop() {\n" + imports + "}\n"
     load = "web.api::load()"
-    rows = [("web.app::run()", load, 3), ("web.app::run()", load, 4)]
-    moved = _merge("web/app.js", was, f"// a note\n{was}", compiler=rows)
-    assert _changes(moved) == [("moved", load, 3, 4), ("moved", load, 4, 5)]
-    left = _merge("web/app.js", was, was.replace("  fetch();\n", "", 1), compiler=rows)
+    rows = [("web.app::run()", load, line) for line in (2, 3, 4)]
+    moved = _merge(path, was, f"// a note\n{was}", compiler=rows)
+    assert _changes(moved) == [("moved", load, line, line + 1) for line in (2, 3, 4)]
+    left = _merge(path, was, was.replace("  fetch();\n", "", 1), compiler=rows)
     assert _changes(left) == [("removed", load, 4, 4)]
+
+
+@pytest.mark.parametrize(
+    ("path", "was"),
+    [
+        (
+            "web/app.ts",
+            'async function run() {\n  const { load } = await import("./api");\n  load();\n}\n',
+        ),
+        ("web/app.py", "def run():\n    from web.api import load\n    load()\n"),
+    ],
+)
+def test_the_compiler_row_of_an_import_in_a_function_stays_while_it_imports_the_name(
+    path: str, was: str
+) -> None:
+    run, load, other = "web.app::run", "web.api::load", "web.other::load"
+    table = {"load": [(f"id:{name}", name, "function") for name in (load, other)]}
+    call = was.splitlines(keepends=True)[2]
+
+    def changes(now: str) -> list[tuple[str, str, int, int]]:
+        return _changes(_merge(path, was, now, [(run, load, 3)], [(run, load, 2)], table=table))
+
+    assert changes(f"\n{was}") == [("moved", load, 2, 3), ("moved", load, 3, 4)]
+    assert changes(was.replace(call, "")) == [("removed", load, 3, 3)]
+    assert changes(was.replace(call, call * 2)) == [("added", load, 0, 4)]
+    assert changes(was.replace("api", "other")) == [
+        ("removed", load, 2, 2),
+        ("removed", load, 3, 3),
+        ("added", other, 0, 3),
+    ]
+
+
+def test_what_a_script_gives_an_import_as_its_module_is_code() -> None:
+    was = "async function run() {\n  const mod = await import(ENTRY);\n}\n"
+    row = ("web.app::run", "web.entries::ENTRY", 2, "reads")
+    assert _edges(_merge("web/app.ts", was, f"// a note\n{was}", [row])) == [(*row[:2], 3)]
 
 
 @pytest.mark.parametrize(

@@ -753,7 +753,7 @@ class _Facts(NamedTuple):
     def weight(self) -> int:
         """Bytes it holds, near enough for the cache's `maxweight`: a repository chooses the
         size of its files."""
-        text = len(self.text.code) + len(self.text.quoted)
+        text = len(self.text.code) + len(self.text.quoted) + len(self.text.imported)
         return text + 500 * len(self.symbols) + 100 * len(self.sites or ())
 
 

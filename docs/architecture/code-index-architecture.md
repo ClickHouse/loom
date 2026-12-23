@@ -631,6 +631,10 @@ in the new text (`server/code/domain/index/overlay_merge.py`):
    header declares, a base's constructor, an Angular selector. The site must be where the
    line can have moved to between the nearest places that both texts have.
 
+In Python, TypeScript and JavaScript the compiler tier also has a row where a function imports
+what it calls (`const { load } = await import("./api")`). Before these steps that row is placed
+at the import, unless the parser binds the name to another definition there: the import changed.
+
 Steps 3 and 4 also look for the names that the file's imports give the callee. A row found
 keeps the target the index gave it, at its new line; one not found is removed. A function that
 moved or was renamed keeps its calls. An `overrides` row moves with its method, whose text does
