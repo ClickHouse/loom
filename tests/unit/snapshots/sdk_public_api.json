@@ -4775,7 +4775,8 @@
           "namespace"
         ],
         "get": [
-          "namespace"
+          "namespace",
+          "protected_counts"
         ],
         "list": [
           "active_only",
@@ -4804,6 +4805,7 @@
           "tag_registry",
           "retrieval_defaults",
           "review_policy",
+          "memory_protection",
           "curator_mode",
           "reminder_inbox",
           "proposal_policy",
@@ -5080,7 +5082,8 @@
           "head_sha",
           "base_commit",
           "task_id",
-          "presence"
+          "presence",
+          "parent_run"
         ],
         "compare_revisions": [
           "key",

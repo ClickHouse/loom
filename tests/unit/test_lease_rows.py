@@ -454,6 +454,8 @@ _DIRECT_USERS = {
     "server/cli/cell_restore_stores.py": "the restore's read of the cell probe's nonce",
     "server/cli/doctor.py": "the doctor's check that the KeeperMap table exists",
     "server/cli/move_ch.py": "a deployment move leaves the migration lock's table out of its copy",
+    "server/core/backup_groups.py": "the backup's table groups name the migration lock as a "
+    "table no backup takes",
     "server/core/cell_probe.py": "the cell probe's nonce",
     "server/core/election_fence.py": "the leader-only writes read the election's row",
     "server/core/schema/migrate.py": "the migrator's report names its lock table",

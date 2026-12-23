@@ -135,10 +135,14 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     assert [c.args for c in effects["request_reset_every_index"].await_args_list] == [
         (spec, "reembed") for spec in INDEX_SPECS
     ]
-    # no read routes by a generation, or reads a coded copy as complete, of the old model
+    # no read routes by a generation, or reads a coded copy as complete, of the old model,
+    # and no upkeep row names a cluster of the old copy
     assert [(c.args, c.kwargs) for c in effects["clear_slots"].await_args_list] == [
         ((DOCUMENT_INDEX, slots), {"actor": "process:embedding-rebuild", "ch": None})
-        for slots in (("copy/documents",), ("generation", "copy/documents"))
+        for slots in (
+            ("copy/documents",),
+            ("generation", "copy/documents", "maintenance", "recentre"),
+        )
     ]
     effects["cleanup_rebuild_copies"].assert_awaited_once()
     assert barrier.await_count > len(REBUILD_TABLES)

@@ -149,7 +149,7 @@ def test_documents_grants_name_no_text_column() -> None:
 
 
 def test_the_pins_come_after_every_policy_and_before_every_grant() -> None:
-    # An older profile keeps the log off while a policy may still hold the pads in clear.
+    # A new pin is in force before the grant it guards.
     pins = next(
         i for i, s in enumerate(SQL) if s.startswith("ALTER SETTINGS PROFILE `loom_analyst`")
     )
@@ -477,6 +477,18 @@ def test_a_key_literal_is_cut_out_of_a_policy_escaped_or_not() -> None:
             assert spelling.lower() not in cut, spelling
 
 
+def test_a_key_literal_a_syntax_error_cuts_short_is_cut_out() -> None:
+    # ClickHouse quotes 160 characters of a statement it cannot parse, then "...".
+    pad = boundary.key_spellings(KEY)[1]
+    text = (
+        "Code: 62. DB::Exception: Syntax error: failed at position 36 (=): = hex(SHA256("
+        f"concat(decrypt('aes-256-ecb', encrypt('aes-256-ecb', unhex('{pad[:87]}... "
+        "Expected one of: CAST operator. (SYNTAX_ERROR)"
+    )
+    cut = boundary.KEY_LITERAL.sub("unhex(…)", text)
+    assert pad[:16] not in cut and "unhex(…)... Expected one of" in cut
+
+
 def test_policy_reads_every_setting_as_a_string() -> None:
     # A typed override (SQL_loom_ns = 5) would make the policy throw, and the
     # error would quote the policy, key included.
@@ -555,6 +567,42 @@ def test_a_clickhouse_error_reads_as_its_code_name_and_known_cause(
     shown, fix = boundary.error_cause(code, name, text)
     assert cause in shown and text not in shown
     assert bool(fix) is own_fix
+
+
+@pytest.mark.parametrize(
+    ("code", "text", "setting"),
+    [
+        (452, "Code: 452. DB::Exception: Setting SQL_loom_org should not be changed.", NAMES.org),
+        (
+            452,
+            "Code: 452. DB::Exception: loom_analyst: Setting max_threads shouldn't be greater "
+            "than 8: SELECT 1 SETTINGS SQL_loom_sig = 'x'",
+            "max_threads",
+        ),
+        (
+            164,
+            "Code: 164. DB::Exception: Cannot modify 'SQL_loom_ns' setting in readonly mode.",
+            NAMES.ns,
+        ),
+        # The statement ClickHouse quotes says nothing of what it refused.
+        (62, "Code: 62. DB::Exception: Syntax error: Setting SQL_loom_org should not be ", ""),
+        (
+            452,
+            "Code: 452. DB::Exception: x: Unknown: SELECT 'Setting SQL_loom_org should not be '",
+            "",
+        ),
+        (
+            164,
+            "Code: 164. DB::Exception: Cannot modify 'readonly' setting in readonly mode",
+            "readonly",
+        ),
+        (None, "Setting SQL_loom_org should not be changed", ""),
+    ],
+)
+def test_a_refused_setting_is_the_one_the_message_head_names(
+    code: int | None, text: str, setting: str
+) -> None:
+    assert boundary.refused_setting(code, text) == setting
 
 
 def test_insights_event_grants_need_only_the_loom_policy_catalog() -> None:

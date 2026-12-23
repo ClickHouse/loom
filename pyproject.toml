@@ -274,6 +274,7 @@ markers = [
   "code_lead: a unit test that runs the lead block of code.symbol and code.grep (off by default in unit)",
   "page_documents: a unit test that runs a search page's read of its hits' documents (off by default in unit)",
   "budget_store: a unit test that runs the upstream budget's choice of store (an in-memory store by default in unit)",
+  "names_replaced: a unit test that builds or answers the list of a namespace's replaced decisions (off by default in unit)",
   "upstream_edges: a unit test that runs the read of the watched edges out of served rows' keys (off by default in unit)",
   "review_rules: a unit test that runs the review gate's reads of rules and protected documents (off by default in unit)",
   "pinned_holders: a unit test that runs or answers the read of the pinned row that holds a write's key (off by default in unit)",

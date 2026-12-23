@@ -12,6 +12,7 @@ import pytest
 
 from server.auth.fanout import AudienceCut
 from server.core.diagnostics import codes_only
+from server.core.read_envelope import rerank_leg
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search as app
 from server.knowledge.app import source_access, source_search_passes
@@ -89,11 +90,14 @@ def world(monkeypatch):
 
         return search
 
-    async def rerank(_endpoint, _query, hits, _pool, *, org):
+    async def rerank(endpoint, _query, hits, _pool, *, org, reserve_s):
+        if len(hits) < 2:
+            # a head of one hit is sent to no reranker
+            return app.RerankStep(hits, [], rerank_leg(endpoint, "skipped", "too_few"), False)
         # a marked search reranks as private work, under the org it addresses
         assert (org, codes_only()) == ("acme", True)
         phases.append("rerank")
-        return hits, False
+        return app.RerankStep(hits, [], rerank_leg(endpoint, "skipped", "error"), True)
 
     monkeypatch.setattr(app, "get_embedder", Embedder)
     monkeypatch.setattr(app, "readable_namespaces", namespaces)

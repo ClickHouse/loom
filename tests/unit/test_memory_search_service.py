@@ -1127,7 +1127,11 @@ async def test_in_a_large_namespace_bm25_hybrid_asks_its_neighbour_test_of_the_n
         "OR hasAnyTokens(e.content_excerpt_lemma, {query_lemma_tokens:Array(String)}) "
         "OR value_distance < 0.6)"
     )
-    assert tail.startswith("vector_search_index_fetch_multiplier = ")
+    assert tail.startswith(
+        "merge_tree_min_rows_for_concurrent_read = "
+        f"{settings.vector_scan_concurrent_read_min_rows}, "
+        "vector_search_index_fetch_multiplier = "
+    )
     assert in_where.count("{q:Array(Float32)}") == 1
 
     # past it: the statement is that one with the distance test replaced by a set, the
@@ -1185,7 +1189,11 @@ async def test_in_a_large_namespace_bm25_hybrid_asks_its_neighbour_test_of_the_n
     monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
     exact = await statement(11)
     assert exact.split(cut)[0] == in_where.split(cut)[0]
-    assert exact.split(cut)[1].startswith("query_plan_direct_read_from_text_index = 0")
+    assert exact.split(cut)[1].startswith(
+        "merge_tree_min_rows_for_concurrent_read = "
+        f"{settings.vector_scan_concurrent_read_min_rows}, "
+        "query_plan_direct_read_from_text_index = 0"
+    )
 
 
 @pytest.mark.asyncio

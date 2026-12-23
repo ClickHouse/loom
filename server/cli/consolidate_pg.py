@@ -112,6 +112,7 @@ CARRIED: frozenset[str] = frozenset(
         "record_fields",
         "record_schemas",
         "records",
+        "run_reads",
         "scim_users",
         "scope_generations",
         "service_accounts",

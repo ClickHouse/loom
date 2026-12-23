@@ -27,7 +27,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import batched
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
 from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at_cached, fleet_state
 from server.core import rmt_carry
@@ -83,10 +83,12 @@ from server.knowledge.domain.item_links import (
 from server.knowledge.domain.legal_holds import source_names_of
 from server.knowledge.domain.source_profile import (
     EXTRACTORS_CLASS,
+    KEYS_CLASS,
     SourceProfile,
     StoredProfile,
     class_digests,
     digest_current,
+    digest_parts,
     digest_text,
 )
 from server.knowledge.domain.sources import (
@@ -133,6 +135,11 @@ _CONTRIBUTORS: tuple[Contributor, ...] = (
     Contributor("links", ("stated:",), declared_links.stated),
     Contributor("extractors", ("extractor:",), source_profile.extraction_contributor),
 )
+# The profile classes only the write path brings current: they change the stored chunks,
+# which a derive from stored text does not rewrite. A derive stamps one from the write
+# that keyed the chunks (`WriteContext.keys_digest`) or a check that compared them
+# (`catch_up`'s `keys_checked`), and otherwise keeps the record's part.
+WRITE_PATH_CLASSES: Final = (KEYS_CLASS,)
 # not a setting: the copies one catch-up wave derives
 WAVE_MAX: Final = 100
 # not a setting: the waves one turn's catch-up runs, the halves of a split wave counted as
@@ -177,6 +184,12 @@ def derive_classes() -> tuple[str, ...]:
     another build reads is not compared, so builds that run different contributors
     never mark each other's records behind."""
     return tuple(dict.fromkeys(c.digest_class for c in _CONTRIBUTORS))
+
+
+def applied_classes() -> tuple[str, ...]:
+    """Every profile class this build applies: the derive's and the write path's
+    (`WRITE_PATH_CLASSES`). The sync's skip check compares the derive's alone."""
+    return (*derive_classes(), *WRITE_PATH_CLASSES)
 
 
 async def links_open() -> bool:
@@ -238,6 +251,9 @@ class Entry:
     # asserters whose live links the write keeps as stored (`Contribution.held`)
     held: frozenset[str] = frozenset()
     notes: Sequence[MatchNote] = ()
+    # The `keys` digest of the profile the item's stored chunks were keyed under, by the
+    # write that stored them or a check that compared them; None keeps the record's.
+    keys_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -515,23 +531,47 @@ def _alias_rows(p: Plan, o: Owned) -> tuple[list[dict[str, Any]], list[dict[str,
     )
 
 
-def _record_row(e: Entry, counts: WriteCounts, state: State, version: int) -> dict[str, Any]:
+def _record_row(
+    e: Entry, counts: WriteCounts, state: State, version: int, digests: Mapping[str, str]
+) -> dict[str, Any]:
     return store.derivation_row(
         e.item,
         e.writer,
         content_sha256=e.content_sha256,
         profile_version=e.profile_version,
-        profile_digest=digest_text(e.profile_digests),
+        profile_digest=digest_text(digests),
         state=state,
         counts=counts.derivation(),
         version=version,
     )
 
 
+def _stamped(e: Entry) -> dict[str, str]:
+    """The class digests a write of `e` sets: those it derived, and the `keys` one its
+    chunks were keyed or checked under."""
+    if e.keys_digest is None:
+        return dict(e.profile_digests)
+    return {**e.profile_digests, KEYS_CLASS: e.keys_digest}
+
+
+def _recorded(o: Owned) -> dict[str, str]:
+    """The class digests the owner's record holds once written: `_stamped`, and for a
+    derive that stamps no `keys` digest the record's own `keys` part, which still names
+    the profile its chunks were keyed under."""
+    digests = _stamped(o.entry)
+    # Only a source's derive sets class digests: an unsourced owner's record and a
+    # retraction's keep no `keys` part.
+    if o.entry.profile_digests and KEYS_CLASS not in digests and o.record is not None:
+        if kept := digest_parts(o.record.profile_digest).get(KEYS_CLASS):
+            digests[KEYS_CLASS] = kept
+    return digests
+
+
 def _settled(o: Owned, state: RecordState) -> bool:
     """Whether the owner's record needs no new version once its rows are written: it
     reads `state` at the owner's revision, text, source and the profile digests of the
-    classes this write derived, or, for a retraction, there is none."""
+    classes this write sets (`_stamped`), or, for a retraction, there is none. A part
+    the write keeps from the record forces no new version."""
     r, item = o.record, o.entry.item
     if r is None:
         return state == "retracted"
@@ -542,7 +582,7 @@ def _settled(o: Owned, state: RecordState) -> bool:
         item.revision,
         o.entry.content_sha256,
         item.source_name,
-    ) and digest_current(r.profile_digest, o.entry.profile_digests)
+    ) and digest_current(r.profile_digest, _stamped(o.entry))
 
 
 async def _write(p: Plan, *, records: RecordState | None, recorded_only: bool = False) -> None:
@@ -564,7 +604,9 @@ async def _write(p: Plan, *, records: RecordState | None, recorded_only: bool = 
     if records and (pending := [o for o in recorded if o.writes]):
         await store.insert_derivations(
             [
-                _record_row(o.entry, o.counts, "pending", base[o.entry.item.owner_uri])
+                _record_row(
+                    o.entry, o.counts, "pending", base[o.entry.item.owner_uri], _recorded(o)
+                )
                 for o in pending
             ]
         )
@@ -583,7 +625,11 @@ async def _write(p: Plan, *, records: RecordState | None, recorded_only: bool = 
             await store.insert_derivations(
                 [
                     _record_row(
-                        o.entry, o.counts, records, passing(now_ns, base[o.entry.item.owner_uri])
+                        o.entry,
+                        o.counts,
+                        records,
+                        passing(now_ns, base[o.entry.item.owner_uri]),
+                        _recorded(o),
                     )
                     for o in final
                 ]
@@ -679,17 +725,17 @@ async def assert_aliases(
 # ---- the document write's derive and retraction ----
 
 
-def _source_tag(row: DocumentRow) -> str:
-    """The name in the row's `source:<name>` tag, the first by sort order of several, ''
-    with none."""
-    return min(source_names_of(row.tags), default="")
+def _source_tag(tags: Sequence[str]) -> str:
+    """The name in a `source:<name>` tag of `tags`, the first by sort order of several,
+    '' with none."""
+    return min(source_names_of(tags), default="")
 
 
 def _sourced(row: DocumentRow) -> bool:
     """Whether a source's sync wrote the row: derived from its stored text. A pushed,
     uploaded or agent-written row owns only its lookup alias and explicit links."""
     return row.actor == SYNC_WORKER_ACTOR and bool(
-        _source_tag(row) or source_id(row.source_uri, row.tags)
+        _source_tag(row.tags) or source_id(row.source_uri, row.tags)
     )
 
 
@@ -711,12 +757,19 @@ def _lookup(row: DocumentRow) -> AliasAssertion:
 
 
 async def _registries(org: str, rows: Sequence[DocumentRow]) -> dict[str, tuple[str, str]]:
-    """Each mirrored source id among `rows` -> (registration namespace, source name),
-    read once a sync turn (`tally_into`) or once a wave: a mirror's namespace, then its
-    active mirrored registrations. An id no active registration holds is absent."""
+    """Each mirrored source id among `rows` -> (registration namespace, source name)
+    (`_registered`)."""
+    ids = {sid: r.namespace for r in rows if (sid := source_id(r.source_uri, r.tags))}
+    return await _registered(org, ids)
+
+
+async def _registered(org: str, ids: Mapping[str, str]) -> dict[str, tuple[str, str]]:
+    """Each mirrored source id of `ids` (id -> the mirror its copy is in) ->
+    (registration namespace, source name): a mirror's namespace, then its active mirrored
+    registrations, read once a sync turn (`tally_into`) and outside a turn at each call.
+    An id no active registration holds is absent."""
     memo = _REGISTRY.get()
     found = memo if memo is not None else {}
-    ids = {sid: r.namespace for r in rows if (sid := source_id(r.source_uri, r.tags))}
     if missing := {sid: ns for sid, ns in ids.items() if sid not in found}:
         owners = await legal_holds.mirror_owners(org, sorted(set(missing.values())))
         registered = await source_access.active_sources(org, sorted(set(owners.values())))
@@ -738,27 +791,49 @@ class _Derived:
         return self.item.namespace
 
 
+class NamedItem(NamedTuple):
+    """How a derive names a source item."""
+
+    item: ItemRef  # its owner reference
+    source: tuple[str, str]  # (registration namespace, source name)
+    source_id: str  # a mirrored copy's registration id; '' for one keyed by name
+
+
+def _named(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    revision: int,
+    tags: Sequence[str],
+    registry: Mapping[str, tuple[str, str]],
+) -> NamedItem | None:
+    """How a derive names the source item at `source_uri` with `tags` in `namespace`. A
+    mirrored copy (`source_id`: its address and `source-id:` tag agree; it carries its
+    source's `source:<name>` tag too) is keyed by the source's id under the registration
+    namespace `registry` gives it (`_registered`); any other by the name in its
+    `source:<name>` tag under `namespace`. None for a mirrored copy `registry` does not
+    hold and for an item with neither tag."""
+    if sid := source_id(source_uri, tags):
+        if (source := registry.get(sid)) is None:
+            return None
+        key = sid
+    elif key := _source_tag(tags):
+        source = (namespace, key)
+    else:
+        return None
+    return NamedItem(ItemRef(org, namespace, source_uri, revision, key, source[0]), source, sid)
+
+
 async def _derived_items(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> list[_Derived]:
-    """The source items of `pairs` (row, actor) with their owner reference. A mirrored
-    copy (`source_id`: its address and `source-id:` tag agree; it carries its source's
-    `source:<name>` tag too) is keyed by the source's id under its registration
-    namespace's registry, and one no active registration holds is left out; any other is
-    keyed by the name in its `source:<name>` tag under its own namespace's."""
+    """The source items of `pairs` (row, actor) with their owner reference (`_named`); a
+    mirrored copy no active registration holds is left out."""
     registry = await _registries(org, [r for r, _ in pairs])
-    out = []
-    unknown = 0
-    for row, actor in pairs:
-        if sid := source_id(row.source_uri, row.tags):
-            if (source := registry.get(sid)) is None:
-                unknown += 1
-                continue
-        else:
-            source = (row.namespace, _source_tag(row))
-        item = ItemRef(
-            org, row.namespace, row.source_uri, row.revision, _source_key(row), source[0]
-        )
-        out.append(_Derived(row, actor, item, source, sid))
-    if unknown:
+    out = [
+        _Derived(row, actor, *named)
+        for row, actor in pairs
+        if (named := _named(org, row.namespace, row.source_uri, row.revision, row.tags, registry))
+    ]
+    if unknown := len(pairs) - len(out):
         record_links_refused({"source_unknown": unknown})
     return out
 
@@ -770,10 +845,20 @@ async def contribute(inputs: Sequence[DeriveInput]) -> list[Contribution]:
     runs there past `anchoring.PARSE_IN_THREAD_CHARS` of title and text
     (`anchoring.off_loop`) and inline below it. The contributors read only their input:
     what they need is read and compiled before."""
+    made, _ = await _contribute_beside(inputs, None)
+    return made
+
+
+async def _contribute_beside[T](
+    inputs: Sequence[DeriveInput], beside: Callable[[DeriveInput], T] | None
+) -> tuple[list[Contribution], list[T]]:
+    """`contribute`, and `beside` over each input in the same step: the same thread call
+    when the inputs go off the loop. `beside` is pure, as the contributors are."""
     run = _CONTRIBUTORS
 
-    def every() -> list[Contribution]:
-        return [_merged([c.run(i) for c in run]) for i in inputs]
+    def every() -> tuple[list[Contribution], list[T]]:
+        made = [_merged([c.run(i) for c in run]) for i in inputs]
+        return made, [beside(i) for i in inputs] if beside is not None else []
 
     if any(i.extractors for i in inputs):
         return await asyncio.to_thread(every)
@@ -817,19 +902,21 @@ async def _extracting(
     owners: Sequence[str],
 ) -> Extracting:
     """The extractors of `source`, (registration namespace, name), whose profile's
-    `extractors` class digests to `digest`, and the highest numbers stored in
-    `namespace` under the container prefixes of `owners`; none while `link_edges` is
-    off."""
+    `extractors` class digests to `digest`, the ones with a link or mention output, and
+    the highest numbers stored in `namespace` under the container prefixes of `owners`
+    for their range checks; none while `link_edges` is off. An extractor whose outputs
+    are all keys is the write path's (`key_outputs`): the derive runs none."""
     p = profile.profile
     if not p.link_edges:
         return _NOT_EXTRACTING
     loaded = await source_profile.source_extractors(
         p, digest, org=org, namespace=source[0], name=source[1]
     )
-    if not (loaded.compiled or loaded.unloaded):
+    run = replace(loaded, compiled=tuple(c for c in loaded.compiled if c.asserts))
+    if not (run.compiled or run.unloaded):
         return _NOT_EXTRACTING
-    known = await source_profile.known_numbers(org, namespace, p, loaded, owners)
-    return Extracting(loaded.compiled, known, loaded.unloaded_ids, loaded.container)
+    known = await source_profile.known_numbers(org, namespace, p, run, owners)
+    return Extracting(run.compiled, known, run.unloaded_ids, run.container)
 
 
 _NOT_EXTRACTING: Final = Extracting()
@@ -842,6 +929,19 @@ def owner_address(source_uri: str) -> str:
         return canonical(source_uri)
     except ValueError:
         return source_uri
+
+
+async def item_source(
+    org: str, namespace: str, source_uri: str, tags: Sequence[str]
+) -> NamedItem | None:
+    """How a derive names a sync's item at `source_uri` with `tags` in `namespace`
+    (`_named`, at revision 0). None for an item no source profile governs: a worker's
+    copy, one with neither tag, and a mirrored copy no active registration holds."""
+    if is_copy_address(source_uri):
+        return None
+    sid = source_id(source_uri, tags)
+    registry = await _registered(org, {sid: namespace}) if sid else {}
+    return _named(org, namespace, source_uri, 0, tags, registry)
 
 
 def _derive_input(
@@ -865,11 +965,18 @@ def _derive_input(
     )
 
 
-async def _derive(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> frozenset[tuple[str, str]]:
+async def _derive(
+    org: str,
+    pairs: Sequence[tuple[DocumentRow, str]],
+    *,
+    keyed: Mapping[tuple[str, str], str] | None = None,
+) -> frozenset[tuple[str, str]]:
     """Derive the source items of `pairs` (row, actor) from their stored text under
     their source's profile, a namespace at a time, with `current` records that hold the
     profile's version and class digests; a worker's copy, at an assigned source's
-    address, under `_WORKER_COPY_PROFILE`. The sources derived, (registration namespace,
+    address, under `_WORKER_COPY_PROFILE`. `keyed`: the `keys` digest each item's stored
+    chunks were keyed or checked under, by (namespace, source_uri); an item it does not
+    name keeps its record's `keys` part. The sources derived, (registration namespace,
     name), for the caller's `_after_removal` once its other steps ran. A profile row
     that does not decode raises ProfileUnreadable, and a failed read as the store raised
     it, before anything is written."""
@@ -922,6 +1029,7 @@ async def _derive(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> frozens
                 matches_dropped=c.matches_dropped,
                 extractors=c.extractors,
                 held=c.held,
+                keys_digest=(keyed or {}).get((ns, d.row.source_uri)),
             )
             for d, c in zip(derived, made, strict=True)
         ]
@@ -1010,7 +1118,7 @@ def _entry_of(org: str, namespace: str, uri: str, row: DocumentRow | None, actor
 def _source_key(row: DocumentRow) -> str:
     """The source key a row's items carry: a mirrored copy's source id, else its source
     name ('' for neither)."""
-    return source_id(row.source_uri, row.tags) or _source_tag(row)
+    return source_id(row.source_uri, row.tags) or _source_tag(row.tags)
 
 
 class _Scoped(Protocol):
@@ -1038,14 +1146,17 @@ async def _wave(org: str, ctxs: Sequence[WriteContext]) -> None:
     sourced: list[tuple[DocumentRow, str]] = []
     others: list[DocumentRow] = []
     gone: list[WriteContext] = []
+    keyed: dict[tuple[str, str], str] = {}
     for c in ctxs:
         if c.row is None:
             gone.append(c)
         elif _sourced(c.row):
             sourced.append((c.row, c.actor))
+            if c.keys_digest is not None:
+                keyed[(c.namespace, c.source_uri)] = c.keys_digest
         else:
             others.append(c.row)
-    derived = await _derive(org, sourced)
+    derived = await _derive(org, sourced, keyed=keyed)
     for ns, rows in _by_namespace(others).items():
         await unsourced(org, ns, rows)
     for ns, group in _by_namespace(gone).items():
@@ -1075,13 +1186,14 @@ async def on_wave(ctxs: Sequence[WriteContext]) -> None:
                 "links of %d documents in %s deferred: %s", len(ctxs), org, type(e).__name__
             )
             for ns, group in _by_namespace(ctxs).items():
-                failed = [(c.source_uri, c.row, c.prior, c.actor) for c in group]
+                failed = [(c.source_uri, c.row, c.prior, c.actor, c.keys_digest) for c in group]
                 await _mark_pending(org, ns, failed)
 
 
 # A document of a failed wave: its address, its stored row (None once deleted), the row
-# before it, and who wrote it.
-type _Failed = tuple[str, DocumentRow | None, DocumentRow | None, str]
+# before it, who wrote it, and the `keys` digest its chunks were keyed or checked under
+# (None: the wave stored no new chunks and checked none).
+type _Failed = tuple[str, DocumentRow | None, DocumentRow | None, str, str | None]
 
 
 async def _mark_pending(
@@ -1090,19 +1202,26 @@ async def _mark_pending(
     """A `pending` record for every document of a failed wave, so a sync that marks copies
     behind or a repair finds it: named by its stored row or, deleted, the row before it,
     and a stored row no source wrote under source name ''. With `failed_alone` it counts
-    `FAILED_ALONE`, so the catch-up leaves it for FAILED_RETRY_S. Best effort: its own
-    failure is logged."""
+    `FAILED_ALONE`, so the catch-up leaves it for FAILED_RETRY_S. It holds the `keys`
+    digest the document's chunks were keyed or checked under, which the derive that
+    repairs it keeps (`_recorded`), or with none, as for a write that stored no new
+    chunks or a catch-up, the replaced record's `keys` part, which still names the
+    profile its chunks were keyed under. Best effort: its own failure is logged."""
     try:
         counts = WriteCounts(reasons={FAILED_ALONE: 1} if failed_alone else {})
         now_ns = time.time_ns()
         stored = await store.derivation_records(org, namespace, [uri for uri, *_ in failed])
         rows = []
-        for uri, row, prior, actor in failed:
+        for uri, row, prior, actor, keys in failed:
             e = _entry_of(org, namespace, uri, row or prior, actor)
             if row is not None and not _sourced(row):
                 e = replace(e, item=replace(e.item, source_name=""))
-            at = passing(now_ns, r.version) if (r := stored.get(uri)) else now_ns
-            rows.append(_record_row(e, counts, "pending", at))
+            r = stored.get(uri)
+            if keys is None and r is not None:
+                keys = digest_parts(r.profile_digest).get(KEYS_CLASS)
+            at = passing(now_ns, r.version) if r else now_ns
+            digests = {KEYS_CLASS: keys} if keys else {}
+            rows.append(_record_row(e, counts, "pending", at, digests))
         await store.insert_derivations(rows)
     except Exception as e:  # noqa: BLE001 — the mark is best effort; the documents are stored and the next derive of each reads its text
         log.warning("links of documents in %s not marked pending: %s", org, type(e).__name__)
@@ -1252,12 +1371,21 @@ def _set_aside(r: DerivationRecord, since: int) -> bool:
     return r.state == "pending" and r.failed_alone and r.version >= since
 
 
-async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callable[[], bool]) -> int:
+async def catch_up(
+    src: KnowledgeSource,
+    uris: Sequence[str],
+    exhausted: Callable[[], bool],
+    *,
+    keys_checked: Mapping[str, tuple[int, str]] | None = None,
+) -> int:
     """Derive the stored copies `uris` again from their stored text, then, in the waves
     they leave, the items whose record the source wrote that still read `pending`
     (`_pending_after`), in at most CATCH_UP_WAVES waves of WAVE_MAX (`_caught_up`). What
     the turn's waves or `exhausted()` leave waits for a later turn. The copies derived.
-    Re-raises `ClaimNested`: a programming error.
+    Re-raises `ClaimNested`: a programming error. `keys_checked`: by copy, the revision
+    whose stored chunk keys a check compared and the `keys` digest they match; a head
+    still at that revision is stamped with it, and one a write moved since keeps what
+    that write's derive stamped.
 
     A wave that fails marks its copies `pending`. On a failure no retry would pass
     (`retry_may_pass`) it is split in halves, each a wave of its own run before the next
@@ -1282,7 +1410,9 @@ async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callabl
                 break
             left -= 1
             try:
-                derived += await _caught_up(src.org, namespace, wave)
+                derived += await _caught_up(
+                    src.org, namespace, wave, keys_checked=keys_checked or {}
+                )
             except ClaimNested:
                 raise
             except Exception as e:  # re-raised if a retry may pass; else the wave is split
@@ -1344,7 +1474,9 @@ async def _pending_after(
     return [u for u in pending if u not in seen][:room]
 
 
-async def _caught_up(org: str, namespace: str, uris: list[str]) -> int:
+async def _caught_up(
+    org: str, namespace: str, uris: list[str], *, keys_checked: Mapping[str, tuple[int, str]]
+) -> int:
     async with claim_sources(org, namespace, uris, wait_s=0) as held:
         if not held:
             return 0
@@ -1353,8 +1485,16 @@ async def _caught_up(org: str, namespace: str, uris: list[str]) -> int:
         )
         live = {r.source_uri: r for r in heads if r.superseded_at is None}
         prior = {r.source_uri: r for r in heads}
+        # read under the claims: a head a write moved since the check is that write's
+        keyed = {
+            (namespace, u): checked[1]
+            for u, r in live.items()
+            if (checked := keys_checked.get(u)) is not None and checked[0] == r.revision
+        }
         try:
-            derived = await _derive(org, [(r, r.actor) for r in live.values() if _sourced(r)])
+            derived = await _derive(
+                org, [(r, r.actor) for r in live.values() if _sourced(r)], keyed=keyed
+            )
             if rows := [r for r in live.values() if not _sourced(r)]:
                 await unsourced(org, namespace, rows)
             if gone := [u for u in uris if u not in live]:
@@ -1364,7 +1504,10 @@ async def _caught_up(org: str, namespace: str, uris: list[str]) -> int:
                 await _retract(org, namespace, entries, EVERY_ASSERTER)
             await _after_removal(org, derived)
         except Exception as e:  # as a failed document wave's, every copy's record reads pending
-            failed = [(u, live.get(u), prior.get(u), SYNC_WORKER_ACTOR) for u in uris]
+            failed = [
+                (u, live.get(u), prior.get(u), SYNC_WORKER_ACTOR, keyed.get((namespace, u)))
+                for u in uris
+            ]
             alone = len(uris) == 1 and not retry_may_pass(e)
             await _mark_pending(org, namespace, failed, failed_alone=alone)
             raise
@@ -1480,23 +1623,27 @@ async def record_move(src: KnowledgeSource, old_uri: str, new_uri: str) -> None:
         (o,) = p.owners
         if o.writes and (record is None or record.state == "retracted"):
             at = passing(p.now_ns, record.version) if record else p.now_ns
-            await store.insert_derivations([_record_row(o.entry, WriteCounts(), "pending", at)])
+            await store.insert_derivations(
+                [_record_row(o.entry, WriteCounts(), "pending", at, _recorded(o))]
+            )
         await _write(p, records=None)
 
 
-async def preview_plan(
+async def preview_plan[T](
     registry_namespace: str,
     rows: Sequence[DocumentRow],
     profile: StoredProfile,
     ext: Extracting = _NOT_EXTRACTING,
     *,
     notes: int = 0,
-) -> Plan:
+    beside: Callable[[DeriveInput], T] | None = None,
+) -> tuple[Plan, list[T]]:
     """What a derive of `rows`, stored copies of one source in one namespace, under
     `profile` would do to their links: the registered contributors over each row, the
     extractors of `ext`, read by the caller, keeping the first `notes` matches of each,
     then `plan` alone, one owner a row in their order, nothing written and no record
-    read."""
+    read. With it, `beside` over each row's input in the contributors' step, its results
+    in the rows' order."""
     derived = [
         _Derived(
             r,
@@ -1508,7 +1655,9 @@ async def preview_plan(
         )
         for r in rows
     ]
-    made = await contribute([_derive_input(d, profile, ext, notes=notes) for d in derived])
+    made, extra = await _contribute_beside(
+        [_derive_input(d, profile, ext, notes=notes) for d in derived], beside
+    )
     entries = [
         Entry(
             d.item,
@@ -1523,6 +1672,7 @@ async def preview_plan(
         for d, c in zip(derived, made, strict=True)
     ]
     org, namespace = rows[0].org, rows[0].namespace
-    return await plan(
+    p = await plan(
         org, namespace, entries, asserters=owned_classes(), aliases=frozenset(), records=False
     )
+    return p, extra

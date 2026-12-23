@@ -1898,6 +1898,7 @@ jobs:
           tests/integration/test_audit_keys_pg.py
           tests/integration/test_service_accounts_pg.py
           tests/integration/test_bot_flags.py
+          tests/integration/test_run_reads_pg.py
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
@@ -1972,6 +1973,7 @@ jobs:
           tests/integration/test_restored_memory_ids.py
           tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py
+          tests/integration/test_okf_sync.py::test_a_copy_deleted_at_the_target_is_refused_and_a_rejected_one_stays_rejected
           tests/integration/test_okf_sync.py::test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_no_run
           tests/integration/test_okf_sync.py::test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_deleted
           tests/integration/test_memory_get.py
@@ -2015,6 +2017,7 @@ jobs:
           tests/integration/test_memory_search.py
           tests/integration/test_context_injection.py
           tests/integration/test_upstream_notes.py
+          tests/integration/test_names_replaced.py
           tests/integration/test_search_heads_pg.py
           tests/integration/test_write_statement_shapes.py
           tests/integration/test_query_vector_once.py

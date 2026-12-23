@@ -280,9 +280,9 @@ class AuthorizationClaims:
     # The agent an end-user token names (`agent:<id>`, signed by its issuer),
     # whose grants on a collection the request also holds; '' otherwise.
     agent_principal: str = ""
-    # `bot_flags` claim: a registered bot's narrowing flags, copied from its row at mint
-    # (server/auth/bot_flags.py); NO_FLAGS for every other token. A `read_only` one holds
-    # `roles` and `ns_roles` at viewer (`verify_token`).
+    # `bot_flags` claim: a registered bot's narrowing and run flags (`BotFlags.in_token`),
+    # copied from its row at mint (server/auth/bot_flags.py); NO_FLAGS for every other
+    # token. A `read_only` one holds `roles` and `ns_roles` at viewer (`verify_token`).
     bot_flags: BotFlags = NO_FLAGS
     # A delegation token's bot (`act.sub`, `sa:<bot>`), which reads as the person in
     # `subject` under their consent `delegation_id` (server/auth/consent.py); '' on every

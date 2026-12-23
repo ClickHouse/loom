@@ -519,6 +519,30 @@ def run_connected[T](
     return run_interruptible(_go())
 
 
+def run_restore_step(step: Callable[[CHClient], Awaitable[int]]) -> int:
+    """`step(ch)`, a step of `loom backup restore --apply` into the fresh database its
+    first migrate created, on its own loop and client, disconnected on every path. No gate
+    runs, as for `loom migrate`'s files: the fresh database records no authority yet, so
+    `check_configured` would refuse it under Postgres. A failed connect exits 1 with its
+    reason."""
+    from server.core.ch import get_client, set_query_tag
+
+    async def _go() -> int:
+        ch = get_client()
+        try:
+            await ch.connect()
+        except Exception as e:  # noqa: BLE001 — any connect failure exits with a message
+            print(f"loom backup restore: could not connect to ClickHouse: {e}", file=sys.stderr)
+            return 1
+        try:
+            set_query_tag("backup.restore")
+            return await step(ch)
+        finally:
+            await disconnect(ch)
+
+    return run_interruptible(_go())
+
+
 def run_postgres_migrations() -> int:
     """Under Postgres, `loom migrate`'s step after the ClickHouse preflight, as at a boot
     that migrates: Postgres's pending files, once `LOOM_PG_DSN` is checked against the

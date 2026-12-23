@@ -61,6 +61,8 @@ class _World:
             return self.heads.get(ns, "") if key == "git_head" else ""
 
         repo.get_state.side_effect = get_state
+        # A round of C files reads their registration facts in one statement: none held.
+        repo.live_registrations_for_paths.return_value = {}
         return repo
 
 

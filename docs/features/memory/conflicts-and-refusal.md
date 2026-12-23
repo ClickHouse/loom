@@ -231,6 +231,61 @@ would change, and not to save its version under another key. The change is the u
 decision: on the pinned row, `memory.update` keeps the pin, and a `memory.set` with
 `pinned: true` pins the new value.
 
+### Protected memories
+
+A namespace's `memory_protection` says who may change a memory a person pinned or verified:
+
+- **`off`** (the default): any writer the rules above let through.
+- **`people`**: only a person, on their own call: from the dashboard, after `loom login`, or
+  with their own token over HTTP. A service account, a background worker, a token made for
+  an agent and a person's token used over MCP are an agent's call.
+
+A memory is protected while a person's pin or a person's verification of its current text
+stands. A pin or a verification an agent makes protects nothing, and the answer to an
+agent's pin says who can: "Pinned. An agent set this pin, so other agents can still change
+it. To protect it, a person opens it in the dashboard and presses Verify."
+
+- **An agent's change is refused** with 423 `LOCKED`, `reason: "memory_protected"`: another
+  text, a delete, a retirement, a rename, an unpin, a lower confidence, an earlier expiry
+  and the sensitivity `high`, which takes it out of search.
+  Saying the same text again, a use, a tag and a conflict mark pass.
+- **A call over many memories goes on.** It leaves each protected memory it would change in
+  one of those ways and counts it in `skipped_protected`: `memory.apply` (the row answers
+  `refused` with the detail `memory_protected`; an `expire` to a later end and a `demote`
+  that lowers nothing are not refused), `memory.clear`, `blacklist.add` with `sweep`,
+  `blacklist.sweep`, `conflicts.bulk_accept`, `memory.consolidate`,
+  `memory.consolidate_apply`, `namespace.rollback` and, in its `counts`, a restore into an
+  existing namespace. `memory.bulk_set`, `memory.import`,
+  `memory.import_curated`, `memory.set_from_messages` and a `memory.touch` of
+  `memory_keys` list the keys there; a touch of one `memory_key` is refused.
+- **Workers leave it too**: the conflict resolver, the retirement of an older row of a key
+  and a request to forget said in a conversation.
+- **Erasure, redaction, retention and a memory's own expiry date still remove it**, and so
+  does the removal of a source its owner or its provider's terms took away. The sensitivity
+  sweep still labels one that holds a secret `high`.
+- **Reads say so.** `memory.get`, `memory.bulk_get`, `memory.list` and `memory.search`
+  carry `protected: true` on such a row, whoever reads, within 30 seconds of a change of
+  the rule. A read that cannot learn the rule in 200 ms answers without the mark.
+
+A person who administers the namespace turns it on and off under **Protected memories** in
+the namespace's [settings](../dashboard.md), or on their own call, with
+`loom namespace set <namespace> memory_protection=people --apply` or
+`namespace.register`; MCP refuses the field. `people` needs a server that requires sign-in
+(422, `reason: "signed_out"`), and every replica on a build that keeps it (503,
+`reason: "rollout_incomplete"`, until then; `namespace.get` answers
+`memory_protection_ready`). `off` waits for neither. The change leaves an audit row
+`namespace.memory_protection` with the two values. `namespace.get` with
+`protected_counts: true` tells an administrator how many memories `people` covers: those a
+person pinned, and the others a person verified.
+
+On a server whose sign-in is turned off, no call can be told from a person's: the rule
+keeps nothing, and the server logs the namespaces that have it when it starts. It holds
+again once sign-in is required. After a rollback to a build that does not keep the rule,
+check it and set it again
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
+
+An agent with a shell and a person's login acts as that person.
+
 ### A replaced value's restatements
 
 A write that replaces a live value also judges the value it replaced. Another memory
@@ -818,15 +873,15 @@ previewed summary and retires the members as a merging call does, with one embed
 for each summary, and records a consolidation run with no model and no tokens. A request
 holds at most 50 clusters, and each is answered with a `status`:
 
-| `status`          | `reason`                                                                   | Meaning                                                                                                                                                                                                 |
-| ----------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied`         | none, or `members_left_live`                                               | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                      |
-| `already_applied` | none                                                                       | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                              |
-| `skipped`         | `changed`                                                                  | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review or labelled `high`. |
-| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).  |
-| `skipped`         | `checks_required`                                                          | A required regression suite covers one of the cluster's keys.                                                                                                                                           |
-| `skipped`         | `not_reached`                                                              | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                 |
-| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                  |
+| `status`          | `reason`                                                                   | Meaning                                                                                                                                                                                                                                      |
+| ----------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`         | none, or `members_left_live`                                               | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                                                           |
+| `already_applied` | none                                                                       | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                                                                   |
+| `skipped`         | `changed`                                                                  | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review, labelled `high` or became one only a person may change. |
+| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).                                       |
+| `skipped`         | `checks_required`                                                          | A required regression suite covers one of the cluster's keys.                                                                                                                                                                                |
+| `skipped`         | `not_reached`                                                              | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                                                      |
+| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                                                       |
 
 A skipped cluster writes nothing and records no run: preview again to merge what the
 memories hold now. An edited merged text is never applied, since the hash binds the text
@@ -930,9 +985,14 @@ still unchecked at the front of a request as a `memory.set` alone.
 | `blacklist.remove` | admin  | Remove a pattern.                                                                 |
 
 **Sweeping existing rows.** `sweep=true` tombstones matching live rows, up to 5,000 per
-call; `swept_truncated=true` means call `blacklist.sweep(pattern_id)` again. Each sweep
-leaves one `loom.memory_drops` row, so `loom drops` shows what it removed. The sweep runs
-in ClickHouse with RE2, the engine the write path uses.
+call; `swept_truncated=true` means call `blacklist.sweep(pattern_id)` again. The rows a
+person stands behind come last, so in one namespace a page of them hides no other match.
+The sweep of an `org` or `global` pattern puts them last whatever their namespace's
+`memory_protection` says. Once protected rows fill its page, it does not reach a row a
+person stands behind in a namespace whose rule is `off`: add the pattern to that namespace
+with `sweep` to remove it. Each sweep leaves one `loom.memory_drops` row, so `loom drops`
+shows what it removed. The sweep runs in ClickHouse with RE2, the engine the write path
+uses.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/blacklist.add \

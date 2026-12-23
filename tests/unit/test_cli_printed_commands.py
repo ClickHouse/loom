@@ -97,6 +97,7 @@ _NO_OPTIONS = {
     "knowledge_source.<module>": _HELP,
     "knowledge_source._register_exclude": _HELP,
     "login.<module>": _HELP,
+    "restore._signed": _SENTENCE,
     "up._claude_mcp_add_line": _OTHER_PROGRAM,
     "up.mint_token_via_container": _OTHER_PROGRAM,
 }

@@ -379,22 +379,29 @@ async def test_the_generations_below_one_are_deleted_but_the_serving_one(tmp_pat
 
 
 async def test_a_groups_moved_rows_go_in_one_statement() -> None:
-    sent: list[tuple[str, dict[str, Any], bool]] = []
+    sent: list[tuple[str, dict[str, Any], dict[str, Any], bool]] = []
 
     class _Client:
         async def execute(
-            self, sql: str, params: dict[str, Any], *, form_params: bool = False
+            self,
+            sql: str,
+            params: dict[str, Any],
+            *,
+            settings: dict[str, Any],
+            form_params: bool = False,
         ) -> None:
-            sent.append((sql, params, form_params))
+            sent.append((sql, params, settings, form_params))
 
     keys = [(0, 0, f"doc://{'x' * 80}/{i:05d}", 0, 1) for i in range(4096)]
     assert not ch_params.fits(keys)  # more than one parameter carries
 
     await copy_repo.delete_rewritten(ORG, NS, model=MODEL, keys=keys, ch=_Client())
+    await copy_repo.delete_rewritten(ORG, NS, model=MODEL, keys=keys[:1], wait=True, ch=_Client())
 
-    [(sql, params, form)] = sent
+    [(sql, params, applied, form), (_, _, waited, _)] = sent
     assert form and sql.startswith("DELETE FROM loom.chunk_ivf WHERE org = {org:String}")
-    assert "lightweight_deletes_sync = 0" in sql and "<keys>" not in sql
+    assert "<keys>" not in sql
+    assert applied == {"lightweight_deletes_sync": 0} and waited == {"lightweight_deletes_sync": 2}
     assert "({tag:String} = {tag:String})" in sql
     assert params["tag"] == copy_repo.rewrite_tag(ORG, NS) != copy_repo.rewrite_tag(ORG, "other")
     bound = [k for name, v in params.items() if name.startswith("keys") for k in v]

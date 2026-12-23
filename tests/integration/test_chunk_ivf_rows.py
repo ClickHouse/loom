@@ -294,7 +294,7 @@ async def test_a_batch_of_thousands_of_chunks_has_one_copy_row_each() -> None:
     assert await _by_user(org, "docs") == {"alice": 1_500, "bob": 1_500}
 
     await steps_memory.delete_chunks_by_user(org, "alice")
-    assert await steps_memory.delete_chunk_ivf_by_user(org, "alice") == 1_500
+    assert await _vector_index.delete_user_copies(org, "alice") == 1_500
     residue = await census.table_residue(org, "user_id", "alice", spellings=["alice"])
     assert (residue["loom.chunks"], residue[COPY]) == (0, 0)
     assert await _each_chunk_copied_once(org, "docs") == 1_500
@@ -411,7 +411,7 @@ async def test_an_indexed_namespace_holds_its_live_chunks_in_the_copy_and_the_in
     steps = dict(saga_steps.USER_STEPS)
     await steps["chunks.supersede"](org, "alice")
     alices = [k for k in live if k[0] == "alice"]
-    assert await steps["chunk_ivf.delete"](org, "alice") == len(alices)
+    assert await steps["chunk_ivf.recentre"](org, "alice") == len(alices)
     await saga_steps._step_drop_chunk_vectors_by_user(org, "alice", sleep=_no_wait)
 
     bobs = [k for k in live if k[0] == "bob"]
@@ -440,7 +440,7 @@ async def test_a_namespace_erasure_empties_the_chunks_the_copy_and_the_index() -
 
     steps = dict(saga_steps.NAMESPACE_STEPS)
     await steps["chunks.supersede"](org, "team")
-    await steps["chunk_ivf.delete"](org, "team")
+    await steps["chunk_ivf.recentre"](org, "team")
     await saga_steps._step_drop_chunk_vectors_by_ns(org, "team", sleep=_no_wait)
 
     assert await _one(_ROWS_LEFT, org=org, ns="team") == {"chunks": 0, "copies": 0, "index_rows": 0}
@@ -493,7 +493,7 @@ async def test_an_erasure_deletes_the_copy_rows_of_its_scope_alone() -> None:
     # The erasure's statements run under a tag of their own; the test's reads do not.
     tag = f"test.chunk-ivf.{uuid.uuid4().hex[:8]}"
     with query_tag(tag):
-        erased = await steps_memory.delete_chunk_ivf_by_user(org, "alice")
+        erased = await _vector_index.delete_user_copies(org, "alice")
         residue = await census.table_residue(org, "user_id", "alice", spellings=["alice"])
     assert erased == 5 and residue[COPY] == 0
     assert await _by_user(org, "team") == {"bob": 2}

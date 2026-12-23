@@ -297,6 +297,9 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/pg_calibration.py": {("copy", "INSERT INTO", "{table}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("_reseal_pg_table", "UPDATE", "{table}"): 1},
+    # The reconcile's planned version of a governance table's Postgres head
+    # (`governance_fields.TABLE_KEYS`), none of them a cell control table.
+    "server/core/governance_replay.py": {("pg_update", "UPDATE", "{table}"): 1},
     # The audit keys (`loom.audit_keys`): a key's earlier versions once it is resealed or
     # blanked, and the rows the upgrade's copy carried into Postgres.
     "server/core/audit_keys.py": {

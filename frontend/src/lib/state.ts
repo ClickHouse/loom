@@ -603,6 +603,16 @@ export interface SpeakerErasureStart {
   reportId: string;
 }
 
+/** A turn-on of a namespace's Protected memories that waits until every server runs the
+ *  release (`lib/memoryProtection.ts`). */
+export interface ProtectionTurnOn {
+  /** Ends the wait for the next try. */
+  stop: AbortController;
+  /** Settles once it ended, after the answer of a try already sent: whether a try stored the
+   *  rule, or may have, its answer lost. */
+  done: Promise<boolean>;
+}
+
 export interface AppState {
   authed: boolean;
   whoami: WhoAmI | null;
@@ -700,6 +710,9 @@ export interface AppState {
    *  address, which would carry the person's email. */
   speakerErasureStart: SpeakerErasureStart | null;
   setSpeakerErasureStart: (start: SpeakerErasureStart | null) => void;
+  /** The turn-ons under way, by organization and namespace: closing the settings keeps one,
+   *  a reload drops it. Optional, with no initial value: it adds nothing to the index chunk. */
+  protectionTurnOns?: Record<string, ProtectionTurnOn>;
 
   // actions
   setAuthed: (v: boolean) => void;

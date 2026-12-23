@@ -78,14 +78,14 @@ items that pass (`user_correction_grouping_min` is a target, not a gate); and `k
 the trials whose captures recorded their user turns (`key_share_min`). A server without
 memory.user_corrections.list prints every correction line as n/a and gates none.
 
-A real run spends provider money: it needs a server with a real LLM provider and the conflict
-resolver on, and never runs in CI. Ask before running it. `--dry SCRIPTED.json` scores
-scripted memories (`{case_id: [[memory, ...], ...]}`, one list per repeat, each memory as
-memory.list answers it; a memory with no `stage` or `said_by` reads them from its tags, type,
-pin and attestation as the server does) with no server and no Node; an optional
-`"_events": {case_id: [[event, ...], ...]}` and `"_turns": {case_id: [n, ...]}` script the
-correction events (turn ids `s<session>-t<turn>`) and the user turns each repeat recorded.
-tests/unit/test_capture_precision.py runs it.
+A real run needs a server with a real LLM provider and the conflict resolver on, spends
+provider money on a hosted model and hours on a local one, and never runs in CI. Ask before
+running it. `--dry SCRIPTED.json` scores scripted memories (`{case_id: [[memory, ...], ...]}`,
+one list per repeat, each memory as memory.list answers it; a memory with no `stage` or
+`said_by` reads them from its tags, type, pin and attestation as the server does) with no
+server and no Node; an optional `"_events": {case_id: [[event, ...], ...]}` and
+`"_turns": {case_id: [n, ...]}` script the correction events (turn ids `s<session>-t<turn>`)
+and the user turns each repeat recorded. tests/unit/test_capture_precision.py runs it.
 
 `--compare BEFORE.csv AFTER.csv` pairs two runs of one fixture, model and repeat count item
 by item (the `item_passed` column) over the false-rule, rule, code, replacement and adopted
@@ -141,10 +141,19 @@ from bench.bench_namespaces import (
     remember_bench_namespace,
 )
 from bench.extraction_eval import _norm
+from bench.models_used import env_var, snapshot
+from server.core.llm_provider import provider_of
+from server.core.write_deadline import DEADLINE_S
+from server.llm.local import is_free_local_server
 from server.memory.domain import fact_scope, memory_stage, served_label
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.domain.extracted_facts import _source_role_tags
-from server.observability.cost_accumulator import is_priced_for, turn_cost_usd
+from server.observability.cost_accumulator import (
+    LOCAL_MODEL_PRICE,
+    is_priced_for,
+    named_price,
+    turn_cost_usd,
+)
 
 BENCH_DIR = Path(__file__).resolve().parent
 FIXTURE = BENCH_DIR / "fixtures" / "capture_precision.json"
@@ -254,7 +263,8 @@ MSG_HEALTH = (
 )
 MSG_FAKE_LLM = (
     "capture-precision: {url} runs the fake LLM (/v1/health fake_llm=true), which extracts "
-    "nothing real. Start it with a real LLM provider and key, then run again."
+    "nothing real. Start it with a real LLM provider (and its key, if it needs one), then run "
+    "again."
 )
 MSG_ENV_MISMATCH = (
     "capture-precision: LOOM_ENV_FILE names {env} but {url} runs {served}. Point LOOM_ENV_FILE "
@@ -281,6 +291,18 @@ MSG_NO_TOKENS = (
 MSG_UNPRICED = (
     "capture-precision: {model} has no price in server/observability/cost_accumulator.py, so "
     "--max-usd cannot cap the run. Add it there, then run again."
+)
+MSG_UNPRICED_LOCAL_NAME = (
+    "capture-precision: a model named {model} on a server that meters it bills as {billed}, "
+    "a name no price lists, so --max-usd cannot cap the run. Name the model the server calls "
+    "instead of {model}, restart the server, then run again."
+)
+MSG_HOSTED_MODELS = (
+    "capture-precision: {url} runs its model on a free local server, but these models the "
+    "run's writes may call do not run there: {models}. Their tokens count under the local "
+    "model, at $0, or not at all, so --max-usd cannot cap the run. Set those settings to "
+    "local models or to empty (an empty verifier or fallback model is off; an empty resolver "
+    "or link-suggestion model runs on LOOM_LLM_MODEL), restart the server, then run again."
 )
 
 Post = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -1405,7 +1427,6 @@ def dry_trials(fixture: Fixture, path: Path) -> tuple[list[Trial], int]:
 def server_settings() -> dict[str, Any]:
     """The settings the server runs with, loaded from LOOM_ENV_FILE and the environment as
     the server loads them."""
-    from bench.models_used import snapshot
     from server.settings import settings
 
     out: dict[str, Any] = dict(snapshot())
@@ -1413,6 +1434,8 @@ def server_settings() -> dict[str, Any]:
     out["memory_extract_compact_prompt_max_chars"] = int(
         settings.memory_extract_compact_prompt_max_chars
     )
+    out["memory_link_suggestions_enabled"] = bool(settings.memory_link_suggestions_enabled)
+    out["local_llm_free"] = is_free_local_server()
     return out
 
 
@@ -1468,10 +1491,12 @@ def _si(n: int) -> str:
 @dataclass
 class CostMeter:
     """What the run has spent, and whether one more capture fits under --max-usd. A reply is
-    priced from the server's price table under the model it names, else under `model`."""
+    priced from the server's price table under `billed` of the model it names, or of `model`
+    when it names none."""
 
     max_usd: float
     model: str
+    billed: Callable[[str], str]  # the price-table name of a model (`billed_as`)
     spent_usd: float = 0.0
     answered: int = 0  # replies priced, the preflight's included
     done: int = 0  # case captures answered
@@ -1512,7 +1537,10 @@ class CostMeter:
             self.cached_tokens_in += cached
             self.tokens_out += tokens_out
             usd = self.price(
-                str(reply.get("llm_model") or self.model), tokens_in, cached, tokens_out
+                self.billed(str(reply.get("llm_model") or self.model)),
+                tokens_in,
+                cached,
+                tokens_out,
             )
         self.spent_usd += usd
         self.answered += 1
@@ -1662,6 +1690,7 @@ class LiveRun:
     total_captures: int
     compact_max_chars: int
     deferred: bool = False
+    batch_wait_s: float = DEFERRED_WAIT_S  # how long a deferred batch is polled
     keep: bool = False
     withheld: str = ""
     tiers: Counter[str] = field(default_factory=Counter)
@@ -1787,8 +1816,9 @@ class LiveRun:
 
     async def _wait_for_batch(self, body: Mapping[str, Any], queue_id: str) -> None:
         """Poll a deferred capture's batch until it is done; CaptureError when it failed, the
-        server does not know it, or it is still not done after DEFERRED_WAIT_S."""
-        deadline = time.monotonic() + DEFERRED_WAIT_S
+        server does not know it, or it is still not done after `batch_wait_s`."""
+        wait_s = self.batch_wait_s
+        deadline = time.monotonic() + wait_s
         while True:
             status = await self.post(
                 "/v1/memory.extraction_status_mine",
@@ -1807,9 +1837,7 @@ class LiveRun:
                     f"deferred batch {queue_id} failed: {batches[0].get('last_error', '')}"
                 )
             if time.monotonic() >= deadline:
-                raise CaptureError(
-                    f"deferred batch {queue_id} still {state} after {DEFERRED_WAIT_S:g}s"
-                )
+                raise CaptureError(f"deferred batch {queue_id} still {state} after {wait_s:g}s")
             await asyncio.sleep(DEFERRED_POLL_S)
 
     def tiers_line(self) -> str:
@@ -1833,6 +1861,56 @@ async def _health(client: httpx.AsyncClient, url: str) -> dict[str, Any]:
         answer = f"non-JSON body ({_error_text(e)})"
         raise SetupError(MSG_HEALTH.format(url=url, answer=answer)) from e
     return health
+
+
+def billed_as(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]) -> str:
+    """The price-table name the server bills a call on `model` under: LOCAL_MODEL_PRICE ($0)
+    when the server runs it on its `local` provider and the settings mark that server free
+    (`local_llm_free`), else `named_price`'s. A local root set at runtime is not in these
+    settings (bench/README.md, A local model)."""
+    main = str(health.get("llm_model") or "")
+    provider = provider_of(model, main, str(health.get("llm_provider") or ""))
+    if provider == "local" and settings.get("local_llm_free"):
+        return LOCAL_MODEL_PRICE
+    return named_price(provider, model)
+
+
+def require_priced(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]) -> None:
+    """SetupError unless the price table prices `model` under the name the server bills it
+    by. A metered model named `local` bills as `<provider>:local`, which no price lists by
+    design (`named_price`), so its refusal asks for the model's own name, not a price."""
+    billed = billed_as(model, health, settings)
+    if is_priced_for(billed, embedding=False):
+        return
+    if model == LOCAL_MODEL_PRICE:
+        raise SetupError(MSG_UNPRICED_LOCAL_NAME.format(model=model, billed=billed))
+    raise SetupError(MSG_UNPRICED.format(model=model))
+
+
+def hosted_models(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
+    """The models the run's writes may call that a local run cannot price, each with its
+    setting: the extraction verifiers, LOOM_LLM_FALLBACK_MODEL, the conflict resolver's model
+    and, while link suggestions are on, their model, not billed as LOCAL_MODEL_PRICE. A
+    capture's reply adds the verifiers' tokens, and those of any of its calls that falls
+    back, to the extraction's under a local model's name (`server/memory/app/pipeline.py`),
+    so on a free local server they would count at $0; the resolver and link suggestions run
+    in workers, which no reply counts. Empty when the server's own model is not billed as
+    local."""
+    if billed_as(str(health.get("llm_model") or ""), health, settings) != LOCAL_MODEL_PRICE:
+        return []
+    hosted = []
+    keys = ["memory_extract_verify_models", "llm_fallback_model", "conflict_resolver_model"]
+    if settings.get("memory_link_suggestions_enabled"):
+        keys.append("memory_link_suggestions_model")
+    for key in keys:
+        for model in (m.strip() for m in str(settings.get(key) or "").split(",")):
+            # The snapshot shows an empty setting as `(off)`, a job turned off, or as
+            # `(llm_model: <model>)`, a job on the server's own model, which bills as local.
+            if model.startswith("(") or not model:
+                continue
+            if billed_as(model, health, settings) != LOCAL_MODEL_PRICE:
+                hosted.append(f"{model} ({env_var(key)})")
+    return hosted
 
 
 def check_server(
@@ -1884,8 +1962,10 @@ async def preflight_capture(
 def server_line(
     url: str, health: Mapping[str, Any], extraction_model: str, settings: Mapping[str, Any]
 ) -> str:
-    """The instrument the run measured: two runs compare only when this line matches."""
-    resolver = "on" if settings.get("memory_conflict_resolver_enabled") else "off"
+    """The instrument the run measured: two runs compare only when this line matches. The
+    resolver shows as its model while it is on, since that model decides retirements."""
+    on = settings.get("memory_conflict_resolver_enabled")
+    resolver = str(settings["conflict_resolver_model"]) if on else "off"
     return (
         f"  {'server':<17} {url}  llm {health.get('llm_provider')}/{health.get('llm_model')}  "
         f"extraction {extraction_model}  verify {settings.get('memory_extract_verify_models')}  "
@@ -1893,9 +1973,9 @@ def server_line(
     )
 
 
-def _make_post(client: httpx.AsyncClient, url: str, token: str) -> Post:
+def _make_post(client: httpx.AsyncClient, url: str, token: str, timeout_s: float) -> Post:
     async def post(path: str, body: dict[str, Any]) -> Any:
-        return await apost_json(client, url + path, body, token=token, timeout_s=CAPTURE_TIMEOUT_S)
+        return await apost_json(client, url + path, body, token=token, timeout_s=timeout_s)
 
     return post
 
@@ -1916,9 +1996,10 @@ async def run_live(
         health = await _health(client, url)
         settings = check_server(url, health, read_settings)
         model = str(health.get("llm_model") or "")
-        if not is_priced_for(model, embedding=False):
-            raise SetupError(MSG_UNPRICED.format(model=model))
-        post = _make_post(client, url, args.token)
+        require_priced(model, health, settings)
+        if hosted := hosted_models(health, settings):
+            raise SetupError(MSG_HOSTED_MODELS.format(url=url, models=", ".join(hosted)))
+        post = _make_post(client, url, args.token, args.capture_timeout_s or CAPTURE_TIMEOUT_S)
         preflight_scope = {
             "org": args.org,
             "namespace": f"bench-capprec-preflight-{uuid.uuid4().hex[:8]}",
@@ -1927,7 +2008,7 @@ async def run_live(
         plan, preflight_body = plan_run(
             fixture, args.org, args.repeats, preflight_scope, build_bodies
         )
-        meter = CostMeter(args.max_usd, model)
+        meter = CostMeter(args.max_usd, model, lambda name: billed_as(name, health, settings))
         run = LiveRun(
             post=post,
             meter=meter,
@@ -1935,6 +2016,7 @@ async def run_live(
             total_captures=fixture.captures * args.repeats,
             compact_max_chars=int(settings.get("memory_extract_compact_prompt_max_chars", 0)),
             deferred=args.deferred,
+            batch_wait_s=args.capture_timeout_s or DEFERRED_WAIT_S,
             keep=args.keep_namespaces,
             read_events=fixture.counts_corrections,
         )
@@ -1945,8 +2027,8 @@ async def run_live(
             # The extraction may run on a model of its own: one the table cannot price would
             # count at $0 against the cap.
             extraction = str(preflight.get("llm_model") or "")
-            if extraction and not is_priced_for(extraction, embedding=False):
-                raise SetupError(MSG_UNPRICED.format(model=extraction))
+            if extraction:
+                require_priced(extraction, health, settings)
             meter.record(preflight, case_capture=False)
             runs = [
                 run.run_case(case, r, plan.scopes[(case.id, r)], plan.bodies[(case.id, r)])
@@ -2007,6 +2089,18 @@ async def run(
         return EXIT_SETUP
 
 
+def _positive_seconds(text: str) -> float:
+    """A timeout in seconds above 0: httpx gives up at once on 0, and the preflight would
+    blame the server's extraction for it."""
+    try:
+        seconds = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text} is not a number") from None
+    if not seconds > 0:
+        raise argparse.ArgumentTypeError(f"{text} is not above 0")
+    return seconds
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -2018,6 +2112,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--concurrency", type=int, default=8, help="cases run at once")
     p.add_argument("--deferred", action="store_true", help="post defer=true and poll each batch")
+    p.add_argument(
+        "--capture-timeout-s",
+        type=_positive_seconds,
+        help=f"seconds a capture may take: each POST, an inline capture's reply included "
+        f"(default {CAPTURE_TIMEOUT_S:g}; the server refuses each write a capture starts past "
+        f"its {DEADLINE_S:g}-second write deadline), and with --deferred each batch (default "
+        f"{DEFERRED_WAIT_S:g}; the server's LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS bounds it)",
+    )
     p.add_argument("--max-usd", type=float, default=6.0, help="stop before the spend passes this")
     p.add_argument(
         "--keep-namespaces", action="store_true", help="leave the case namespaces in place"
