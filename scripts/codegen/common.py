@@ -215,7 +215,7 @@ def no_default_namespace_ops() -> list[str]:
     fills no default namespace into (`arg_check.fills_namespace`), and the op `loom_search`
     runs, which reads the caller's home and own namespaces and drops one a call names
     (`mcp_auth._screen_tool_call`). The SDK tool helpers add the Agent's namespace to a call
-    of any other op."""
+    of any other op they know: a newer op's fill is the server's to decide."""
     from server.operations.registry import ALL_OPERATIONS
     from server.transport.arg_check import fills_namespace
     from server.transport.mcp_call import SEARCH_OP

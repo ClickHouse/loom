@@ -184,15 +184,15 @@ its `X-Loom-Audience` response header, and the Python SDK and `loom call` check 
 header the same way. An op that answers no content ignores the header, and the routes
 outside the op endpoint that answer no content (accounts, admin routes, health, uploads)
 refuse it, so the clients send it to none of them. MCP refuses the header too, so the
-SDKs' toolset helpers send the audience as the `audience` argument of each call and check
-the echo the same way.
+SDKs' toolset helpers send the audience as the `audience` argument of each call of an op
+that answers content and check the echo the same way.
 
 | Client         | Names the audience                                                                                                                                                |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Python SDK     | `Agent(..., audience="group:support")`, else `LOOM_AUDIENCE`; for a block of calls, `with agent.with_audience(...)`                                               |
 | TypeScript SDK | `new LoomClient({ audience: "group:support" })`, else `LOOM_AUDIENCE`; for a block of calls, `agent.withAudience(audience, fn)`, and for one call `opts.audience` |
 | CLI            | `loom call` and `loom docs` with `--audience group:support`, else `LOOM_AUDIENCE`                                                                                 |
-| SDK toolsets   | `agent.tools(toolset=...)` sends the Agent's audience as each call's argument                                                                                     |
+| SDK toolsets   | `agent.tools(toolset=...)` sends the Agent's audience as the argument of each call of an op that answers content                                                  |
 | MCP            | The `audience` argument of a content tool; MCP refuses the header                                                                                                 |
 | Raw HTTP       | The `X-Loom-Audience` header, or the op's `audience` field, and the echo checked here                                                                             |
 

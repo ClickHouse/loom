@@ -485,7 +485,13 @@ describe("ToolsetTools", () => {
     const plain = await fake.agent().tools({}, { toolset: "core+context" }).load();
     expect(await plain.execute("loom_newer", {})).toBe("ok");
     expect(await plain.execute("loom_op", { op: "reports.newer_op", arguments: {} })).toBe("ok");
-    expect(fake.calls().map(args)).toEqual([{}, { op: "reports.newer_op", arguments: { namespace: "support" } }]);
+    expect(await plain.execute("loom_op", { op: "tracker.newer_op", arguments: {} })).toBe("ok");
+    // With no namespace added: the server may fill none into such an op, as into a tracker or code op.
+    expect(fake.calls().map(args)).toEqual([
+      {},
+      { op: "reports.newer_op", arguments: {} },
+      { op: "tracker.newer_op", arguments: {} },
+    ]);
     await plain.close();
   });
 

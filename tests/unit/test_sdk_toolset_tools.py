@@ -234,7 +234,8 @@ async def test_an_op_newer_than_this_sdk_refuses_an_audience_by_either_tool() ->
     """An op this SDK does not know has no applied check to show its answer kept to an
     audience, whether the model calls it by its own tool or through `loom_op`: an Agent
     with an audience is refused both before anything is sent. An Agent without one sends
-    both."""
+    both, with no namespace added: the server may fill none into such an op, as into a
+    tracker or code op."""
     newer = {"name": "loom_newer", "description": "A newer tool.", "inputSchema": {}}
     fake = FakeMcp(tools=[*LISTING, newer])
     agent = _agent(fake, audience="group:support")
@@ -255,9 +256,11 @@ async def test_an_op_newer_than_this_sdk_refuses_an_audience_by_either_tool() ->
     async with plain.tools(toolset="core+context") as tools:
         assert await tools.execute("loom_newer", {}) == "ok"
         assert await tools.execute("loom_op", {"op": "reports.newer_op", "arguments": {}}) == "ok"
+        assert await tools.execute("loom_op", {"op": "tracker.newer_op", "arguments": {}}) == "ok"
     assert [_args(c) for c in fake.calls()] == [
         {},
-        {"op": "reports.newer_op", "arguments": {"namespace": "support"}},
+        {"op": "reports.newer_op", "arguments": {}},
+        {"op": "tracker.newer_op", "arguments": {}},
     ]
     await agent.close()
     await plain.close()

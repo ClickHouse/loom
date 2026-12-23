@@ -101,7 +101,8 @@ await tools.close();
   pointer to `structuredContent` in place of the text. The Agent's namespace and the
   scope's user and session go into each call's arguments that leave them out. The
   namespace does not go into a code or tracker op, which names its own, nor into a
-  search, which reads the caller's home and own namespaces. `execute()` also takes the
+  search, which reads the caller's home and own namespaces, nor into an op newer than the
+  SDK, which the server may fill none into. `execute()` also takes the
   model turn's `prompt_id` and the tool call's `tool_call_id` (`promptId`, `toolCallId`)
   for the call's ledger row.
 - The scope's run goes as `X-Loom-Run-Id`; in Python so does the enclosing `run_scope`'s

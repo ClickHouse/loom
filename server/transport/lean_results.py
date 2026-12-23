@@ -861,11 +861,11 @@ def fence_structured(resp: dict[str, Any], agent: str) -> dict[str, Any]:
 
 def single_channel(resp: dict[str, Any], agent: str, *, caller_type: str = "") -> dict[str, Any]:
     """Drop the duplicate text block of a `tools/call` answer for a client
-    that reads the whole result (`SINGLE_CHANNEL_AGENTS`), unless the call comes from an
-    SDK's toolset helper (`SDK_CALLER`), which hands its model the text alone whatever
-    agent its connection names, keeping the note on the fence that leads a text block
-    which fenced an item (`tool_text`), whichever block that is: a mirror-marked
-    `loom_search` answer's flag block comes first."""
+    that reads the whole result (`SINGLE_CHANNEL_AGENTS`), keeping the note on the fence
+    that leads a text block which fenced an item (`tool_text`), whichever block that is:
+    a mirror-marked `loom_search` answer's flag block comes first. A call that declares
+    the `sdk` caller type (`SDK_CALLER`) keeps its text whatever agent its connection
+    names: an SDK's toolset helper hands its model the text alone."""
     if agent not in SINGLE_CHANNEL_AGENTS or caller_type == SDK_CALLER:
         return resp
     result = resp.get("result")

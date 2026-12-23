@@ -314,7 +314,8 @@ def _shaped(specs: Sequence[Mapping[str, Any]], fmt: ToolFormat) -> list[dict[st
 
 
 class AgentTools:
-    """The tools bound to one Agent and scope."""
+    """The tools bound to one Agent and scope, each result capped at `max_result_chars`
+    (None: `DEFAULT_MAX_RESULT_CHARS`)."""
 
     def __init__(
         self,
@@ -324,9 +325,11 @@ class AgentTools:
         session_id: str | None = None,
         run_id: str | None = None,
         only: Iterable[str] | None = None,
-        max_result_chars: int = DEFAULT_MAX_RESULT_CHARS,
+        max_result_chars: int | None = None,
         code_namespace: str | None = None,
     ) -> None:
+        if max_result_chars is None:
+            max_result_chars = DEFAULT_MAX_RESULT_CHARS
         self.agent = agent
         self.scope: dict[str, str | None] = {
             "user_id": user_id,
@@ -530,9 +533,8 @@ def framework_tools(
     max_result_chars: int | None,
 ) -> ToolSource:
     """The tools a framework integration serves: `tools` as given, else Loom's verbs bound
-    to the scope, each result capped at `max_result_chars` (None: `DEFAULT_MAX_RESULT_CHARS`).
-    `tools` carries its own scope and limits, so naming one beside it raises rather than
-    being dropped."""
+    to the scope (`AgentTools`). `tools` carries its own scope and limits, so naming one
+    beside it raises rather than being dropped."""
     if tools is None:
         return AgentTools(
             agent,
@@ -540,9 +542,7 @@ def framework_tools(
             session_id=session_id,
             run_id=run_id,
             only=only,
-            max_result_chars=(
-                DEFAULT_MAX_RESULT_CHARS if max_result_chars is None else max_result_chars
-            ),
+            max_result_chars=max_result_chars,
         )
     if any(v is not None for v in (user_id, session_id, run_id, only, max_result_chars)):
         raise LoomError(

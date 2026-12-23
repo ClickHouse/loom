@@ -423,15 +423,16 @@ and audience rules are in
   modes.
 - The Agent's name is the connection's MCP client name, which the server takes as its
   agent; a name that is not lower-case letters, digits and hyphens, or that the server
-  aliases (`codex-mcp-client`), is logged as a warning. The Agent's namespace (not on a
-  search, code or tracker op) and the scope's `userId` and `sessionId` go into a call's
-  arguments that leave them out; `agentId` is refused.
+  aliases (`codex-mcp-client`), is logged as a warning. The Agent's namespace (on an op
+  the SDK knows, not a search, code or tracker op) and the scope's `userId` and
+  `sessionId` go into a call's arguments that leave them out; `agentId` is refused.
 - The scope's `runId` goes as `X-Loom-Run-Id`, and into a write that names no run, as
   over HTTP.
-- The client's `audience` goes into the `audience` argument of each call of an op that
-  answers content, since MCP refuses the header. With an audience, a call that runs no
-  op the SDK knows, such as `loom_activate` or a newer op by its own tool or through
-  `loom_op`, and `instructions` throw `LoomError`.
+- The Agent's audience (`withAudience`), else the client's `audience`, goes into the
+  `audience` argument of each call of an op that answers content, since MCP refuses the
+  header. With an audience, a call that runs no op the SDK knows, such as
+  `loom_activate` or a newer op by its own tool or through `loom_op`, and `instructions`
+  throw `LoomError`.
 
 `bot.pointerBlock(prompt, { namespace: "code-repo" })` returns the code pointer block
 to put above a coding agent's task prompt, or `""`, built by the coding-agent plugins'

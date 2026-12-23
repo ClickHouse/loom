@@ -350,8 +350,6 @@ async def _dispatch_request(
         )
 
     if method == "initialize":
-        from server.settings import settings
-
         result: dict[str, Any] = {
             # The client's version when this transport serves it, else the
             # latest it serves — the lifecycle spec's negotiation rule.
@@ -363,11 +361,12 @@ async def _dispatch_request(
             # resource, the `loom` prompt, and the `loom_activate` tool.
             "capabilities": _capabilities(params, toolset, schema_profile),
             # The listing the connection's URL resolved to (an unknown `?toolset=` gets the
-            # deployment's) and the reply ceiling it read, so a client learns what was
-            # applied instead of trusting its URL.
+            # deployment's), as the request's ledger rows name it (`_gate_and_observe`),
+            # and the reply ceiling it read, so a client learns what was applied instead of
+            # trusting its URL.
             "_meta": {
                 "loom": {
-                    "toolset": resolve_toolset(toolset, settings.mcp_toolset),
+                    "toolset": invocation.declared("toolset"),
                     "reply_chars": connection_chars(),
                 }
             },
@@ -1031,7 +1030,7 @@ def attach(app: FastAPI) -> None:
                             c, auth, partial(_routed, c, client_name, listing)
                         ),
                     ),
-                    caller_type=invocation.from_headers(request.headers).get("caller_type", ""),
+                    caller_type=request.headers.get("x-loom-caller-type", ""),
                 )
             return await _charged_call(req, auth, partial(_routed, req, client_name, listing))
 

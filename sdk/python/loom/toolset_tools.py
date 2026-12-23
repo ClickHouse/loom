@@ -57,26 +57,25 @@ class ToolsetTools:
     """The tools a server lists on one MCP toolset, bound to one Agent and scope.
 
     `load()` (or `async with`) opens the connection and reads the listing once. The
-    connection runs as the Agent: its name is the MCP client name, which the server takes
-    as the connection's agent, and its namespace goes into each call that names none but a
-    search, code or tracker call's. `user_id` and `session_id` go into each call's
-    arguments the model left them out of. `run_id`, else an enclosing `run_scope`'s run,
-    goes into a write's arguments that name no run, as over HTTP, and is sent as
-    `X-Loom-Run-Id`, the run each call claims: the server files a call that names no run,
-    or names that one, under it when it is an active run of the caller in the token's
+    connection runs as the Agent: its name is the MCP client name, which the server takes as
+    the connection's agent, and its namespace goes into each call of an op this SDK knows
+    that names none, but a search, code or tracker call's. `user_id` and `session_id` go
+    into each call's arguments the model left them out of. `run_id`, else an enclosing
+    `run_scope`'s run, goes into a write's arguments that name no run, as over HTTP, and is
+    sent as `X-Loom-Run-Id`, the run each call claims: the server files a call that names no
+    run, or names that one, under it when it is an active run of the caller in the token's
     default namespace, and under the MCP session's own run otherwise. An Agent whose
     namespace is not the token's default begins its runs in its own, so its calls are filed
-    under the session's run.
-    The Agent's audience, that of the innermost `with_audience` block around a call else
-    the one it was built with, goes into the `audience` argument of each call of an op that
-    answers content, as MCP takes it; a call that names another audience raises
-    `LoomError`, and a content answer that does not echo it raises `NotAppliedError`. With
-    an audience, a call that runs no op this SDK knows, such as `loom_activate` or a newer
-    op by its own tool or through `loom_op`, and `instructions` raise `LoomError`: nothing
-    shows that what they answer is kept to the audience. A `loom_op` help call still goes.
-    `reply_chars` is the connection's reply budget in characters, from 1 to
-    `REPLY_CHARS_MAX`. With `raise_errors`, a refusal raises its typed error instead of
-    returning its text. `client` is sent as `X-Loom-Client`."""
+    under the session's run. The Agent's audience, that of the innermost `with_audience`
+    block around a call else the one it was built with, goes into the `audience` argument of
+    each call of an op that answers content, as MCP takes it; a call that names another
+    audience raises `LoomError`, and a content answer that does not echo it raises
+    `NotAppliedError`. With an audience, a call that runs no op this SDK knows, such as
+    `loom_activate` or a newer op by its own tool or through `loom_op`, and `instructions`
+    raise `LoomError`: nothing shows that what they answer is kept to the audience. A
+    `loom_op` help call still goes. `reply_chars` is the connection's reply budget in
+    characters, from 1 to `REPLY_CHARS_MAX`. With `raise_errors`, a refusal raises its typed
+    error instead of returning its text. `client` is sent as `X-Loom-Client`."""
 
     def __init__(
         self,
@@ -253,11 +252,11 @@ class ToolsetTools:
 
     def _addressed(self, name: str, a: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """The op a call of `name` runs ('' for none) and the arguments that op reads, with
-        the scope's `user_id` and `session_id` and, but for a search, code or tracker op,
-        the Agent's namespace added where the call left them out, and the Agent's audience
-        for an op that answers content. A `loom_op` call names its op and carries its
-        arguments under `arguments`. With an audience, a call that runs no op this SDK
-        knows raises `LoomError`."""
+        the scope's `user_id` and `session_id` and, for an op this SDK knows but a search,
+        code or tracker op, the Agent's namespace added where the call left them out, and
+        the Agent's audience for an op that answers content. A `loom_op` call names its op
+        and carries its arguments under `arguments`. With an audience, a call that runs no
+        op this SDK knows raises `LoomError`."""
         if name != _LOOM_OP:
             op, inner = MCP_TOOL_OPS.get(name, ""), a
         else:
@@ -275,7 +274,8 @@ class ToolsetTools:
         for key in ("user_id", "session_id"):
             if self.scope[key] is not None:
                 inner.setdefault(key, self.scope[key])
-        if op and self.agent.namespace and op not in NO_DEFAULT_NAMESPACE_OPS:
+        # An op newer than this SDK gets none: the server may fill none into it.
+        if op in OPS and op not in NO_DEFAULT_NAMESPACE_OPS and self.agent.namespace:
             inner.setdefault("namespace", self.agent.namespace)
         audience = self._audience()
         if audience and op not in OPS:

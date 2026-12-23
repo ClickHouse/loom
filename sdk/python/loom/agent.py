@@ -586,9 +586,7 @@ class Agent:
                 session_id=session_id,
                 run_id=run_id,
                 only=only,
-                max_result_chars=(
-                    DEFAULT_MAX_RESULT_CHARS if max_result_chars is None else max_result_chars
-                ),
+                max_result_chars=max_result_chars,
                 code_namespace=code_namespace,
             )
         if only is not None or code_namespace is not None or max_result_chars is not None:

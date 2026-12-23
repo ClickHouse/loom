@@ -546,15 +546,16 @@ What an agent framework holds between turns:
     field the call sent raises `NotAppliedError` in both modes.
   - The Agent's name is the connection's MCP client name, which the server takes as its
     agent; a name that is not lower-case letters, digits and hyphens, or that the server
-    aliases (`codex-mcp-client`), is logged as a warning. The Agent's namespace (not on a
-    search, code or tracker op) and the scope's `user_id` and `session_id` go into a
-    call's arguments that leave them out.
+    aliases (`codex-mcp-client`), is logged as a warning. The Agent's namespace (on an op
+    the SDK knows, not a search, code or tracker op) and the scope's `user_id` and
+    `session_id` go into a call's arguments that leave them out.
   - `run_id`, or else the enclosing `run_scope`'s or the Agent's automatic run, goes as
     `X-Loom-Run-Id`, and into a write that names no run, as over HTTP.
-  - The Agent's `audience` goes into the `audience` argument of each call of an op that
-    answers content, since MCP refuses the header. With an audience, a call that runs no
-    op the SDK knows, such as `loom_activate` or a newer op by its own tool or through
-    `loom_op`, and `instructions` raise `LoomError`.
+  - The audience of the innermost `with_audience` block around a call, else the Agent's
+    `audience`, goes into the `audience` argument of each call of an op that answers
+    content, since MCP refuses the header. With an audience, a call that runs no op the
+    SDK knows, such as `loom_activate` or a newer op by its own tool or through `loom_op`,
+    and `instructions` raise `LoomError`.
   - The `tools=` argument of `loom_tools` (OpenAI Agents SDK, AG2) and `loom_toolset`
     (Pydantic AI) takes a loaded helper in place of the verbs, and raises beside
     `user_id`, `session_id`, `run_id`, `only` or `max_result_chars`.
