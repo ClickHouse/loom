@@ -40,6 +40,7 @@ from server.memory.api.models_common import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_replaced import NamesReplaced, without_names_replaced
 from server.memory.api.models_trust import (
     DecisionTrustOptional,
     QuoteOut,
@@ -258,6 +259,7 @@ class MemoryGetOutput(
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
+        without_names_replaced(data)
         without_unscoped_fields(data)
         without_unset_code_state(data)
         # The verdict and its item fields only on an answer for another time; the
@@ -379,6 +381,14 @@ class MemoryGetOutput(
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
+    # What this memory names that a decision was about, when that decision was replaced or
+    # set aside after the memory was written or last confirmed: at most 3, newest first. A
+    # fact to check, not a verdict; `text` says it in a line and names the memory to open.
+    # Left out when there is none. It goes when the text is corrected, or when the person
+    # says to keep it and you send memory.verify.
+    names_replaced: list[NamesReplaced] = Field(default_factory=list)
+    # How many more there are than `names_replaced` lists.
+    names_replaced_more: int = 0
     # The outcome quote of a mined decision with its turn, speaker, offset and link; null
     # for a recorded decision and one mined before quotes were recorded. Left out, with
     # `source_gone`, for a row that is no decision.
@@ -1456,6 +1466,7 @@ class MemoryGetByIdOutput(
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
+        without_names_replaced(data)
         if self.use_guidance is None:
             data.pop("use_guidance", None)
         without_unset_code_state(data)
@@ -1533,6 +1544,12 @@ class MemoryGetByIdOutput(
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
+    # What this memory names that a replaced or set-aside decision was about, as on
+    # memory.get. Left out when there is none. It goes when the text is corrected, or when
+    # the person says to keep it and you send memory.verify.
+    names_replaced: list[NamesReplaced] = Field(default_factory=list)
+    # How many more there are than `names_replaced` lists.
+    names_replaced_more: int = 0
     # The outcome quote of a mined decision with its turn, speaker, offset and link; null
     # for a recorded decision and one mined before quotes were recorded. Left out, with
     # `source_gone`, for a row that is no decision.

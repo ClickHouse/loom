@@ -16820,6 +16820,8 @@ type MemoryGetByIDOutput struct {
 	InstructionRefs     *[]InstructionRef           `json:"instruction_refs,omitempty"`
 	UpstreamChanges     *[]UpstreamChange           `json:"upstream_changes,omitempty"`
 	UpstreamChangesMore *int64                      `json:"upstream_changes_more,omitempty"`
+	NamesReplaced       *[]NamesReplaced            `json:"names_replaced,omitempty"`
+	NamesReplacedMore   *int64                      `json:"names_replaced_more,omitempty"`
 	Quote               Optional[QuoteOut]          `json:"quote,omitempty"`
 	SourceGone          *bool                       `json:"source_gone,omitempty"`
 	Reviews             Optional[[]ReviewEntry]     `json:"reviews,omitempty"`
@@ -16919,6 +16921,8 @@ type MemoryGetOutput struct {
 	InstructionRefs         *[]InstructionRef           `json:"instruction_refs,omitempty"`
 	UpstreamChanges         *[]UpstreamChange           `json:"upstream_changes,omitempty"`
 	UpstreamChangesMore     *int64                      `json:"upstream_changes_more,omitempty"`
+	NamesReplaced           *[]NamesReplaced            `json:"names_replaced,omitempty"`
+	NamesReplacedMore       *int64                      `json:"names_replaced_more,omitempty"`
 	Quote                   Optional[QuoteOut]          `json:"quote,omitempty"`
 	SourceGone              *bool                       `json:"source_gone,omitempty"`
 	Reviews                 Optional[[]ReviewEntry]     `json:"reviews,omitempty"`
@@ -19526,6 +19530,8 @@ type ModelMemoryGetOutput struct {
 	InstructionRefs         *[]InstructionRef           `json:"instruction_refs,omitempty"`
 	UpstreamChanges         *[]UpstreamChange           `json:"upstream_changes,omitempty"`
 	UpstreamChangesMore     *int64                      `json:"upstream_changes_more,omitempty"`
+	NamesReplaced           *[]NamesReplaced            `json:"names_replaced,omitempty"`
+	NamesReplacedMore       *int64                      `json:"names_replaced_more,omitempty"`
 	Quote                   Optional[QuoteOut]          `json:"quote,omitempty"`
 	SourceGone              *bool                       `json:"source_gone,omitempty"`
 	Reviews                 Optional[[]ReviewEntry]     `json:"reviews,omitempty"`
@@ -19597,6 +19603,21 @@ type NameMatch struct {
 type NameMember struct {
 	Name   string `json:"name"`
 	Hidden *bool  `json:"hidden,omitempty"`
+}
+
+// NamesReplaced is a model used by Loom operations.
+type NamesReplaced struct {
+	Name      string `json:"name"`
+	About     string `json:"about"`
+	Change    string `json:"change"`
+	ChangedAt string `json:"changed_at"`
+	Namespace string `json:"namespace"`
+	MemoryKey string `json:"memory_key"`
+	MemoryID  string `json:"memory_id"`
+	Agent     string `json:"agent"`
+	UserID    string `json:"user_id"`
+	SessionID string `json:"session_id"`
+	Text      string `json:"text"`
 }
 
 // NamespaceAccessibleEntry is a model used by Loom operations.
