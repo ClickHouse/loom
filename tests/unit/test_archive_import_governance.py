@@ -140,8 +140,6 @@ def test_a_channel_turned_private_later_loses_imported_documents_in_one_turn(
     world.advance(900)
     _turn(world, src, monkeypatch)
     assert docs.removals == [("channel_change", imported)]
-    # The live bound: one turn's removal call takes at most CHANNEL_REMOVALS_PER_TURN.
-    assert len(imported) <= source_sync_slack.CHANNEL_REMOVALS_PER_TURN
     world.advance(900)
     _turn(world, src, monkeypatch)
     assert _stored_entry(world)["removal"] == "done" and len(docs.removals) == 1

@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from server.erasure.domain import scopes
+from server.erasure.domain import keep_out, scopes
 from server.erasure.domain import speaker_match as sm
 from server.knowledge.app import (
     discussion_writes,
@@ -65,8 +65,9 @@ def _person(**identifiers: list[str]) -> sm.HashedPerson:
     return sm.HashedPerson.of_scope(ORG, scopes.parse_speaker_scope(stored))
 
 
-def _suppressor(person: sm.HashedPerson) -> suppression.Suppressor:
-    entry = sm.SuppressionEntry(
+def _suppressor(person: sm.HashedPerson, **entry: Any) -> suppression.Suppressor:
+    """One active entry for the person; `entry` sets its other fields."""
+    found = sm.SuppressionEntry(
         entry_id="sx_1",
         erasure_id="er_1",
         reference="T-1",
@@ -78,20 +79,21 @@ def _suppressor(person: sm.HashedPerson) -> suppression.Suppressor:
         decision_reach=("eng",),
         include_naming_decisions=False,
         state="active",
+        **entry,
     )
-    return suppression.Suppressor.of(ORG, [entry])
+    return suppression.Suppressor.of(ORG, [found])
 
 
 def _msg(at: datetime, text: str, user: str, **kw: Any) -> dict[str, Any]:
     return {"type": "message", "ts": slack.ts_of(at), "user": user, "text": text, **kw}
 
 
-def _thread() -> DiscussionItem:
+def _thread(reply: str = "Agreed") -> DiscussionItem:
     ts = slack.ts_of(AT)
     rendered = slack.render(
         [
             _msg(AT, "Ana Lima thinks we ship on Friday", ANA, thread_ts=ts),
-            _msg(AT + timedelta(minutes=5), "Agreed", BEN, thread_ts=ts),
+            _msg(AT + timedelta(minutes=5), reply, BEN, thread_ts=ts),
             _msg(AT + timedelta(minutes=9), "Done", ANA, thread_ts=ts),
         ],
         item_type="slack_thread",
@@ -189,9 +191,11 @@ class _Writes:
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
 
 
-def _gate(person: sm.HashedPerson | None, holds: dict[str, tuple[int, ...]]) -> source_gate.Gate:
-    """A turn's gate holding the person's entry (none without one) and the namespace's
-    holds."""
+def _gate(
+    person: sm.HashedPerson | None, holds: dict[str, tuple[int, ...]], **entry: Any
+) -> source_gate.Gate:
+    """A turn's gate holding the person's entry (`_suppressor`; none without a person) and
+    the namespace's holds."""
     return source_gate.Gate(
         SRC,
         Controls(SRC.source_id, 0, "all"),
@@ -199,7 +203,7 @@ def _gate(person: sm.HashedPerson | None, holds: dict[str, tuple[int, ...]]) -> 
         AT,
         kept_before={},
         known={},
-        suppressor=_suppressor(person) if person else suppression.Suppressor.of(ORG, []),
+        suppressor=_suppressor(person, **entry) if person else suppression.Suppressor.of(ORG, []),
     )
 
 
@@ -249,13 +253,16 @@ def test_a_held_slack_write_keeps_the_persons_messages_and_records_a_wait(
 
 
 def _as_stored(
-    person: sm.HashedPerson | None, holds: dict[str, tuple[int, ...]]
-) -> tuple[bool, DiscussionItem, int]:
-    """`keeps_out` and `as_stored` of `_thread()` under a turn's gate."""
+    person: sm.HashedPerson | None,
+    holds: dict[str, tuple[int, ...]],
+    item: DiscussionItem | None = None,
+    **entry: Any,
+) -> tuple[bool, DiscussionItem | None, int]:
+    """`keeps_out` and `as_stored` of `item` (`_thread()` by default) under `_gate`."""
 
-    async def go() -> tuple[bool, DiscussionItem, int]:
-        with source_gate.bound(_gate(person, holds)):
-            stored, dropped = await discussion_writes.as_stored(SRC, _thread())
+    async def go() -> tuple[bool, DiscussionItem | None, int]:
+        with source_gate.bound(_gate(person, holds, **entry)):
+            stored, dropped = await discussion_writes.as_stored(SRC, item or _thread())
             return await discussion_writes.keeps_out(SRC), stored, dropped
 
     return asyncio.run(go())
@@ -267,7 +274,7 @@ def test_as_stored_answers_the_text_the_write_stores_and_writes_nothing(
     w = _Writes(monkeypatch)
     keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {})
     _write(_person(slack_user_ids=[ANA]), {})
-    assert keeps and dropped == 2
+    assert keeps and stored is not None and dropped == 2
     assert w.stored == [stored.text] and stored.text.count(PLACEHOLDER) == 2
     # Only the write left its row: the read stored, audited and waited on nothing.
     assert len(w.audits) == 1 and w.waits == []
@@ -276,8 +283,22 @@ def test_as_stored_answers_the_text_the_write_stores_and_writes_nothing(
 def test_as_stored_under_a_hold_answers_the_item_whole(monkeypatch: pytest.MonkeyPatch) -> None:
     w = _Writes(monkeypatch, holds=(4,))
     _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {"other://doc": (9,)})
-    assert (stored.text, dropped) == (_thread().text, 0)
+    assert stored is not None and (stored.text, dropped) == (_thread().text, 0)
     assert w.stored == [] and w.audits == [] and w.waits == []
+
+
+def test_as_stored_answers_none_where_an_entry_erased_the_document_whole() -> None:
+    """The write's own keep-out test (`Suppressor.kept_out_by`): at an address the entry
+    erased whole, a version that still writes one of the person's forms is not stored."""
+    item = _thread(reply="Agreed, ask Ana Lima")
+    erased = {
+        "added": frozenset({address_sha256(item.meta.address)}),
+        "forms": keep_out.form_sha256(ORG, keep_out.Identifiers(), ["Ana Lima"]),
+    }
+    assert _as_stored(_person(slack_user_ids=[ANA]), {}, item, **erased)[1:] == (None, 0)
+    # Without her name in Ben's reply the version writes no form of hers, and is stored.
+    _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]), {}, **erased)
+    assert stored is not None and dropped == 2
 
 
 def test_keeps_out_answers_whether_the_namespace_holds_an_entry() -> None:

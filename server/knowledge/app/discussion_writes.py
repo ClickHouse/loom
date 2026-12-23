@@ -313,13 +313,20 @@ async def keeps_out(src: KnowledgeSource) -> bool:
     return bool((await turn_suppressor(src)).entries)
 
 
-async def as_stored(src: KnowledgeSource, item: DiscussionItem) -> tuple[DiscussionItem, int]:
+async def as_stored(
+    src: KnowledgeSource, item: DiscussionItem
+) -> tuple[DiscussionItem | None, int]:
     """`item` as `write_item` would store it after the namespace's keep-out entries, and
-    the turns they removed: none while a legal hold keeps the item whole. Writes nothing:
-    no document, audit row or wait row. SuppressionUnreadable and HoldsUnreadable as
-    `write_item`."""
-    result, _hold_ids = await _suppressed(src, await turn_suppressor(src), item)
-    return result.item, result.dropped
+    the turns they removed: none while a legal hold keeps the item whole. None for the
+    item when an entry that erased the document at its address whole keeps this version
+    out, as `write_document` refuses it. Writes nothing: no document, audit row or wait
+    row. SuppressionUnreadable and HoldsUnreadable as `write_item`."""
+    suppress = await turn_suppressor(src)
+    result, _hold_ids = await _suppressed(src, suppress, item)
+    stored = result.item
+    if await suppress.kept_out_by(stored.meta.address, stored.title, stored.text):
+        return None, 0
+    return stored, result.dropped
 
 
 def _doc(row: DocumentInsertRow | DocumentRow) -> DocumentRow:

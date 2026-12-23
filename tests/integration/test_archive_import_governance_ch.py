@@ -54,12 +54,12 @@ def _metadata(item_type: str, at: datetime, job: str = "") -> dict[str, str]:
 async def _seed(org: str) -> None:
     """The source's imported thread and its live channel-day."""
     rows = []
-    for uri, metadata in (
-        (IMPORTED, _metadata("slack_thread", AT, JOB)),
-        (LIVE, _metadata("slack_channel_day", AT + timedelta(days=1))),
+    for uri, item_type, at, job in (
+        (IMPORTED, "slack_thread", AT, JOB),
+        (LIVE, "slack_channel_day", AT + timedelta(days=1), ""),
     ):
-        row = imported_document(org, NS, TAG, uri, JOB)
-        rows.append({**row, "metadata": json.dumps(metadata)})
+        row = imported_document(org, NS, TAG, uri, job)
+        rows.append({**row, "metadata": json.dumps(_metadata(item_type, at, job))})
     await _ch().insert("loom.documents", rows)
 
 

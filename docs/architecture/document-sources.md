@@ -4358,11 +4358,14 @@ job before it writes.
 **Keep-out entries.** A document the import writes passes through the namespace's
 keep-out entries as a live write does ([speaker erasure](speaker-erasure.md#suppression)):
 an entry's messages are stored as the placeholder turn, and each is counted once as
-`excluded: person`, a count that names no one. The preview counts them by the same
-function that shapes the stored text (`discussion_writes.as_stored`), with nothing
-written, so a preview and its import agree. Under an entry the leg looks up every person
-a document shows before it judges or writes it, since an entry may name a person by email
-or name alone: a member list the turn cannot read pauses the leg
+`excluded: person`, a count that names no one, however the document then ends, a refusal
+of the secret screen included. A document an entry erased whole stays out while its text
+still writes one of the person's forms, as the write refuses it, and all its messages
+count `excluded: person`. The preview counts them by the same function that shapes the
+stored text (`discussion_writes.as_stored`), with nothing written, so a preview and its
+import agree. Under an entry the leg looks up every person a document shows before it
+counts the entry's messages or writes it, since an entry may name a person by email or
+name alone: a member name the turn cannot read pauses the leg
 (`participants_unreadable`) rather than write their messages. A legal hold on the
 document keeps it whole and counts nothing kept out. An entry removed later brings no
 message back: the stored copy holds the placeholder, and a second import of the export

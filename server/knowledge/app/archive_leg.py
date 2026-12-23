@@ -218,7 +218,8 @@ class ArchiveTurn(Protocol):
     ) -> WriteOutcome:
         """The item's `judged.kept` messages written at its address as live sync writes
         them, marked with `job_id`; `written` too for a copy this job already wrote there.
-        Spends one of the leg's writes on each write it tries."""
+        Spends one of the leg's writes on each write it tries; ArchivePaused, writing
+        nothing, when it cannot be written as judged yet."""
         ...
 
     async def request_turn(self) -> None: ...
@@ -960,8 +961,9 @@ class _Walk:
     async def _item(self, cid: str, item: ArchiveItem, reason: SkipReason | None) -> None:
         """One planned document: skipped for `reason`, held by a stored copy (live wins),
         kept out by the judge, past the source's room, or planned; an import writes it. The
-        messages a keep-out entry removes count `excluded: person` however it ends, and the
-        rest under its outcome, so each message is counted once."""
+        messages the judge finds a keep-out entry removes count `excluded: person` however
+        the document then ends (refused, past the source's room, held or written), and the
+        rest under that outcome, so each message is counted once."""
         n = len(item.messages)
         if reason:
             self._add(cid, reason, n)
@@ -976,11 +978,11 @@ class _Walk:
         judged = await self.turn.judge(cid, item)
         for why, dropped in judged.dropped.items():
             self._add(cid, why, dropped)
-        if judged.reason:
-            self._add(cid, judged.reason, n - sum(judged.dropped.values()))
-            return
         # The write stores a kept-out person's messages as the placeholder: never written.
         self._add(cid, "excluded: person", judged.kept_out)
+        if judged.reason:
+            self._add(cid, judged.reason, n - sum(judged.dropped.values()) - judged.kept_out)
+            return
         # An import's writes take the source's room as they go; a preview counts its plan.
         if not await self.turn.room(self.counts.documents if self.mode == "preview" else 0):
             self._add(cid, "source_full", judged.written)
