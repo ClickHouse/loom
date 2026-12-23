@@ -333,10 +333,10 @@ def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
 
 
 _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
-# The offline provider counts the bytes the assistant's model was sent, stage timings
-# included, so two orgs' asks differ by a byte or two; the slack stays below the probe's
-# 14-byte word.
-_MODEL_INPUT, MODEL_INPUT_SLACK = ".completion.usage.input", 8
+# The offline provider counts the bytes it was sent, stage timings included, so two orgs'
+# asks differ by a byte or two: the slack stays below the probe's 14-byte word.
+_MODEL_INPUT = ".completion.usage.input"
+_MODEL_INPUT_SLACK = 8
 
 
 def _unsent(answer: httpx.Response, sent: Iterable[Any]) -> str:
@@ -386,7 +386,7 @@ def assert_invisible(
             ours, theirs = dict(counts(seen.json())), dict(counts(held.json()))
             sent = ours.pop(_MODEL_INPUT, 0), theirs.pop(_MODEL_INPUT, 0)
             assert ours == theirs, (principal.name, op, _differ(ours, theirs))
-            assert abs(sent[0] - sent[1]) <= MODEL_INPUT_SLACK, (principal.name, op, sent)
+            assert abs(sent[0] - sent[1]) <= _MODEL_INPUT_SLACK, (principal.name, op, sent)
 
 
 def assert_unnamed(probe: Probe, principals: Iterable[Principal]) -> None:
