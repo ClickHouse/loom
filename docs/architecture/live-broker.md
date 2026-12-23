@@ -639,12 +639,17 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   [reach](#reach) that cannot be read answers `unavailable`, whatever its org. A
   `shared` source reads under its own credential, as a `service` leg. A `connected`
   source reads only for its owner, under the owner's own account, checked again around
-  the call; anyone else, or a caller with no person, reads `not_permitted`. Any other
-  credential mode, a kind with no reader, an address its reader does not bind, a
+  the call (`connected_accounts.own_subject`). A read other than in the owner's own
+  sign-in session reads `not_permitted`: anyone else's, one with no person, and the
+  owner's through a token with no live session of its own (a minted, service, password
+  sign-in or acting-for token, or an expired one) or after the owner lost standing. Any
+  other credential mode, a kind with no reader, an address its reader does not bind, a
   mirrored copy of an earlier source of the same name, and a `shared` source's mirrored
   copy of a kind whose reader reads no access list (every kind but `gdrive`) read
   `no_binding`, the last with no upstream call, since no list read could admit the
-  caller.
+  caller. Past those, a mirrored copy and a
+  `connected` source's copy read as one person, so a read for an audience other than
+  the caller or the person it reads as (`LiveReach.narrowed`) reads `not_permitted`.
 - **Exclusion rules.** Before the leg runs, the source's active exclusion rules are read
   and each is judged on the copy as stored (`read_item.excluded`, through
   `source_rules.copies_matched`, in the mirror for a mirrored source): a field rule on
@@ -658,6 +663,13 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   an item that changed upstream into a rule's match reads changed, so its source's sync
   is asked to run, and that sync's gate keeps the item from being stored and notes the
   copy for governance to remove.
+- **A paused source.** A source its admin
+  [paused](document-sources.md#a-paused-source) answers `unavailable` with no leg, so
+  its upstream is not read and no `live.leg` row is filed. The pause is judged after
+  every refusal of the read and after the exclusion rules, none of which reads the
+  upstream (`fresh._reread`): a caller refused for an unpaused source is refused alike
+  for a paused one and learns nothing of the pause, and a copy a rule removes reads
+  `excluded`, paused or not.
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
   verified identity, the list's owner and the source's group evidence within
@@ -680,13 +692,13 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   says why the item gave no answer. A mirrored or connected item is read as
   [private work](#private-work), in a request that carries the privacy flag.
 - **Budget and failures.** The leg draws on the budget its source's sync turns draw on
-  (`source_draw.key_parts`), so a sync's pause holds the read too. On the state call, an
-  upstream 429 or a budget that refuses reads `rate_limited` with `retry_after_s`, and an
-  upstream failure runs once more and then counts against the breaker. A credential that
-  does not open, or that the upstream refuses on the state call, reads `unavailable` and
-  frees the breaker, since it is the source's alone. A client error of the text call
-  drops the text, with no second run and nothing counted against the breaker. A read is
-  never answered from the cache.
+  (`source_draw.key_parts`), so the budget's pause after a rate limit holds the read
+  too. On the state call, an upstream 429 or a budget that refuses reads `rate_limited`
+  with `retry_after_s`, and an upstream failure runs once more and then counts against
+  the breaker. A credential that does not open, or that the upstream refuses on the
+  state call, reads `unavailable` and frees the breaker, since it is the source's alone.
+  A client error of the text call drops the text, with no second run and nothing counted
+  against the breaker. A read is never answered from the cache.
 - **The copy.** A fresh read never writes the copy: the leg's audit row and the sync
   request below are its only writes. An item that is gone, moved or changed asks its
   source's sync to run after the reply, under the namespace's sources lease and while the

@@ -87,9 +87,13 @@ class MemoryConsolidateOutput(AudienceEcho):
     # One entry per cluster merged (or that would be, under `dry_run`).
     consolidated: list[MemoryConsolidateResult] = Field(default_factory=list)
     # Eligible rows read: live, unpinned, unlocked, embedded, older than
-    # `min_age_seconds`, and neither labelled `high` nor reading as `high`
-    # (never sent to the merge model).
+    # `min_age_seconds`, neither labelled `high` nor reading as `high` (never sent to
+    # the merge model), and none of `skipped_protected`.
     examined: int = 0
+    # Rows left out of the read: a person verified them, and the namespace's
+    # `memory_protection` lets only a person's own call merge one away. 0 when they could
+    # not be counted, which `degraded` names as `protected_uncounted`.
+    skipped_protected: int = 0
     # Clusters of two or more rows found.
     clusters_found: int = 0
     # Clusters not merged: the merge LLM call failed or returned an unparseable or
@@ -191,6 +195,11 @@ class ConsolidateApplyResult(BaseModel):
 class MemoryConsolidateApplyOutput(BaseModel):
     # One entry for each cluster sent, in the order sent.
     clusters: list[ConsolidateApplyResult] = Field(default_factory=list)
+    # Members left as they are: a person verified them, and the namespace's
+    # `memory_protection` lets only a person's own call merge one away. A cluster that
+    # still has such a member to retire is skipped as `changed`. Those of a cluster that
+    # could not be counted are left out, and `degraded` names `protected_uncounted`.
+    skipped_protected: int = 0
 
 
 # ============================================================

@@ -6750,7 +6750,7 @@ async def test_a_restore_commits_in_batches_and_leaves_a_pending_rest_to_the_wor
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(settings, "pg_restore_batch_rows", 2)
     monkeypatch.setattr(snapshot_rows.store, "insert_memory_versions", _insert)
-    assert await snapshot_rows.insert_version_rows([{}] * 7, ch=None) is True
+    assert await snapshot_rows.insert_version_rows([{}] * 7, ch=None) == (True, 0)
     assert calls == [(2, True), (2, True), (2, False), (1, False)]
 
 

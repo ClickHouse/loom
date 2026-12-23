@@ -1256,7 +1256,9 @@ hash of a `high` row). Hourly checkpoints chain the log. See
 - **The record clock is the version history.** A read or a search at a record time
   reads `loom.memory_versions`; there is no separate transaction-time table.
 - **`thread_exists=false` is not an error.**
-- **A rollback does not restore hard-deleted keys** (`skipped_no_head`).
+- **A rollback does not restore hard-deleted keys** (`skipped_no_head`), and an agent's
+  leaves [protected memories](./conflicts-and-refusal.md#protected-memories) as they are
+  (`skipped_protected`). `truncated` says that more keys it can change remain.
 
 ## Related
 

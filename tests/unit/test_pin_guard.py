@@ -246,7 +246,7 @@ async def test_an_agents_new_pin_stands_beside_no_row_a_person_stands_behind() -
         state = _BulkWriteState(people_only=people_only)
         item = SimpleNamespace(memory_key=_KEY, pinned=True)
         assert _bulk_skip_gate(item, sha256_value(_OTHER), state, None, persons) == people_only
-        assert state.skipped_pinned == blocked
+        assert (state.skipped_protected, state.skipped_pinned) == (blocked, [])
 
 
 @pytest.mark.parametrize(
@@ -260,7 +260,7 @@ async def test_an_agents_new_pin_stands_beside_no_row_a_person_stands_behind() -
         # Neither sends the pin it keeps, nor the second the scope.
         (_THIRD, {"ttl_seconds": 60}, {"valid_to": _PAST}, True),
         (_THIRD, {"ttl_seconds": 60}, {"tags": ["scope:session"], "expires_at": _PAST}, True),
-        # The commit judges a head a person stands behind.
+        # A set leaves a head a person stands behind to its commit; a batch skips it.
         (_OTHER, {"pinned": True}, {"pinned_by": ""}, False),
     ],
     ids=[
@@ -282,7 +282,7 @@ async def test_an_agents_own_pin_takes_no_new_text_or_scope_beside_a_persons_row
     own: dict[str, Any],
     refused: bool,
 ) -> None:
-    """A set and a batch entry over the agent's own pinned row answer alike."""
+    """A set and a batch entry over the agent's own pinned row are refused alike."""
     head = _head(_THIRD, **({"pinned": True, "pinned_by": "agent"} | own))
     held_scope = fact_scope.scope_id(head.tags, head.session_id)
     scope_id = "session|l1" if fields.get("tags") else held_scope
@@ -311,8 +311,9 @@ async def test_an_agents_own_pin_takes_no_new_text_or_scope_beside_a_persons_row
     state = await _batch(
         monkeypatch, {"value": sent, **fields}, stored=head, holder=persons, people_only=True
     )
-    assert state.skipped_pinned == [_KEY] * refused
-    assert {r.pinned_blocker_id for r in state.results} == {"pin-1" if refused else ""}
+    blocker = "pin-1" if refused else str(head.memory_id) if not head.pinned_by else ""
+    assert (state.skipped_protected, state.skipped_pinned) == ([_KEY] * bool(blocker), [])
+    assert {r.pinned_blocker_id for r in state.results} == {blocker}
 
 
 @pytest.mark.pinned_holders

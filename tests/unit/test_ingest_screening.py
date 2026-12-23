@@ -394,7 +394,7 @@ async def test_a_recut_keeps_the_hold_and_embeds_no_placeholder(
         "actor": "",
         "user_id": "-",
     }
-    rows, _ = await ingest_run._recut_rows(job, r, version=11)
+    rows, _, _ = await ingest_run._recut_rows(job, r, version=11, keys=None)
     (held,) = [row for row in rows if row["hidden_reason"] == hidden_text.HELD]
     assert held["content"] == PLACEHOLDER and held["embedding_dim"] == 0
     assert held["embed_last_error"] == screen.HELD_UNEMBEDDED

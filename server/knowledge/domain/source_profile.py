@@ -62,15 +62,18 @@ EXTRACTORS_MAX: Final = 512
 # row a trust entry and one row an extractor.
 PROFILE_ROWS_MAX: Final = 1 + TRUST_ENTRIES_MAX + EXTRACTORS_MAX
 FIELD_VALUES_MAX: Final = 100  # not a setting: the values one field rule reads of one item
-# The keys of the profile row beside the profile's own: its version and digest.
-_ROW_KEYS: Final = ("profile_version", "digest")
-# The profile fields each digest class covers; `trust` joins every class. The
-# `extractors` class covers the effective extractors and the container rule
-# (`_extractors_covered`).
+# The keys of the profile row beside the profile's own: its version, its digest and the
+# key kinds its extractors declare (`key_kinds`), which a search's source filter reads.
+_ROW_KEYS: Final = ("profile_version", "digest", "key_kinds")
+# The profile fields each digest class covers; `trust` joins every class but `keys`.
+# The `extractors` class covers the effective extractors with a link or mention output
+# and the container rule (`_extractors_covered`), the `keys` class those with a key
+# output and the container rule (`_keys_covered`).
 CLASS_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
     "links": ("link_edges", "person_edges", "links"),
 }
 EXTRACTORS_CLASS: Final = "extractors"
+KEYS_CLASS: Final = "keys"
 _CLASS_DIGEST_CHARS: Final = 16
 
 RuleId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
@@ -278,6 +281,16 @@ class ExtractorSpec:
         built where it is read, so a reader of ids and versions alone builds none."""
         return reference_rules.canonical_json(self.rule)
 
+    @property
+    def emits_keys(self) -> bool:
+        """Whether it has a key output, which the write path stores."""
+        return any(o.type == "key" for o in self.rule.output)
+
+    @property
+    def asserts(self) -> bool:
+        """Whether it has a link or mention output, which a derive asserts."""
+        return any(o.type != "key" for o in self.rule.output)
+
 
 def extractor_specs(
     entries: Sequence[DefaultExtractor | ReferenceRule], defaults: Sequence[ReferenceRule]
@@ -302,14 +315,18 @@ def digest(p: SourceProfile) -> str:
 
 
 def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
-    """Each of `classes` -> the first 16 hex of the SHA-256 of its fields with `trust`;
-    '' for a class this build does not know, and for the `extractors` class of a profile
-    that runs no extractor, so no rule of this profile drives it."""
+    """Each of `classes` -> the first 16 hex of the SHA-256 of its fields with `trust`
+    (the `keys` class without: a key carries no authority); '' for a class this build
+    does not know, for the `extractors` class of a profile whose derive runs no extractor
+    and for the `keys` class of one with no key output, so no rule of this profile drives
+    it."""
     dump = p.model_dump(mode="json")
     out: dict[str, str] = {}
     for c in classes:
         if c == EXTRACTORS_CLASS:
             covered = _extractors_covered(p, dump)
+        elif c == KEYS_CLASS:
+            covered = _keys_covered(p, dump)
         elif (fields := CLASS_FIELDS.get(c)) is not None:
             covered = {f: dump[f] for f in (*fields, "trust")}
         else:
@@ -320,13 +337,32 @@ def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
 
 def _extractors_covered(p: SourceProfile, dump: Mapping[str, Any]) -> dict[str, Any] | None:
     """What the `extractors` class digests: the canonical JSON of each effective extractor
-    (a default at its shipped version, so a new shipped version is a change), the
-    container rule and `trust`; None when the profile runs no extractor."""
+    with a link or mention output, the ones a derive runs, in profile order (a default at
+    its shipped version, so a new shipped version is a change), the container rule and
+    `trust`; None when the derive runs no extractor. An extractor whose outputs are all
+    keys is the `keys` class's alone, so a change to it derives no copy again."""
     specs = extractor_specs(p.extractors, reference_rules.default_rules())
-    if not specs:
+    rules = [[s.origin, s.rule_json] for s in specs if s.asserts]
+    if not rules:
         return None
-    rules = [[s.origin, s.rule_json] for s in specs]
     return {"extractors": rules, "container": dump["container"], "trust": dump["trust"]}
+
+
+def _keys_covered(p: SourceProfile, dump: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What the `keys` class digests: the container rule and the canonical JSON of each
+    effective extractor with a key output, so a change to any field a key match reads
+    moves it, in profile order, as they share the item's match limit and scan budget in
+    that order (`extraction.key_matches`); None when no extractor has a key output."""
+    specs = extractor_specs(p.extractors, reference_rules.default_rules())
+    keyed = [s.rule_json for s in specs if s.emits_keys]
+    return {"keys": keyed, "container": dump["container"]} if keyed else None
+
+
+def key_kinds(p: SourceProfile) -> list[str]:
+    """The key kinds the effective extractors of `p` declare in their key outputs,
+    sorted, each once: what the profile row holds for a search that names one in `kinds`."""
+    specs = extractor_specs(p.extractors, reference_rules.default_rules())
+    return sorted({o.kind for s in specs for o in s.rule.output if o.type == "key"})
 
 
 def digest_text(classes: Mapping[str, str]) -> str:
@@ -414,10 +450,11 @@ def encode(
     p: SourceProfile, version: int, *, extra: Mapping[str, Any]
 ) -> list[tuple[str, str, dict[str, Any]]]:
     """The rows of `p` at `version`, as (kind, rule id, value): the profile row, with the
-    keys of `extra` a later build wrote kept, then one trust row per entry, whose
-    `position` keeps the policy's order, which `decide` reads first match first, then one
-    reference row per extractor, its entry's canonical JSON under `rule` and its
-    `position` keeping the profile's order, which the per-item cap reads first first."""
+    keys of `extra` a later build wrote kept and the key kinds of its extractors
+    (`key_kinds`), then one trust row per entry, whose `position` keeps the policy's
+    order, which `decide` reads first match first, then one reference row per extractor,
+    its entry's canonical JSON under `rule` and its `position` keeping the profile's
+    order, which the per-item cap reads first first."""
     dump = p.model_dump(mode="json")
     row = {
         **extra,
@@ -427,6 +464,7 @@ def encode(
         "links": dump["links"],
         "container": dump["container"],
         "digest": digest(p),
+        "key_kinds": key_kinds(p),
     }
     trust = [
         (TRUST_KIND, trust_row_id(entry["id"]), {**entry, "position": i})

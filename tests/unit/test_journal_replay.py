@@ -1296,6 +1296,7 @@ def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
 
     redacted: list[tuple[dict[str, Any], str]] = []
     cleared: list[dict[str, Any]] = []
+    counts = {"loom.memory": 4}
 
     async def replay_redaction(entry: dict[str, Any], store: str) -> str:
         redacted.append((entry, store))
@@ -1306,7 +1307,7 @@ def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
 
     async def bulk_tombstone_scope(**kw: Any) -> dict[str, int]:
         cleared.append(kw)
-        return {"loom.memory": 4}
+        return counts
 
     _live_head_at(monkeypatch, 9)
     monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
@@ -1349,6 +1350,15 @@ def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
     (kw,) = cleared
     assert (kw["org"], kw["namespace"], kw["user_id"], kw["agent"]) == ("acme", "team", "u-1", None)
     assert kw["written_before"] == datetime(2026, 3, 1, 10, 1, 0, 250000)
+
+    # A memory only a person changes stays, and the operator is told.
+    counts["skipped_protected"] = 2
+    run = _run(_journal(ring, [clear]))
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    asyncio.run(run.replay("clickhouse", apply=True, ch=None))
+    assert [(r.status, r.detail) for r in run.report.restrictive] == [
+        ("re-issue", "4 memory rows tombstoned, 2 that only a person changes left")
+    ]
 
 
 def _live_head_at(monkeypatch: pytest.MonkeyPatch, version: int) -> list[tuple[str, str, int]]:

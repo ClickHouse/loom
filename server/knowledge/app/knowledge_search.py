@@ -94,8 +94,8 @@ from server.knowledge.app.source_access import (
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.app.source_search_proofs import SearchProofs
+from server.knowledge.domain import exact_keys, mark_notes, search_cursor
 from server.knowledge.domain import lifecycle as lifecycle_domain
-from server.knowledge.domain import mark_notes, search_cursor
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.docset import DocSetFilter
@@ -853,6 +853,12 @@ class SearchRequest:
         none in a namespace the search reads."""
         return self.sources is not None and not (self.sources.homes and self.namespaces)
 
+    def kind_keys(self) -> tuple[str, ...]:
+        """The keys `<kind>:<term>` of the source filter's key kinds and the query's terms
+        (`kind_keys_of`), one of which every leg keeps a chunk by; () without a key
+        kind."""
+        return kind_keys_of(self.input.query, self.sources)
+
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     # Before any read; the transport projects the hits once their receipts are committed.
@@ -1218,13 +1224,16 @@ async def resolve_scope(input: KnowledgeSearchInput, *, refuse: bool = True) -> 
     of all of them (`source_filter.resolve`, which refuses a name it does not find unless
     `refuse` is off), and narrow the namespaces to the selected sources' before the limit
     applies, so a selected source past it is read in place of a namespace that holds
-    none. The selection then keeps the sources of the namespaces read alone."""
+    none. The selection then keeps the sources of the namespaces read alone. A key kind
+    among `kinds` with no term in the query is refused (`key_kind_needs_query`): it
+    keeps the chunks that hold the query's terms as its keys."""
     input = _scoped_for_caller(input)
     (namespaces, skipped), cut = await _search_scope(input)
     readable = [*namespaces, *skipped]
     selection = await source_filter.resolve(
         input.org, readable, sources=input.sources, kinds=input.kinds, refuse=refuse
     )
+    kind_keys_of(input.query, selection)
     if selection is not None:
         # The limit is what was read: every readable namespace when none was left unread.
         limit = len(namespaces)
@@ -1235,6 +1244,25 @@ async def resolve_scope(input: KnowledgeSearchInput, *, refuse: bool = True) -> 
         # count what it cut there.
         cut = AudienceCut(uncounted=bool(cut.names) or cut.uncounted)
     return SearchScope(tuple(namespaces), tuple(skipped), selection, cut)
+
+
+# The refusal of a key kind in `kinds` beside a query with no term to look up.
+KEY_KIND_NEEDS_QUERY = (
+    "a key kind in kinds matches the query's terms against exact keys; add a term to the "
+    "query or leave the key kind out"
+)
+
+
+def kind_keys_of(query: str, selection: SourceSelection | None) -> tuple[str, ...]:
+    """The keys `<kind>:<term>` of `query`'s terms under the key kinds of `selection`
+    (`exact_keys.kind_keys`), one of which every leg keeps a chunk by; () without a key
+    kind. Key kinds beside a query with no term are refused (`key_kind_needs_query`), by
+    a search and by a document set alike."""
+    key_kinds = selection.key_kinds if selection is not None else ()
+    keys = tuple(exact_keys.kind_keys(query, key_kinds))
+    if key_kinds and not keys:
+        raise ValidationError(KEY_KIND_NEEDS_QUERY, reason="key_kind_needs_query", field="kinds")
+    return keys
 
 
 def link_filtered(input: KnowledgeSearchInput) -> bool:
@@ -1416,6 +1444,7 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
         fusion=fusion,
         preferred=preferred,
         source_homes=request.sources.homes if request.sources is not None else (),
+        kind_keys=request.kind_keys(),
         audience_cut=request.audience_cut,
     )
     proofs: SearchProofs | None = None
@@ -2120,6 +2149,7 @@ def _namespaces_search(
     fusion: Fusion,
     preferred: Sequence[str] = (),
     source_homes: tuple[tuple[str, str], ...] = (),
+    kind_keys: tuple[str, ...] = (),
 ) -> Callable[[list[str]], Awaitable[list[tuple[str, list[ChunkHit]]]]]:
     """A search over several namespaces in the requested mode, one statement per leg
     whatever their number: the vector leg alone (semantic), the lexical leg alone
@@ -2133,7 +2163,9 @@ def _namespaces_search(
     the preferences the search serves (`preferred`, `page_rows`). A search ordered by
     date reads after the position `after`, the one its cursor names, and records in
     `dropped` where its order statement stopped. `source_homes` keeps the documents of
-    the sources a source filter selected. With `left_out`, a plan whose sources the
+    the sources a source filter selected, and `kind_keys` the chunks that hold one of
+    the keys of its key kinds (`SearchRequest.kind_keys`), which the exact-key leg ranks
+    ahead of the query's own keys. With `left_out`, a plan whose sources the
     request's per-item scope leaves out, each search counts the copies of theirs a pass
     over its legs would have served (`source_search.count_left_out`). Under an open
     tally its ranked statements count the chunks of the namespaces of `audience_cut` that
@@ -2143,12 +2175,11 @@ def _namespaces_search(
     from server.knowledge.app import pg_serving, source_search
     from server.knowledge.app.search_legs import collect
     from server.knowledge.app.source_ranking import ordinary_families
-    from server.knowledge.domain.exact_keys import query_keys
 
     words = query_words(input)
     tokens = words if input.search_mode != "semantic" else []
     # The exact-key leg runs in hybrid mode, fused with the other two.
-    keys = query_keys(input.query) if input.search_mode == "hybrid" else []
+    keys = exact_keys.leg_keys(input.query, kind_keys) if input.search_mode == "hybrid" else []
 
     page_k = page_rows(input, pool, preferred=preferred)
     recent = input.order == "recent"
@@ -2170,6 +2201,7 @@ def _namespaces_search(
             recent=recent,
             after=after if recent else None,
             source_homes=source_homes,
+            kind_keys=kind_keys,
             audience_withheld=audience_cut.names if coverage_tally.counting() else (),
         )
         return await collect(

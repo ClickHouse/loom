@@ -458,6 +458,17 @@ class PreviewMatch(BaseModel):
     outcome: str
 
 
+class PreviewKey(BaseModel):
+    """One exact key `<kind>:<value>` a profile change would give an item's chunks."""
+
+    # The key kind an extractor's key output declares.
+    kind: str
+    # The key's value, case-folded as the extractor's match stores it.
+    value: Annotated[str, CONTENT]
+    # The match's characters in the item's stored text: start, end.
+    span: tuple[int, int]
+
+
 class PreviewItem(BaseModel):
     """One stored item a profile change would change."""
 
@@ -485,6 +496,13 @@ class PreviewItem(BaseModel):
     # Every candidate the extractors found, accepted or not; null when the profile runs
     # none.
     matches_total: int | None = None
+    # The exact keys a write under the change would give the item's chunks, one for each
+    # key output of a match, in text order, at most 20; null when no extractor has a key
+    # output.
+    keys: list[PreviewKey] | None = None
+    # The item's key matches that give a key, listed or not; null when no extractor has a
+    # key output.
+    keys_total: int | None = None
 
 
 class ProfilePreview(BaseModel):
@@ -499,12 +517,16 @@ class ProfilePreview(BaseModel):
     # The sums over every sampled item: items_changed, added, changed, removed,
     # unchanged, refused, invalid, dropped; with extractors, matched, read_in_part (the
     # items an extractor read in part) and match_<reason> for each reason a match or its
-    # output was not asserted.
+    # output was not asserted; with a key output, keys for the key matches that give a
+    # key, key_too_long and key_capped for those that give none (a value past 128
+    # characters, past the item's match limit), key_hidden for the candidates in a
+    # hidden passage, counted before the exclusions, validators and repeats are checked,
+    # and key_read_in_part for the extractors whose scan stopped short.
     totals: dict[str, int] = Field(default_factory=dict)
     # The rule ids an apply would add, remove and change, by profile key; `settings`
     # names the changed switches.
     rules: dict[str, RuleChanges] = Field(default_factory=dict)
-    # True when an item or a link list was cut at its bound.
+    # True when an item, a link list or an item's keys were cut at their bound.
     truncated: bool = False
 
 

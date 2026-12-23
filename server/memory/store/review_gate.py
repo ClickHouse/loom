@@ -37,9 +37,12 @@ def writer() -> str:
     return _writer() if _writer is not None else ""
 
 
-async def read(ch: _CHClient, org: str, namespaces: Sequence[str]) -> dict[str, NamespaceRules]:
+async def read(
+    ch: _CHClient, org: str, namespaces: Sequence[str], *, current: bool = True
+) -> dict[str, NamespaceRules]:
     """The stored rules of each of `namespaces`, read from a replica that has every change
-    of them (under the Postgres authority, from the registry's head)."""
+    of them (under the Postgres authority, from the registry's head). Without `current`,
+    for a read that shows a rule and judges nothing, from whichever replica answers."""
     if pg.enabled():
         rows = await pg_registry.select(
             ("namespace", "review_policy", "memory_protection"),
@@ -53,7 +56,7 @@ async def read(ch: _CHClient, org: str, namespaces: Sequence[str]) -> dict[str, 
             "toString(memory_protection) AS memory_protection "
             "FROM loom.namespaces FINAL "
             "WHERE org = {org:String} AND namespace IN {namespaces:Array(String)} "
-            "LIMIT {n:UInt32} " + _SEQUENTIAL,
+            "LIMIT {n:UInt32} " + (_SEQUENTIAL if current else ""),
             params={"org": org, "namespaces": list(namespaces), "n": len(namespaces)},
         )
     found = {

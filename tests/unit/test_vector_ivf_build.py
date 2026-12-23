@@ -3,7 +3,9 @@ turn by turn over a fake copy, centroid table and state rows.
 
 A defect these fail on: a phase run out of order, a build that takes a slot no slot is
 free for or takes a second one for a newer reset, a `generation` row written before its
-recall check, a generation deleted while a read may still route by it, a check that
+recall check, a generation served with a centroid that is not the mean of rows its id
+holds, a training, a rewrite or a serve beside an erasure's re-centre or a split, a
+build that goes on by a generation an erasure deleted, a generation deleted while a read may still route by it, a check that
 fails before raising the multiplier and then the probes, a check cut by the pass's
 budget that scans again what it scanned, a failure left uncounted, never retried or
 retried on the sample it failed on, a rewrite that queues its deletes without bound,
@@ -28,6 +30,7 @@ import json
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
@@ -42,7 +45,7 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.erasure.app import saga_steps
 from server.erasure.store import steps_memory
-from server.knowledge.app import vector_copy_fill
+from server.knowledge.app import vector_copy_fill, vector_ivf_maintenance
 from server.knowledge.app import vector_ivf_build as ivf_build
 from server.knowledge.domain import vector_copy
 from server.knowledge.store import vector_centroids
@@ -53,6 +56,7 @@ from server.workers import pass_context
 ORG, NS, MODEL, DIM = "acme", "docs", "m1", 8
 BLOBS, PER_BLOB = 4, 100
 GEN, COPY, TABLE = methods.GENERATION_SLOT, methods.COPY_SLOT, methods.TABLE_SLOT
+SPLITTING = methods.MAINTENANCE_SLOT
 
 
 def _vectors() -> dict[str, np.ndarray]:
@@ -124,6 +128,8 @@ class _World:
         self.unapplied_at_delete: list[int] = []
         self.unapplied_at_exact: list[int] = []
         self.sample_seeds: list[int] = []  # the seed of each training sample and recall sample
+        self.lease_held = False  # another holder keeps the namespace's clusters lease
+        self.split_at_phase = ""  # a split begins once the build writes this phase
 
     # --- the state rows ---
 
@@ -159,6 +165,9 @@ class _World:
         if self.reset_at_phase and self.build["detail"].get("phase") == self.reset_at_phase:
             self.reset += 1
             self.reset_at_phase = ""
+        if self.split_at_phase and self.build["detail"].get("phase") == self.split_at_phase:
+            self.slots[SPLITTING] = {"value": vector_ivf_maintenance.SPLIT, "detail": {}}
+            self.split_at_phase = ""
 
     async def build_state(self, spec, org, namespace, *, ch=None):
         return self.state()
@@ -193,6 +202,9 @@ class _World:
 
     async def latest_generation(self, org, namespace, cls, scope, *, ch=None):
         return max(self.gens, default=0)
+
+    async def has_generation(self, org, namespace, cls, scope, generation, *, ch=None):
+        return generation in self.gens
 
     async def delete_generations_below(
         self, org, namespace, cls, scope, *, generation, keep=0, ch=None
@@ -284,7 +296,7 @@ class _World:
         held = {(k[0], k[2], k[3], k[4]) for k in self.copy if lo <= k[1] <= hi}
         return {k for k in keys if (k[0], k[2], k[3], k[4]) in held}
 
-    async def delete_rewritten(self, org, namespace, *, model, keys, ch=None):
+    async def delete_rewritten(self, org, namespace, *, model, keys, wait=False, ch=None):
         self.deletes.append(len(keys))
         self.deleted_to.append(list(keys[-1]))
         self.unapplied_at_delete.append(self.unapplied)
@@ -299,6 +311,9 @@ class _World:
         if held and self.unapplied_reads % self.apply_every == 0:
             self.unapplied -= 1
         return held
+
+    async def held_keys(self, org, namespace, *, model, keys, ch=None):
+        return {tuple(k) for k in keys if tuple(k) in self.copy}
 
     def _live(self) -> dict[tuple[str, int, int], np.ndarray]:
         return {
@@ -358,10 +373,17 @@ def world(monkeypatch: pytest.MonkeyPatch):
             "write_generation",
             "read_generation",
             "latest_generation",
+            "has_generation",
             "delete_generations_below",
         ):
             monkeypatch.setattr(vector_centroids, name, getattr(w, name))
         monkeypatch.setattr(steps_memory, "delete_document_centroids", w.delete_document_centroids)
+
+        @asynccontextmanager
+        async def clusters_lease(org: str, namespace: str, *, wait_s: float = 0.0):
+            yield not w.lease_held
+
+        monkeypatch.setattr(vector_ivf_maintenance, "clusters_lease", clusters_lease)
         for name in (
             "chunk_rows",
             "fill_uris",
@@ -377,6 +399,7 @@ def world(monkeypatch: pytest.MonkeyPatch):
             "rewritten_keys",
             "delete_rewritten",
             "rewrites_unapplied",
+            "held_keys",
             "recall_sample",
             "recall_vectors",
             "exact_copy_neighbours",
@@ -459,11 +482,14 @@ async def test_a_large_namespace_trains_fills_rewrites_checks_and_then_serves(wo
     ]
     [waited] = [d for _, d in w.written("build") if ivf_build.WAITING in d]
     assert waited[ivf_build.WAITING] == 1 and ivf_build.WAITING not in w.build["detail"]
-    # the first generation is numbered above the fresh tier, one id a blob
-    assert list(w.gens) == [1]
-    assert w.gens[1].ids.tolist() == [1, 2, 3, 4]
-    # each cluster's rows, estimated from the sample
+    # the first generation is numbered above the fresh tier, one id a blob; once every
+    # row has its cluster, the one checked and served keeps the ids, each centroid at
+    # the mean of the rows its id holds, with their count
+    assert list(w.gens) == [1, 2]
+    assert w.gens[1].ids.tolist() == w.gens[2].ids.tolist() == [1, 2, 3, 4]
+    # each cluster's rows, estimated from the sample, then counted
     assert all(abs(n - PER_BLOB) <= PER_BLOB // 10 for n in w.gens[1].rows.values())
+    assert w.gens[2].rows == dict.fromkeys([1, 2, 3, 4], PER_BLOB)
     # every row is in its cluster and the namespace's band, once
     assert len(w.copy) == BLOBS * PER_BLOB
     assert {(k[1], r["band"]) for k, r in w.copy.items()} <= {(c, 72) for c in (1, 2, 3, 4)}
@@ -472,7 +498,7 @@ async def test_a_large_namespace_trains_fills_rewrites_checks_and_then_serves(wo
     assert w.written(TABLE) == [(copy_repo.COPY_TABLE, {"band": 72, "band_held_by": ""})]
     # the generation is named once, after its check, under a token of the serve
     [(value, detail)] = w.written(GEN)
-    assert methods.generation_of(value) == 1 and value.startswith("1:")
+    assert methods.generation_of(value) == 2 and value.startswith("2:")
     names_at = next(i for i, (s, *_) in enumerate(w.writes) if s == GEN)
     checked_at = max(i for i, (s, v, _) in enumerate(w.writes) if v == vi.VERIFYING)
     assert checked_at < names_at
@@ -480,8 +506,43 @@ async def test_a_large_namespace_trains_fills_rewrites_checks_and_then_serves(wo
     assert (detail["clusters"], detail["band"], detail["fresh_rows"]) == (4, 72, 0)
     # the check reads as many candidates as a search of the default page
     assert w.candidate_counts == {vi.CANDIDATE_COUNT}
-    assert w.build["detail"]["prune"] == 1
+    assert w.build["detail"]["prune"] == 2
     assert w.slots[COPY]["value"] == vi.READY
+
+
+async def test_the_generation_served_has_each_centroid_at_the_mean_of_its_rows(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A training whose centroid of blob 0 leans toward blob 1 still puts blob 0's rows
+    under its id: the generation checked and served moves it to their mean, so a
+    centroid holds only vectors its id holds, which an erasure's re-centre relies on."""
+    w = world()
+    trained = ivf.train
+    leaning = np.zeros(DIM, dtype=np.float32)
+    leaning[:2] = (1.0, 0.6)
+
+    def train(sample: np.ndarray, k: int, **kw: Any) -> ivf.Trained:
+        out = trained(sample, k, **kw)
+        at = int(np.argmax(out.centroids[:, 0]))
+        out.centroids[at] = ivf.unit_rows(leaning[None])[0]
+        return out
+
+    monkeypatch.setattr(ivf, "train", train)
+    monkeypatch.setattr(ivf, "SAMPLE_PER_CLUSTER", PER_BLOB)
+
+    assert (await _turns(w))[-1] == vi.READY
+
+    [(value, detail)] = w.written(GEN)
+    # the `generation` row names it a generation of the means of its rows
+    g = methods.generation_of(value)
+    assert detail[vector_ivf_maintenance.OF_MEMBERS] == g
+    served = w.gens[g]
+    for at, cid in enumerate(served.ids.tolist()):
+        held = [np.asarray(r["embedding"]) for k, r in w.copy.items() if k[1] == cid]
+        mean = ivf.unit_rows(np.mean(ivf.unit_rows(np.stack(held)), axis=0)[None])[0]
+        assert np.allclose(served.matrix[at], mean, atol=5e-3), cid
+    # the training's leaning centroid was the one its rows were assigned by
+    assert any(np.allclose(m, ivf.unit_rows(leaning[None])[0]) for m in w.gens[1].matrix)
 
 
 async def test_a_build_waits_queued_while_the_slots_are_taken(
@@ -532,28 +593,28 @@ async def test_a_check_that_cannot_reach_the_floor_fails_and_is_counted(
     # twice two probes would pass the scan threshold the clamp cuts at
     assert list(dict.fromkeys(w.candidate_reads)) == [(25, 1), (50, 1), (100, 1), (100, 2)]
     assert w.build["detail"]["reason"] == vi.RECALL_CHECK_FAILED
-    assert w.build["detail"]["prune"] == 2
+    assert w.build["detail"]["prune"] == 3
     assert w.written(GEN) == []
     assert failed == [vi.RECALL_CHECK_FAILED]
     # a failed build stays failed, and deletes its generation once no read routes by it
     assert await ivf_build.turn(w.state(build_age_ms=0), w.env()) == vi.FAILED
     assert w.gens and w.deleted_below == []
     assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.FAILED
-    assert w.deleted_below == [2] and w.gens == {}
+    assert w.deleted_below == [3] and w.gens == {}
     assert "prune" not in w.build["detail"]
 
 
 async def test_the_generations_below_are_deleted_once_no_read_routes_by_them(world: Any) -> None:
     w = world()
     assert (await _turns(w))[-1] == vi.READY
-    w.gens[0] = w.gens[1]  # one before it
+    w.gens[0] = w.gens[2]  # one before it, beside the one trained
 
     assert (
         await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms() - 1), w.env()) == vi.READY
     )
     assert w.deleted_below == []
     assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.READY
-    assert w.deleted_below == [1] and list(w.gens) == [1]
+    assert w.deleted_below == [2] and list(w.gens) == [2]
 
 
 async def test_the_rewrite_and_the_prune_delete_inside_the_builds_journal_path(
@@ -585,10 +646,10 @@ async def test_the_rewrite_and_the_prune_delete_inside_the_builds_journal_path(
     await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, w.chunks[u]) for u in half]))
 
     assert (await _turns(w))[-1] == vi.READY
-    w.gens[0] = w.gens[1]  # one before it
+    w.gens[0] = w.gens[2]  # one before it, beside the one trained
     assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.READY
 
-    assert w.deletes and w.deleted_below == [1]
+    assert w.deletes and w.deleted_below == [2]
     assert governance_journal.bypasses() == []
     # Outside the build the guard refuses the same statements.
     with pytest.raises(GovernanceBypass, match="loom.chunk_ivf"):
@@ -616,7 +677,7 @@ async def test_a_namespace_below_the_threshold_is_ready_as_one_cluster(world: An
     # in the next, once ClickHouse applied the rewrite's delete
     assert await ivf_build.turn(w.state(build_age_ms=aged), w.env()) == vi.VERIFYING
     assert await ivf_build.turn(w.state(), w.env()) == vi.READY
-    assert w.generations_named() == [1]
+    assert w.generations_named() == [2]
     assert {k[1] for k in w.copy} == {1, 2, 3, 4}
 
 
@@ -689,6 +750,94 @@ async def test_a_rewrite_after_an_erasure_reset_moves_no_row(world: Any) -> None
     assert list(w.gens) == [1]
     assert w.copy == held and w.inserted == inserted
     assert w.written(GEN) == []
+
+
+async def test_a_rewrite_batch_whose_clusters_come_past_the_insert_limit_moves_no_row(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batch's clusters are found before its insert limit is checked: a batch that
+    began inside the limit and found them after inserts nothing, so no batch commits
+    after the fill limit an erasure waits out."""
+    w = world()
+    await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, v) for u, v in w.chunks.items()]))
+    w.slots[COPY] = {"value": vi.READY, "detail": {"model": MODEL}}
+    assign_rows = ivf.assign_rows
+
+    def slow(rows: Any, cents: Any) -> Any:
+        time.sleep(0.05)
+        return assign_rows(rows, cents)
+
+    monkeypatch.setattr(ivf, "assign_rows", slow)
+    monkeypatch.setattr(vector_copy_fill, "INSERT_BY_SECONDS", 0.01)
+    held, inserted = dict(w.copy), w.inserted
+
+    assert await ivf_build.turn(w.state(), w.env()) == vi.CLUSTERING
+
+    assert w.build["detail"]["phase"] == vi.PHASE_REWRITE
+    assert w.copy == held and w.inserted == inserted
+
+
+async def test_a_rewrite_and_its_check_wait_while_a_split_is_under_way(world: Any) -> None:
+    """A split begun once the build trained: no rewrite batch moves a row while it is
+    under way, since the build would move the split's copies back, and the build serves
+    only once it has ended."""
+    w = world()
+    await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, v) for u, v in w.chunks.items()]))
+    w.slots[COPY] = {"value": vi.READY, "detail": {"model": MODEL}}
+    held = dict(w.copy)
+    w.split_at_phase = vi.PHASE_REWRITE
+
+    assert await ivf_build.turn(w.state(), w.env()) == vi.CLUSTERING
+    assert list(w.gens) == [1] and w.copy == held
+    assert w.build["detail"]["phase"] == vi.PHASE_REWRITE
+
+    del w.slots[SPLITTING]
+    w.split_at_phase = vi.PHASE_VERIFY
+    assert (await _turns(w))[-1] == vi.VERIFYING
+    assert w.build["detail"]["phase"] == vi.PHASE_VERIFY and w.written(GEN) == []
+
+    del w.slots[SPLITTING]
+    assert (await _turns(w))[-1] == vi.READY
+    assert w.generations_named() == [2]
+
+
+async def test_a_build_trains_only_while_it_holds_the_clusters_lease(world: Any) -> None:
+    """An erasure's re-centre or a split holds the lease: a training beside it would
+    sample rows it is deleting or moving."""
+    w = world()
+    w.lease_held = True
+
+    assert await ivf_build.turn(w.state(), w.env()) == vi.CLUSTERING
+    assert w.gens == {} and w.copy == {}
+    assert w.build["detail"]["phase"] == vi.PHASE_TRAIN
+
+    # a split under way keeps the build waiting too, though the lease is free
+    w.lease_held = False
+    w.slots[SPLITTING] = {"value": vector_ivf_maintenance.SPLIT, "detail": {}}
+    assert await ivf_build.turn(w.state(), w.env()) == vi.CLUSTERING
+    assert w.gens == {}
+
+    del w.slots[SPLITTING]
+    assert (await _turns(w))[-1] == vi.READY
+    assert list(w.gens) == [1, 2]
+
+
+async def test_a_build_whose_generation_an_erasure_deleted_trains_again(world: Any) -> None:
+    """An erasure's re-centre deletes every generation but the serving one: the build's
+    may hold a centroid computed from an erased vector."""
+    w = world()
+    assert await ivf_build.turn(w.state(), w.env()) == vi.CLUSTERING
+    assert list(w.gens) == [1] and w.build["detail"]["phase"] != vi.PHASE_TRAIN
+    w.gens.clear()  # the erasure's re-centre
+
+    assert (await _turns(w))[-1] == vi.READY
+
+    # trained again, numbered above the one it lost and every id the copy holds, and
+    # every row moved there
+    assert list(w.gens) == [2, 3] and w.gens[3].ids.tolist() == [5, 6, 7, 8]
+    assert w.generations_named() == [3]
+    assert {k[1] for k in w.copy} == {5, 6, 7, 8}
+    assert len(w.copy) == BLOBS * PER_BLOB
 
 
 async def test_no_turn_with_every_index_turned_off(
@@ -798,9 +947,11 @@ async def _served(w: _World) -> None:
 
 
 async def _erase(w: _World, gone: Collection[tuple[int, int, str, int, int]]) -> None:
-    """A user erasure of the copy rows `gone`, as its `chunk_ivf.delete` step runs while
-    the build is stopped: the namespace's centroids, then the rows and their chunks,
-    then the reset that begins the build again."""
+    """An erasure of the copy rows `gone` that resets the build, as the `chunk_ivf.delete`
+    step of a build before the re-centre runs while the build is stopped: every
+    generation of the namespace, with the `generation` row emptied but for the ids
+    (`saga_steps._forget_centroids`), then the rows and their chunks, then the reset
+    that begins the build again."""
     await saga_steps._forget_centroids(ORG, [NS])
     for k in gone:
         del w.copy[k]
@@ -812,16 +963,16 @@ async def test_a_rewrite_bounds_its_unapplied_deletes_and_the_check_waits_for_al
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """ClickHouse applies a delete every third read of them: no batch begins while
-    `REWRITE_DELETES_AHEAD` are unapplied, and the check begins once none is, since
-    until then a moved row is read under both its clusters. A turn reads them once and
-    leaves the build waiting, the count in its detail, rather than sleep on them."""
+    `copy_repo.REWRITE_DELETES_AHEAD` are unapplied, and the check begins once none is,
+    since until then a moved row is read under both its clusters. A turn reads them once
+    and leaves the build waiting, the count in its detail, rather than sleep on them."""
     w = world()
     half = sorted(w.chunks)[::2]
     await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, w.chunks[u]) for u in half]))
     monkeypatch.setattr(vector_copy_fill, "FILL_ROWS_CLUSTERED", 20)
     width = ch_params.rendered_width(min(w.copy))
     monkeypatch.setattr(copy_repo, "REWRITE_DELETE_BYTES", 20 * width + 2)
-    monkeypatch.setattr(ivf_build, "REWRITE_DELETES_AHEAD", 3)
+    monkeypatch.setattr(copy_repo, "REWRITE_DELETES_AHEAD", 3)
     w.apply_every = 3
 
     assert (await _turns(w, most=40))[-1] == vi.READY
@@ -866,7 +1017,7 @@ async def test_a_retrain_after_an_erasure_keeps_the_ids_and_empties_a_cluster(
     rows left in it, with no generation stored to start from."""
     w = world()
     assert (await _turns(w))[-1] == vi.READY
-    first = w.gens[1]
+    first = w.gens[2]
     w.slots[GEN]["detail"]["clusters_capped_by"] = ivf.CAPPED_ROUTER  # as a capped one says
     gone = {k for k in w.copy if k[2].startswith("doc://2/")}  # every row of one cluster
     [emptied] = {k[1] for k in gone}
@@ -880,17 +1031,17 @@ async def test_a_retrain_after_an_erasure_keeps_the_ids_and_empties_a_cluster(
     }
     assert (await _turns(w))[-1] == vi.READY
 
-    assert list(w.gens) == [2]
-    assert w.gens[2].ids.tolist() == first.ids.tolist()
-    assert ivf.empty_ids(w.gens[2].ids, w.gens[2].matrix) == (emptied,)
-    assert w.gens[2].rows[emptied] == 0
+    assert list(w.gens) == [3]
+    assert w.gens[3].ids.tolist() == first.ids.tolist()
+    assert ivf.empty_ids(w.gens[3].ids, w.gens[3].matrix) == (emptied,)
+    assert w.gens[3].rows[emptied] == 0
     value, detail = w.written(GEN)[-1]
-    assert methods.generation_of(value) == 2 and detail["clusters"] == 3
+    assert methods.generation_of(value) == 3 and detail["clusters"] == 3
     assert detail["clusters_capped_by"] == ivf.CAPPED_ROUTER
     # no row moved: every survivor is in its cluster already
     assert w.deletes == [] and {k[1] for k in w.copy} == set(first.ids.tolist()) - {emptied}
     assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.READY
-    assert w.deleted_below == [2] and list(w.gens) == [2]
+    assert w.deleted_below == [3] and list(w.gens) == [3]
 
 
 async def test_a_failed_retrain_keeps_the_generation_it_served(
@@ -906,9 +1057,9 @@ async def test_a_failed_retrain_keeps_the_generation_it_served(
     assert (await _turns(w))[-1] == vi.FAILED
 
     assert failed == [vi.RECALL_CHECK_FAILED]
-    assert w.generations_named() == [1] and list(w.gens) == [1, 2]
+    assert w.generations_named() == [2] and list(w.gens) == [1, 2, 3]
     assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.FAILED
-    assert w.deleted_below == [3] and list(w.gens) == [1]
+    assert w.deleted_below == [4] and list(w.gens) == [2]
 
 
 async def test_an_erasure_whose_retrain_fails_leaves_no_centroid_of_the_erased_chunk(
@@ -922,9 +1073,9 @@ async def test_an_erasure_whose_retrain_fails_leaves_no_centroid_of_the_erased_c
     assert (await _turns(w))[-1] == vi.READY
     lone = np.zeros(DIM, dtype=np.float32)
     lone[DIM - 1] = 1.0
-    served = w.gens[1]
+    served = w.gens[2]
     cid = int(served.ids[-1]) + 1
-    w.gens[1] = vector_centroids.Generation(
+    w.gens[2] = vector_centroids.Generation(
         ids=np.append(served.ids, cid).astype(np.uint32),
         matrix=np.vstack([served.matrix, lone]),
         rows={**served.rows, cid: 1},
@@ -948,9 +1099,9 @@ async def test_an_erasure_whose_retrain_fails_leaves_no_centroid_of_the_erased_c
     assert (await _turns(w))[-1] == vi.FAILED
 
     assert failed == [vi.RECALL_CHECK_FAILED]
-    assert list(w.gens) == [2] and cid in ivf.empty_ids(w.gens[2].ids, w.gens[2].matrix)
+    assert list(w.gens) == [3] and cid in ivf.empty_ids(w.gens[3].ids, w.gens[3].matrix)
     assert not any(np.allclose(row, lone, atol=1e-3) for row in stored())
-    assert w.slots[GEN]["value"] == "" and w.generations_named() == [1, 0]
+    assert w.slots[GEN]["value"] == "" and w.generations_named() == [2, 0]
     assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.FAILED
     assert w.gens == {}
 
@@ -967,7 +1118,7 @@ async def test_a_retrain_that_finds_no_row_left_reads_the_namespace_as_one_clust
     # the ids are dropped too: a namespace that grows again clusters afresh
     assert w.written(GEN)[-1] == ("", {})
     assert w.build["detail"]["reason"] == ivf_build.ONE_CLUSTER
-    assert w.build["detail"]["prune"] == 2 and w.gens == {}
+    assert w.build["detail"]["prune"] == 3 and w.gens == {}
     assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.READY
     assert w.gens == {}
     # read as one cluster, its later turns stay ready
@@ -975,12 +1126,13 @@ async def test_a_retrain_that_finds_no_row_left_reads_the_namespace_as_one_clust
 
 
 async def test_a_user_erasure_during_the_fill_deletes_a_generation_of_the_chunk_rows(
-    world: Any, monkeypatch: pytest.MonkeyPatch
+    world: Any,
 ) -> None:
     """A first training samples the chunk rows while the copy is not complete, so a
-    centroid can be a vector of a user's that no copy row holds yet. The user step finds
-    the namespace by the user's documents, deletes the generation the fill copies under
-    and begins the build again, which trains on the rows left."""
+    centroid can be a vector of a user's that no copy row holds yet. The user step
+    deletes every generation but the serving one of a namespace whose build is under way
+    where the user wrote a document (`saga_steps._clustered_of`), and the build trains
+    again on the rows left."""
     w = world()
     env = w.env()
     env.spent = lambda: True  # type: ignore[method-assign]  # the fill copies nothing yet
@@ -988,39 +1140,12 @@ async def test_a_user_erasure_during_the_fill_deletes_a_generation_of_the_chunk_
     assert list(w.gens) == [1] and w.copy == {}
     for uri in [u for u in w.chunks if u.startswith("doc://2/")]:
         del w.chunks[uri]  # `chunks.supersede`: the user's chunk rows, none of them copied
-    drops: list[str] = []
+    w.gens.clear()  # the user step's: no generation serves yet
 
-    async def documents(org: str, user_id: str) -> list[str]:
-        return [NS]  # the namespace of the user's documents
-
-    async def nothing(*_: Any, **__: Any) -> Any:
-        return []
-
-    async def states(spec: Any, org: str, **_: Any) -> list[IndexState]:
-        return [w.state()]
-
-    async def request_reset(spec: Any, org: str, namespaces: Any, reason: str, **kw: Any) -> None:
-        drops.append(kw["drop"])
-        w.reset += 1
-
-    async def no_copy_row(org: str, user_id: str) -> int:
-        return 0
-
-    monkeypatch.setattr(steps_memory, "namespaces_of_user_documents", documents)
-    monkeypatch.setattr(steps_memory, "delete_chunk_ivf_by_user", no_copy_row)
-    monkeypatch.setattr(index_state, "pending_drops", nothing)
-    monkeypatch.setattr(index_state, "org_build_states", states)
-    monkeypatch.setattr(index_state, "request_reset", request_reset)
-    monkeypatch.setattr(saga_steps, "_wait_out_fill", nothing)
-    monkeypatch.setattr(saga_steps, "_wait_out_copy_fill", nothing)
-
-    assert await saga_steps._step_delete_chunk_ivf_by_user(ORG, "alice") == 0
-
-    assert w.gens == {} and drops == [vi.DROP_PENDING, vi.DROP_DONE]
     assert (await _turns(w, most=20))[-1] == vi.READY
-    assert list(w.gens) == [2] and w.generations_named() == [2]
+    assert w.generations_named() == [3]
     # no centroid of the erased rows, which sat around the third axis
-    assert not any(row[2] > 0.5 for row in w.gens[2].matrix)
+    assert not any(row[2] > 0.5 for row in w.gens[3].matrix)
 
 
 async def test_a_build_under_way_begun_again_for_a_newer_reset_keeps_its_slot(
@@ -1165,8 +1290,9 @@ async def test_a_failed_build_begins_again_a_day_after_its_failure(
     assert (await _turns(w))[-1] == vi.FAILED
 
     # trained again, numbered and sampled above the failed one, and counted again
-    assert list(w.gens) == [2] and failed == [vi.RECALL_CHECK_FAILED] * 2
-    assert w.sample_seeds == [1, 1, 2, 2]
+    assert list(w.gens) == [3, 4] and failed == [vi.RECALL_CHECK_FAILED] * 2
+    # each training's sample and each check's are drawn under their own generation
+    assert w.sample_seeds == [1, 2, 3, 4]
 
 
 async def test_the_queued_builds_of_every_method_reach_the_gauge(

@@ -1,13 +1,17 @@
 """The statements on `loom.vector_centroids`, the centroids an `ivf` read routes a query
-by: one generation of a scope written whole, read back whole, and the generations below
-the serving one deleted. The namespace erasure's delete is the erasure's own
+by: one generation of a scope written whole and read back whole, and whole generations
+deleted. The namespace erasure's delete is the erasure's own
 (`server/erasure/store/steps_memory.py`).
 
 A generation is never changed once written: reads move to it through the scope's
-`generation` state row, so a generation is deleted only once that row names a later one
-and no read can still route by it (`build.unread_after_ms`). The delete is the writer's
-own request: a lightweight `DELETE` of whole generations, which no read waits for, that
-never names the serving one.
+`generation` state row. The build and a split delete the generations below the one they
+serve, never the serving one, only once no read can still route by them
+(`build.unread_after_ms`); a re-centre deletes every other generation, or the one it
+replaced, at once, and a read that routes by a generation gone loads the one the row
+names now (`ivf_routers.load_generation`). Each delete is the writer's own request: a
+lightweight `DELETE` of whole generations. Every read here is sequentially consistent,
+as a writer under the clusters lease decides by it: a generation written on another
+replica just before is seen.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from typing import Any, Final
 import numpy as np
 
 from server.core import ch_stream
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, get_client, own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 
@@ -46,6 +50,26 @@ LATEST_GENERATION: Final = f"SELECT max(generation) AS g FROM {TABLE} WHERE {_SC
 DELETE_GENERATIONS_BELOW: Final = (
     f"DELETE FROM {TABLE} WHERE {_SCOPE} AND generation < {{g:UInt32}} "
     "AND generation != {keep:UInt32} SETTINGS lightweight_deletes_sync = 0"
+)
+# Every generation but the serving one, applied on every replica before it returns: an
+# erasure's re-centre leaves no centroid a training took from the vectors it erases.
+DELETE_OTHER_GENERATIONS: Final = (
+    f"DELETE FROM {TABLE} WHERE {_SCOPE} AND generation != {{g:UInt32}} "
+    "SETTINGS lightweight_deletes_sync = 2"
+)
+# One generation, applied on every replica before it returns: the one a re-centre of
+# recorded clusters replaced, beside a build's generation it keeps.
+DELETE_GENERATION: Final = (
+    f"DELETE FROM {TABLE} WHERE {_SCOPE} AND generation = {{g:UInt32}} "
+    "SETTINGS lightweight_deletes_sync = 2"
+)
+# Whether the scope holds a generation, of any model.
+HAS_GENERATION: Final = (
+    f"SELECT 1 AS held FROM {TABLE} WHERE {_SCOPE} AND generation = {{g:UInt32}} LIMIT 1"
+)
+# The oldest and newest generations the scope holds, of any model; 0 and 0 with none.
+GENERATION_SPAN: Final = (
+    f"SELECT min(generation) AS lo, max(generation) AS hi FROM {TABLE} WHERE {_SCOPE}"
 )
 
 
@@ -113,19 +137,20 @@ async def read_generation(
     generation: int,
     ch: CHClient | None = None,
 ) -> Generation | None:
-    """The generation of `model`; None when the table holds none of it. Its rows are
-    read whole in one response, under a pool slot like any short read rather than one
-    of the stream slots a download holds for as long as its reader takes: a generation
-    is bounded (`ivf.clusters_for` caps its clusters times their dimensions, about
-    27 MiB), and a router load that waited behind downloads would read its namespace as
-    one cluster."""
+    """The generation of `model`, read with sequential consistency; None when the table
+    holds none of it. Its rows are read whole in one response, under a pool slot like
+    any short read rather than one of the stream slots a download holds for as long as
+    its reader takes: a generation is bounded (`ivf.clusters_for` caps its clusters times
+    their dimensions, about 27 MiB), and a router load that waited behind downloads would
+    read its namespace as one cluster."""
     client = ch or get_client()
     params = {**_scope(org, namespace, cls, scope), "model": model, "g": generation}
-    width = await client.query_one(GENERATION_WIDTH, params)
-    dim = int((width or {}).get("dim") or 0)
-    if not dim:
-        return None
-    body = await client.raw_bytes(READ_GENERATION, {**params, "dim": dim})
+    with own_write_reads():
+        width = await client.query_one(GENERATION_WIDTH, params)
+        dim = int((width or {}).get("dim") or 0)
+        if not dim:
+            return None
+        body = await client.raw_bytes(READ_GENERATION, {**params, "dim": dim})
     got = ch_stream.records(body, ch_stream.vector_layout(_ROW, dim))
     if not len(got):
         return None
@@ -140,10 +165,12 @@ async def read_generation(
 async def latest_generation(
     org: str, namespace: str, cls: str, scope: str, *, ch: _CHClient | None = None
 ) -> int:
-    """The newest generation the scope holds; 0 with none."""
-    row = await (ch or _default_client()).query_one(
-        LATEST_GENERATION, _scope(org, namespace, cls, scope)
-    )
+    """The newest generation the scope holds, read with sequential consistency; 0 with
+    none."""
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(
+            LATEST_GENERATION, _scope(org, namespace, cls, scope)
+        )
     return int((row or {}).get("g") or 0)
 
 
@@ -163,3 +190,61 @@ async def delete_generations_below(
         DELETE_GENERATIONS_BELOW,
         params={**_scope(org, namespace, cls, scope), "g": generation, "keep": keep},
     )
+
+
+async def delete_other_generations(
+    org: str,
+    namespace: str,
+    cls: str,
+    scope: str,
+    *,
+    generation: int,
+    ch: _CHClient | None = None,
+) -> None:
+    """Delete every generation of the scope but `generation` (every one for 0), of any
+    model, on every replica before it returns."""
+    await (ch or _default_client()).execute(
+        DELETE_OTHER_GENERATIONS,
+        params={**_scope(org, namespace, cls, scope), "g": generation},
+    )
+
+
+async def delete_generation(
+    org: str,
+    namespace: str,
+    cls: str,
+    scope: str,
+    *,
+    generation: int,
+    ch: _CHClient | None = None,
+) -> None:
+    """Delete one generation of the scope, of any model, on every replica before it
+    returns."""
+    await (ch or _default_client()).execute(
+        DELETE_GENERATION, params={**_scope(org, namespace, cls, scope), "g": generation}
+    )
+
+
+async def generation_span(
+    org: str, namespace: str, cls: str, scope: str, *, ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """The oldest and newest generations the scope holds, (0, 0) with none, read with
+    sequential consistency: a generation written on another replica just before is
+    seen."""
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(
+            GENERATION_SPAN, _scope(org, namespace, cls, scope)
+        )
+    return int((row or {}).get("lo") or 0), int((row or {}).get("hi") or 0)
+
+
+async def has_generation(
+    org: str, namespace: str, cls: str, scope: str, generation: int, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether the scope holds `generation`, of any model, read with sequential
+    consistency."""
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(
+            HAS_GENERATION, {**_scope(org, namespace, cls, scope), "g": generation}
+        )
+    return row is not None

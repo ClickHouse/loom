@@ -199,6 +199,7 @@ from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import pg_ledger, steps_pg
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store.rows import RequestRow
+from server.memory.domain import protection
 from server.observability import audit
 
 # The actor a replay's ledger rows and audit row name: a command, no principal.
@@ -694,12 +695,12 @@ async def _run_steps(
 ) -> None:
     """`steps` in order over the erasure's scope, as its saga runs them: each under its
     name in the mutation tag, its failure an `ErasureStepError` naming it, and all of
-    them, a speaker erasure's included, inside the removal path `erasure.request` as
-    quorum writes, as the saga's own run. `discover` reaches a speaker saga's steps
-    (`replay`)."""
+    them, a speaker erasure's included, inside the removal path `erasure.request` and the
+    erasure's exemption from the memory protection, as quorum writes, as the saga's own
+    run. `discover` reaches a speaker saga's steps (`replay`)."""
     from server.core import namespace_write_marks as marks
 
-    with governance_journal.journalled_by("erasure.request"):
+    with governance_journal.journalled_by("erasure.request"), protection.exempt("erasure"):
         if input.scope_type == "speaker":
             await speaker_saga.replay_steps(
                 input.org, erasure_id, input.scope_value, row, steps, discover=discover
