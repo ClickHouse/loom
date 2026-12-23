@@ -7,13 +7,14 @@
 //   node tests/replay/run.mjs
 //   LOOM_API_KEY=<token> node tests/replay/run.mjs --server <url> [--seed]
 //
-// With `--server` that server answers each recall: the stub ranks by shared words, so its
-// numbers show the hooks' own gates alone. `--seed` first saves the notes in two new
-// namespaces, whose names it prints and which it leaves on the server; without it
-// LOOM_NAMESPACE names the first of an earlier run. Prints one JSON object on stdout and a
-// table on stderr. Exits 0 when every gate holds, 1 when one does not, and 2, with no numbers,
-// when the run is not valid: a hook failed, or the server refused a recall, answered it in
-// part or answered too late.
+// With `--server` that server answers each recall, else the stub. The stub answers a failure
+// without a fix at full confidence, so the hook's rule alone keeps a wrong note out. It ranks
+// the stored fixes by shared words and can abstain, so a missed fix can be the stub's own.
+// `--seed` first saves the notes in two new namespaces, whose names it prints and which it
+// leaves on the server; without it LOOM_NAMESPACE names the first of an earlier run. Prints
+// one JSON object on stdout and a table on stderr. Exits 0 when every gate holds, 1 when one
+// does not, and 2, with no numbers, when the run is not valid: a hook failed, or the server
+// refused a recall, answered it in part or answered too late.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -443,7 +444,7 @@ export function failureTable({ no_fix: noFix, close_note: closeNote, fix, wrong 
 
 /** What a run printed as JSON, as a table. */
 function table({ topic_gate: { precision, recall, quiet }, sessions, failures, broken }) {
-  // Three digits: the gate is judged at 0.95, and 0.947 is under it.
+  // Three digits: with two, a share just under its limit prints as the limit.
   const [p, r, q] = [precision, recall, quiet].map((x) => x.toFixed(3));
   return [
     `topic gate, held-out prompts: precision ${p}, recall ${r}, quiet ${q}`,
