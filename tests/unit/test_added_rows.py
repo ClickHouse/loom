@@ -78,6 +78,18 @@ def test_a_listed_line_is_cut_at_500_characters_and_hashed_whole() -> None:
     assert ar.line_sha256(ORG, m.text) != ar.line_sha256("other", m.text)
 
 
+def test_lines_are_numbered_and_hashed_as_knowledge_get_numbers_them() -> None:
+    """Only a line feed ends a line: a form feed, as PDF text holds between pages, and a
+    lone carriage return stay inside it; a carriage return before a line feed does not."""
+    text = "cover\fowner: ana@example.com\rsigned\r\nnext: ana@example.com"
+    found = ar.matched_lines(ORG, text, FORMS)
+    assert [(m.number, m.text) for m in found] == [
+        (1, "cover\fowner: ana@example.com\rsigned"),
+        (2, "next: ana@example.com"),
+    ]
+    assert {ar.line_sha256(ORG, m.text) for m in found} == ar.line_hashes(ORG, text)
+
+
 def test_matched_lines_stop_at_the_cap() -> None:
     text = "\n".join(["ana@example.com"] * (ar.MAX_LINES + 5))
     assert len(ar.matched_lines(ORG, text, FORMS)) == ar.MAX_LINES

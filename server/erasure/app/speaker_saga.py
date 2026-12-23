@@ -526,6 +526,7 @@ async def prepare(
                 decisions_reach=decisions_reach,
                 report=report,
                 added_namespaces=sorted(added.namespaces),
+                added_sha256=added.kept_sha256,
             ),
             "requester": _stored_requester(org, input.requester, scope),
             "preview_sha256": "",
@@ -735,7 +736,10 @@ async def step_suppress(run: SpeakerRun) -> int:
 
 
 async def _wait_for_turns(run: SpeakerRun) -> None:
-    running = await speaker_documents.running_turns(run.org, run.scope.namespaces)
+    """Wait for the sync turns running now in the scope's namespaces and in those holding
+    an added row the erasure changes, whose limited entries a running turn has not read."""
+    namespaces = [*run.scope.namespaces, *run.scope.added_namespaces]
+    running = await speaker_documents.running_turns(run.org, namespaces)
     await speaker_documents.wait_turns_end(
         running, deadline=time.monotonic() + turn_wait_max_s(), poll_s=TURN_WAIT_POLL_S
     )

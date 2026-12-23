@@ -1,16 +1,18 @@
-"""What a person erasure's added rows need after the saga: the release runner, which erases
-a held added document once no hold covers it (a repository's document purged below its
-head), the receipt, which shows a released row with what its release applied, and
-Preview again of a completed erasure (`carried`), which carries its added rows as pages
-with its leave-outs to the caller who administers its every namespace.
+"""What a person erasure's added rows need after the saga: the release runners, which
+erase a held added document once no hold covers it, or purge a repository's document
+below its head, as its wait row's scope type says; the receipt, which shows a released
+row with what its release applied; and Preview again of a completed erasure (`carried`),
+which carries its added rows as pages with its leave-outs to the caller who administers
+its every namespace.
 
 A defect these fail on: a runner hold_waits does not find, a document still held erased,
-a kept repository head purged, a clear one erased whole, a purge left reported done, a
-released row shown held or its erasure left uncounted, a row worded otherwise than its
-outcome (a clear head's by its label), a row of an unread namespace shown, a namespace
-the reader's view hides named, or Preview again carrying an erasure of another org, a
-running or an old one, or one whose namespaces the caller does not administer in full,
-each answered otherwise than as a missing id."""
+a kept repository head purged, a clear one erased whole, a release judged by a saga item
+that may have expired, a purge left reported done, a released row shown held or its
+erasure left uncounted, a row worded otherwise than its outcome (a clear head's by its
+label), a row of an unread namespace shown, a namespace the reader's view hides named, or
+Preview again carrying an erasure of another org, a running or an old one, or one whose
+namespaces the caller does not administer in full, each answered otherwise than as a
+missing id."""
 
 from __future__ import annotations
 
@@ -40,19 +42,13 @@ NOTES = "repo-doc:r1:NOTES.md"
 
 
 class _Release:
-    """The stores a release reads and writes, as a test sets them."""
+    """The stores a release reads and writes, as a test sets them. The saga's items are
+    never read: they may have expired before the hold ended."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, still_held: set[str]) -> None:
         self.erased: list[str] = []
         self.purged_below: list[str] = []
         self.left_by_purge: list[str] = []
-        values = {
-            HELD: {"label": "erased_whole", "synced": True, "released": "erased"},
-            WIKI: {"label": "erased_whole", "released": "erased"},
-            README: {"label": "head_kept", "repo_file": True, "released": "head_kept"},
-            # Its head was found clear, then a hold placed before the step's writes.
-            NOTES: {"label": "head_clear", "repo_file": True, "released": "erased"},
-        }
 
         async def held_set(org: str, ns: str) -> HeldSet:
             return HeldSet({}, {u: ("H-1",) for u in still_held})
@@ -60,9 +56,8 @@ class _Release:
         async def held_documents(org: str, ns: str, uris: list[str], *, held: HeldSet) -> Any:
             return {u: ("H-1",) for u in uris if u in still_held}
 
-        async def items(org: str, erasure_id: str, kind: str, ns: str, keys: Any) -> Any:
-            assert (erasure_id, kind) == (ERASURE, speaker_added.ITEM)
-            return {k: json.dumps(values[k]) for k in keys if k in values}
+        async def items(*a: Any, **kw: Any) -> Any:
+            raise AssertionError("a release reads no saga item")
 
         async def erase(org: str, ns: str, uris: Any, erasure_id: str, held: Any) -> None:
             self.erased += list(uris)
@@ -83,16 +78,20 @@ class _Release:
         monkeypatch.setattr(hold_waits, "note_index_due", lambda ns: None)
 
 
-async def _left(*uris: str) -> list[str]:
+async def _left(scope_type: str, *uris: str) -> list[str]:
+    """What the runner of `scope_type`'s wait rows leaves waiting of `uris`."""
+    runner = hold_waits.RELEASE_RUNNERS[scope_type]
     try:
-        await speaker_added.release(ORG, NS, list(uris), erasure_id=ERASURE, rows=[])
+        await runner.run(ORG, NS, list(uris), erasure_id=ERASURE, rows=[])
     except hold_waits.ReleaseLeft as e:
         return sorted(e.left)
     return []
 
 
-def test_the_runner_is_registered_under_its_wait() -> None:
-    assert hold_waits.RELEASE_RUNNERS[speaker_added.WAIT].run is speaker_added.release
+def test_each_runner_is_registered_under_its_wait() -> None:
+    assert hold_waits.RELEASE_RUNNERS[speaker_added.WAIT].run is speaker_added.release_erase
+    below = hold_waits.RELEASE_RUNNERS[speaker_added.WAIT_BELOW].run
+    assert below is speaker_added.release_below
     assert "server.erasure.app.speaker_added" in hold_waits.RUNNER_MODULES
 
 
@@ -100,22 +99,33 @@ async def test_a_released_document_goes_and_one_still_held_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stores = _Release(monkeypatch, still_held={HELD})
-    assert await _left(HELD, WIKI, README, NOTES) == [HELD]
+    assert await _left(speaker_added.WAIT, HELD, WIKI) == [HELD]
     assert stores.erased == [WIKI]
     # A repository's document keeps its head, a clear one too: only the versions below go.
-    assert stores.purged_below == [NOTES, README]
+    assert await _left(speaker_added.WAIT_BELOW, README, NOTES) == []
+    assert stores.purged_below == [NOTES, README] and stores.erased == [WIKI]
+
+
+async def test_a_repository_document_keeps_its_head_with_its_saga_items_expired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait row's scope type says what its release does: with no saga item left to
+    read, a kept head is still purged below and never erased whole."""
+    stores = _Release(monkeypatch, still_held=set())
+    assert await _left(speaker_added.WAIT_BELOW, README) == []
+    assert (stores.erased, stores.purged_below) == ([], [README])
 
 
 async def test_a_purge_that_leaves_rows_keeps_them_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     stores = _Release(monkeypatch, still_held=set())
     stores.left_by_purge = [README]
-    assert await _left(README) == [README]
+    assert await _left(speaker_added.WAIT_BELOW, README) == [README]
 
     async def unfinished(*a: Any, **kw: Any) -> None:
         raise saga.SpeakerPurgeIncomplete("waits")
 
     monkeypatch.setattr(speaker_added, "_erase", unfinished)
-    assert await _left(HELD, WIKI) == [HELD, WIKI]
+    assert await _left(speaker_added.WAIT, HELD, WIKI) == [HELD, WIKI]
 
 
 # ---------------------------------------------------------------- The receipt

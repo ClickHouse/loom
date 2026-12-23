@@ -11,7 +11,8 @@ it then leaves to the hold; the census counts what an outcome left.
 
 A defect these fail on: a write before its record, an upload's removal naming no
 source, a held document erased or recorded as erased, a held item given a second wait
-row, a whole item erased where only the person's units go, a kept head purged, a
+row, a held repository document waiting on a row whose release erases it, a whole item
+erased where only the person's units go, a kept head purged, a
 document a hold placed before a resume covers removed or purged below its head, a memory
 left live because ClickHouse holds no unredacted version of it yet, a resume that
 records an erased document as already removed, or a census that counts a clear head's
@@ -228,7 +229,9 @@ async def test_each_kept_row_is_recorded_before_its_write_then_erased_by_its_lab
         "tombstone:fact",
         "redact:1",
     ]
-    assert [w["docs"] for w in world.waits] == [{HELD: (7,)}]
+    assert [(w["scope_type"], w["docs"]) for w in world.waits] == [
+        (speaker_added.WAIT, {HELD: (7,)})
+    ]
     assert erased == 4  # the memory, the upload, the synced document, the clear head
     assert run.counts["added_erased_document"] == 3
     assert (run.counts["added_units_removed"], run.counts["added_head_kept"]) == (1, 1)
@@ -250,7 +253,9 @@ async def test_a_held_item_waits_through_the_rewrite_and_a_deleted_held_document
     assert f"rewrite:{ITEM}" in writes
     assert f"erase:{SYNCED}" in writes
     assert f"below:{CLEAR},{REPO}" in writes
-    assert [w["docs"] for w in world.waits] == [{HELD: (7,), UPLOAD: (7,)}]
+    assert [(w["scope_type"], w["docs"]) for w in world.waits] == [
+        (speaker_added.WAIT, {HELD: (7,), UPLOAD: (7,)})
+    ]
 
 
 async def test_a_resume_keeps_each_recorded_outcome_and_finishes_its_writes(
@@ -287,7 +292,8 @@ async def test_a_hold_placed_before_a_resume_holds_each_recorded_document(
     """Each outcome was recorded and the step stopped before its writes; a hold placed
     since covers them at the resume. None is removed, rewritten or purged below its head:
     each is recorded `held` again with its recorded outcome as what its release applies,
-    and waits, the person's item through the rewrite's own wait row."""
+    and waits, the person's item through the rewrite's own wait row and a repository's
+    document, its head clear or not, through the wait row that purges below its head."""
     recorded = [
         (SYNCED, "erased_whole", "erased"),
         (ITEM, "matched_item", "units_removed"),
@@ -315,13 +321,17 @@ async def test_a_hold_placed_before_a_resume_holds_each_recorded_document(
         CLEAR: 1,
     }
     assert world.writes == [  # type: ignore[attr-defined]
-        f"waits:{','.join(sorted([HELD, SYNCED, REPO, CLEAR]))}",
+        f"waits:{HELD},{SYNCED}",
+        f"waits:{CLEAR},{REPO}",
         f"erase:{UPLOAD}",
         f"rewrite:{ITEM}",
         "tombstone:fact",
         "redact:1",
     ]
-    assert [w["docs"] for w in world.waits] == [{HELD: (7,), SYNCED: (7,), REPO: (7,), CLEAR: (7,)}]
+    assert [(w["scope_type"], w["docs"]) for w in world.waits] == [
+        (speaker_added.WAIT, {HELD: (7,), SYNCED: (7,)}),
+        (speaker_added.WAIT_BELOW, {REPO: (7,), CLEAR: (7,)}),
+    ]
     # The census leaves every held document to its hold, the clear head's versions too.
     asked: list[str] = []
 

@@ -236,7 +236,11 @@ async def test_the_hash_covers_the_added_rows_and_the_scope_names_their_namespac
     assert e.value.extra["reason"] == "preview_mismatch"
     previewed.fleet.clear()  # type: ignore[attr-defined]
     out = await speaker_saga.prepare(_body(await _sha(previewed)), decisions_reach="org")
-    assert parse_speaker_scope(out.scope_value).added_namespaces == ("ops",)
+    stored = parse_speaker_scope(out.scope_value)
+    assert stored.added_namespaces == ("ops",)
+    # The rows it changes, hashed as `speaker.suppress` checks its copy of them.
+    kept = (await speaker_added.plan(ORG, _scope())).kept_sha256
+    assert stored.added_sha256 == kept and len(kept) == 64
     assert previewed.fleet == [PERSON_ADDED_MIGRATION]  # type: ignore[attr-defined]
 
 
@@ -309,3 +313,4 @@ async def test_a_left_out_unsearched_row_asks_nothing_of_the_caller(previewed: W
     body = _body(await _sha(previewed)).model_copy(update={"scope_value": json.dumps(left)})
     out = await speaker_saga.prepare(body, decisions_reach="scope")
     assert parse_speaker_scope(out.scope_value).added_namespaces == ()
+    assert "added_sha256" not in json.loads(out.scope_value)  # it changes no added row

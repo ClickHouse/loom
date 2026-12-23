@@ -97,6 +97,26 @@ def test_an_earlier_releases_turns_are_accepted_unread_and_named_ignored() -> No
     assert scopes.names_ignored_keys("not json") == []
 
 
+def test_the_stored_form_keeps_the_added_rows_hash_only_when_there_is_one() -> None:
+    scope = scopes.parse_speaker_scope(_request())
+
+    def stored(added_sha256: str) -> str:
+        return scopes.hash_speaker_scope(
+            "o",
+            scope,
+            preview_sha256="b" * 64,
+            narrowed={},
+            decisions_reach="scope",
+            added_sha256=added_sha256,
+        )
+
+    assert "added_sha256" not in json.loads(stored(""))
+    assert scopes.parse_speaker_scope(stored("c" * 64)).added_sha256 == "c" * 64
+    forged = {**json.loads(stored("")), "added_sha256": "not a hash"}
+    with pytest.raises(ValueError, match="added_sha256"):
+        scopes.parse_speaker_scope(json.dumps(forged))
+
+
 def test_a_scope_an_earlier_build_stored_parses_with_no_preview_id() -> None:
     parsed = json.loads(_stored())
     del parsed["preview_id"]

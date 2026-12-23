@@ -5,8 +5,10 @@ gets a limited entry only where a kept row needs one, holding only those rows'
 addresses; an erased memory or upload needs none.
 
 A defect these fail on: a limited entry that keeps every later item of the person out of
-a namespace no preview searched, an address of a left-out or memory row in an entry, or
-a synced document erased with no form its content test can find."""
+a namespace no preview searched, an address of a left-out or memory row in an entry, a
+synced document erased with no form its content test can find, a row added after the
+confirmation copied and erased, or a sync turn running where only a limited entry stands
+left unwaited."""
 
 from __future__ import annotations
 
@@ -16,14 +18,16 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import naive_utc_now
+from server.core.errors import PreconditionFailedError
 from server.erasure.app import speaker_added, speaker_saga
 from server.erasure.domain import added_rows as ar
 from server.erasure.domain import keep_out, scopes
 from server.erasure.domain import speaker_match as sm
 from server.erasure.store import speaker_items
+from server.knowledge.app import speaker_documents
 from server.knowledge.app.removal_audit import address_sha256
 from tests.unit import speaker_world as sw
-from tests.unit.speaker_world import DEMO, EMAIL, NS, ORG, PREVIEW_ID, SHIP, World
+from tests.unit.speaker_world import DEMO, EMAIL, ERASURE_ID, NS, ORG, PREVIEW_ID, SHIP, World
 
 FORMS = keep_out.form_kinds(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
 SYNCED = "drive://acme/sheet"
@@ -55,7 +59,24 @@ def _added(world: World, ns: str, key: str, label: str, *, synced: bool, kind: s
     )
 
 
-def _run(left_out: list[str], added_namespaces: list[str]) -> speaker_saga.SpeakerRun:
+def _confirmed(world: World, left_out: list[str]) -> str:
+    """The hash `prepare` keeps of the record's added rows the erasure changes."""
+    rows = sorted(
+        (n, key, json.loads(v))
+        for (e, kind, n, key), v in world.item_store.items()
+        if (e, kind) == (PREVIEW_ID, speaker_items.PREVIEW_ADDED)
+    )
+    left = set(left_out)
+    return speaker_added._kept_sha256(
+        [
+            speaker_added._hashed(n, k, v)
+            for n, k, v in rows
+            if speaker_added._changes(n, k, v, left)
+        ]
+    )
+
+
+def _run(world: World, left_out: list[str], added_namespaces: list[str]) -> speaker_saga.SpeakerRun:
     req = {**sw.request(preview_id=PREVIEW_ID), "added_left_out": left_out}
     stored = scopes.hash_speaker_scope(
         ORG,
@@ -64,6 +85,7 @@ def _run(left_out: list[str], added_namespaces: list[str]) -> speaker_saga.Speak
         narrowed={},
         decisions_reach="scope",
         added_namespaces=added_namespaces,
+        added_sha256=_confirmed(world, left_out),
     )
     return sw.run_of(stored)
 
@@ -82,7 +104,7 @@ async def test_entries_hold_only_the_addresses_of_rows_that_need_one(world: Worl
     _added(world, "ops", MEMORY, "erased_whole", synced=False, kind="memory")
     _added(world, "misc", "upload://misc/x", "erased_whole", synced=False, kind="document")
     _added(world, "hr", "drive://hr/kept", "not_erased_outside", synced=True, kind="document")
-    run = _run(["ops/drive://ops/left"], ["ops", "misc"])
+    run = _run(world, ["ops/drive://ops/left"], ["ops", "misc"])
     await speaker_saga.step_suppress(run)
     assert sorted({n for n, _id in world.entries}) == [NS, "ops"]
     full = _entry(world, NS)
@@ -103,7 +125,7 @@ async def test_a_searched_namespace_with_no_kept_synced_document_stores_no_form(
     world: World,
 ) -> None:
     _added(world, NS, MEMORY, "erased_whole", synced=False, kind="memory")
-    await speaker_saga.step_suppress(_run([], []))
+    await speaker_saga.step_suppress(_run(world, [], []))
     entry = _entry(world, NS)
     assert (entry["added"], entry["forms"], entry["units"], entry["limited"]) == (
         set(),
@@ -115,9 +137,66 @@ async def test_a_searched_namespace_with_no_kept_synced_document_stores_no_form(
 
 async def test_the_saga_copies_the_added_rows_before_the_first_marker(world: World) -> None:
     _added(world, "ops", "drive://ops/synced", "erased_whole", synced=True, kind="document")
-    await speaker_saga.step_suppress(_run([], ["ops"]))
+    await speaker_saga.step_suppress(_run(world, [], ["ops"]))
     kinds = [k for k, _n, _key, _v in world.items]
     assert kinds.index(speaker_items.PREVIEW_ADDED) < kinds.index(speaker_items.PREVIEW_NAMESPACE)
     assert ar.token("ops", "drive://ops/synced") in {
         ar.token(n, key) for k, n, key, _v in world.items if k == speaker_items.PREVIEW_ADDED
     }
+
+
+async def test_a_row_the_erasure_changes_added_after_the_confirmation_stops_the_saga(
+    world: World,
+) -> None:
+    """A call with `preview_id` may add rows to the record after the confirmation: a row
+    the erasure would change, which no confirmation covered, stops the saga before any
+    entry or person row is written; a row it leaves changes nothing."""
+    _added(world, "ops", "drive://ops/synced", "erased_whole", synced=True, kind="document")
+    run = _run(world, [], ["ops"])
+    _added(world, "hr", "drive://hr/kept", "not_erased_outside", synced=True, kind="document")
+    _added(world, "ops", "upload://ops/later", "erased_whole", synced=False, kind="document")
+    with pytest.raises(PreconditionFailedError) as e:
+        await speaker_saga.step_suppress(run)
+    assert e.value.extra["reason"] == "preview_stale"
+    assert world.entries == {}
+    assert speaker_items.PREVIEW_PERSON not in {k for k, _n, _key, _v in world.items}
+    del world.item_store[(PREVIEW_ID, speaker_items.PREVIEW_ADDED, "ops", "upload://ops/later")]
+    await speaker_saga.step_suppress(run)
+    assert sorted({n for n, _id in world.entries}) == [NS, "ops"]
+
+
+async def test_a_resume_keeps_the_first_copy_of_the_added_rows(world: World) -> None:
+    _added(world, "ops", "drive://ops/synced", "erased_whole", synced=True, kind="document")
+    run = _run(world, [], ["ops"])
+    await speaker_saga.step_suppress(run)
+    _added(world, "ops", "upload://ops/later", "erased_whole", synced=False, kind="document")
+    await speaker_saga.step_suppress(run)
+    copied = {
+        key
+        for (e, kind, _n, key) in world.item_store
+        if (e, kind) == (ERASURE_ID, speaker_items.PREVIEW_ADDED)
+    }
+    assert copied == {"drive://ops/synced"}
+
+
+async def test_the_saga_waits_for_the_sync_turns_where_it_changes_an_added_row(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn running in a namespace the preview did not search read its entries before
+    the limited one existed: the step waits for it as for the scope's own."""
+    _added(world, "ops", "drive://ops/synced", "erased_whole", synced=True, kind="document")
+    lease = {"turn:ops:drive": ("worker-1", naive_utc_now())}
+    asked: list[list[str]] = []
+    waited: list[dict[str, Any]] = []
+
+    async def running_turns(org: str, namespaces: Any) -> dict[str, Any]:
+        asked.append(sorted(namespaces))
+        return lease if "ops" in namespaces else {}
+
+    async def wait_turns_end(running: Any, **kw: Any) -> None:
+        waited.append(dict(running))
+
+    monkeypatch.setattr(speaker_documents, "running_turns", running_turns)
+    monkeypatch.setattr(speaker_documents, "wait_turns_end", wait_turns_end)
+    await speaker_saga.step_suppress(_run(world, [], ["ops"]))
+    assert (asked, waited) == ([[NS, "ops"]], [lease])

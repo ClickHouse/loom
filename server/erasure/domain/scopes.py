@@ -82,6 +82,8 @@ MAX_IDENTIFIERS = 20  # not a setting: the wire contract
 MAX_SELECTED_DOCUMENTS = 5_000  # not a setting: the wire contract
 # The most documents a speaker preview lists per namespace, live and deleted each.
 MAX_PREVIEW_DOCUMENTS = 1000  # not a setting: the wire contract's address bound follows
+# A preview's or an erasure's id as a request names it: a UUID in lowercase hex.
+UUID_PATTERN = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 
 # The tables a session saga empties, and the column each keys the session by. The census
 # and the rebuild-copy count both read it, so they cannot disagree on what a session holds.
@@ -401,11 +403,12 @@ _STORED_KEYS = _REQUEST_KEYS | {
     "preview_sha256",
     "report",
     "added_namespaces",
+    "added_sha256",
 }
 _IDENTIFIER_KINDS = ("emails", "slack_user_ids", "speaker_names")
 _SLACK_ID = re.compile(r"^[UW][A-Z0-9]{2,20}$")
 _HASH = re.compile(r"^[0-9a-f]{64}$")
-_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_UUID = re.compile(UUID_PATTERN)
 _TITLE_CHOICES = frozenset({"retitle", "keep"})
 
 
@@ -444,6 +447,9 @@ class SpeakerScope:
     added_left_out: tuple[str, ...] = ()
     # stored: the namespaces the preview did not search that hold an added row it erases
     added_namespaces: tuple[str, ...] = ()
+    # stored: the hash of the added rows the erasure changes, as `prepare` checked them,
+    # which the saga's copy of the record must match; '' for none
+    added_sha256: str = ""
 
 
 def _strings(value: object, what: str) -> tuple[str, ...]:
@@ -584,6 +590,9 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     preview = parsed.get("preview_sha256", "")
     if preview and not (isinstance(preview, str) and _HASH.match(preview)):
         raise ValueError("speaker scope_value: preview_sha256 is a 64-hex hash")
+    added_sha256 = parsed.get("added_sha256", "")
+    if added_sha256 and not (isinstance(added_sha256, str) and _HASH.match(added_sha256)):
+        raise ValueError("speaker scope_value: added_sha256 is a 64-hex hash")
     return SpeakerScope(
         namespaces=namespaces,
         emails=emails,
@@ -602,6 +611,7 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
         decisions_reach=reach,
         added_left_out=_left_out(parsed.get("added_left_out", [])),
         added_namespaces=tuple(_strings(parsed.get("added_namespaces", []), "added_namespaces")),
+        added_sha256=str(added_sha256 or ""),
     )
 
 
@@ -624,12 +634,13 @@ def hash_speaker_scope(
     decisions_reach: DecisionReach,
     report: tuple[str, str] = ("", ""),
     added_namespaces: Sequence[str] = (),
+    added_sha256: str = "",
 ) -> str:
     """The stored form of a request's scope: every identifier and selected label as its
     `person_hash`, the title token hashes added; `narrowed` holds name hashes already.
-    The added rows' leave-outs and namespaces only when there are any, so a scope with
-    none reads as an earlier build stored it. Sorted keys, compact: the text the ledger
-    and every fence reader hold."""
+    The added rows' leave-outs, namespaces and hash only when there are any, so a scope
+    with none reads as an earlier build stored it. Sorted keys, compact: the text the
+    ledger and every fence reader hold."""
     stored = {
         "v": _STORED,
         "preview_id": scope.preview_id,
@@ -656,6 +667,8 @@ def hash_speaker_scope(
         stored["added_left_out"] = list(scope.added_left_out)
     if added_namespaces:
         stored["added_namespaces"] = sorted(set(added_namespaces))
+    if added_sha256:
+        stored["added_sha256"] = added_sha256
     return json.dumps(stored, sort_keys=True, separators=(",", ":"))
 
 

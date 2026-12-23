@@ -19,6 +19,7 @@ from typing import Final, Literal
 
 from server.erasure.domain.keep_out import FormKind, form_hashes
 from server.erasure.domain.person_hash import key_prefix
+from server.knowledge.domain.doc_lines import split_lines
 
 ADDED_PAGE_KEYS: Final = 500  # not a setting: the keys of one kind one page of a call names
 MAX_ADDED_PAGES: Final = 20  # not a setting: the pages one preview call carries
@@ -68,8 +69,6 @@ ROW_ERASED_WORDS: Final = "erased with every version"
 SYNCED_CLAUSE: Final = (
     "and kept out of later syncs while it holds the person's identifiers or names"
 )
-LINE_GONE: Final = "no longer in its current text"
-NO_LINE_LEFT: Final = "no line that matched is still in its current text"
 NOT_SEARCHED_LINE: Final = (
     "this namespace is not searched by this preview: the person's other items there are not erased"
 )
@@ -127,12 +126,13 @@ class MatchedLine:
 def matched_lines(org: str, text: str, forms: Mapping[str, FormKind]) -> tuple[MatchedLine, ...]:
     """Each line of `text` that writes one of the person's forms (`forms`: their hashes,
     as `keep_out.form_kinds` keys them, each with how it writes the person), with its
-    number and the kind of the first form found on it, at most MAX_LINES. Case follows the
-    keep-out content test: an email or a mention in any case, a login as written."""
+    number as knowledge.get numbers it (`split_lines`) and the kind of the first form found
+    on it, at most MAX_LINES. Case follows the keep-out content test: an email or a mention
+    in any case, a login as written."""
     if not forms:
         return ()
     out: list[MatchedLine] = []
-    for number, line in enumerate(text.splitlines(), start=1):
+    for number, line in enumerate(split_lines(text), start=1):
         kind = next((forms[h] for h in form_hashes(org, line) if h in forms), None)
         if kind is not None:
             out.append(MatchedLine(number, line, kind))
@@ -149,7 +149,7 @@ def line_sha256(org: str, line: str) -> str:
 
 def line_hashes(org: str, text: str) -> frozenset[str]:
     """The hash of every line of `text` (`line_sha256`)."""
-    return frozenset(line_sha256(org, line) for line in text.splitlines())
+    return frozenset(line_sha256(org, line) for line in split_lines(text))
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,11 +212,9 @@ __all__ = [
     "ERASING",
     "FOLLOW_UP_LINE",
     "LABEL_WORDS",
-    "LINE_GONE",
     "MAX_ADDED_PAGES",
     "MAX_LINES",
     "NOT_SEARCHED_LINE",
-    "NO_LINE_LEFT",
     "OUTCOME_WORDS",
     "ROW_ERASED_WORDS",
     "SYNCED_CLAUSE",

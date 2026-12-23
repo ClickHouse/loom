@@ -1078,22 +1078,25 @@ class ServedHead:
 
     row: DocumentRow  # its stored text in `row.content`: what the person is matched in
     served: str  # the text `knowledge.get` serves: the passages its original hid left out
+    # A copy every read withholds while its source's connection is unverified: no text
+    # is served.
+    withheld: bool = False
 
 
 async def served_heads(org: str, ns: str, uris: Sequence[str], *, op: str) -> dict[str, ServedHead]:
     """`derived_heads` as a read of `op` serves them to its caller: a copy every read
-    withholds while its source's connection is unverified (`copy_freshness`) is absent,
-    as a missing document is, and each other one carries the text served without the
-    passages its original hid (`hidden_reads.served`)."""
+    withholds (`copy_freshness`) is `withheld`, with no text served, and each other one
+    carries the text served without the passages its original hid
+    (`hidden_reads.served`)."""
     heads = await derived_heads(org, ns, uris)
+    served = set(await copy_freshness.served(org, ns, sorted(heads)))
     return {
         u: ServedHead(
-            heads[u],
-            hidden_reads.served(
-                heads[u].content, heads[u].hidden_json, heads[u].hidden_visible, op=op
-            ).text,
+            h, hidden_reads.served(h.content, h.hidden_json, h.hidden_visible, op=op).text
         )
-        for u in await copy_freshness.served(org, ns, sorted(heads))
+        if u in served
+        else ServedHead(h, "", withheld=True)
+        for u, h in heads.items()
     }
 
 

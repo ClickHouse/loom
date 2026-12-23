@@ -626,7 +626,7 @@ class World:
 
         async def record_waits(*a: Any, **kw: Any) -> None:
             w.calls.append("waits")
-            w.waits.append({"namespace": a[1], "docs": a[4], **kw})
+            w.waits.append({"namespace": a[1], "scope_type": a[3], "docs": a[4], **kw})
             for uri, keys in (kw.get("decision_keys") or {}).items():
                 [row] = w.rows([uri], kw["suppression_entry"])
                 row["decision_keys"] = sorted({*row["decision_keys"], *keys})

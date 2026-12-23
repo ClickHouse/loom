@@ -13017,9 +13017,10 @@ in ClickHouse as before.
      once every process runs the step that does** (`365_person_added_rows_gate.sql`, no
      statement; `scopes.PERSON_ADDED_MIGRATION`). N's `erasure.speaker_preview` takes
      `added_rows`, `preview_id` and `from_erasure` and writes `preview_person` and
-     `preview_added` rows to the preview record; N's scope carries `added_left_out` and
-     `added_namespaces`, its saga runs `speaker.added` after `speaker.derived`, and its
-     keep-out entries hold added addresses, form hashes and unit addresses. N-1's saga has
+     `preview_added` rows to the preview record; N's scope carries `added_left_out`,
+     `added_namespaces` and `added_sha256` (only with a kept added row), its saga runs
+     `speaker.added` after `speaker.derived`, and its keep-out entries hold added
+     addresses, form hashes and unit addresses. N-1's saga has
      no such step and its scope parser refuses the added keys: a run on N-1 of a saga N
      started would skip the step and pass its census with the rows left, or fail on the
      stored scope. So N answers a confirmation whose preview record keeps an added row the
@@ -13039,8 +13040,8 @@ in ClickHouse as before.
      erasing nothing, and the dashboard shows that the server cannot carry an erasure's
      added rows when `from_erasure` is named, with no Confirm. N-1 reads the new
      record rows as nothing of its own. After a rollback, N-1's release leg has no runner
-     for the held added documents' wait rows (scope type `speaker_added`) and leaves them
-     waiting. `tests/unit/test_speaker_added_prepare.py` checks the gate.
+     for the held added documents' wait rows (scope types `speaker_added` and
+     `speaker_added_below`) and leaves them waiting. `tests/unit/test_speaker_added_prepare.py` checks the gate.
 
 ## What checks them
 

@@ -12,8 +12,9 @@ hid listed or numbered otherwise than knowledge.get numbers it, a withheld copy 
 listed, an unreadable key told apart from a missing one, a carried key of a namespace the
 caller does not read named, a memory id of a mirror or code store left unanswered, a
 continuation with other identifiers or namespaces accepted, a row listed to a caller who
-no longer reads its namespace, an added row the hash does not cover, or a page that
-cannot be followed."""
+no longer reads its namespace, a withheld copy's lines counted gone, a first call's added
+row labelled before the call's own rows are written, an added row the hash does not
+cover, or a page that cannot be followed."""
 
 from __future__ import annotations
 
@@ -37,8 +38,8 @@ from server.erasure.app import speaker_added, speaker_preview
 from server.erasure.domain import added_rows as ar
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
+from server.erasure.store import derived_rows, speaker_items
 from server.erasure.store import ledger as erasure_ledger
-from server.erasure.store import speaker_items
 from server.knowledge.app import copy_freshness, legal_holds
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain import hidden_text
@@ -268,7 +269,8 @@ async def test_a_copy_every_read_withholds_is_answered_missing_and_never_listed(
     await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
     monkeypatch.setattr(sys.modules[__name__], "WITHHELD", {COPY})
     [row] = (await speaker_preview.speaker_preview(_input(), caller=None)).added_rows
-    assert (row.key, row.lines) == (COPY, [])
+    # Its stored text is not read: no line is listed or counted gone.
+    assert (row.key, row.lines, row.lines_gone) == (COPY, [], 0)
 
 
 async def test_the_added_rows_are_listed_a_page_at_a_time(
@@ -311,18 +313,15 @@ def test_a_continuation_names_the_preview_it_adds_to() -> None:
     assert sw.PREVIEW_ID == PREVIEW_ID
 
 
-async def test_preview_again_names_no_carried_row_the_caller_does_not_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A completed erasure of `eng` also erased rows in `vault`. A namespace admin of `eng`
-    who does not read `vault` previews it again: the carried rows of `vault`, and one of
-    `eng` gone since, are neither recorded nor named anywhere in the answer."""
+def _completed_erasure(monkeypatch: pytest.MonkeyPatch, copied: Sequence[Any]) -> Any:
+    """The full preview world, with a completed erasure of `eng` whose copy of its record
+    holds the `copied` added rows; its caller reads `eng` alone. Its stored scope leaves
+    out `vault/drive://vault/plan`."""
     from tests.unit import test_speaker_preview as full
 
     full.install_world(monkeypatch)
-    vault_doc, vault_memory, gone = "drive://vault/plan", MIRRORED, "drive://eng/gone"
     scope = json.loads(sw.stored(sw.request(preview_id=PREVIEW_ID), org=full.ORG))
-    scope["added_left_out"] = [f"vault/{vault_doc}"]
+    scope["added_left_out"] = ["vault/drive://vault/plan"]
     row = {
         "org": full.ORG,
         "scope_type": "speaker",
@@ -330,18 +329,13 @@ async def test_preview_again_names_no_carried_row_the_caller_does_not_read(
         "requested_at": naive_utc_now(),
         "scope_value": json.dumps(scope),
     }
-    copied = [
-        (speaker_items.PREVIEW_ADDED, "eng", gone, json.dumps({"kind": "document"})),
-        (speaker_items.PREVIEW_ADDED, "vault", vault_doc, json.dumps({"kind": "document"})),
-        (speaker_items.PREVIEW_ADDED, "vault", vault_memory, json.dumps({"kind": "memory"})),
-    ]
 
     async def fetch(erasure_id: str) -> dict[str, Any] | None:
         return row if erasure_id == sw.ERASURE_ID else None
 
     async def items_page(org: str, record_id: str, kind: str, after: Any, limit: int) -> Any:
         found = record_id == sw.ERASURE_ID and kind == speaker_items.PREVIEW_ADDED
-        return copied if found and after is None else []
+        return list(copied) if found and after is None else []
 
     async def row_reach(org: str, ns: str, role: Any = None) -> bool:
         return ns == "eng"
@@ -349,10 +343,32 @@ async def test_preview_again_names_no_carried_row_the_caller_does_not_read(
     async def served_heads(org: str, ns: str, uris: Sequence[str], **kw: Any) -> dict[str, Any]:
         return {}
 
+    async def namespaces_for_ids(org: str, ids: Sequence[str], *a: Any) -> dict[str, str]:
+        return {}  # no id is held in a namespace the caller reads
+
     monkeypatch.setattr(erasure_ledger, "fetch_request_status", fetch)
     monkeypatch.setattr(speaker_items, "items_page", items_page)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(docs, "served_heads", served_heads)
+    monkeypatch.setattr(id_namespace, "namespaces_for_ids", namespaces_for_ids)
+    return full
+
+
+async def test_preview_again_names_no_carried_row_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed erasure of `eng` also erased rows in `vault`. A namespace admin of `eng`
+    who does not read `vault` previews it again: the carried rows of `vault`, and one of
+    `eng` gone since, are neither recorded nor named anywhere in the answer."""
+    vault_doc, vault_memory, gone = "drive://vault/plan", MIRRORED, "drive://eng/gone"
+    full = _completed_erasure(
+        monkeypatch,
+        [
+            (speaker_items.PREVIEW_ADDED, "eng", gone, json.dumps({"kind": "document"})),
+            (speaker_items.PREVIEW_ADDED, "vault", vault_doc, json.dumps({"kind": "document"})),
+            (speaker_items.PREVIEW_ADDED, "vault", vault_memory, json.dumps({"kind": "memory"})),
+        ],
+    )
     out = await speaker_preview.speaker_preview(
         full._input(from_erasure=sw.ERASURE_ID), caller=full.NS_ADMIN
     )
@@ -360,3 +376,85 @@ async def test_preview_again_names_no_carried_row_the_caller_does_not_read(
     assert out.added_unrecorded == [] and out.added_rows == []
     for named in ("vault", vault_doc, vault_memory, gone):
         assert named not in answer
+
+
+async def test_a_key_sent_with_no_namespace_names_no_carried_row_of_the_same_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call also sends, in a page with no namespace, the keys of the carried rows of
+    `vault`, which the caller does not read: each is answered as a key no namespace holds,
+    never under `vault`, so the answer confirms nothing of that namespace."""
+    doc, memory = "drive://acme/plan", MIRRORED
+    full = _completed_erasure(
+        monkeypatch,
+        [
+            (speaker_items.PREVIEW_ADDED, "vault", doc, json.dumps({"kind": "document"})),
+            (speaker_items.PREVIEW_ADDED, "vault", memory, json.dumps({"kind": "memory"})),
+        ],
+    )
+    page = AddedRowsPage(memories=[doc, memory])
+    out = await speaker_preview.speaker_preview(
+        full._input(from_erasure=sw.ERASURE_ID, added_rows=[page]), caller=full.NS_ADMIN
+    )
+    assert out.added_rows == []
+    assert [(u.namespace, u.key, u.reason) for u in out.added_unrecorded] == [
+        ("", memory, "missing"),
+        ("", doc, "missing"),
+    ]
+    assert "vault" not in out.model_dump_json()
+
+
+async def test_a_first_call_labels_its_added_rows_after_its_own_rows_are_written(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first call's blocks gather their rows in the record's writer, which writes them
+    in batches. A derived row the preview recorded, which the search also found, is
+    covered by its selection, as it is through a call with `preview_id`."""
+    fresh, sheet = "44444444-4444-4444-8444-444444444444", "drive://eng/sheet"
+    record = speaker_items.PreviewWriter(ORG, fresh)
+    derived = derived_rows.document_key(NS, sheet)
+    await record.add([(speaker_items.PREVIEW_DERIVED, NS, derived, "{}"), record.marker(NS)])
+
+    async def row_in_scope(*a: Any, **kw: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    ids = speaker_preview._Ids(
+        chat=(),
+        stored_in=frozenset(),
+        logins=(),
+        names={},
+        names_unread={},
+        repositories={},
+        resolved=(),
+    )
+    page = AddedRowsPage(namespace=NS, documents=[sheet])
+    out = await speaker_preview._person_and_added(
+        _input(preview_id=None, added_rows=[page]),
+        None,
+        (fresh, record),
+        sm.ClearPerson.of([EMAIL], [], []),
+        ids,
+        [],
+        None,
+    )
+    [row] = out["added_rows"]
+    assert (row.key, row.label) == (sheet, "covered_by_selection")
+
+
+async def test_documents_are_read_a_page_at_a_time(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read: list[int] = []
+    heads = docs.derived_heads
+
+    async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        read.append(len(uris))
+        return await heads(org, ns, uris)
+
+    monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    monkeypatch.setattr(speaker_added, "PAGE", 1)
+    out = await speaker_preview.speaker_preview(_input(added_rows=PAGES[:1]), caller=None)
+    assert [r.key for r in out.added_rows] == ["drive://eng/sheet"]
+    # One page's read to resolve each key, then the listing's read of the row recorded.
+    assert read == [1, 1, 1]

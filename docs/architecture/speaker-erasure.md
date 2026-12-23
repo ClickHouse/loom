@@ -654,8 +654,10 @@ with how it writes the person (`kind`: `identifier`, `display_name` or `name`, w
 repository's kept head shows), and the count of recorded lines no longer in it. The lines
 come from the text a read serves the caller, numbered as `knowledge.get` numbers them: a
 line inside a passage the original file hid is matched and erased with the row, but never
-listed, and is not counted as gone. A row whose namespace the caller no longer reads, or
-never did, is left out of the list, its text unread, whoever added it.
+listed, and is not counted as gone. A recorded copy that every read withholds now is
+listed with none of its lines and none counted gone, its text unread. A row whose namespace
+the caller no longer reads, or never did, is left out of the list, its text unread, whoever
+added it.
 
 A labelled row is answered `missing` as well. It is stored in its target's derived shadow
 and served under the target's name to a reader of every namespace it was derived from
@@ -710,11 +712,18 @@ a kept row needs an entry (the person's item, or a synced document erased whole)
 toward `erasure_keep_out_max_entries`, and at the limit `prepare` refuses 409
 `suppressions_full` naming it; an erased memory or upload needs no entry.
 
-`speaker.suppress` copies the record's person row and added rows under the erasure's id
-with the rest of the record. Its entry in a namespace the preview searched gains the
+`prepare` keeps the hash of the rows the erasure changes in the stored scope
+(`added_sha256`). `speaker.suppress` copies the record's person row and added rows under
+the erasure's id with the rest of the record, once: the person row is copied last, and a
+resume or a replay that finds it copies nothing again. A call with `preview_id` may add
+rows to the record after the confirmation, so the first copy stops the saga with
+`preview_stale` before anything is erased, copying no person row, when the rows the
+erasure changes no longer hash as `prepare` checked them. Its entry in a namespace the preview searched gains the
 addresses of the synced documents erased whole and the person's form hashes; an entry in
 a namespace it did not search is limited to the added addresses and the person's items
-there, so it keeps nothing else out ([suppression](#suppression)).
+there, so it keeps nothing else out ([suppression](#suppression)). The step and the census
+wait for the sync turns of the namespaces holding a row the erasure changes as for the
+scope's own, since a turn running there read the entries before the limited one existed.
 
 `speaker.added` (after `speaker.derived`) records each kept row's outcome as an `added`
 item before its write, then: a memory's head is tombstoned as the memory authority holds
@@ -726,9 +735,11 @@ the person's item has their units removed by the rewrite; a repository's documen
 purged below its head, and recorded `head_clear` with outcome `erased` once its head no
 longer names the person. A document a hold covers, live or deleted since the preview, is
 recorded `held` with the outcome its release applies (`released`) and waits: the person's
-item through the rewrite's own wait row, any other one through a wait row of scope type
-`speaker_added`, whose release runner purges a repository's document below its head and
-erases any other one. A row the saga recorded keeps its outcome on a resume or a replay
+item through the rewrite's own wait row, a repository's document through a wait row of
+scope type `speaker_added_below`, whose release runner purges below its head, and any
+other one through a wait row of scope type `speaker_added`, whose release runner erases
+it with every version. The wait row's scope type carries what its release does: a hold may
+outlast the saga's items, which expire 90 days after the request. A row the saga recorded keeps its outcome on a resume or a replay
 and only has its writes done again, each one idempotent, unless a hold covers it now: a
 hold placed after its outcome was recorded and before the writes finished turns it
 `held`, with that outcome as `released`, and its wait row is written, since a removal
@@ -756,7 +767,9 @@ preview, and not the documents it left out of its own selection. The caller must
 administer every namespace of the erasure's scope; otherwise, or past 89 days, 422
 `erasure_not_found`. A carried row is answered as the listing would show it: one in a
 namespace the caller does not read, or gone since, is neither recorded nor named in
-`added_unrecorded`, which lists only keys the call's own `added_rows` sent.
+`added_unrecorded`, which lists only keys the call's own `added_rows` sent, each under
+the namespace its page named or, for a memory id sent with no namespace, the one it
+resolves to for the caller.
 
 ## Suppression
 

@@ -668,6 +668,9 @@ async def _person_and_added(
         parts=_hash_parts(org, answered),
     )
     await record.add([person_row.item()])
+    # The blocks' rows reach the store before any added key is labelled: a document the
+    # preview listed or a derived row it recorded is covered by its selection.
+    await record.close()
     resolver = speaker_added.Resolver(
         org, preview_id, person_row, record, _may_erase(org, caller, person_row.parts)
     )

@@ -1445,7 +1445,9 @@ namespaces the caller reads, each line as `knowledge.get` serves it: a line insi
 passage the original file hid is erased with the row but not shown, and a copy withheld
 from every read is answered as not found. A row changed since the preview refuses the
 erasure `preview_stale`, naming it, and a namespace it needs a keep-out entry in counts
-toward `erasure_keep_out_max_entries`.
+toward `erasure_keep_out_max_entries`. An erasure stops with `preview_stale` before it
+erases anything when a row it would change was added to its preview, or changed there,
+after the confirmation.
 
 The receipt lists each added row you can read with its outcome, in the same words in the
 CLI and the dashboard, and the source that holds a synced one upstream, counts those

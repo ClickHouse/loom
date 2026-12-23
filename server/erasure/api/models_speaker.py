@@ -23,7 +23,11 @@ from server.erasure.domain.added_rows import (
 from server.erasure.domain.added_rows import Label as AddedLabel
 from server.erasure.domain.keep_out import FormKind
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
-from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
+from server.erasure.domain.scopes import (
+    MAX_PREVIEW_DOCUMENTS,
+    MAX_SPEAKER_NAMESPACES,
+    UUID_PATTERN,
+)
 from server.erasure.domain.speaker_match import UPSTREAM_KINDS, DocRole, Step
 from server.operations.reply_shape import ReplyChars
 
@@ -65,7 +69,6 @@ _NamesByAddress = Annotated[dict[_Address, _Names], _AddressCount]
 _TurnsByAddress = Annotated[dict[_Address, _TurnHashes], _AddressCount]
 _RevisionByAddress = Annotated[dict[_Address, Annotated[int, Field(ge=0)]], _AddressCount]
 _SlackId = Annotated[str, Field(pattern=r"^[UW][A-Z0-9]{2,20}$")]
-_UUID = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 _MAX_MEMORY_ID_CHARS = 64  # not a setting: wire contract, one memory id
 
 
@@ -225,7 +228,7 @@ class ErasureSpeakerPreviewInput(ReplyChars, AudienceInput):
     )
     preview_id: str | None = Field(
         default=None,
-        pattern=_UUID,
+        pattern=UUID_PATTERN,
         description="An earlier answer's preview_id: add the added_rows pages to that "
         "preview's record, or list its added rows from added_cursor, without previewing "
         "again; send the same identifiers. Default null.",
@@ -243,7 +246,7 @@ class ErasureSpeakerPreviewInput(ReplyChars, AudienceInput):
     )
     from_erasure: str | None = Field(
         default=None,
-        pattern=_UUID,
+        pattern=UUID_PATTERN,
         description="A completed person erasure's id, requested less than 89 days ago, "
         "whose namespaces you administer: this preview of the namespaces sent carries its "
         "added rows and their leave-outs. The documents it left out of its selection are "
@@ -479,7 +482,8 @@ class SpeakerAddedRow(BaseModel):
     not_searched: bool = False
     # The lines that name the person, read from its current text now.
     lines: list[SpeakerAddedLine] = Field(default_factory=list)
-    # Lines that named the person when it was added and are no longer in its current text.
+    # Lines that named the person when it was added and are no longer in its current
+    # text; 0 for a copy every read withholds now, whose text is not read.
     lines_gone: int = 0
     # A high-sensitivity memory: matched by its key alone and listed without its value.
     value_withheld: bool = False
