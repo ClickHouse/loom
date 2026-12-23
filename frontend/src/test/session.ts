@@ -45,7 +45,12 @@ export function sessionCost(over: Partial<SessionCost> = {}): SessionCost {
     agent_model: costOf(4.1234, { input_tokens: 1_200_000, output_tokens: 38_000 }),
     loom_requests: costOf(0.0112, { input_tokens: 41_000, embedding_tokens: 9_000 }),
     loom_background: costOf(0.0254, { input_tokens: 88_000, output_tokens: 6_000, estimated: true }),
-    total: costOf(4.16, { input_tokens: 1_329_000, output_tokens: 44_000, embedding_tokens: 9_000 }),
+    total: costOf(4.16, {
+      input_tokens: 1_329_000,
+      output_tokens: 44_000,
+      embedding_tokens: 9_000,
+      estimated: true,
+    }),
     partial: [],
     shared_work_note: "Consolidation and repository indexing are shared work, not part of a session.",
     ...over,

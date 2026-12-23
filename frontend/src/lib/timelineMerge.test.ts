@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { timelineStep } from "../test/agentUse";
 import { memoryRead } from "../test/session";
-import { mergeSteps, rowKey, secondOf, sharedSeconds } from "./timelineMerge";
+import { firstReads, mergeSteps, rowKey, secondOf, sharedSeconds } from "./timelineMerge";
 
 const at = (s: number) => new Date(Date.parse("2026-12-10T10:00:00Z") + s * 1000).toISOString();
 const code = (...seconds: number[]) => seconds.map((s) => timelineStep({ ts: at(s) }));
@@ -22,6 +22,19 @@ describe("a session's two lists as one", () => {
     // A list of one kind is that kind, in its order.
     expect(names([], reads(0, 3), false)).toEqual(["mreq-0-0", "mreq-3-1"]);
     expect(names(code(1, 5), [], true)).toEqual(["c0", "c1"]);
+  });
+
+  it("memory steps on screen before the code steps stay", () => {
+    expect(names(code(1, 5), reads(0, 9, 12), true, at(9))).toEqual(["mreq-0-0", "c0", "c1", "mreq-9-1"]);
+    expect(names(code(1, 5, 10), reads(0, 9, 12), true, at(9))).toEqual(["mreq-0-0", "c0", "c1", "mreq-9-1", "c2"]);
+  });
+
+  it("is cut before the memory step past the most, and not before a row that stays", () => {
+    const rows = mergeSteps(code(1, 5, 7), reads(0, 3, 6, 9), false);
+    const cut = (...args: [number, string?]) => firstReads(rows, ...args).map(rowKey);
+    expect(cut(2)).toEqual(["mreq-0-0", "c0", "mreq-3-1", "c1"]);
+    expect(cut(2, at(7))).toEqual(["mreq-0-0", "c0", "mreq-3-1", "c1", "mreq-6-2", "c2"]);
+    expect(firstReads(rows, 4)).toBe(rows);
   });
 
   it("a tie puts the memory step first and marks the second", () => {

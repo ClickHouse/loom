@@ -29,15 +29,18 @@ export function ReadFailed({ text, onRetry }: { text: string; onRetry: () => voi
   );
 }
 
-/** `receipt` null is not read yet, or `failed`. A session the caller sees nothing of has no
- *  cost to show. */
+/** Without a cost to show, it is being read (`reading`) or could not be. A session the caller
+ *  sees nothing of has none. */
 export function SessionCost({
   receipt,
-  failed,
+  client,
+  reading,
   onRetry,
 }: {
   receipt: SessionReceipt | null;
-  failed: boolean;
+  /** The session's client as either read names it; "" when neither does. */
+  client: string;
+  reading: boolean;
   onRetry: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -46,7 +49,7 @@ export function SessionCost({
     return (
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-x-2 text-sm">
-          <p className="tabular">{costLine(receipt.cost, receipt.client)}</p>
+          <p className="tabular">{costLine(receipt.cost, client)}</p>
           <Button
             type="empty"
             htmlType="button"
@@ -62,10 +65,11 @@ export function SessionCost({
         </div>
       </div>
     );
-  return receipt || failed ? (
-    <ReadFailed text="Couldn't read what this session cost." onRetry={onRetry} />
+  return reading ? (
+    // As tall as the button of the line that takes its place.
+    <p className="flex min-h-8 items-center text-sm text-text-muted pointer-coarse:min-h-11">Reading the cost…</p>
   ) : (
-    <p className="text-sm text-text-muted">Reading the cost…</p>
+    <ReadFailed text="Couldn't read what this session cost." onRetry={onRetry} />
   );
 }
 
@@ -110,7 +114,8 @@ function CostTable({ cost }: { cost: Cost }) {
                 <td>{compactTokens(line.input_tokens)}</td>
                 <td>{compactTokens(line.output_tokens)}</td>
                 <td>{compactTokens(line.embedding_tokens)}</td>
-                {estimated && <td>{line.estimated && "estimate"}</td>}
+                {/* The total holds the estimated line, which says so itself. */}
+                {estimated && <td>{line.estimated && line !== cost.total && "estimate"}</td>}
               </tr>
             ))}
           </tbody>

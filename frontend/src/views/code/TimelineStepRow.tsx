@@ -38,7 +38,7 @@ export interface TimelineStepRowProps {
   step: TimelineStep;
   /** The step's name in its list, which `onToggle` takes. */
   rowKey: string;
-  /** The session's first step, the time each step counts from. */
+  /** The session's start, which each step's time counts from. */
   start: string;
   /** The step's repository as "repo @ branch", or null for its repo and namespace. */
   branch: string | null;

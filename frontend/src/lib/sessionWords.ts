@@ -44,7 +44,8 @@ export const SILENT_WORDS: Record<string, string> = {
 export const SILENT_OTHER = "for another reason";
 
 export const SAME_SECOND = "Order within this second is not recorded.";
-export const NO_MEMORY = "Loom served no memory in this session.";
+const NO_MEMORY = "Loom served no memory in this session.";
+export const TRUNCATED = "The session has more than was read, so these numbers may be too low.";
 
 /** The clients a sentence can name; the other labels ("SDK or HTTP") name no program. */
 const UNNAMED: ReadonlySet<AgentClientId> = new Set(["mcp", "sdk", "dashboard", "unknown"]);
@@ -106,7 +107,10 @@ export function costLine(cost: SessionCost, client: string): string {
     const who = isClientId(client) && !UNNAMED.has(client) ? CLIENT_LABELS[client] : "The client";
     // "at least under $0.01" says nothing, so a bound is always an amount.
     const spent = why ? `Loom at least ${dollars(loom, 0, "$")}: ${why}.` : `Loom ${dollars(loom, loomUsd, "$")}.`;
-    return `${spent} ${who} does not report what its own model cost.`;
+    // A client that reports its turns does so as each ends, so a first turn has none yet.
+    return cost.partial.includes("session_open")
+      ? `${spent} No turn of the agent's own model is reported yet.`
+      : `${spent} ${who} does not report what its own model cost.`;
   }
   const [[agentCents, ...loomCents], total] = displayCents([agent.usd, requests.usd, background.usd]);
   const loom = loomCents.reduce((a, b) => a + b, 0);
@@ -130,6 +134,14 @@ export function silentLine(receipt: Pick<SessionReceipt, "running" | "silent" | 
   }
   const parts = [...counts].sort(([, a], [, b]) => b - a).map(([words, n]) => `${fmtInt(n)} ${words}`);
   return `Loom stayed silent ${fmtInt(total)} ${total === 1 ? "time" : "times"}: ${parts.join(", ")}.`;
+}
+
+/** Why a receipt lists no memory read. It holds what the caller may see, so only that of the
+ *  caller's `own` session says that none was served. */
+export function noMemoryLine(receipt: Pick<SessionReceipt, "empty_reason">, own: boolean): string {
+  if (own && !receipt.empty_reason) return NO_MEMORY;
+  const unseen = receipt.empty_reason ? "memory step or cost" : "memory step";
+  return `You see no ${unseen} of this session. You see those of your own calls; an administrator of the memory's namespace sees everyone's.`;
 }
 
 /** What the receipt's memory reads may lack, a sentence each. */

@@ -80,7 +80,8 @@ const PAGE = 1000;
 const PAGES = 5;
 
 /** POST /v1/session.receipt: the whole receipt, every page of its reads joined. A page that
- *  fails fails the call, and one that could not read the memories leaves `reads` null. */
+ *  fails fails the call, and one that could not read the memories leaves `reads` and `totals`
+ *  null. */
 export async function sessionReceipt(
   q: { org: string; session_id: string; since_hours: number },
   opts: RequestOpts = {},
@@ -94,5 +95,5 @@ export async function sessionReceipt(
     reads = reads && more.reads && [...reads, ...more.reads];
     next = more.next_cursor;
   }
-  return { ...receipt, reads };
+  return { ...receipt, reads, totals: reads && receipt.totals, next_cursor: next };
 }

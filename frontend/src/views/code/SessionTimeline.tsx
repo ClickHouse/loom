@@ -59,9 +59,9 @@ import { parseChTime } from "../../lib/chTime";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { readBackLabel } from "../../lib/place";
 import { isSessionId } from "../../lib/sessionId";
-import { coverageLines, NO_MEMORY, silentLine } from "../../lib/sessionWords";
+import { coverageLines, noMemoryLine, silentLine, TRUNCATED } from "../../lib/sessionWords";
 import { setViewParam, urlParam, useStore } from "../../lib/state";
-import { codeKey, mergeSteps, rowKey, secondOf, sharedSeconds } from "../../lib/timelineMerge";
+import { codeKey, firstReads, mergeSteps, rowKey, rowTime, secondOf, sharedSeconds } from "../../lib/timelineMerge";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useRowNav } from "../../lib/useRowNav";
 import { MemoryStepRow } from "./MemoryStepRow";
@@ -75,6 +75,11 @@ const NAMES_SHOWN = 10;
 const COMPARE_DAYS = 28;
 /** How long the list waits for the later of the two reads before it shows the other. */
 const LATE_MS = 1000;
+/** The most steps, and the most memories, that are read of one session. */
+const READ_MAX = 5000;
+/** The memory steps drawn at first, and those each press under the list adds, as a page of code
+ *  steps does. Not `useShowMore`: the same list grows by pages of code steps. */
+const READS_DRAWN = 200;
 /** Stable empty lists, for the memos over the two reads. */
 const NO_STEPS: TimelineStep[] = [];
 const NO_READS: MemoryRead[] = [];
@@ -114,6 +119,18 @@ function outer(a: string | null, b: string | null, later: boolean): string | nul
   if (!a || !b) return a || b;
   const aFirst = (parseChTime(a)?.getTime() ?? 0) <= (parseChTime(b)?.getTime() ?? 0);
   return aFirst === later ? b : a;
+}
+
+/** A read of the receipt that came without a half: the half on screen from the read before
+ *  stays, and is named. */
+function withLastRead(answer: SessionReceipt, had: SessionReceipt | null): [SessionReceipt, stale: string] {
+  if (!had || answer.empty_reason) return [answer, ""];
+  const reads = !answer.reads && !!had.reads;
+  const cost = !answer.cost && !!had.cost;
+  return [
+    { ...answer, ...(reads && { reads: had.reads, totals: had.totals }), ...(cost && { cost: had.cost }) },
+    [reads && "the memory steps", cost && "the cost"].filter(Boolean).join(" and "),
+  ];
 }
 
 /** The code answer on screen, with the read it answers and the steps of every page loaded. */
@@ -190,10 +207,17 @@ export function SessionTimelinePage({
   const [receiptReads, setReceiptReads] = useState(0);
   const [receipt, setReceipt] = useState<SessionReceipt | null>(null);
   const [receiptError, setReceiptError] = useState<unknown>(null);
+  // The half on screen that the last read of the receipt came without.
+  const [stale, setStale] = useState("");
+  // Read for the first time, or again at Try again: a half that is missing is then on its way.
+  const [reading, setReading] = useState(true);
   const memoriesVersion = useStore((s) => s.memoriesVersion);
   // Whether the list still waits for the later of the first two answers.
   const [waiting, setWaiting] = useState(true);
   const [landed, setLanded] = useState("");
+  // How many memory steps may be drawn, and the time up to which rows stay whatever lands.
+  const [readsDrawn, setReadsDrawn] = useState(READS_DRAWN);
+  const [stays, setStays] = useState("");
   const { open: opened, toggle: toggleStep, show: openStep, closeCode: closeSteps } = useOpenRows();
   const { open: laneOpened, toggle: toggleLaneStep, closeCode: closeLaneSteps } = useOpenRows();
   const key = `${session}\n${compare ?? ""}\n${hours}`;
@@ -214,14 +238,19 @@ export function SessionTimelinePage({
   };
   const setShow = (kind: Kind) => {
     setShowState(kind);
+    setStays("");
     setViewParam("show", kind === "all" ? null : kind);
   };
 
-  // Rows that land move nothing the reader is at, and those of a late first answer are said.
-  const listed = useRef(false);
-  const land = (kind: string, steps: number, first: boolean) => {
+  // Rows that land move nothing the reader is at. Those of a half that was late or failed take
+  // no row off the list either, and are said. `listed` is the time of the last row on screen
+  // that they could take, "" for none, and null before the list shows.
+  const listed = useRef<string | null>(null);
+  const land = (half: string, steps: number, first: boolean) => {
     holdPlace();
-    if (first && listed.current && steps > 0) setLanded(`${counted(steps, `${kind} step`)} added.`);
+    if (!first || listed.current === null) return;
+    setStays(listed.current);
+    if (steps > 0) setLanded(`${counted(steps, `${half} step`)} added.`);
   };
 
   // A change of the compared session or the window reads page 1 again; the answer on screen
@@ -261,12 +290,17 @@ export function SessionTimelinePage({
       return sessionReceipt({ org, session_id: session, since_hours: hours }, { signal }).then(
         (answer) => {
           if (!live()) return;
-          land("memory", answer.reads?.length ?? 0, receipt === null);
-          setReceipt(answer);
+          land("memory", answer.reads?.length ?? 0, !receipt?.reads);
+          const [whole, lacked] = withLastRead(answer, receipt);
+          setReceipt(whole);
+          setStale(lacked);
           setReceiptError(null);
+          setReading(false);
         },
         (e: unknown) => {
-          if (live()) setReceiptError(e);
+          if (!live()) return;
+          setReceiptError(e);
+          setReading(false);
         },
       );
     },
@@ -286,15 +320,20 @@ export function SessionTimelinePage({
   const codeOff = codeAbsent || shown?.data.empty_reason === "trace_log_off";
   const reads = receipt?.reads ?? NO_READS;
   const kind: Kind = (!receiptAbsent && show) || "all";
-  const rows = useMemo(
+  const merged = useMemo(
     () =>
       mergeSteps(
         kind === "memory" ? NO_STEPS : steps,
         kind === "code" ? NO_READS : reads,
         kind !== "memory" && !!shown?.next,
+        stays,
       ),
-    [kind, steps, reads, shown?.next],
+    [kind, steps, reads, shown?.next, stays],
   );
+  const rows = useMemo(() => firstReads(merged, readsDrawn, stays), [merged, readsDrawn, stays]);
+  // Whether the list goes on: with rows that are here and not drawn, or with a page of code steps.
+  const undrawn = rows.length < merged.length;
+  const goesOn = undrawn || (more && kind !== "memory");
   const shared = useMemo(() => sharedSeconds(steps, reads), [steps, reads]);
 
   // The list shows once both reads have answered or failed, or with one of them after a
@@ -321,7 +360,7 @@ export function SessionTimelinePage({
 
   const markShown = useLastPageFocus({
     loading: loadingMore,
-    more,
+    more: goesOn,
     rows: () =>
       [...(stepsList.current?.querySelectorAll<HTMLElement>("[data-row-open]") ?? [])].map((el) => [
         el.dataset.step ?? "",
@@ -330,12 +369,17 @@ export function SessionTimelinePage({
     fallback: () => null,
   });
 
+  // A page more of memory steps may be drawn, past those on screen: more than `readsDrawn` when
+  // they stayed as a late half landed.
+  const drawMore = () => {
+    const drawn = rows.filter((row) => row.kind === "memory").length;
+    setReadsDrawn((n) => Math.max(n, drawn) + READS_DRAWN);
+  };
   // Load more extends the steps of the read on screen only; the lane and the compare block
   // came with page 1.
   const loadMore = async () => {
     if (!current || !shown?.next) return;
     const at = shown.key;
-    markShown(rows.map(rowKey));
     setLoadingMore(true);
     setMoreError(null);
     try {
@@ -348,6 +392,7 @@ export function SessionTimelinePage({
       });
       if (keyRef.current !== at) return;
       setShown((s) => (s && s.key === at ? { ...s, steps: [...s.steps, ...page.steps], next: page.next_cursor } : s));
+      drawMore();
     } catch (e) {
       if (keyRef.current === at) setMoreError(e);
     } finally {
@@ -396,8 +441,10 @@ export function SessionTimelinePage({
     </div>
   );
   const data = shown?.data ?? null;
-  const client = data?.client || receipt?.client;
-  const own = !!data?.own || !!receipt?.own;
+  const client = data?.client || receipt?.client || "";
+  // The code half names whose session it is. The receipt's `own` is of any call the caller made
+  // in it, such as opening one of its memories.
+  const own = data?.actor ? data.own : !!receipt?.own;
   const header = (
     <PageHeader
       title="Session timeline"
@@ -460,21 +507,36 @@ export function SessionTimelinePage({
   };
   const rereadReceipt = () => {
     setReceiptError(null);
+    setStale("");
+    setReading(true);
     setReceiptReads((n) => n + 1);
   };
   const failed = shown === null && receipt === null && settled;
   const nothing =
     steps.length + reads.length === 0 && (data || codeAbsent) && (receiptAbsent || !!receipt?.empty_reason);
   const ready = settled || (!waiting && (codeSettled || receiptSettled));
-  listed.current = ready;
+  listed.current = !ready ? null : kind === "all" && rows.length > 0 ? rowTime(rows[rows.length - 1]) : "";
 
-  // A read that has not answered has no number, and All none without both.
+  // A half that is not read, or that the caller sees nothing of, has no number, and All none
+  // without both.
   const codeCount = data && !codeOff ? data.total_steps : null;
-  const memoryCount = receipt?.totals?.reads ?? (receipt?.empty_reason ? 0 : null);
+  const memoryCount = receipt?.totals?.reads ?? null;
   const allCount = codeCount !== null && memoryCount !== null ? codeCount + memoryCount : null;
   const caveats = receipt?.coverage ? coverageLines(receipt.coverage) : [];
+  // The steps of the view, for the count under it.
+  const inView = (kind === "memory" ? 0 : (codeCount ?? 0)) + (kind === "code" ? 0 : (memoryCount ?? 0));
+  const cut = !!receipt?.coverage?.truncated;
+  // What was not recorded, not kept or not read may have been served.
+  const noMemory =
+    receipt && (receipt.empty_reason || memoryCount === 0) && !cut && caveats.length === 0
+      ? noMemoryLine(receipt, own)
+      : null;
   const served = receipt?.totals?.memories ?? 0;
   const silent = receipt && silentLine(receipt);
+  const unrefreshed =
+    receiptError === null
+      ? stale && `${stale}.`
+      : `the memory steps and the cost: ${errorLine(receiptError, { read: true })}`;
 
   const lane = data?.unattributed ?? [];
   const comparing = current && !!data?.compare;
@@ -489,23 +551,22 @@ export function SessionTimelinePage({
       <p role="status" className="sr-only">
         {landed}
       </p>
-      {/* The page has no Refresh, and picking the failed read's compare or window again
-          changes nothing: Try again reads it again. */}
-      {shown && error !== null && (
-        <ReadFailed
-          text={`Showing the last read; couldn't refresh the session: ${errorLine(error, { read: true })}`}
-          onRetry={rereadCode}
-        />
-      )}
-      {receipt && receiptError !== null && (
-        <ReadFailed
-          text={`Showing the last read; couldn't refresh the memory steps and the cost: ${errorLine(receiptError, { read: true })}`}
-          onRetry={rereadReceipt}
-        />
-      )}
-      {!receiptAbsent && !failed && (
-        <SessionCost receipt={receipt} failed={receiptError !== null} onRetry={rereadReceipt} />
-      )}
+      <div className="mb-3 space-y-2 empty:hidden">
+        {/* The page has no Refresh, and picking the failed read's compare or window again
+            changes nothing: Try again reads it again. */}
+        {shown && error !== null && (
+          <ReadFailed
+            text={`Showing the last read; couldn't refresh the session: ${errorLine(error, { read: true })}`}
+            onRetry={rereadCode}
+          />
+        )}
+        {receipt && unrefreshed && (
+          <ReadFailed text={`Showing the last read; couldn't refresh ${unrefreshed}`} onRetry={rereadReceipt} />
+        )}
+        {!receiptAbsent && !failed && (
+          <SessionCost receipt={receipt} client={client} reading={reading} onRetry={rereadReceipt} />
+        )}
+      </div>
       {!ready ? (
         <LoadingSkeleton label="Loading the session">
           <div className="space-y-2">
@@ -561,7 +622,7 @@ export function SessionTimelinePage({
               </div>
               {data && current && compare && <Compared compare={compare} block={data.compare} hours={hours} />}
               {data?.truncated && <FirstOnly what="steps" />}
-              {receipt?.coverage?.truncated && <FirstOnly what="memories" />}
+              {cut && (served >= READ_MAX ? <FirstOnly what="memories" /> : <Alert state="info" text={TRUNCATED} />)}
               <section ref={section}>
                 <SectionHeading level={2} label="Steps" />
                 {!receiptAbsent && (
@@ -582,15 +643,12 @@ export function SessionTimelinePage({
                   {codeOff ? (
                     <p>Code steps are not recorded on this server.</p>
                   ) : (
-                    !shown && <Missing things="the code steps" error={error} onRetry={rereadCode} />
+                    !shown && (
+                      <Missing things="the code steps" loading={error === null} error={error} onRetry={rereadCode} />
+                    )
                   )}
                   {!receiptAbsent && !receipt?.empty_reason && !receipt?.reads && (
-                    <Missing
-                      things="the memory steps"
-                      error={receiptError}
-                      unread={receipt !== null}
-                      onRetry={rereadReceipt}
-                    />
+                    <Missing things="the memory steps" loading={reading} error={receiptError} onRetry={rereadReceipt} />
                   )}
                   {caveats.map((line) => (
                     <p key={line}>{line}</p>
@@ -603,12 +661,9 @@ export function SessionTimelinePage({
                     onLookBack={() => setHours(TIMELINE_MAX_HOURS)}
                   />
                 )}
-                {rows.length === 0 &&
-                  memoryCount === 0 &&
-                  caveats.length === 0 &&
-                  (kind === "memory" || (kind === "all" && codeCount === null)) && (
-                    <p className="text-sm text-text-muted">{NO_MEMORY}</p>
-                  )}
+                {rows.length === 0 && noMemory && (kind === "memory" || (kind === "all" && codeCount === null)) && (
+                  <p className="text-sm text-text-muted">{noMemory}</p>
+                )}
                 <div
                   id="session-steps"
                   ref={(el) => {
@@ -643,17 +698,26 @@ export function SessionTimelinePage({
                   })}
                 </div>
                 {/* Outside the rows' one tab stop: the button is a stop of its own. */}
-                {more && kind !== "memory" && (
+                {goesOn && (
                   <div className="mt-3 flex flex-wrap items-center gap-3">
-                    <BusyButton type="secondary" htmlType="button" busy={loadingMore} onClick={() => void loadMore()}>
-                      Load more
+                    <BusyButton
+                      type="secondary"
+                      htmlType="button"
+                      busy={loadingMore}
+                      onClick={() => {
+                        markShown(rows.map(rowKey));
+                        if (undrawn) drawMore();
+                        else void loadMore();
+                      }}
+                    >
+                      {undrawn ? "Show more" : "Load more"}
                     </BusyButton>
                     <span className="text-xs text-text-muted tabular">
-                      {`${fmtInt(rows.length)} of ${fmtInt((codeCount ?? 0) + (kind === "code" ? 0 : (memoryCount ?? 0)))} steps`}
+                      {`${fmtInt(rows.length)} of ${fmtInt(inView)} steps`}
                     </span>
                   </div>
                 )}
-                {moreError !== null && (
+                {kind !== "memory" && moreError !== null && (
                   <p role="status" className="mt-2 text-xs text-text-muted">
                     {`Couldn't load more steps: ${errorLine(moreError, { read: true })}`}
                   </p>
@@ -716,34 +780,33 @@ export function SessionTimelinePage({
 
 const withCount = (label: string, n: number | null): string => (n === null ? label : `${label} ${fmtInt(n)}`);
 
-/** Steps that are not on the page yet, or could not be read: `unread` when the answer came
+/** Steps that are being read (`loading`), or could not be: `error` is null when the answer came
  *  without them. */
 function Missing({
   things,
+  loading,
   error,
-  unread = false,
   onRetry,
 }: {
   things: string;
+  loading: boolean;
   error: unknown;
-  unread?: boolean;
   onRetry: () => void;
 }) {
-  if (error !== null)
-    return <ReadFailed text={`Couldn't load ${things}: ${errorLine(error, { read: true })}`} onRetry={onRetry} />;
-  if (unread) return <ReadFailed text={`Couldn't load ${things}.`} onRetry={onRetry} />;
-  return <Loading label={`Loading ${things}`} layout="inline" />;
+  if (loading) return <Loading label={`Loading ${things}`} layout="inline" />;
+  const why = error === null ? "." : `: ${errorLine(error, { read: true })}`;
+  return <ReadFailed text={`Couldn't load ${things}${why}`} onRetry={onRetry} />;
 }
 
-/** A session cut at the 5,000 steps or memories that are read of one. */
+/** A session cut at the most steps or memories that are read of one. */
 function FirstOnly({ what }: { what: string }) {
   return (
     <Alert
       state="info"
       text={
         <>
-          <strong className="font-medium">{`More than 5,000 ${what}.`}</strong> The timeline shows the first 5,000 of
-          this session.
+          <strong className="font-medium">{`More than ${fmtInt(READ_MAX)} ${what}.`}</strong>
+          {` The timeline shows the first ${fmtInt(READ_MAX)} of this session.`}
         </>
       }
     />

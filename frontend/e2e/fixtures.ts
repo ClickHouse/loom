@@ -942,7 +942,12 @@ export function sessionReceiptFixture(now = Date.now()): Record<string, unknown>
       agent_model: cost(4.12, { input_tokens: 1_200_000, output_tokens: 38_000 }),
       loom_requests: cost(0.01, { input_tokens: 41_000, embedding_tokens: 9_000 }),
       loom_background: cost(0.03, { input_tokens: 88_000, output_tokens: 6_000, estimated: true }),
-      total: cost(4.16, { input_tokens: 1_329_000, output_tokens: 44_000, embedding_tokens: 9_000 }),
+      total: cost(4.16, {
+        input_tokens: 1_329_000,
+        output_tokens: 44_000,
+        embedding_tokens: 9_000,
+        estimated: true,
+      }),
       partial: ["subagents_not_counted"],
       shared_work_note: "Consolidation and repository indexing are shared work, not part of a session.",
     },

@@ -40,8 +40,10 @@ def test_every_trigger_and_reason_has_words() -> None:
     }
     silent = _words(WORDS, "SILENT_WORDS")
     assert set(silent) == set(_words(GATE, "SILENT_WORDS"))
-    limit = re.search(r"^export const ADDED_MAX = (\d+);", (ROOT / TOPIC).read_text(), re.MULTILINE)
-    assert limit and silent["limit"].endswith(f" of {limit[1]}")
+    topic = (ROOT / TOPIC).read_text()
+    caps = dict(re.findall(r"^export const (\w+_MAX) = (\d+);", topic, re.MULTILINE))
+    assert silent["limit"].endswith(f" of {caps['ADDED_MAX']}")
+    assert silent["asked"] == f"after {caps['ASKED_MAX']} lookups"
 
 
 def test_the_dashboards_words_equal_the_clis() -> None:
@@ -51,4 +53,6 @@ def test_the_dashboards_words_equal_the_clis() -> None:
     # The dashboard has room for the limit itself.
     silent = _words(WORDS, "SILENT_WORDS")
     assert silent == {**cli.SILENT_WORDS, "limit": f"{cli.SILENT_WORDS['limit']} of 4"}
-    assert f'export const SILENT_OTHER = "{cli.SILENT_OTHER}";' in (ROOT / WORDS).read_text()
+    text = (ROOT / WORDS).read_text()
+    assert f'export const SILENT_OTHER = "{cli.SILENT_OTHER}";' in text
+    assert f'export const TRUNCATED = "{cli.TRUNCATED}";' in text

@@ -1,7 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { repositoryText } from "../test/opNames";
 import { costOf, sessionCost } from "../test/session";
-import { compactTokens, costLine, coverageLines, displayCents, dollars, silentLine, triggerText } from "./sessionWords";
+import {
+  compactTokens,
+  costLine,
+  coverageLines,
+  displayCents,
+  dollars,
+  noMemoryLine,
+  silentLine,
+  triggerText,
+} from "./sessionWords";
 
 interface CentsCase {
   usd: number[];
@@ -42,6 +51,10 @@ describe("a session's cost in words", () => {
     expect(costLine(sessionCost(noTurns), "sdk")).toMatch(/ The client does not report /);
     expect(costLine(sessionCost({ ...noTurns, partial: ["no_agent_turns", "unpriced_model"] }), "codex")).toBe(
       "Loom at least $0.04: a model has no price. Codex does not report what its own model cost.",
+    );
+    // The turns of a client that reports them are posted as each ends.
+    expect(costLine(sessionCost({ ...noTurns, partial: ["no_agent_turns", "session_open"] }), "claude-code")).toBe(
+      "Loom at least $0.04: the session is still running. No turn of the agent's own model is reported yet.",
     );
     const little = { loom_requests: costOf(0.001), loom_background: costOf(0.002) };
     expect(costLine(sessionCost({ ...noTurns, ...little }), "codex")).toMatch(/^Loom under \$0\.01\. /);
@@ -105,6 +118,17 @@ describe("what began a read", () => {
     ["error", "a`b", "Because `a'b` failed"],
   ])("%s of %j", (trigger, cause, words) => {
     expect(triggerText({ trigger, cause })).toBe(words);
+  });
+});
+
+describe("why no memory step is listed", () => {
+  it("says that none was served only of the caller's own session", () => {
+    expect(noMemoryLine({ empty_reason: "" }, true)).toBe("Loom served no memory in this session.");
+    expect(noMemoryLine({ empty_reason: "" }, false)).toBe(
+      "You see no memory step of this session. You see those of your own calls; an administrator of the memory's namespace sees everyone's.",
+    );
+    // An answer that names no such session is the same for one that is not the caller's to see.
+    expect(noMemoryLine({ empty_reason: "no_such_session" }, true)).toMatch(/^You see no memory step or cost of /);
   });
 });
 

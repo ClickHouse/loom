@@ -14,8 +14,9 @@ export const secondOf = (ts: string): number => Math.floor(time(ts) / 1000);
 
 /** The two lists, each in time order, as one; on a tie the memory step is first. While more
  *  code steps can be loaded, the memory steps after the last loaded one are held back, or
- *  they would jump when the next page lands. */
-export function mergeSteps(code: TimelineStep[], reads: MemoryRead[], codeHasMore: boolean): Row[] {
+ *  they would jump when the next page lands; not those up to the time `stays`, which were on
+ *  screen before the code steps were. */
+export function mergeSteps(code: TimelineStep[], reads: MemoryRead[], codeHasMore: boolean, stays = ""): Row[] {
   const rows: Row[] = [];
   let next = 0;
   const readsUntil = (at: number) => {
@@ -28,9 +29,19 @@ export function mergeSteps(code: TimelineStep[], reads: MemoryRead[], codeHasMor
     readsUntil(time(step.ts));
     rows.push({ kind: "code", step, index });
   });
-  if (!codeHasMore) readsUntil(Infinity);
+  readsUntil(codeHasMore ? time(stays) : Infinity);
   return rows;
 }
+
+/** `rows` cut before the memory step past the first `most`, never before the time `stays`. */
+export function firstReads(rows: Row[], most: number, stays = ""): Row[] {
+  const kept = time(stays);
+  let seen = 0;
+  const end = rows.findIndex((row) => row.kind === "memory" && ++seen > most && time(row.read.ts) > kept);
+  return end < 0 ? rows : rows.slice(0, end);
+}
+
+export const rowTime = (row: Row): string => (row.kind === "code" ? row.step.ts : row.read.ts);
 
 /** A row's name in the list: a code step's place, which pages only append to, or a read's id. */
 export const rowKey = (row: Row): string => (row.kind === "code" ? codeKey(row.index) : `m${row.id}`);
