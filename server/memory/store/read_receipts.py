@@ -284,16 +284,17 @@ async def card_reads(
     *,
     kind: str,
     actor: str,
-    person: str,
     bot: str,
+    person: str,
+    audience: Sequence[str],
     days: int,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], int]:
-    """How many receipts of `kind` naming `actor`, `person` and `bot` each of `cards`,
-    `(namespace, item_key)`, has in `org` from the last `days` days; a card with none is
-    left out. A receipt filed for an end user or an audience, or one that names another
-    person or bot, is of a read made for another party, and is not counted. Each card is
-    one prefix of the sort key cut to the window. No card, no statement."""
+    """How many receipts of `kind` each of `cards`, `(namespace, item_key)`, has in `org`
+    from the last `days` days that name exactly `actor`, `bot`, `person` and `audience`;
+    a card with none is left out. A receipt filed for an end user is of a read made for
+    another party, and is not counted. Each card is one prefix of the sort key cut to the
+    window. No card, no statement."""
     from server.core.repo_base import _default_client
 
     pairs = list(dict.fromkeys((str(ns), str(key)) for ns, key in cards))
@@ -306,7 +307,8 @@ async def card_reads(
         WHERE org = {org:String} AND kind = {kind:String}
           AND (namespace, item_key) IN {cards:Array(Tuple(String, String))}
           AND actor = {actor:String} AND user_id = {no_user:String}
-          AND person = {person:String} AND bot = {bot:String} AND empty(audience)
+          AND bot = {bot:String} AND person = {person:String}
+          AND audience = {audience:Array(String)}
           AND ts >= now() - toIntervalDay({days:UInt16})
         GROUP BY namespace, item_key
         LIMIT {n:UInt32}
@@ -316,9 +318,10 @@ async def card_reads(
             "kind": kind,
             "cards": pairs,
             "actor": actor,
-            "person": person,
-            "bot": bot,
             "no_user": SENTINEL,
+            "bot": bot,
+            "person": person,
+            "audience": list(audience),
             "days": days,
             "n": len(pairs),
         },
