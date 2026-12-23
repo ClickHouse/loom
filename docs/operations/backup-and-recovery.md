@@ -1412,8 +1412,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   carried, and for a `memory.delete_version` the version it checked: the apply removes no
   later version, since a write that call did not see was written again above its
   tombstone. A withdrawal (`withdraw_version`) refuses no text and `memory.restore` can
-  undo it, so the apply issues none again: withdraw such a version again after it. It
-  also names each erasure but a session's that the store completed and whose request is
+  undo it: the file holds none, and the copy serves a version withdrawn after the backup
+  again. Before stopping the deployment, `audit.list` with `event_type`
+  `memory.delete_version` and `since` the backup's start names each call: withdraw each
+  version whose row sets `withdraw_version` again once the deployment serves. It also
+  names each erasure but a session's that the store completed and whose request is
   older than the ledger it reads, with its scope and its latest completion, by its
   `erasure.completed` receipt, which a saga writes before its completed row (a build
   before migration 371 wrote it best effort after), or by its ledger row in the day before
