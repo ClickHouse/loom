@@ -67,8 +67,15 @@ def _event(
     )
 
 
-# What a search of the key `f` holds in its map: the key, a count and an entry that is empty.
-ARGS = {"memory_key": "f", "top_k": "5", "out_duplicate_of": ""}
+# What a call on the key `f` holds in its map: the key on the request side and the result
+# side, a count, and two entries that are empty under names the scrub lists.
+ARGS = {
+    "memory_key": "f",
+    "out_memory_key": "f",
+    "top_k": "5",
+    "out_duplicate_of": "",
+    "thread_id": "",
+}
 
 
 TABLES = (
@@ -201,10 +208,11 @@ async def test_the_step_takes_the_persons_rows_of_its_namespaces_only(
     maps = await ch.query_all(
         "SELECT namespace, args FROM loom.agent_events WHERE notEmpty(args) ORDER BY namespace"
     )
-    # The map of the person's row loses the key its call addressed and keeps its count and
-    # its empty entry; the same map on the row outside the namespaces is as written.
+    # The map of the person's row loses the key its call addressed on both sides and keeps
+    # its count and its empty entries; the same map on the row outside the namespaces is as
+    # written.
     assert [(r["namespace"], r["args"]) for r in maps] == [
-        ("a", {**ARGS, "memory_key": ERASED}),
+        ("a", {**ARGS, "memory_key": ERASED, "out_memory_key": ERASED}),
         ("b", ARGS),
     ]
     spend = await ch.query_all("SELECT namespace FROM loom.agent_spend_hourly")
