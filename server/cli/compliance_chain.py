@@ -94,8 +94,11 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
 
 
 def add_parser(sub: Any) -> None:
-    """The server's `compliance` family: `verify-chain`."""
-    p = sub.add_parser("compliance", help=HELP, description=HELP)
+    """The server's `compliance` family: `verify-chain`. `loom --help` lists it with the
+    SDK's line, which names both families' commands (`SHARED_FAMILIES`)."""
+    from server.cli.login import SDK_COMMANDS
+
+    p = sub.add_parser("compliance", help=SDK_COMMANDS["compliance"], description=HELP)
     family = p.add_subparsers(dest="subcommand", required=True, metavar="SUBCOMMAND")
     add_arguments(family.add_parser("verify-chain", help=VERIFY_HELP, description=VERIFY_HELP))
 

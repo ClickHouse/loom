@@ -237,6 +237,25 @@ def test_a_person_filter_an_older_server_ignored_raises() -> None:
     assert _post("erasure.list", {"status": "done"}, unsent) == unsent
 
 
+def test_an_import_end_an_older_server_dropped_raises() -> None:
+    """Fails when an import answer without `valid_to_written` reaches the caller as one
+    that stored the ends its entries named: a server a release behind drops a field of
+    each entry without naming it and writes the entries with no end. An import naming
+    no end, and the answer of a server that read the field, are returned."""
+    ended = {"entries": [{"value": "a"}, {"value": "b", "valid_to": "2024-06-01T10:00:00Z"}]}
+    older = {"totals": {"written": 2}, "results": []}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("memory.import", ended, older)
+    err = raised.value
+    assert (err.fields, err.stored) == (("valid_to",), True)
+    assert str(err) == (
+        "memory.import: this server does not support valid_to; it stored the write without it"
+    )
+    assert _post("memory.import", {"entries": [{"value": "a"}]}, older) == older
+    applied = {**older, "valid_to_written": 1}
+    assert _post("memory.import", ended, applied) == applied
+
+
 def test_an_audience_header_the_answer_does_not_echo_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -700,6 +719,37 @@ async def test_a_document_check_an_older_server_answered_unfiltered_raises(
             await a.audit.list(document="https://drive.google.com/file/d/1AbC/view")
     err = raised.value
     assert (err.fields, err.stored, err.code) == (("document",), False, "NOT_APPLIED")
+
+
+async def test_a_term_read_sends_the_term_and_an_older_servers_answer_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `audit.list` sends the term under another key or unasked, or takes a page
+    that names it in `ignored_args` as the term's rows: that server answered every row of
+    the namespace."""
+    sent: list[dict[str, Any]] = []
+    ignored: list[list[str]] = [[], [], ["term_kind", "term_name"]]
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json={"rows": [], "ignored_args": ignored.pop(0)})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "legal", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        await a.audit.list(term_kind="entity_type", term_name="Sales/Order")
+        await a.audit.list(event_type="namespace.register_ontology")
+        with pytest.raises(NotAppliedError) as raised:
+            await a.audit.list(term_kind="entity_type", term_name="customer")
+    assert (sent[0]["term_kind"], sent[0]["term_name"]) == ("entity_type", "Sales/Order")
+    assert not {"term_kind", "term_name"} & sent[1].keys()
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("term_kind", "term_name"), False, "NOT_APPLIED")
 
 
 def _call_answers(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, answer: dict[str, Any]) -> None:

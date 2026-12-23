@@ -105,7 +105,7 @@ async def test_a_person_approves_on_the_page_and_one_consent_is_recorded(world: 
     assert page.status_code == 200, page.text[:600]
     days = settings.auth_delegation_max_days
     until = (datetime.now(UTC) + timedelta(days=days)).strftime("%Y-%m-%d")
-    for shown in (w.bot, w.ordinary, f"Until: {until}", w.ada):
+    for shown in (w.bot, w.ordinary, "Reads what you can read", f"Until: {until}", w.ada):
         assert shown in page.text, (shown, page.text[:1200])
     # The namespaces ada holds no grant on are named nowhere, nor counted: the restricted
     # one, and the ordinary one an org-wide view of the org would show.

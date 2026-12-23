@@ -396,6 +396,7 @@ export interface AuditListInput {
   /** Only rows whose actor is exactly one of these (a subject, or `human:<subject>` or `process:<subject>` on a memory write's row), at most 20; unset: every actor. */
   actor?: string[] | null;
   since?: string | null;
+  until?: string | null;
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;
@@ -405,6 +406,10 @@ export interface AuditListInput {
   document_source?: string | null;
   /** The UTC day document_source's documents started on, YYYY-MM-DD; default none. */
   document_day?: string | null;
+  /** Only ontology audit rows of terms of this kind; default every row. */
+  term_kind?: "entity_type" | "relation_verb" | "attribute" | null;
+  /** Only ontology audit rows of the term with this exact name; needs term_kind; default every term of term_kind. */
+  term_name?: string | null;
 }
 
 export interface AuditListRow {
@@ -1598,6 +1603,9 @@ export interface CodeContextPackInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
   org?: string;
@@ -1609,6 +1617,7 @@ export interface CodeContextPackInput {
   task?: string;
   token_budget?: number;
   sections?: Array<"symbols" | "co_change" | "tests" | "reviews" | "prs" | "qa" | "files">;
+  page?: string;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -4534,6 +4543,42 @@ export interface CollectionSettingsSetOutput {
   attribution_preview?: AttributionPreview | null;
 }
 
+export interface ComplianceExportInput {
+  org: string;
+  /** Window start, inclusive. */
+  since: string; // date-time
+  /** Window end, exclusive; clamped to now. */
+  until: string; // date-time
+  /** The sections to export; default every section. */
+  sections?: Array<"audit" | "reads_summary" | "erasures">;
+  /** Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. */
+  read_rows?: boolean;
+}
+
+export interface SectionEstimate {
+  section: string;
+  bytes: number;
+}
+
+export interface StreamPlan {
+  path?: string;
+  body: Record<string, unknown>;
+}
+
+export interface ComplianceExportOutput {
+  org: string;
+  since: string; // date-time
+  until: string; // date-time
+  role: string;
+  scope?: string;
+  scope_statement: string;
+  sections: SectionEstimate[];
+  estimated_bytes: number;
+  max_bytes: number;
+  key_id: string;
+  stream: StreamPlan;
+}
+
 export interface ConflictsAllowlistListInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -6553,6 +6598,8 @@ export interface DelegationConsentLinkInput {
   client_state?: string;
   /** The PKCE S256 challenge; the code's redemption presents the verifier. */
   code_challenge: string;
+  /** The audiences (group:<id>, everyone, public) each token of the consent is bound to one of; default none, an unbound token. */
+  audiences?: string[];
 }
 
 export interface DelegationConsentLinkOutput {
@@ -6560,6 +6607,8 @@ export interface DelegationConsentLinkOutput {
   url: string;
   /** When the link stops opening the page (UTC). */
   expires_at: string; // date-time
+  /** The audiences the link asks for, as each token will name them. */
+  audiences?: string[];
 }
 
 export interface DelegationGrantInput {
@@ -6612,6 +6661,10 @@ export interface DelegationRow {
   opted_out?: boolean;
   /** What it may read as the person, of what your view of the org reaches. */
   namespaces: string[];
+  /** The audiences each token of it is bound to one of; empty: none, unbound. */
+  audiences?: string[];
+  /** Each of `audiences` in words: a group by its display name, never its id, or as `a group whose name could not be read` when the group names could not be read. */
+  audience_names?: string[];
   /** When it was approved (UTC). */
   granted_at: string; // date-time
   /** When it ends unless renewed (UTC). */
@@ -13603,6 +13656,7 @@ export interface KnowledgeSourceUpdateOutput {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  hint?: string;
   /** Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. */
   optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other ki */
@@ -17807,6 +17861,7 @@ export interface MemoryImportEntry {
   value: string;
   tags?: string[];
   valid_at?: string | null;
+  valid_to?: string | null;
   source_trace?: string;
   category?: string;
   sensitivity?: "" | "low" | "medium" | "high";
@@ -17834,7 +17889,7 @@ export interface MemoryImportResult {
   index: number;
   key: string;
   outcome: "written" | "held" | "skipped" | "refused";
-  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "review_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
+  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "review_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "valid_to_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
   held_by?: string;
   content_sha256?: string;
   note?: "" | "category_unregistered" | "category_refused" | "category_not_linked" | "category_rescinded";
@@ -17844,6 +17899,7 @@ export interface MemoryImportOutput {
   totals: MemoryImportTotals;
   results: MemoryImportResult[];
   dry_run?: boolean;
+  valid_to_written?: number | null;
 }
 
 export interface MemoryImportCuratedInput {
@@ -22032,6 +22088,8 @@ export interface OrgAdminChangeOutput {
   subject: string;
   /** Whether the account is an org admin of the org now. It carries the role from its next sign-in; a removal ends its tokens that carry it, on every server process  */
   is_org_admin: boolean;
+  /** Whether this call changed the account's standing as org admin, false for a repeat that found it already so; null when the server did not say. */
+  changed?: boolean | null;
 }
 
 export interface OrgCreateInput {
@@ -22300,6 +22358,8 @@ export interface OrgRetentionOutput {
   updated_by?: string;
   retention_changed_at?: string | null;
   retention_applies_by?: string | null;
+  /** Whether org.set_retention changed the stored default, false when it sent the days already stored; null from org.retention, and when the server did not say. */
+  changed?: boolean | null;
 }
 
 export interface OrgScimIssueInput {
@@ -26303,6 +26363,7 @@ export type OpName =
   | "collection.list"
   | "collection.move"
   | "collection.settings_set"
+  | "compliance.export"
   | "conflicts.allowlist_list"
   | "conflicts.allowlist_remove"
   | "conflicts.bulk_accept"
@@ -26891,6 +26952,7 @@ export interface OpMap {
   "collection.list": { input: CollectionListInput; output: CollectionListOutput };
   "collection.move": { input: CollectionMoveInput; output: CollectionMoveOutput };
   "collection.settings_set": { input: CollectionSettingsSetInput; output: CollectionSettingsSetOutput };
+  "compliance.export": { input: ComplianceExportInput; output: ComplianceExportOutput };
   "conflicts.allowlist_list": { input: ConflictsAllowlistListInput; output: ConflictsAllowlistListOutput };
   "conflicts.allowlist_remove": { input: ConflictsAllowlistRemoveInput; output: ConflictsAllowlistRemoveOutput };
   "conflicts.bulk_accept": { input: ConflictsBulkAcceptInput; output: ConflictsBulkAcceptOutput };
@@ -27391,7 +27453,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
-  { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "reply_offset": ""} },
+  { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "term_kind": "", "term_name": "", "reply_offset": ""} },
   { name: "audit.reads", group: "audit", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },
   { name: "blacklist.list", group: "blacklist", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -27411,7 +27473,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.callers", group: "code", method: "callers", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "code.catch_up", group: "code", method: "catchUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "code.changed_paths", group: "code", method: "changedPaths", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "code.context_pack", group: "code", method: "contextPack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
+  { name: "code.context_pack", group: "code", method: "contextPack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"page": "", "reply_offset": "", "audience": "audience"} },
   { name: "code.context_packs", group: "code", method: "contextPacks", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "code.conventions", group: "code", method: "conventions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "code.coverage", group: "code", method: "coverage", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
@@ -27479,6 +27541,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": ""} },
+  { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false, appliedFields: {"audience": "audience"} },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "conflicts.bulk_accept", group: "conflicts", method: "bulkAccept", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -27487,7 +27550,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "conflicts.resolve", group: "conflicts", method: "resolve", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "connection.disconnect", group: "connection", method: "disconnect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "connection.list", group: "connection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "consolidations.list", group: "consolidations", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "consolidations.list", group: "consolidations", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, everyAgent: true, appliedFields: {"reply_offset": ""} },
   { name: "context.fetch", group: "context", method: "fetch", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "context.offload", group: "context", method: "offload", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "context.pack", group: "context", method: "pack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 600, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
@@ -27524,7 +27587,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "delegation.admin_consent.list", group: "delegation", method: "adminConsentList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "delegation.admin_consent.revoke", group: "delegation", method: "adminConsentRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "delegation.admin_consent.set", group: "delegation", method: "adminConsentSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
-  { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
+  { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false, appliedFields: {"audiences": "audiences"} },
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "delegation.revoke", group: "delegation", method: "revoke", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
@@ -27736,7 +27799,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
+  { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"entries[].valid_to": "valid_to_written"} },
   { name: "memory.import_curated", group: "memory", method: "importCurated", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.import_evidence", group: "memory", method: "importEvidence", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "memory.inspect", group: "memory", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -28023,7 +28086,6 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_code_recent_commits": "code.recent_commits",
   "loom_code_rename_plan": "code.rename_plan",
   "loom_code_repo_group_list": "code.repo_group.list",
-  "loom_code_repo_remove": "code.repo.remove",
   "loom_code_repo_set_documents": "code.repo.set_documents",
   "loom_code_repo_set_pr_decisions": "code.repo.set_pr_decisions",
   "loom_code_repo_set_source": "code.repo.set_source",
@@ -28044,7 +28106,6 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_code_why": "code.why",
   "loom_collection_budget_set": "collection.budget_set",
   "loom_collection_create": "collection.create",
-  "loom_collection_delete": "collection.delete",
   "loom_collection_list": "collection.list",
   "loom_collection_move": "collection.move",
   "loom_collection_settings_set": "collection.settings_set",

@@ -1,0 +1,17 @@
+{{- if .Values.delegation.enabled }}
+{{- /* The consent callback's port, the one the Pods take traffic on. */}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "loom-chat-app.fullname" . }}
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  type: {{ .Values.delegation.service.type }}
+  selector:
+    {{- include "loom-chat-app.selector" . | nindent 4 }}
+  ports:
+    - name: callback
+      port: {{ .Values.delegation.service.port }}
+      targetPort: callback
+      protocol: TCP
+{{- end }}

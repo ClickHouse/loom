@@ -17,7 +17,7 @@ module ClickHouse
         "admin.users" => OpSpec.new("admin.users", "admin", "users", true, false, "org_admin", "experimental", %w[org namespace include_service_accounts limit cursor].freeze, %w[org].freeze, false),
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace window_hours count_only].freeze, %w[org].freeze),
         "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[audience org namespace question history answer_chars turn_key history_budget_chars effort include_per_item].freeze, %w[org namespace question].freeze, false),
-        "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type actor since limit cursor fields document document_source document_day].freeze, %w[org].freeze),
+        "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type actor since until limit cursor fields document document_source document_day term_kind term_name].freeze, %w[org].freeze),
         "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id since until limit cursor].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
         "blacklist.list" => OpSpec.new("blacklist.list", "blacklist", "list", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace scope limit include_per_item].freeze, %w[org namespace].freeze),
@@ -37,7 +37,7 @@ module ClickHouse
         "code.callers" => OpSpec.new("code.callers", "code", "callers", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set include_lessons lesson_namespaces pr_files pr_diff pr_head_sha pr_base_sha org namespace agent user_id consumer name symbol_id depth max_nodes min_confidence include_ambiguous candidate_min_confidence pr_number edge_kinds repo_group include_per_item].freeze, [].freeze),
         "code.catch_up" => OpSpec.new("code.catch_up", "code", "catch_up", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer repo path prefix symbol since until remember limit include_per_item].freeze, [].freeze),
         "code.changed_paths" => OpSpec.new("code.changed_paths", "code", "changed_paths", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer base_commit as_of include_per_item].freeze, %w[base_commit].freeze),
-        "code.context_pack" => OpSpec.new("code.context_pack", "code", "context_pack", true, true, "viewer", "stable", %w[audience reply_chars include_lessons lesson_namespaces org namespace agent user_id consumer pr_number task token_budget sections include_per_item].freeze, [].freeze),
+        "code.context_pack" => OpSpec.new("code.context_pack", "code", "context_pack", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set include_lessons lesson_namespaces org namespace agent user_id consumer pr_number task token_budget sections page include_per_item].freeze, [].freeze),
         "code.context_packs" => OpSpec.new("code.context_packs", "code", "context_packs", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer limit offset pr_number include_per_item].freeze, [].freeze),
         "code.conventions" => OpSpec.new("code.conventions", "code", "conventions", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer pr_number head_sha files diff rules include_per_item].freeze, [].freeze),
         "code.coverage" => OpSpec.new("code.coverage", "code", "coverage", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer].freeze, [].freeze),
@@ -105,6 +105,7 @@ module ClickHouse
         "collection.list" => OpSpec.new("collection.list", "collection", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org limit include_document_counts cursor include_per_item].freeze, %w[org].freeze),
         "collection.move" => OpSpec.new("collection.move", "collection", "move", true, false, "admin", "experimental", %w[org namespace parent].freeze, %w[org namespace].freeze),
         "collection.settings_set" => OpSpec.new("collection.settings_set", "collection", "settings_set", true, false, "admin", "experimental", %w[org namespace archived_on preferred_namespaces archived_down_rank_factor attribution_opt_out_add attribution_opt_out_remove dry_run preview_sha256].freeze, %w[org namespace].freeze),
+        "compliance.export" => OpSpec.new("compliance.export", "compliance", "export", true, false, "org_admin", "experimental", %w[org since until sections read_rows].freeze, %w[org since until].freeze, false),
         "conflicts.allowlist_list" => OpSpec.new("conflicts.allowlist_list", "conflicts", "allowlist_list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace limit include_per_item].freeze, %w[org namespace].freeze),
         "conflicts.allowlist_remove" => OpSpec.new("conflicts.allowlist_remove", "conflicts", "allowlist_remove", true, false, "admin", "experimental", %w[org namespace memory_key_a memory_key_b removed_by reason].freeze, %w[org namespace memory_key_a memory_key_b].freeze),
         "conflicts.bulk_accept" => OpSpec.new("conflicts.bulk_accept", "conflicts", "bulk_accept", true, false, "admin", "experimental", %w[org namespace items].freeze, %w[org namespace items].freeze),
@@ -150,7 +151,7 @@ module ClickHouse
         "delegation.admin_consent.list" => OpSpec.new("delegation.admin_consent.list", "delegation", "admin_consent_list", true, false, "org_admin", "experimental", %w[org bot limit cursor].freeze, %w[org].freeze),
         "delegation.admin_consent.revoke" => OpSpec.new("delegation.admin_consent.revoke", "delegation", "admin_consent_revoke", true, false, "org_admin", "experimental", %w[org bot group].freeze, %w[org bot group].freeze),
         "delegation.admin_consent.set" => OpSpec.new("delegation.admin_consent.set", "delegation", "admin_consent_set", true, false, "org_admin", "experimental", %w[org bot group expires_at].freeze, %w[org bot group expires_at].freeze),
-        "delegation.consent_link" => OpSpec.new("delegation.consent_link", "delegation", "consent_link", true, false, "viewer", "experimental", %w[org platform_user_hint return_url client_state code_challenge].freeze, %w[platform_user_hint return_url code_challenge].freeze, false),
+        "delegation.consent_link" => OpSpec.new("delegation.consent_link", "delegation", "consent_link", true, false, "viewer", "experimental", %w[org platform_user_hint return_url client_state code_challenge audiences].freeze, %w[platform_user_hint return_url code_challenge].freeze, false),
         "delegation.grant" => OpSpec.new("delegation.grant", "delegation", "grant", false, false, "viewer", "experimental", %w[state].freeze, %w[state].freeze, false),
         "delegation.list" => OpSpec.new("delegation.list", "delegation", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org scope bot person limit cursor].freeze, %w[org].freeze),
         "delegation.revoke" => OpSpec.new("delegation.revoke", "delegation", "revoke", true, false, "viewer", "experimental", %w[org consent_id].freeze, %w[org consent_id].freeze),
@@ -630,8 +631,9 @@ module ClickHouse
       # sends (empty when ignored_args alone tells). A field of each entries item is
       # written entries[].<name>.
       APPLIED_FIELDS = {
-        "audit.list" => { "document" => "", "document_day" => "", "document_source" => "", "reply_offset" => "" }.freeze,
+        "audit.list" => { "document" => "", "document_day" => "", "document_source" => "", "term_kind" => "", "term_name" => "", "reply_offset" => "" }.freeze,
         "code.bisect_candidates" => { "page" => "", "audience" => "audience" }.freeze,
+        "code.context_pack" => { "page" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "code.review_brief" => { "order" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "code.repo.set_documents" => { "auto_anchor_exclude" => "", "auto_anchors" => "", "body_marks" => "", "description" => "card", "item_descriptions" => "card", "tags" => "card", "audience" => "audience" }.freeze,
         "code.repo.set_pr_decisions" => { "read_back" => "read_back" }.freeze,
@@ -640,6 +642,7 @@ module ClickHouse
         "cost.summary" => { "measures" => "", "reply_offset" => "" }.freeze,
         "decision.precedents" => { "namespaces" => "", "page" => "", "audience" => "audience" }.freeze,
         "decision.record" => { "depends_on" => "", "supersedes" => "", "audience" => "audience" }.freeze,
+        "delegation.consent_link" => { "audiences" => "audiences" }.freeze,
         "erasure.list" => { "person_email" => "", "reply_offset" => "" }.freeze,
         "facts.traverse" => { "closure" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "insights.query" => { "doc_sets" => "doc_sets", "audience" => "audience" }.freeze,
@@ -672,6 +675,7 @@ module ClickHouse
         "memory.export_evidence" => { "own" => "own", "reply_offset" => "", "audience" => "audience" }.freeze,
         "memory.demonstrate" => { "page" => "", "audience" => "audience" }.freeze,
         "memory.for_file" => { "include_documents" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
+        "memory.import" => { "entries[].valid_to" => "valid_to_written" }.freeze,
         "memory.search" => { "exclude_tags" => "", "since" => "", "tags_every" => "", "until" => "", "audience" => "audience" }.freeze,
         "memory.search_trace" => { "exclude_tags" => "", "tags_every" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "memory.link" => { "reaffirm" => "", "successor_key" => "" }.freeze,
@@ -700,7 +704,6 @@ module ClickHouse
         "code.callers" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "code.catch_up" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "code.changed_paths" => { "reply_offset" => "", "audience" => "audience" }.freeze,
-        "code.context_pack" => { "audience" => "audience" }.freeze,
         "code.context_packs" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "code.conventions" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "code.coverage" => { "reply_offset" => "" }.freeze,
@@ -744,6 +747,7 @@ module ClickHouse
         "code.verify_citations" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "code.why" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "collection.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
+        "compliance.export" => { "audience" => "audience" }.freeze,
         "conflicts.allowlist_list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "conflicts.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "conflicts.propose_revision" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -1033,6 +1037,7 @@ module ClickHouse
       # The reads whose agent defaults to every agent's rows: Client#call sends "*"
       # there, not the bound agent, unless the input names one.
       EVERY_AGENT_OPS = [
+        "consolidations.list",
         "conversation.threads",
         "decision.precedents",
         "memory.ask",
@@ -1634,6 +1639,16 @@ module ClickHouse
         end
       end
 
+      # The `compliance.*` operations.
+      class ComplianceOps < OpGroup
+        # `compliance.export` (org_admin, Idempotency-Key, no replay, experimental).
+        # Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it.
+        # Required: org, since, until.
+        def export(body = nil, request_options: nil, **fields)
+          call_op("compliance.export", body, fields, request_options)
+        end
+      end
+
       # The `conflicts.*` operations.
       class ConflictsOps < OpGroup
         # `conflicts.allowlist_list` (viewer, read-only, experimental).
@@ -1694,7 +1709,7 @@ module ClickHouse
       # The `consolidations.*` operations.
       class ConsolidationsOps < OpGroup
         # `consolidations.list` (viewer, read-only, experimental).
-        # Namespace-scoped consolidation-run history. agent + user_id are
+        # A namespace's consolidation runs, newest first.
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("consolidations.list", body, fields, request_options)
@@ -2021,6 +2036,7 @@ module ClickHouse
         end
 
         # `erasure.request` (writer, Idempotency-Key).
+        # Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
         # Required: org, scope_type, scope_value, requester.
         def request(body = nil, request_options: nil, **fields)
           call_op("erasure.request", body, fields, request_options)
@@ -5090,6 +5106,7 @@ module ClickHouse
         "calibration" => CalibrationOps,
         "code" => CodeOps,
         "collection" => CollectionOps,
+        "compliance" => ComplianceOps,
         "conflicts" => ConflictsOps,
         "connection" => ConnectionOps,
         "consolidations" => ConsolidationsOps,
@@ -5174,6 +5191,10 @@ module ClickHouse
 
         def collection
           op_group("collection")
+        end
+
+        def compliance
+          op_group("compliance")
         end
 
         def conflicts

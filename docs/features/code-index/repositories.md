@@ -120,11 +120,12 @@ chunks carry a vector; until then `code.search` answers lexically
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
-`code.repo.remote_branches`, `code.repo.add`, `code.repo.add_branch` and
-`code.repo.set_access` are not callable over MCP: a call answers `OP_NOT_ON_MCP`. Adding
-a repository clones it, stores and embeds its files and can run its build code, and its
-access setting decides who reads it. The four stay on HTTP with the roles above, for the
-dashboard, `loom call` and the SDKs.
+`code.repo.remote_branches`, `code.repo.add`, `code.repo.add_branch`,
+`code.repo.set_access`, `code.repo.remove` and `code.repo.remove_all` are not callable
+over MCP: a call answers `OP_NOT_ON_MCP`. Adding a repository clones it, stores and embeds
+its files and can run its build code, its access setting decides who reads it, and
+retiring an index erases its namespace. The six stay on HTTP with the roles above, for
+the dashboard, `loom call` and the SDKs.
 
 `code.repo.add` names no namespace, so the token's own role decides and no grant raises
 it. A token whose role is `viewer` adds no repository on any transport, so a coding-agent
@@ -223,6 +224,11 @@ Rules:
   namespace. For an entry whose network remote is any other, no clone and no fetch
   starts, and the entry shows the fixed reason
   `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
+  The remote is read as the entry holds it, and one that holds a character that does
+  not print, a tab among them, starts no job and shows the same reason.
+  `code.repo.add`, `code.repo.remote_branches` and `code.repo.add_branch` answer
+  `EGRESS_REFUSED` (503) with the same reason where the remote their job would start
+  for holds one, and store nothing.
   An entry not indexed yet shows it as the detail of its stage (`error`). An entry
   whose mirror the worker holds shows it as the failure of its `fetch` tier, kind
   `egress`. An indexed entry on a worker without its mirror shows it in the worker log
@@ -1689,7 +1695,8 @@ operation.
   dashboard, the Repositories page; `loom call code.repos`; over MCP through `loom_op`.
 - `code.repo.remove` ([reference](../../reference/operations/code.md#codereporemove)): in
   the dashboard, a branch's **Remove branch** and the Access tab's **Retire…**;
-  `loom call code.repo.remove`; over MCP through `loom_op`.
+  `loom call code.repo.remove`. Not served over MCP: a person retires an index, which
+  erases its namespace.
 - `code.repo.remove_all` ([reference](../../reference/operations/code.md#codereporemove_all)):
   in the dashboard, a repository's **Remove repository…** and the Access tab's
   **Retire every branch…**; `loom call code.repo.remove_all`. Not served over MCP: a person

@@ -90,9 +90,10 @@ text out of the trail, not every word. An op whose input carries a credential (a
 source's password, a repository's access token) declares an `audit_subject` that leaves it
 out. Grant `loom.audit_log` like the data it describes.
 
-The ops that change how an org's people and services sign in, and a live source's removal,
-declare an `audit_subject` that names the configuration the call changed in clear and the
-call's outcome. The outcome is a field of the op's answer under its name there, except
+The ops that change how an org's people and services sign in, its org admins and its
+default retention, and a live source's removal, declare an `audit_subject` that names the
+configuration the call changed in clear and the call's outcome. The outcome is a field of
+the op's answer under its name there, except
 `created` and `secret_changed`, which the row derives as the table says. The rows of
 `org.issuers.set` and `org.sso.set` hold the issuer or the connection as the call's own
 statement wrote it, not as the answer lists it: the answer is read after the commit, so a
@@ -100,6 +101,12 @@ change or a delete that lands before that read is in its own row alone. `org.sso
 refused where the org's connection would not serve, so the `serving` of its row is the
 connection's switch and its `not_serving_reason` is empty. The rows of `org.domain.verify`
 and `org.scim.issue` record no outcome. The person and the address of an alias are digests.
+The rows of `org.admin.add` and `org.admin.remove` name the account as the call sent it,
+a principal like the row's actor: an add is refused for a subject with no account in the
+org, and a removal for one that never was an org admin, and a refused call writes no row.
+An add also writes an `org_admin.granted` row and a removal an `org_admin.revoked` row,
+each with the account and `changed`; a platform admin's `org.update` with `add_org_admin`
+or `remove_org_admin` writes that row too, and its outcome is read there.
 A name that matched nothing is stored as `null`, with no hash and no length
 (`audit.named_if`): the issuer, connection id or domain of a call that deleted or removed
 nothing, a token id the org holds no token under, and the person and the address of an
@@ -118,6 +125,9 @@ found.
 | `org.issuers.delete`  | `deleted`, false when the org had no such issuer, and the issuer the call named: in clear when the call deleted it, else `null`                                                                                                                                                                                                                                                  |
 | `org.sso.set`         | the connection as the call wrote it, in the shape the answer lists one (its id, issuer, client id, email domains, role, admin group, switch, version, `serving` and `not_serving_reason`), `secret_changed`, true when the call sent a client secret, and `created`, true when the call named no connection id; never the secret                                                 |
 | `org.sso.delete`      | `deleted`, false when the org had no such connection, and the connection id the call named: when the call deleted the connection, the id as the set's row holds it, whatever spelling the call typed, with the issuer and the client id of the connection removed, else `null`                                                                                                   |
+| `org.admin.add`       | the org, the account and `changed`, false when the account already was an org admin of the org                                                                                                                                                                                                                                                                                   |
+| `org.admin.remove`    | the org, the account and `changed`, false when an earlier call had removed the account as org admin                                                                                                                                                                                                                                                                              |
+| `org.set_retention`   | the org, the days the call sent and `changed`, false when they are the days the org already stored                                                                                                                                                                                                                                                                               |
 | `org.domain.verify`   | the domain as stored and `verified_at`, the time of the org's claim, which a repeat by the org moves: the row does not tell a first claim from a repeat                                                                                                                                                                                                                          |
 | `org.domain.remove`   | `removed`, false when the org did not hold the domain, and the domain the call named: as stored when the call removed it, else `null`                                                                                                                                                                                                                                            |
 | `org.scim.issue`      | the token's id, never the token                                                                                                                                                                                                                                                                                                                                                  |
@@ -275,6 +285,38 @@ chain, and the chain goes on past it. A failed signing call leaves the window un
 and never stops sealing. When the key's history cannot be read, the recount leaves every
 note unchecked, never a break, and counts them in `loom.audit.notes_unchecked`.
 
+### Checkpoints in the governance journal
+
+With a governance journal store configured (`governance_journal_store`, or the store it
+defaults to), each run of the checkpoint leg ends by handing the governance outbox one
+`audit.checkpoint` record per sealed checkpoint it has not handed yet, oldest first, at
+most 1,000 a run: the window's bounds as epoch seconds and its checkpoint row as sealed,
+the signed note and key id included
+([evidence records](../../architecture/governance-journal.md#evidence-records)). The
+progress row keeps the start of the newest window handed and that record's id
+(`journalled_through`, `journalled_record`). The first run after a store is configured
+walks from the oldest checkpoint, unsigned ones included, so the journal comes to hold
+every checkpoint and signature ClickHouse held before it.
+
+The checkpoint row is inserted first and its record follows, in the same run even when
+sealing a later window failed: a pass that stops in between hands the record at the next
+run. An outbox that refuses leaves the progress where the table check below put it, as
+it was or cleared for a walk from the oldest checkpoint, and is noted on the pass; the
+window stays sealed and signed in ClickHouse. A record's id is derived from its
+window and a digest of its whole body, so a window handed again is the same record, and
+a window sealed again with any other contents, after a restore, is another, also when
+only its note or its receipts differ, which `checkpoint_hash` leaves out.
+
+A restore can bring back a progress row newer than the checkpoint table, and the windows
+past the table's end then seal again. So each run checks its progress against the table
+first: when the run sealed a window at or before the newest one handed, or the table no
+longer holds that window's checkpoint with the record id the progress names, the walk
+starts again from the oldest checkpoint, and every record handed again keeps its id. The
+check reads the table rather than trusting the run's own seals, since a run that sealed
+again and then could write neither the records nor its progress row leaves the progress
+where it was. With no store the fields are cleared, so a store configured later walks
+from the oldest checkpoint again.
+
 ### What a recount finds
 
 A recount is classified by `classify_window` in `server/insights/domain/audit_chain.py`,
@@ -311,9 +353,11 @@ Each pass:
    watermark (every closed window before it is verified), the windows queued for a
    re-scan, and the span in progress with the key of the last row verified in it.
 2. Recounts and seals windows as below, at most once per
-   `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS`. A recount with more rows than the verifier
-   hashed in that window queues the window again. An error here is logged as a partial
-   failure and never blocks the walk.
+   `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS`, then hands the governance outbox the records of
+   the checkpoints sealed since ([checkpoints in the governance
+   journal](#checkpoints-in-the-governance-journal)). A recount with more rows than the
+   verifier hashed in that window queues the window again. An error here is logged as a
+   partial failure and never blocks the walk.
 3. Walks the oldest closed windows to verify in spans of up to
    `LOOM_AUDIT_VERIFY_SPAN_WINDOWS` (24) contiguous windows, each span one read in
    sort-key order across every org, 10,000 rows a page. It stops at
@@ -335,7 +379,7 @@ the watermark passed it.
 The pass outcome (`rows_checked`, `breaks`, `windows_sealed`, `windows_verified`,
 `windows_closed`, `checkpoint_breaks`, `new_breaks`, `behind`, `windows_unsigned`,
 `notes_unchecked`, `receipts_sealed`, `receipt_seals_failed`, `receipt_recounts_failed`,
-`receipt_recounts_skipped`) is recorded in
+`receipt_recounts_skipped`, `checkpoints_journalled`) is recorded in
 `loom.worker_status` like every worker's, with `lag_seconds`, `pending_windows` and
 `windows_closed` kept on a private pass too; see [workers](../../reference/workers.md).
 
@@ -383,9 +427,16 @@ that `code.repos` lists to the caller and counts the others in `hidden_branches`
 | `event_type` | exact match                                                          |
 | `actor`      | 1 to 20 exact actors; a row of any of them matches                   |
 | `since`      | rows with `ts >= since`                                              |
+| `term_kind`  | only the saves and confirmations of terms of this kind               |
+| `term_name`  | with `term_kind`, only those of the term with this exact name        |
 | `limit`      | 1–500, default 50                                                    |
 | `cursor`     | `next_cursor` from the previous page; pass the filters again with it |
 | `fields`     | project the output rows to these fields                              |
+
+`term_kind` and `term_name` read
+[a team vocabulary term's history](../team-vocabulary.md#a-terms-history). The table lists
+the common filters; the [reference](../../reference/operations/audit.md#auditlist) lists
+every field, the `document` ones included.
 
 `actor` narrows the rows the caller already reads and widens nothing: with it, naming a
 namespace you cannot read still returns an empty page. A principal has two spellings
@@ -488,6 +539,14 @@ Exit 0 when every window is `verified`, `unsigned`, `covered` or `unsealed`; 1 o
 stderr; 2 when the chain cannot be read (bad arguments, no database, a failed query, an
 unreadable key history while a checkpoint it checks carries a note). The command reads
 every org's rows of its range, so its time grows with the deployment.
+
+### Exporting an evidence pack
+
+An org admin exports the audit rows, read receipts and erasure receipts their own reads
+return for a window as a signed zip, and anyone checks it offline with
+`loom compliance verify`: see [evidence pack](./evidence-pack.md). The pack proves its
+files unaltered since export; `verify-chain` above proves the stored rows were not edited
+before it.
 
 ## Read receipts
 
@@ -677,6 +736,7 @@ All settings are in the [configuration reference](../../reference/configuration.
 
 ## Related
 
+- [Evidence pack](./evidence-pack.md): a signed export of the trail, verified offline.
 - [Telemetry](./telemetry.md): the ledger, metrics and query attribution.
 - [Cost and usage](./cost-and-usage.md).
 - [Security architecture](../../architecture/security.md).

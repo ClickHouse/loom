@@ -69,7 +69,8 @@ Read `ConversationHit::said` instead of `role`, and
 `ConversationDeleteOutput::deleted_at` instead of `tombstoned_at`. Remove uses
 of `MemorySetFromMessagesInput::recalled_keys` and `RunGetOutput::memories_written`,
 which are no longer exposed. Match `MemoryImportResultReason` and
-`TuneProposalTarget` by variant name rather than casting to an integer.
+`TuneProposalTarget` by variant name rather than casting to an integer. Read
+`ExtractionCoverage::lost` as a `Vec<String>`, empty where it was `None`.
 
 ## Use
 

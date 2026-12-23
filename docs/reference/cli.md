@@ -651,7 +651,9 @@ python scripts/codegen/docs_reference.py
 
 | Command | Summary | Arguments and flags |
 | --- | --- | --- |
-| `loom compliance` | Check the audit checkpoint chain with database access (verify-chain). |  |
+| `loom compliance` | Export an org's evidence pack and verify a pack offline (loom compliance --help); the operator's loom compliance verify-chain checks the audit chain with database access. |  |
+| `loom compliance export` | write the org's evidence pack for a window to a file | `--from`, `--to`, `--sections`, `--read-rows`, `--out`, `--check`, `--json`, `--org`, `--server`, `--profile` |
+| `loom compliance verify` | check a pack offline: its signature, manifest and every file | `<PACK>`, `--trusted-key` |
 | `loom compliance verify-chain` | Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or… | `--from`, `--to`, `--all`, `--json` |
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
 | `loom logout` | End the stored session on the server and forget it here. | `--profile` |
@@ -742,8 +744,9 @@ python scripts/codegen/docs_reference.py
 | `loom holds release` | release a legal hold | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--dry-run`, `--confirm`, `--preview-sha256` |
 | `loom holds show` | one hold, and its documents with --documents | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--documents`, `--waiting`, `--if-removed-source`, `--if-removed-repository`, `--if-removed-document`, `--limit`, `--cursor` |
 | `loom holds list` | the namespace's legal holds | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all-namespaces`, `--include-released`, `--limit`, `--cursor` |
-| `loom audit` | Check whether and why one document was deleted (`loom audit --help`). |  |
+| `loom audit` | Check whether and why one document was deleted, and print a team vocabulary term's history (`loom audit --help`). |  |
 | `loom audit document` | whether and why one document was deleted | `<ADDRESS_OR_LINK>`, `--namespace`, `--source`, `--day`, `--json`, `--org`, `--server`, `--profile` |
+| `loom audit term` | the history of one team vocabulary term | `<NAME>`, `--kind`, `--namespace`, `--scope`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure` | Erase or export what is filed under a user id or namespaces; preview one person's words and items across a namespace's sources, with the accounts matched, what could not be checked, names they may… |  |
 | `loom erasure speaker` | a person's words and items across sources |  |
 | `loom erasure speaker preview` | list where the person's words are | `--namespace`, `--all-namespaces`, `--unchecked-from`, `--email`, `--slack-user-id`, `--speaker-name`, `--upstream-id`, `--leave-out-slack-user-id`, `--from-preview`, `--skip-document`, `--limit`, `--save`, `--json`, `--org`, `--server`, `--profile` |

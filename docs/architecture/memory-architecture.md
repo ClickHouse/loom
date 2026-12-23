@@ -677,7 +677,9 @@ flushed, so a pass goes past it by at most the calls already in flight
 row judged, the model and the locks available) is followed at once by the next, for up to
 five minutes of a pass, instead of waiting the interval.
 `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` resolves at load: off when `LOOM_LLM_PROVIDER` or
-the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake`, else on; an explicit value wins.
+the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake` or `none`, else on; an explicit
+value wins. Over `none` a Models & keys configuration resolves it again by the same rule,
+and the judge stays `LOOM_CONFLICT_RESOLVER_MODEL`, which that configuration does not set.
 Without the model's key (one boot warning), writes are still marked, and the judge never
 takes the fake client that stands in for the key: the pass reads nothing, the worker
 warns once (and logs once when the key is back), and the rows stay owed, so they are
@@ -711,9 +713,11 @@ reads each key's newest version across the sessions of the identity inside the r
 read scope (`key_heads_across_sessions`; an `own_session` token reads only its own session).
 A key whose newest version is a tombstone, or superseded, rejected or proposed, is left as
 it is; a live one is `unchanged` when it holds the item's text (`sensitivity_kept` when the
-entry names another sensitivity; the stored level stands) and `revised` when it holds other
-text. Only a key with no version goes to the bulk write. That read and the write are not
-atomic: a delete that lands between them is written over. A bulk result with no version that
+entry names another sensitivity, `valid_to_kept` when it names another `valid_to` to the
+second; the stored value stands) and `revised` when it holds other text. A live head past
+its `valid_to` is still `unchanged`, so a re-run never brings an ended item back. Only a
+key with no version goes to the bulk write. That read and the write are not atomic: a
+delete that lands between them is written over. A bulk result with no version that
 no check refused, no merge took and no other key holds is the skip gate's or identity
 dedup's answer for the key itself, so the entry is `unchanged`.
 
@@ -739,9 +743,16 @@ through `memory/store/categories.py`, the statements `memory.assign_category` ru
 import reads the links of its keys before the write and adds only pairs never stored, so a
 link the owner rescinded stays rescinded (a rescind that lands between that read and the
 insert is written over, as a delete is), and the new links leave one `memory.import` audit
-row of keys and category names. It sends its entries to the bulk write oldest first (by
-`valid_at`, an undated one counting as now, then request order), because under `newest_wins`
-the later of two statements of one attribute in a batch retires the earlier.
+row of keys and category names. It sends its entries to the bulk write oldest first, then
+in request order (`said_at` in `memory/domain/memory_import.py`), because under
+`newest_wins` the later of two statements of one attribute in a batch retires the earlier.
+An entry counts by its `valid_at`; one with no `valid_at` whose `valid_to` has passed
+counts a second before that end, the date the conflict check gives it (`conflict_date`),
+so the fact that replaced it is later and stays active; any other as said now. An entry's
+`valid_to` reaches the bulk entry as it is, so the memory row and its embedding row carry
+it and the conflict check dates the entry by it, as for a `memory.set` with that
+`valid_to`. `valid_to_written` in the answer is the proof `applied_fields` names for
+`entries[].valid_to`: a build that drops the nested field sends none.
 
 `memory.set_from_messages` runs a step pipeline over a `WorkflowState`
 (`memory/app/pipeline.py`, `DEFAULT_PIPELINE`) and writes through the bulk path:
@@ -1938,6 +1949,17 @@ a source; a member the run left live, or one deleted before the run reached it, 
 source; a run that wrote no summary records no id. Every row of one call carries the
 call's one time. The row's insert is not waited for and never fails the merge.
 
+Each row carries the agent and the user of the call that recorded it
+(`memory.consolidate` or `memory.consolidate_apply`). `consolidations.list` answers a
+namespace's rows, newest first, of every agent and user; its `agent` and `user_id` keep
+the list to one of each, and `*`, `-` or `''` in either names none
+(`handle_consolidations_list` in `server/memory/app/consolidate.py`). Over HTTP and the
+SDKs a call that omits `agent` lists every agent's runs: the Rust client sends none
+(`FILTERED_MEMORY` in `scripts/codegen/rust_identity.py`), and the other SDKs send `*` in
+place of their bound agent (`OpFacts.every_agent` in `scripts/codegen/common.py`). An
+MCP call that omits `agent`, or sends it empty, is filled with the connection's agent
+(`_fill_identity_defaults` in `server/transport/mcp_call.py`) and lists that agent's runs.
+
 A reader that holds a memory id tells a merged memory from a deleted one with
 `live_or_merged` (`server/memory/app/id_liveness.py`), which reads the head of each key
 that carries the id (`live_heads`) and then the ledger (`merged_into`). A memory exists
@@ -2601,9 +2623,10 @@ fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_
   confirmation still folds, and replaces the user in `verified_by` of every memory of any
   writer, on every version, with `human:<erased>` (`process:<erased>` for a service
   account's check), keeping `verified_at` and `verified_sha256`: the attestation the
-  scrubbed records project (`verified_by.scrub`, under the Postgres authority after
-  `pg_verified_by.scrub`). A purged decision's records go with it
-  (`decision_purge.purge_decisions`).
+  scrubbed records project (`memory_principals.scrub`, under the Postgres authority after
+  `pg_memory_principals.scrub`, which rewrite the user as a lock holder, in a conflict's
+  marker and as the writer of a memory not their own too). A purged decision's records go
+  with it (`decision_purge.purge_decisions`).
 
 The extractor reads the records of its own rows on a document once per run: it leaves a
 row a person marked wrong, keeps the text of a row a person corrected, does not mine a

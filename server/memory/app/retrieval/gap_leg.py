@@ -79,6 +79,9 @@ COLUMNS = ", ".join(
         ("retention_days", "UInt16"),
         ("org_retention_days", "UInt16"),
         ("warm_days", "UInt16"),
+        # The label columns the fact leg's namespace condition reads (`label_scope`).
+        ("label_set_id", "UInt64"),
+        ("reach_removed", "Array(String)"),
     )
 )
 # The table's MATERIALIZED columns, by the table's expressions.

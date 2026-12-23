@@ -696,6 +696,7 @@ _MIRROR_ONLY = {
     "server/erasure/domain/scopes.py",  # a speaker scope's mirror choices name a mirror each
     "server/erasure/store/steps_held.py",  # a mirror's copies kept by its namespace's holds
     "server/insights/app/reads.py",  # a private receipt names a mirror `mirror`, any other name `private`
+    "server/insights/store/receipts.py",  # the evidence pack's summary names a private receipt `mirror` or `private`, as `reads.py` does
     "server/knowledge/app/access_explain.py",  # a mirrored source keeps a copy in the namespace's one live mirror
     "server/knowledge/app/hold_release.py",  # a mirror's revoked deferral is judged by its namespace's registry row
     "server/knowledge/app/ingest_run.py",  # a mirror's job runs inside the private scope

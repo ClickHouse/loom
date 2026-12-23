@@ -2250,6 +2250,14 @@ _TELL_MEMBERS = (
     "Tell each channel's members that Loom reads it (notice below), then run again with "
     "--members-notified."
 )
+# What an update that turned mining on prints before the notice, with channels waiting.
+_TELL_MINING = (
+    "Tell each channel's members that a model reads it to find decisions (notice below), "
+    "then run the command after it."
+)
+# The status of a read channel waiting for a notice that names mining
+# (`slack.MINING_PENDING_NOTICE`); not imported, so `loom` starts without the domain.
+MINING_PENDING_NOTICE = "mining_pending_notice"
 # What a recording add or update whose config reads named people prints before the notice
 # without `--participants-notified`.
 _TELL_PARTICIPANTS = (
@@ -3113,10 +3121,42 @@ def _cmd_update(args: argparse.Namespace) -> int:
             "private_repositories_attested": True,
         }
     check = _AppliedCheck(body)
+
+    def show(out: dict[str, Any]) -> None:
+        check(out)
+        for line in _mining_lines(args, out):
+            print(line, file=sys.stderr)
+
     code = _call(
-        args, "knowledge.source.update", body, show=check, refused=_update_refusal, whole=True
+        args, "knowledge.source.update", body, show=show, refused=_update_refusal, whole=True
     )
     return check.exit_code(code)
+
+
+def _channel_label(channel: Mapping[str, Any]) -> str:
+    """`#name (id)` of an answer's channel, each on one line."""
+    name, cid = (_one_line(str(channel.get(k) or "")) for k in ("name", "id"))
+    return f"#{name} ({cid})"
+
+
+def _mining_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """After an update that turned a Slack source's mining on while read channels wait for
+    a notice that names it (the answer's `hint`): the hint, the first CONFIRM_CHANNELS of
+    those channels and how many more, the notice and the command that confirms them,
+    pinned to that notice; `inspect` prints the command for the rest. Nothing otherwise."""
+    hint = str(out.get("hint") or "")
+    channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
+    waiting = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
+    if not hint or not waiting:
+        return []
+    shown = waiting[:CONFIRM_CHANNELS]
+    lines = [hint, *(_channel_label(c) for c in shown)]
+    if len(waiting) > CONFIRM_CHANNELS:
+        lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more: inspect prints their command")
+    notice = str(out.get("notice") or "")
+    ids = [str(c.get("id") or "") for c in shown]
+    flags = ["--name", args.name, *_confirm_flags(args, ids, sha256_text(notice) if notice else "")]
+    return lines + _notice_lines(notice, _TELL_MINING, _again(args, "update", flags))
 
 
 def _update_config(args: argparse.Namespace) -> dict[str, Any] | None:

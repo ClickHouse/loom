@@ -761,6 +761,153 @@ async def test_accept_moves_to_todo_and_a_poster_cannot_self_accept(
     assert e.value.detail["code"] == "TASK_NOT_IN_TRIAGE"
 
 
+@pytest.mark.asyncio
+async def test_accept_refuses_constraints_that_take_the_brief_past_its_cap(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accept's `constraints` take the brief past the cap a create and an
+    update hold it to, so an edit that sends the stored brief back would be refused; when
+    the refusal moves the task or logs an event; or when constraints that fit are
+    refused."""
+    await _register(fake)
+    # `{"objective":"…"}` is 16 bytes and `,"constraints":"ok"` 19 more: with "ok" the
+    # accepted brief is exactly at the cap.
+    text = "x" * (wire.TASK_OBJECT_MAX_BYTES - 16 - 19)
+    t = (await _post(fake, brief={"objective": text})).task
+    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    events = len(fake.events)
+    with pytest.raises(HTTPException) as e:
+        await transitions.handle_task_accept(
+            wire.TaskAcceptInput(
+                **_caller("private", "alice"), task_id=t.task_id, constraints="okk"
+            )
+        )
+    assert e.value.status_code == 422
+    assert e.value.detail["code"] == "VALIDATION_FAILED"
+    assert e.value.detail["field"] == "constraints"
+    assert e.value.detail["message"].startswith("with these constraints the brief is")
+    assert fake.tasks[t.task_id]["status"] == "triage" and len(fake.events) == events
+    out = await transitions.handle_task_accept(
+        wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id, constraints="ok")
+    )
+    assert out.task.status == "todo"
+    assert out.task.brief == {"objective": text, "constraints": "ok"}
+    # The stored brief is one an edit may send back whole.
+    wire.TaskUpdateInput(
+        **_caller("private", "alice"),
+        task_id=t.task_id,
+        if_match_version=out.task.version,
+        brief=out.task.brief,
+    )
+
+
+@pytest.mark.asyncio
+async def test_accept_names_a_stored_brief_already_past_its_cap(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accept with constraints on a brief with no room for even empty ones,
+    stored past the cap or a few bytes under it, blames the constraints, which no shorter
+    value would fit, or moves the task, when an accept without constraints does not move
+    it, or when a brief past the cap only by the constraints the accept replaces refuses
+    constraints that fit."""
+    await _register(fake)
+    t = (await _post(fake)).task
+    big = {"objective": "x" * wire.TASK_OBJECT_MAX_BYTES}
+    fake.tasks[t.task_id]["brief"] = json.dumps(big)
+    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    events = len(fake.events)
+    with pytest.raises(HTTPException) as e:
+        await transitions.handle_task_accept(
+            wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id, constraints="")
+        )
+    assert e.value.status_code == 422 and e.value.detail["field"] == "constraints"
+    assert e.value.detail["message"].startswith("even empty constraints take the brief to")
+    assert "accept without constraints" in e.value.detail["message"]
+    assert fake.tasks[t.task_id]["status"] == "triage" and len(fake.events) == events
+    out = await transitions.handle_task_accept(
+        wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id)
+    )
+    assert out.task.status == "todo" and out.task.brief == big
+    other = (await _post(fake)).task
+    old = {"objective": "o", "constraints": "x" * wire.TASK_OBJECT_MAX_BYTES}
+    fake.tasks[other.task_id]["brief"] = json.dumps(old)
+    out = await transitions.handle_task_accept(
+        wire.TaskAcceptInput(**_caller("private", "alice"), task_id=other.task_id, constraints="ok")
+    )
+    assert out.task.status == "todo" and out.task.brief == {"objective": "o", "constraints": "ok"}
+    full = (await _post(fake)).task
+    at_cap = {"objective": "x" * (wire.TASK_OBJECT_MAX_BYTES - len('{"objective":""}'))}
+    assert wire.task_object_bytes(at_cap) == wire.TASK_OBJECT_MAX_BYTES
+    fake.tasks[full.task_id]["brief"] = json.dumps(at_cap)
+    with pytest.raises(HTTPException) as e:
+        await transitions.handle_task_accept(
+            wire.TaskAcceptInput(
+                **_caller("private", "alice"), task_id=full.task_id, constraints="a"
+            )
+        )
+    empty = wire.TASK_OBJECT_MAX_BYTES + len(',"constraints":""')
+    assert e.value.detail["message"].startswith(
+        f"even empty constraints take the brief to {empty} bytes"
+    )
+    assert fake.tasks[full.task_id]["status"] == "triage"
+
+
+@pytest.mark.asyncio
+async def test_a_task_and_an_inbox_stored_past_the_caps_still_serve(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bound of the inputs reaches a stored row: a task whose brief or outcome
+    is past `TASK_OBJECT_MAX_BYTES`, as one stored before the bound, must still read, be
+    claimed, finish and be reassigned with its brief whole, and an inbox that lists a
+    poster name past `POSTER_MAX_CHARS` must still take that poster's posts."""
+    await _register(fake)
+    await inboxes.handle_inbox_register(
+        wire.InboxRegisterInput(
+            **_caller("public", "admin"),
+            inbox="public-bot",
+            owner_agent="public-reviewer",
+            accept_disclosure=["public_ok", "internal", "confidential"],
+        )
+    )
+    big = {"objective": "x" * wire.TASK_OBJECT_MAX_BYTES}
+    owned = (await _post(fake, **_caller("private", "private-bot"), from_subject="")).task
+    fake.tasks[owned.task_id]["brief"] = json.dumps(big)
+    got = await reads.handle_task_get(
+        wire.TaskGetInput(**_caller("private"), task_id=owned.task_id)
+    )
+    assert got.found and got.task.brief == big
+    claimed = await transitions.handle_task_claim(
+        wire.TaskClaimInput(**_caller("private", "bot-a"), task_id=owned.task_id)
+    )
+    assert claimed.task.status == "in_progress" and claimed.task.brief == big
+    done = await transitions.handle_task_complete(
+        wire.TaskCompleteInput(**_caller("private", "bot-a"), task_id=owned.task_id, fence=1)
+    )
+    assert done.task.status == "done" and done.task.brief == big
+    fake.tasks[owned.task_id]["outcome"] = json.dumps(big)
+    got = await reads.handle_task_get(
+        wire.TaskGetInput(**_caller("private"), task_id=owned.task_id)
+    )
+    assert got.task.outcome == big
+
+    poster = "sa:" + "p" * wire.POSTER_MAX_CHARS
+    fake.inboxes[(ORG, "private-bot")]["posters"] = ["sa:public-bot", poster]
+    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": poster)
+    posted = (await _post(fake, from_subject="")).task
+    assert fake.tasks[posted.task_id]["from_subject"] == poster
+    fake.tasks[posted.task_id]["brief"] = json.dumps(big)
+    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    moved = await transitions.handle_task_reassign(
+        wire.TaskReassignInput(
+            **_caller("private", "alice"),
+            task_id=posted.task_id,
+            to_inbox="public-bot",
+            reason="upstream",
+        )
+    )
+    assert moved.task.status == "cancelled" and moved.replacement.brief == big
+
+
 # ------------------------------------------------------------ claim, fence, lease
 
 

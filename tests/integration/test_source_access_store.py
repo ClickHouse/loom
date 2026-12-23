@@ -423,7 +423,7 @@ async def test_discovery_stream_projects_metadata_and_only_ch_uses_acl_keys(leg)
         await ch.connect()
         await ch.insert("loom.documents", docs)
         await ch.insert("loom.chunks", chunks)
-        where, params = _common_where(
+        where, params = await _common_where(
             HybridSearchQuery(org, (mirror,), "synthetic-3072", vector, 1)
         )
         params.update(toks=["candidateonlytoken"], keys=["object"])

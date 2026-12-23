@@ -413,15 +413,15 @@ async def test_a_revoke_after_a_row_written_at_a_clock_ahead_still_ends_it() -> 
     # A grant the build before wrote at its clock, on a replica 10 s ahead.
     granted = datetime.now(UTC).replace(tzinfo=None)
     await org_admins._insert_admin(org, "ann", granted, None, time.time_ns() + 10**10)
-    assert await org_admins.revoke(org, "ann") is not None
+    assert await org_admins.revoke(org, "ann") is True
     assert not await org_admins.is_admin(org, "ann")
 
 
-async def test_a_grant_and_a_revoke_started_together_take_turns(
+async def test_revokes_and_grants_started_together_take_turns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     org = unique_org("turns")
-    await org_admins.grant(org, "ann")
+    assert await org_admins.grant(org, "ann") is True
     insert = org_admins._insert_admin
     written: list[tuple[bool, int]] = []  # whether each write left the row live, its version
 
@@ -430,13 +430,20 @@ async def test_a_grant_and_a_revoke_started_together_take_turns(
         await insert(org, subject, granted_at, revoked_at, version)
 
     monkeypatch.setattr(org_admins, "_insert_admin", _recorded)
-    await asyncio.gather(org_admins.revoke(org, "ann"), org_admins.grant(org, "ann"))
-    (first_live, first), (last_live, last) = written
-    assert {first_live, last_live} == {False, True}
-    # The second read the first one's row: with both reads before both writes, the two
-    # versions would be equal.
-    assert last == first + 1
-    assert await org_admins.is_admin(org, "ann") == last_live
+    revoked = await asyncio.gather(org_admins.revoke(org, "ann"), org_admins.revoke(org, "ann"))
+    # The second read the first one's row and wrote nothing: with both reads before both
+    # writes, both would write the same version and both would say they revoked the row.
+    assert sorted(revoked) == [False, True] and [live for live, _ in written] == [False]
+    assert not await org_admins.is_admin(org, "ann")
+    made = await asyncio.gather(org_admins.grant(org, "ann"), org_admins.grant(org, "ann"))
+    assert sorted(made) == [False, True]
+    (_, first), (last_live, last) = written
+    assert last_live and last == first + 1
+    assert await org_admins.is_admin(org, "ann")
+    # A revocation and a grant of the live row: the revocation ends it in either order,
+    # and the grant makes it live again only when it ran second.
+    ended, again = await asyncio.gather(org_admins.revoke(org, "ann"), org_admins.grant(org, "ann"))
+    assert ended is True and await org_admins.is_admin(org, "ann") == again
 
 
 async def test_a_role_read_after_a_removal_mints_a_writer_issued_before_its_cutoff() -> None:

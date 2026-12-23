@@ -269,6 +269,8 @@ _CALL: contextvars.ContextVar[_Call | None] = contextvars.ContextVar("loom_call"
 
 # A Transport's timeout while its caller set none.
 _DEFAULT_TIMEOUT_S = 60.0
+# The streamed body `Transport.stream` asks for unless told another.
+EVENT_STREAM = "text/event-stream"
 
 # The server never saw these: safe to retry under `retry_connection_errors`.
 _CONNECTION_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
@@ -1069,31 +1071,35 @@ class Transport:
         headers: Mapping[str, str] | None = None,
         read_timeout_s: float | None = None,
         request_id: str | None = None,
+        accept: str = EVENT_STREAM,
     ) -> AsyncIterator[httpx.Response]:
-        """One streamed POST to a route outside the op registry (the assistant's chat):
-        the open response once the server answered 2xx, for the caller to read as it
-        arrives. It is not resent after a 429 or a failure: a streamed answer runs
-        once. A stored login's 401 is sent once more with a fresh token, as a call's
-        is: the server refuses it before the answer starts.
+        """One streamed POST to a route outside the op registry (the assistant's chat,
+        the evidence pack's zip): the open response once the server answered 2xx, for the
+        caller to read as it arrives. It is not resent after a 429 or a failure: a
+        streamed answer runs once. A stored login's 401 is sent once more with a fresh
+        token, as a call's is: the server refuses it before the answer starts.
         Raises the typed error for a 4xx/5xx and for a redirect, which is not
         followed, and `unreachable_error` for a connection that fails before or while
         the body is read. `read_timeout_s` bounds each read (default: the transport's
         timeout). `request_id` is sent as `X-Request-Id` when it is of the form the server
-        keeps, else a new uuid is (`post_with_meta`). A header of `headers` never
-        replaces or doubles one the SDK sets, `X-Request-Id`, the identity headers and
-        the client's defaults among them, in any letter case, and never declares session
-        protection, which only the constructor does. A `path` that is not a path on this
-        server raises `ValueError`, and a header of `headers` that a request cannot carry,
-        or an `Authorization`, raises the `input` `LoomError` of `_caller_headers`; nothing
-        is sent for either."""
+        keeps, else a new uuid is (`post_with_meta`). `accept` is the body's type:
+        server-sent events (the default) are observed frame by frame under session
+        protection; any other (a zip) is bytes no observer reads, as a binary answer of
+        `request` is. A header of `headers` never replaces or doubles one the SDK sets,
+        `X-Request-Id`, the identity headers and the client's defaults among them, in any
+        letter case, and never declares session protection, which only the constructor
+        does. A `path` that is not a path on this server raises `ValueError`, and a header
+        of `headers` that a request cannot carry, or an `Authorization`, raises the `input`
+        `LoomError` of `_caller_headers`; nothing is sent for either."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         self._require_path(path)
         caller = _caller_headers(path, headers)
+        events = accept == EVENT_STREAM
         request_id = _request_id_to_send(path, request_id)
-        own = {**self._ident_headers, "Accept": "text/event-stream", "X-Request-Id": request_id}
-        if roots:
+        own = {**self._ident_headers, "Accept": accept, "X-Request-Id": request_id}
+        if roots and events:
             own["Accept-Encoding"] = "identity"
         # httpx lets a request's header replace a client default, and the declaration of
         # session protection is the constructor's alone, made or not.
@@ -1113,8 +1119,9 @@ class Transport:
                     raise self._error_for(
                         path, resp, resp.headers.get("X-Request-Id") or request_id
                     )
-                with observation_scope(roots):
-                    protect_event_stream(resp, response_roots(self.session_protection))
+                if events:
+                    with observation_scope(roots):
+                        protect_event_stream(resp, response_roots(self.session_protection))
                 yield resp
         except httpx.RequestError as e:
             raise unreachable_error(self.base_url, e, request_id=request_id) from e

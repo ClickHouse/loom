@@ -312,6 +312,7 @@ def test_shape_masks_literals() -> None:
 def test_drive_defects_are_moved_symbols_not_stub_rows() -> None:
     assert corpus.is_drive_defect(AttributeError("module 'server.x' has no attribute 'f'"))
     assert corpus.is_drive_defect(TypeError("f() got an unexpected keyword argument 'y'"))
+    assert corpus.is_drive_defect(TypeError("f() got multiple values for argument 'x'"))
     assert corpus.is_drive_defect(TypeError("f() missing 1 required keyword-only argument: 'ch'"))
     assert corpus.is_drive_defect(TypeError("f() takes 2 positional arguments but 3 were given"))
     assert corpus.is_drive_defect(

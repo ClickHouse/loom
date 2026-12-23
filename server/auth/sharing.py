@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 from server.core import grant_cache, pg, pg_groups
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.logging_config import log_value
 from server.core.principals import (
     COLLECTION_PREFIX,
     EVERYONE,
@@ -204,6 +205,27 @@ async def groups_with_members(org: str) -> frozenset[str]:
         return await grant_cache.org_value(grant_cache.GROUPS, org, _live_groups)
     members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
     return frozenset(group for groups in members.values() for group in groups)
+
+
+async def group_names(org: str, group_ids: Sequence[str]) -> dict[str, str]:
+    """The display name of each live group of `group_ids` in `org`, '' for one with none;
+    a deleted or unknown group is left out. A read that fails raises."""
+    if pg.enabled():
+        rows = await pg_groups.display_names(org, group_ids)
+    else:
+        from server.core.ch import get_client, own_write_reads
+
+        with own_write_reads():
+            rows = await get_client().query_all(
+                """
+                SELECT group_id, display_name
+                FROM loom.principal_groups FINAL
+                WHERE org = {org:String} AND group_id IN {ids:Array(String)} AND NOT deleted
+                LIMIT {n:UInt32}
+                """,
+                params={"org": org, "ids": list(group_ids), "n": len(group_ids)},
+            )
+    return {str(r["group_id"]): str(r["display_name"] or "") for r in rows}
 
 
 async def _member_groups(org: str, principal: str) -> list[str]:
@@ -444,7 +466,12 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
     except BACKEND_NOT_NOW:
         raise  # an outage answers 503, as for any namespace: never "every share is gone"
     except Exception as e:  # noqa: BLE001 — what cannot be read is not readable
-        log.warning("readable collections of %s in %s not resolved: %s", auth.subject, org, e)
+        log.warning(
+            "readable collections of %s in %s not resolved: %s",
+            log_value(auth.subject),
+            log_value(org),
+            log_value(e),
+        )
         note_unreadable()
         return [] if reach.narrowed() else sorted(found)
     return sorted(await _for_audience(org, found | shared))

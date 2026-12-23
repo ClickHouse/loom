@@ -33,6 +33,7 @@ VERIFIER = "v" * 43
 CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).decode()[:-1]
 CID = "c" * 32
 _BY_KEY = consent._by_key  # the fixture stands in for it
+_BINDING_CONSENT = consent.binding_consent  # the members fixture stands in for it
 
 
 def _decode(token: str) -> dict[str, Any]:
@@ -655,6 +656,130 @@ def test_a_refusals_extra_fields_sit_beside_the_oauth_error_and_never_replace_it
     assert body == {"error": "invalid_grant", "reason": "r", "error_description": "ask again"}
 
 
+# -- a consent's audiences -------------------------------------------------------------------
+
+BOTH = ("everyone", "group:eng")
+
+
+def test_a_consent_of_one_audience_binds_every_token_to_it(bed: Bed) -> None:
+    bed.consent = replace(bed.consent, audiences=("group:eng",))
+    body = _exchange(bed, _grant(bed)).json()
+    assert body["aud_principal"] == "group:eng"
+    assert _decode(body["access_token"])["aud_principal"] == "group:eng"
+    assert verify_token(body["access_token"]).aud_principal == "group:eng"
+    assert bed.outcomes == ["issued", "bound"]
+    [(_, row)] = bed.audit
+    assert row["subject"]["aud_principal"] == "group:eng"
+
+
+def test_a_consent_with_no_audience_binds_nothing_and_refuses_a_binding(bed: Bed) -> None:
+    body = _exchange(bed, _grant(bed)).json()
+    assert "aud_principal" not in body and "aud_principal" not in _decode(body["access_token"])
+    r = _exchange(bed, _grant(bed), aud_principal="group:eng")
+    assert "on each request" in _refused(r, "invalid_target")
+    assert r.json()["reason"] == "audience_not_permitted"
+    assert bed.outcomes == ["issued", "audience_not_permitted"]
+
+
+@pytest.mark.parametrize("asked", ["group:eng", " Group:ENG "])
+def test_a_consent_of_several_binds_the_one_the_bot_names_in_any_spelling(
+    bed: Bed, asked: str
+) -> None:
+    bed.consent = replace(bed.consent, audiences=BOTH)
+    r = _exchange(bed, _grant(bed), aud_principal=asked)
+    assert r.status_code == 200, r.text
+    assert _decode(r.json()["access_token"])["aud_principal"] == "group:eng"
+
+
+def test_a_consent_of_several_needs_the_bot_to_name_one(bed: Bed) -> None:
+    bed.consent = replace(bed.consent, audiences=BOTH)
+    r = _exchange(bed, _grant(bed))
+    assert "send aud_principal" in _refused(r, "invalid_request")
+    assert r.json()["reason"] == "audience_ambiguous"
+    assert bed.outcomes == ["audience_ambiguous"] and bed.audit == []
+
+
+@pytest.mark.parametrize("asked", ["public", "user:ada", "group:", "group:other"])
+def test_an_audience_the_person_did_not_consent_to_is_an_invalid_target(
+    bed: Bed, asked: str
+) -> None:
+    bed.consent = replace(bed.consent, audiences=BOTH)
+    r = _exchange(bed, _grant(bed), aud_principal=asked)
+    assert "did not consent" in _refused(r, "invalid_target")
+    assert r.json()["reason"] == "audience_not_permitted"
+    assert bed.outcomes == ["audience_not_permitted"] and bed.audit == []
+
+
+def test_a_code_redeemed_with_a_binding_the_consent_refuses_stays_unspent(bed: Bed) -> None:
+    bed.consent = replace(bed.consent, audiences=BOTH)
+    code = bed.code()
+    assert _redeem(bed, code).json()["reason"] == "audience_ambiguous"
+    assert _redeem(bed, code, aud_principal="public").json()["reason"] == "audience_not_permitted"
+    r = _redeem(bed, code, aud_principal="everyone")
+    assert r.status_code == 200, r.text
+    assert _decode(r.json()["access_token"])["aud_principal"] == "everyone"
+    assert "used already" in _refused(_redeem(bed, code, aud_principal="everyone"))
+
+
+def test_until_every_replica_binds_them_a_bound_token_answers_503_and_spends_nothing(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fleet = {"binds": False}
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return fleet["binds"] or migration != consent.CONSENT_AUDIENCES_MIGRATION
+
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    bed.consent = replace(bed.consent, audiences=("group:eng",))
+    code = bed.code()
+    for r in (_exchange(bed, _grant(bed)), _redeem(bed, code)):
+        assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable"), r.text
+        assert r.headers["Retry-After"] == "30"
+    assert bed.audit == [] and bed.outcomes == []  # a rollout is no refusal
+    bed.consent = replace(bed.consent, audiences=())  # a consent with no audience never waits
+    assert _exchange(bed, _grant(bed)).status_code == 200
+    bed.consent = replace(bed.consent, audiences=("group:eng",))
+    fleet["binds"] = True
+    assert _redeem(bed, code).status_code == 200
+
+
+def test_a_refusal_asks_again_for_the_audiences_the_lapsed_consent_bound(bed: Bed) -> None:
+    grant = _grant(bed)
+    bed.consent = replace(bed.consent, audiences=BOTH, revoked=True)
+    r = _exchange(bed, grant, **_with_link())
+    assert r.json()["reason"] == "delegation_required"
+    assert _state(r.json()["consent_link"]).audiences == BOTH
+
+
+def test_a_refusal_whose_audiences_alone_make_the_link_too_long_asks_for_the_bots_own_link(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grant = _grant(bed)
+    bed.consent = replace(bed.consent, audiences=BOTH, revoked=True)
+    fits, _ = consent.link(
+        "acme",
+        "helpdesk",
+        hint="ada",
+        return_url=RETURN,
+        client_state="s-9",
+        code_challenge=CHALLENGE,
+        now=datetime.now(UTC),
+    )
+    monkeypatch.setattr(consent, "STATE_MAX", len(fits) + 8)
+    r = _exchange(bed, grant, **_with_link())
+    said = _refused(r)
+    assert r.json()["reason"] == "delegation_required" and "consent_link" not in r.json()
+    assert "the audiences it bound make a consent link" in said
+    assert "ask delegation.consent_link for a link" in said
+
+
+def test_a_renewal_link_keeps_the_consent_and_asks_no_audience_again(bed: Bed) -> None:
+    ends = datetime.now(UTC) + timedelta(days=3)
+    bed.consent = replace(bed.consent, audiences=("group:eng",), expires_at=ends)
+    link = _state(_exchange(bed, _grant(bed), **_with_link()).json()["renewal_link"])
+    assert (link.renew_of, link.audiences) == (CID, ())
+
+
 # -- a member of a group an org admin consented for ----------------------------------------
 
 
@@ -672,6 +797,10 @@ class Members:
         self.opted: set[str] = set()
         self.groups_fail = False
         self.asked: list[tuple[str, list[str], str]] = []
+        # The addresses the directory was asked for, in order.
+        self.resolved: list[str] = []
+        # Each person's own live consent to the bot that binds audiences, by person.
+        self.bound: dict[str, consent.Consent] = {}
         self.consent = consent.Consent(
             org="acme",
             bot="helpdesk",
@@ -698,7 +827,12 @@ def members(bed: Bed, monkeypatch: pytest.MonkeyPatch) -> Members:
 
     async def resolve(email: str, *, org: str) -> list[str]:
         assert org == "acme"
+        w.resolved.append(email)
         return [w.addresses[email]] if email in w.addresses else []
+
+    async def binding_consent(org: str, bot: str, spellings: list[str]) -> consent.Consent | None:
+        assert (org, bot) == ("acme", "helpdesk")
+        return next((w.bound[p] for p in spellings if p in w.bound), None)
 
     async def canonical(org: str, subject: str) -> str:
         return subject
@@ -726,6 +860,7 @@ def members(bed: Bed, monkeypatch: pytest.MonkeyPatch) -> Members:
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
     monkeypatch.setattr(aliases, "aliases_of", aliases_of)
     monkeypatch.setattr(consent, "covering", covering)
+    monkeypatch.setattr(consent, "binding_consent", binding_consent)
     return w
 
 
@@ -851,6 +986,103 @@ def test_until_every_replica_checks_group_tokens_the_exchange_spends_nothing(
     # Neither assertion was spent: the bot sends both again once the fleet is ready.
     members.gate = True
     assert _member_exchange(bed, person, actor=actor).status_code == 200
+
+
+def test_a_group_consent_binds_no_audience_and_refuses_one_alike_for_every_person(
+    bed: Bed, members: Members
+) -> None:
+    person = _person(bed.key)
+    answers = [
+        _member_exchange(bed, person, aud_principal="group:eng"),
+        _member_exchange(bed, _person(bed.key, "nobody@example.com"), aud_principal="public"),
+    ]
+    for a in answers:
+        assert "a group consent binds no audience" in _refused(a, "invalid_target")
+        assert a.json()["reason"] == "audience_not_permitted"
+    assert len({a.text for a in answers}) == 1, [a.text for a in answers]
+    # Before the person is looked up: no address was resolved, no group read.
+    assert members.resolved == [] and members.asked == [] and bed.audit == []
+    assert bed.outcomes == ["audience_not_permitted"] * 2
+    # Refused before it was spent: sent again without one, it reads as the member, unbound.
+    r = _member_exchange(bed, person)
+    assert r.status_code == 200, r.text
+    assert "aud_principal" not in r.json()
+    assert "aud_principal" not in _decode(r.json()["access_token"])
+
+
+def test_a_person_whose_own_consent_binds_audiences_is_never_read_for_through_a_group(
+    bed: Bed, members: Members
+) -> None:
+    """Fails when a bot without `aud_principal` gets a group consent's token, unbound, for a
+    person who consented to it only for one audience: every read would answer for them
+    alone. The refusal comes before their groups are read, so a member and a non-member
+    whose consents bind get one answer."""
+    for name in ("ada", "bob"):
+        members.bound[f"user:{name}"] = replace(
+            bed.consent, person=name, consent_id=name * 8, audiences=("group:eng",)
+        )
+    answers = [
+        _member_exchange(bed, _person(bed.key, "ada@example.com")),
+        _member_exchange(bed, _person(bed.key, "bob@example.com")),
+    ]
+    for a in answers:
+        _refused(a)
+        assert a.json()["reason"] == "delegation_required"
+    assert len({a.text for a in answers}) == 1, [a.text for a in answers]
+    assert members.asked == [] and bed.audit == []
+    assert bed.outcomes == ["audience_not_permitted"] * 2
+    # The link it carries asks the person again for the audiences their consent binds.
+    r = _member_exchange(bed, _person(bed.key), **_with_link())
+    link = _state(r.json()["consent_link"])
+    assert (link.hint, link.audiences) == ("ada@example.com", ("group:eng",))
+    # A member whose own consent binds none still reads through the group consent.
+    members.bound.clear()
+    assert _member_exchange(bed, _person(bed.key)).status_code == 200
+
+
+def test_a_bound_person_and_a_person_no_group_consent_covers_get_byte_identical_answers(
+    bed: Bed, members: Members
+) -> None:
+    """Fails when the refusal of a member whose own consent binds audiences differs from
+    the one a person outside every group gets: the bot would learn who its group consent
+    covers from people who consented to it themselves. Only the metric tells them apart."""
+    members.bound["user:ada"] = replace(bed.consent, audiences=("group:eng",))
+    bound = _member_exchange(bed, _person(bed.key, "ada@example.com"))
+    uncovered = _member_exchange(bed, _person(bed.key, "bob@example.com"))
+    assert (bound.status_code, bound.json()["reason"]) == (400, "delegation_required")
+    assert (bound.status_code, bound.content) == (uncovered.status_code, uncovered.content)
+    assert bound.headers.items() == uncovered.headers.items()
+    assert bed.outcomes == ["audience_not_permitted", "not_member"]
+    assert members.asked == [("bob", ["bob", "user:bob"], "helpdesk")] and bed.audit == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RuntimeError("ClickHouse away"),
+        BackendTimeoutError("past its deadline", statement_class="read", timeout_s=30),
+        OverloadedError("every pooled connection busy"),
+    ],
+    ids=["failed", "timed_out", "shed"],
+)
+def test_a_binding_consent_that_cannot_be_read_answers_503_before_the_groups_are_read(
+    bed: Bed, members: Members, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """Fails when a person-assertion exchange whose read of the person's own binding
+    consent fails goes on to read their groups or issues a group token: a consent it
+    could not see may bind audiences that token would read past."""
+
+    class Away:
+        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            raise failure
+
+    monkeypatch.setattr(consent, "binding_consent", _BINDING_CONSENT)
+    monkeypatch.setattr(ch, "get_client", Away)
+    r = _member_exchange(bed, _person(bed.key))
+    assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable"), r.text
+    assert "access_token" not in r.json()
+    assert members.resolved == ["ada@example.com"] and members.asked == []
+    assert bed.outcomes == ["unavailable"] and bed.audit == []
 
 
 @pytest.mark.parametrize(

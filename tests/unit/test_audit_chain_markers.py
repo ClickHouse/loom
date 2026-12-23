@@ -274,10 +274,11 @@ def test_every_receipt_delete_names_a_marker_writer() -> None:
     store delete takes), or is a site `MARKED_SITES` or `OTHER_DELETES` names, so a new or
     changed receipt delete cannot skip the markers. The scan reads only a module's
     top-level constants, functions and the methods of its top-level classes, follows a
-    name only as a bare name or `<module alias>.<name>`, spreads a delete only through a
-    call to such a name, reads imports wherever they stand, as absolute, and finds a
-    receipt table only in a literal or a module constant. The verifier still reports a
-    receipt deleted with no marker by code the scan does not reach."""
+    name only as a bare name or `<module alias>.<name>`, passes a delete from one function
+    to another only through a call to such a name, reads imports wherever they stand, as
+    absolute, and finds a receipt table only in a literal or a module constant. The
+    verifier still reports a receipt deleted with no marker by code the scan does not
+    reach."""
     found = _receipt_deletes()
     unmarked = {name for name, marks in found.items() if not marks}
     assert unmarked == set(MARKED_SITES) | set(OTHER_DELETES)

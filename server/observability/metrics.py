@@ -138,6 +138,9 @@ _worker_pass_duration: Any = None
 _audit_windows_unsigned: Any = None
 _audit_notes_unchecked: Any = None
 _audit_receipts_sealed: Any = None
+_compliance_exports: Any = None
+_compliance_export_bytes: Any = None
+_compliance_export_duration: Any = None
 _auth_refusals: Any = None
 _assistant_refusals: Any = None
 _assistant_cost_status: Any = None
@@ -163,6 +166,7 @@ _embed_reuse: Any = None
 _embed_calls_saved: Any = None
 _listing_tokens: Any = None
 _knowledge_windows: Any = None
+_mining_held: Any = None
 _live_legs: Any = None
 _live_leg_duration: Any = None
 _live_breaker_transitions: Any = None
@@ -246,20 +250,9 @@ def init_domain_metrics(meter: Any) -> None:
     try:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
-        _init_anchor_instruments(meter)
-        _init_governance_instruments(meter)
-        _init_access_instruments(meter)
-        _init_catalog_instruments(meter)
-        _init_source_field_instruments(meter)
-        _init_revalidation_instruments(meter)
-        _init_hidden_text_instruments(meter)
-        _init_screen_instruments(meter)
-        _init_document_purge_instruments(meter)
-        _init_rolling_instruments(meter)
+        _init_document_instruments(meter)
         _init_ontology_refs_instruments(meter)
         _init_lineage_instruments(meter)
-        _init_discussion_instruments(meter)
-        _init_stt_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
@@ -267,9 +260,8 @@ def init_domain_metrics(meter: Any) -> None:
         _init_tracker_check_instruments(meter)
         _init_embed_input_instruments(meter)
         _init_embed_reuse_instruments(meter)
-        _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
-        _init_audit_chain_instruments(meter)
+        _init_audit_instruments(meter)
         _init_auth_instruments(meter)
         _init_code_audience_instruments(meter)
         _init_egress_instruments(meter)
@@ -532,6 +524,25 @@ def _init_memory_instruments(meter: Any) -> None:
         )
         for event in ("made", "accepted", "rejected", "expired", "dropped")
     }
+
+
+def _init_document_instruments(meter: Any) -> None:
+    """The instruments of documents and of the sources that write them, which the knowledge
+    plane records."""
+    _init_anchor_instruments(meter)
+    _init_governance_instruments(meter)
+    _init_access_instruments(meter)
+    _init_catalog_instruments(meter)
+    _init_source_field_instruments(meter)
+    _init_revalidation_instruments(meter)
+    _init_hidden_text_instruments(meter)
+    _init_screen_instruments(meter)
+    _init_document_purge_instruments(meter)
+    _init_rolling_instruments(meter)
+    _init_discussion_instruments(meter)
+    _init_stt_instruments(meter)
+    _init_knowledge_window_instruments(meter)
+    _init_mining_held_instruments(meter)
 
 
 def _init_anchor_instruments(meter: Any) -> None:
@@ -1012,6 +1023,19 @@ def _init_knowledge_window_instruments(meter: Any) -> None:
     )
 
 
+def _init_mining_held_instruments(meter: Any) -> None:
+    """Unmined chat documents the source sync's extraction leg holds back, by why."""
+    global _mining_held
+    # A level, set by each sync pass that reached the extraction leg; 0 on a process that
+    # stops running the sync.
+    _mining_held = meter.create_gauge(
+        name="loom.knowledge.source.mining_held",
+        description="Unmined chat documents the last sync pass's extraction leg held back, "
+        "by reason (notice, no_entry)",
+        unit="1",
+    )
+
+
 def _init_worker_instruments(meter: Any) -> None:
     """The background worker instruments."""
     global _worker_passes, _worker_pass_duration
@@ -1030,6 +1054,12 @@ def _init_worker_instruments(meter: Any) -> None:
         description="Wall-clock duration of one background worker pass",
         unit="ms",
     )
+
+
+def _init_audit_instruments(meter: Any) -> None:
+    """The audit plane's instruments: the checkpoint chain's and the evidence pack's."""
+    _init_audit_chain_instruments(meter)
+    _init_compliance_instruments(meter)
 
 
 def _init_audit_chain_instruments(meter: Any) -> None:
@@ -1052,6 +1082,29 @@ def _init_audit_chain_instruments(meter: Any) -> None:
         description="Read receipts the audit checkpoint chain sealed, erased and revoked ones "
         "included",
         unit="1",
+    )
+
+
+def _init_compliance_instruments(meter: Any) -> None:
+    """The evidence pack's instruments: one record per pack the stream route ends, and per
+    plan or export refused or failed before the stream."""
+    global _compliance_exports, _compliance_export_bytes, _compliance_export_duration
+    _compliance_exports = meter.create_counter(
+        name="loom.compliance.exports",
+        description="Evidence pack exports and plans by result: ok (the pack was sent whole), "
+        "refused (a 4xx before the stream) or failed (a 5xx before the stream, or a stream "
+        "that stopped short)",
+        unit="1",
+    )
+    _compliance_export_bytes = meter.create_histogram(
+        name="loom.compliance.export_bytes",
+        description="Bytes of an evidence pack sent, by result",
+        unit="By",
+    )
+    _compliance_export_duration = meter.create_histogram(
+        name="loom.compliance.export_duration",
+        description="Seconds from an evidence pack's request to its last byte, by result",
+        unit="s",
     )
 
 
@@ -1118,12 +1171,17 @@ def _init_auth_instruments(meter: Any) -> None:
             " approved, renewed (a renewal link extended a consent), denied, hint_mismatch"
             " (the link was opened by another account than the one it was made for),"
             " issued (a code redemption or an exchange minted a"
-            " token), member_issued (an exchange for a group consent's member did),"
-            " refused (the consent, code or grant does not hold), person_unknown,"
-            " not_member and opted_out (a person assertion named no person, one no group"
-            " consent of the bot holds, or one who opted out), inactive"
-            " (delegation off, the bot or the person not active, or the person left the"
-            " group) or unavailable (what decides it could not be read)"
+            " token), member_issued (an exchange for a group consent's member did), bound"
+            " (that token is bound to an audience the person consented to), refused (the"
+            " consent, code or grant does not hold), audience_not_permitted (the bot asked"
+            " for an audience the consent does not bind, or a group consent's token for a"
+            " person whose own consent binds audiences), audience_ambiguous (it asked for"
+            " none of the several the consent binds), person_unknown, not_member and"
+            " opted_out (a person assertion named no person, one no group consent of the"
+            " bot holds, or one who opted out), inactive (delegation off, the bot or the"
+            " person not active, or the person left the group) or unavailable (what decides"
+            " it could not be read). A redemption or exchange that waits for every replica"
+            " to run the build that serves it is not counted"
         ),
         unit="1",
     )
@@ -1675,8 +1733,9 @@ def record_agent_provisioned(*, outcome: str) -> None:
 @public_only
 def record_delegation(*, outcome: str) -> None:
     """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, renewed,
-    denied, hint_mismatch, issued, member_issued, refused, not_member, opted_out,
-    person_unknown, inactive or unavailable. Never raises."""
+    denied, hint_mismatch, issued, member_issued, bound (beside issued), refused,
+    audience_not_permitted, audience_ambiguous, not_member, opted_out, person_unknown,
+    inactive or unavailable. Never raises."""
     if _delegation is None:
         return
     try:
@@ -2365,6 +2424,21 @@ def record_receipts_sealed(count: int) -> None:
     try:
         if _audit_receipts_sealed is not None and count:
             _audit_receipts_sealed.add(count)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_compliance_export(result: str, bytes_: int, seconds: float) -> None:
+    """One evidence pack export's end: `loom.compliance.exports`, its bytes and its
+    duration. `result`: ok, refused or failed. No org. Never raises."""
+    try:
+        attributes = {"result": result}
+        if _compliance_exports is not None:
+            _compliance_exports.add(1, attributes=attributes)
+        if _compliance_export_bytes is not None:
+            _compliance_export_bytes.record(max(0, int(bytes_)), attributes=attributes)
+        if _compliance_export_duration is not None:
+            _compliance_export_duration.record(max(0.0, float(seconds)), attributes=attributes)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3521,6 +3595,26 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
         _knowledge_windows.add(n, attributes={"content_class": content_class})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def set_mining_held(*, notice: int, no_entry: int) -> None:
+    """`loom.knowledge.source.mining_held` from a sync pass: the unmined documents of the
+    chat sources it mined that its extraction leg held back, by reason: `notice` (their
+    channel's members were not told that a model reads it) or `no_entry` (the source
+    records no entry for their channel). Never raises."""
+    if _mining_held is None:
+        return
+    try:
+        _mining_held.set(notice, attributes={"reason": "notice"})
+        _mining_held.set(no_entry, attributes={"reason": "no_entry"})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def clear_mining_held() -> None:
+    """`loom.knowledge.source.mining_held` at 0: this process runs no more sync passes, and
+    a gauge keeps exporting its last value. Never raises."""
+    set_mining_held(notice=0, no_entry=0)
 
 
 @public_only
