@@ -74,6 +74,9 @@ class Delegated:
     # the same bot under the same consent, and ends with it.
     act: str = ""
     delegation_id: str = ""
+    # A group consent's group: a child keeps the per-request check of the person's
+    # membership.
+    delegation_group: str = ""
     # The parent's bound audience (`aud_principal`): a child never reads for a wider one.
     aud_principal: str = ""
 
@@ -127,6 +130,7 @@ class Delegated:
             ceiling_bound=self.ceiling_bound,
             act=self.act or None,
             delegation_id=self.delegation_id or None,
+            delegation_group=self.delegation_group,
             aud_principal=self.aud_principal,
         )
 
@@ -152,6 +156,7 @@ class Delegated:
             ceiling_bound=self.ceiling_bound,
             act=self.act,
             delegation_id=self.delegation_id,
+            delegation_group=self.delegation_group,
             aud_principal=self.aud_principal,
         )
 
@@ -286,6 +291,7 @@ async def delegate(
         ceiling_bound=parent.ceiling_bound,
         act=parent.act,
         delegation_id=parent.delegation_id,
+        delegation_group=parent.delegation_group,
         aud_principal=parent.aud_principal,
     )
     # A `*` token records no target (`token_saves_to`); a child that keeps `*` (a parent

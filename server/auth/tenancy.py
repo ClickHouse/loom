@@ -107,7 +107,10 @@ _placement_reads: dict[str, asyncio.Task[str | None]] = {}
 
 _HOLDS = "SELECT 1 FROM loom.tenancy WHERE org = $1"
 # Records the org only while the mode is `recording`; the mode row is read FOR SHARE, so
-# attach's write of `enforced` waits for a running insert and a later insert reads it.
+# attach's write of `enforced` waits for a running insert and a later insert reads it. The
+# lock is held to the insert's commit, a round trip of the writer's own: a writer that stalls
+# before it holds attach's write back until Postgres ends its idle transaction
+# (`pg.idle_timeout_ms`).
 _RECORD = (
     "INSERT INTO loom.tenancy (org) SELECT $1::text FROM loom.tenancy_mode "
     "WHERE mode = 'recording' FOR SHARE ON CONFLICT (org) DO NOTHING RETURNING 1"
@@ -267,7 +270,7 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
         await _require_attaching(org)
         try:
             # Recorded now, or by another process a moment ago (the insert then conflicts).
-            if await pg.fetchval(_RECORD, org) or await pg.fetchval(_HOLDS, org):
+            if await pg.fetchval_in_transaction(_RECORD, org) or await pg.fetchval(_HOLDS, org):
                 _held.add(org)
                 return
         except Exception as e:  # re-raised as 503: an unread tenancy refuses, never serves
@@ -300,14 +303,14 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
             operation="placement",
         )
     try:
-        await pg.execute(TENANCY_ADD, org)
+        await pg.execute_in_transaction(TENANCY_ADD, org)
     except TenancyRefusedError:
         raise  # the `loom.tenancy` guard: this process's sessions lost the marker; no retry
     except Exception as e:  # re-raised as 503: the placement stands; the row lands on retry
-        log.warning("tenancy: %s placed here, row unwritten: %s", log_value(org), log_value(e))
+        log.warning("tenancy: %s placed here, row unconfirmed: %s", log_value(org), log_value(e))
         raise BackendUnavailableError(
-            f"org {quoted_name(org)} is placed in this cell but its row is not written yet: "
-            f"{caller_text(e)}",
+            f"org {quoted_name(org)} is placed in this cell but its row is not confirmed "
+            f"written yet: {caller_text(e)}",
             operation="tenancy",
         ) from e
     _held.add(org)

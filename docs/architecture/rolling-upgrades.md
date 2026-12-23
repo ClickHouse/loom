@@ -13112,7 +13112,8 @@ in ClickHouse as before.
      N copies the narrowing flags into the bot's tokens as the `bot_flags` claim, only
      when one is set, so an unflagged bot's token is the same on both builds and either
      serves the other's. N serves a grants-only token (`grants_only`) by refusing its
-     content reads as missing namespaces and every other call, and refuses a token with
+     content reads as missing namespaces and every other call, the person erasure's
+     preview and export among them, 403 `grants_only`, and refuses a token with
      any other flag, or one it cannot read, with 503 `AUTH_UNAVAILABLE`
      (`reason: bot_flags_pending`, `Retry-After: 30`) before any read;
      `ops.capabilities.bot_flags` and `/v1/whoami` answer `pending`. N-1 ignores the
@@ -15327,7 +15328,114 @@ in ClickHouse as before.
      that a labelled memory and document keep their label through a version write by each
      build.
 
-672. **A Go module the tier moved past without building** (no migration): N's
+672. **A private chat channel in a source's answer, per viewer** (no migration; no stored
+     shape; wire change on `knowledge.source.list`, `.inspect` and `.update`). N shows a
+     private channel of a chat source, in `channels` and in `items`, in full to a reader
+     one of its copies' access lists admits, with `documents` counted over those copies;
+     to a namespace admin no list admits, by its name-only fields and `listing_state`; in
+     full to a platform admin; and to anyone else not at all. On list and inspect with
+     sign-in on, N-1 shows such a channel in full only to a platform admin and by name
+     only to a namespace admin, so there it shows no caller more than N does: until every
+     replica runs N, a member sees the channel on N's replicas alone. N-1's update answers
+     show more: they give the admin who sent one each channel item whole, `read_from`
+     included, where N gives an admin no copy admits the item's type and id alone, so
+     until every replica runs N that admin may read a channel's reading position from an
+     update N-1 serves. With sign-in off N-1 also gives any caller a mirrored source's
+     name-only entries, which N gives nobody. N-1 neither sends nor reads `documents`,
+     `listing_state` and `acl_state`, and an older SDK ignores them. N's catalogue refresh
+     also marks private, in the `item_private` column it already writes, a followed
+     channel that a namespace-read source of private channels left out at the follow limit
+     before it read it; N-1's refresh marks it public, as before, so until every replica
+     runs N a reader may see that channel's name on a card N-1 refreshed last, as on N-1
+     alone. Nothing else is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_source_items_view.py` and
+     `tests/unit/test_slack_private_listing.py` check N's side, and the mixed-version gate
+     checks that N-1's list and inspect answers to a platform admin and to a namespace
+     admin are within N's and that neither shows a viewer the channel
+     (`private_channels_across`).
+
+673. **A write that keeps a document's text keeps the time of that text** (no migration,
+     no stored form, no wire field). N stores the document's own `ingested_at` on the
+     `loom.documents` row and on every `loom.chunks` row of a write that leaves a live
+     document's text and file as they are: a save of the same text,
+     `knowledge.update_metadata` with `reindex`, `loom rechunk`. A write of new text or
+     of a new original, a write over a deleted document or at a new address, and a
+     draft's publish store the time of the write, which N-1 stores for every write of
+     text. Each build reads a row of either kind as it reads the row of a metadata edit
+     or a move, whose `ingested_at` is older than its `version`. While a process of N-1
+     runs `knowledge_retired_purge`, and after a rollback, N-1's draft expiry dates a
+     revision that kept its text by that text's `ingested_at`, so a stored-open draft
+     that revision overtook, its outdating missed, can be deleted up to 30 days earlier;
+     a decided or outdated draft is not affected. A document N-1 stores
+     again unchanged reads as written at that write on both builds, and the replay after
+     a ClickHouse restore, which runs on one build with every server stopped, reads that
+     time as the time of its text
+     ([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)). There is no
+     operator step, and a rollback needs none.
+     `tests/unit/test_same_text_write_time.py` checks N's side.
+
+674. **A search's live access recheck, and a fresh read that shows access neither way**
+     (no migration; wire change; `permission_recheck`, `fresh.verify`). N's
+     `knowledge.search` and `search.query` take `recheck_permissions`. N-1 names it in
+     `ignored_args`, which the Python SDK raises as `NotAppliedError`, and serves every
+     hit as last synced with no `coverage.rechecked` or `recheck_unavailable`. A
+     `search.query` listing ordered by date that N parks keeps the call's arguments in
+     its note, `recheck_permissions` among them, and N rechecks the top of what each
+     later page lists past the cursor. N-1 reads a parked note's arguments without
+     checking for unknown keys, so a later page N-1 serves is not rechecked, names nothing
+     in `ignored_args` and carries no `rechecked`; N serves a listing N-1 parked as N-1
+     does, its arguments holding no `recheck_permissions`. N's `knowledge.get` with
+     `fresh` serves as stored a mirrored copy whose current access the source shows
+     neither way: a list the source withheld, access evidence that cannot be read, or a
+     shared source's credential the upstream refused for the item answer
+     `fresh_unavailable: "unavailable"`, and a shared source's copy of a kind whose
+     reader reads no access list answers `no_binding` with no upstream call. N-1 answers
+     each of them `found: false`, as for a caller the item's list leaves out, so a client
+     can read the copy from N and not from N-1 until every replica runs N; a copy whose
+     current list leaves the caller out answers `found: false` on both. N files a
+     recheck's `live.leg` audit row under the copy's mirror, which only N's
+     `LoomPermissionRecheckFailing` gauge reads, and N-1 files none. A recheck's outcomes
+     live in its request's memory alone, so a rollback needs no step: N-1 ignores the
+     `recheck_permissions` of the notes N parked until they expire after
+     `search_page_ttl_s`, and the rows N filed under mirrors stay for the audit log's
+     retention, read by nothing. `tests/unit/test_permission_recheck.py`,
+     `tests/unit/test_parked_recent.py`, `tests/unit/test_live_fresh.py` and
+     `tests/integration/test_permission_recheck.py` check N's side; the mixed-version gate
+     checks that each build applies `recheck_permissions` or names it in `ignored_args`
+     on both ops over HTTP and MCP's `loom_op`, and does not check a parked listing or
+     `knowledge.get`.
+
+675. **An org admin's group consent lets a bot read as the group's members once every
+     process reads consents by kind and checks membership** (`351_group_consents.sql`;
+     `consent.ADMIN_CONSENT_MIGRATION`). The migration adds `kind`, `group_name` and
+     `granted_by` to `loom.delegation_consents`; their defaults read as a person's own
+     consent, so a row N-1 writes stays one. N writes rows of kinds `admin_group` and
+     `opt_out`, and reads people's own consents by `kind`. N-1 reads every row as a
+     person's consent: it would list a group consent to an org admin as a consent of no
+     person, read a member's opt-out as their consent to the bot, and revoke both when the
+     bot is disabled, its tombstones dropping their kind. N mints a token under a group
+     consent with a `delegation_group` claim, which every request checks still names a
+     group of the person; N-1 ignores the claim and would serve the token after the person
+     left the group. So until `machines.fleet_at` says every live process runs migration
+     351, N writes no group consent or opt-out: `delegation.admin_consent.set`, and a
+     member's `delegation.revoke` of a group consent, answer 503 `OVERLOADED` with
+     `reason: rollout_incomplete` and `retry_after_s` 30. N answers the person-assertion
+     exchange (`subject_token_type` a jwt) with 503 `temporarily_unavailable` and
+     `Retry-After: 30` until then, before it spends either assertion. N-1 never meets a row
+     of the new kinds during the roll. It answers the three `delegation.admin_consent.*`
+     ops 404 and the person-assertion exchange `invalid_request`, which the SDKs read as a
+     server with no group consent and fall back to the consent link. N's user erasure of
+     the admin who set a group consent revokes its tokens before it deletes its rows. A
+     rollback first ends every group consent, or turns delegation off and waits 15
+     minutes, as `docs/operations/upgrades.md` says; N-1 then reads each member's opt-out
+     as a consent with no namespace, which grants nothing, and a disable of the bot or the
+     member's own approval of it on N-1 ends the opt-out.
+     `tests/unit/test_consent_exchange.py` checks the exchange's gate,
+     `tests/unit/test_delegation_admin_ops.py` and `tests/unit/test_delegation_manage.py`
+     the writes' gates, and `tests/unit/test_consent.py` that a person's consent is read by
+     kind; `scripts/gates/mixed_version.py` checks both builds' answers.
+
+676. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -15335,7 +15443,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 673), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 677), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -15364,7 +15472,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 673) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 677) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -15402,7 +15510,7 @@ in ClickHouse as before.
      module it would run from a commit: unless a run of the pass builds the module in
      full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 673), which the move can
+     a mark that stands there other than a revision mark (rule 677), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N-1 writes the key from the map it read, holding no such lease, just
      before its move, so where no `code_tier:go` lease keeps the two
@@ -15480,7 +15588,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-673. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+677. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -15495,7 +15603,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     672), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     676), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
@@ -15728,6 +15836,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   its text and `fresh_unavailable: no_binding`, over HTTP and the MCP fetch tool, and a
   base build without `fresh` serves the text and names the field in `ignored_args` on
   both (`fetch_fresh_across`, rule 652);
+- a chat source whose private channels' copies their members read answers
+  `knowledge.source.list` and `inspect` to a platform admin and to the namespace's admin on
+  the base build within what this build answers the same caller, channel by channel and
+  field by field, this build shows that admin the channel by name, and neither build
+  shows a viewer the channel or its id (`private_channels_across`, rule 672; skipped
+  where the base build reads no private channel);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert
@@ -15854,6 +15968,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   audience 400 `audience_required`, and reads one sent with an audience for that
   audience (`audience_required_bots_wait_for_the_fleet`, rule 666; skipped where the base
   build has the gate);
+- while a base build without the group consents migration serves, this build refuses an
+  org admin's group consent with a 503 `rollout_incomplete` and a 30-second retry, and a
+  bot's person-assertion exchange with a 503 `temporarily_unavailable` and a 30-second
+  retry; once the base build stops, this build sets the group consent and issues a member
+  of the group a token that names the group (`group_consent_across`, rule 675; skipped
+  where the base build has the migration);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
@@ -15911,6 +16031,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   which counts the name the caller cannot read in `namespaces_unread_count`; a base
   build that does not know them names them in `ignored_args`, on which the Python SDK
   raises `NotAppliedError`, and answers no count (`named_namespaces_across`, rule 622);
+- `search.query` and `knowledge.search` with `recheck_permissions`, over HTTP and MCP's
+  `loom_op`, are applied by this build; a base build that does not know the field names
+  it in `ignored_args`, on which the Python SDK raises `NotAppliedError`
+  (`recheck_across`, rule 674; a base build that knows it answers as this build does);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,

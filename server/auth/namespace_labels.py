@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 # The grant cache watermark kind a change of label state moves.
 KIND: Final = "labels"
 # The settings rows one org's read takes; an org holding more fails closed.
+# not a setting: a bound on the value each process keeps per org, not a policy
 ROWS_MAX: Final = 10_000
 # The names an org-level check passes: the org's own rows and every namespace.
 _ORG_LEVEL: Final = frozenset({"-", "*"})

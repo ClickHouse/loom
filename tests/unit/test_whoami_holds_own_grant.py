@@ -1,7 +1,8 @@
 """whoami's `holds_own_grant`: for a trusted caller acting for a subject, whether that
 subject holds a grant of its own within the caller's ceiling. A grant through a group,
 everyone or the public principal is not the subject's own; the answer names no group and
-no grant, and a failed read answers null, never true."""
+no grant. A read that fails answers null, never true; the acted-for check beside it reads
+the subject's grant map too, and answers 503 when that map cannot be read."""
 
 from __future__ import annotations
 
@@ -90,12 +91,33 @@ def test_no_header_or_a_caller_that_is_not_trusted_gets_no_answer() -> None:
     assert "holds_own_grant" not in _whoami("sa:other", "ada@example.com", ["support"])
 
 
-def test_a_failed_read_answers_null(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_collection_tree_that_cannot_be_read_answers_null(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """bob's grant is on `col-handbook`, so a ceiling of `col-handbook-hr` needs the tree,
+    which the acted-for check does not read."""
+
+    async def broken(org: str) -> sharing.Tree:
+        raise RuntimeError("the collections cannot be read")
+
+    monkeypatch.setattr(sharing, "tree", broken)
+    assert _whoami("sa:chat", "bob@example.com", ["col-handbook-hr"])["holds_own_grant"] is None
+
+
+def test_a_grant_read_that_fails_answers_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The acted-for check reads the subject's spellings from the same grant map: an
+    unread map is no answer, never null beside an active subject."""
+
     async def broken(org: str, subject: str) -> grant_cache.GrantMap:
         raise RuntimeError("the grants cannot be read")
 
     monkeypatch.setattr(grant_cache, "grant_map", broken)
-    assert _whoami("sa:chat", "ada@example.com", ["support"])["holds_own_grant"] is None
+    app = FastAPI()
+    routes.attach(app)
+    token = mint_token(subject="sa:chat", org="acme", namespaces=["support"], roles=["viewer"])
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "ada@example.com"}
+    r = TestClient(app).get("/v1/whoami", headers=headers)
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "AUTH_UNAVAILABLE"
 
 
 def test_the_acting_for_header_is_resolved_once(monkeypatch: pytest.MonkeyPatch) -> None:

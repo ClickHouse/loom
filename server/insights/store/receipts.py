@@ -57,10 +57,10 @@ EXPORT_KEYS: dict[Store, tuple[tuple[str, str], ...]] = {
         ("item_key", "String"),
     ),
 }
-# The receipt tables' index_granularity (schema.sql). A read in key order runs each part
-# on to the end of its block, by default max_block_size rows (about 65,000), and reads
-# whole granules: blocks of one granule, with no read-ahead, stop it within a granule or
-# two of its LIMIT in each part.
+# not a setting: the receipt tables' index_granularity (schema.sql). A read in key order
+# runs each part on to the end of its block, by default max_block_size rows (about 65,000),
+# and reads whole granules: blocks of one granule, with no read-ahead, stop it within a
+# granule or two of its LIMIT in each part.
 GRANULE_ROWS = 8192
 
 # The step of `ts`, which holds whole seconds.

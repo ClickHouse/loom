@@ -1,9 +1,10 @@
 /**
  * Users → Bots: each registered bot with its ceiling (the namespaces and roles it is
- * registered with), its flags as the server words them, its use, and in its detail what it
- * acts as, its audience groups, key, quota, identity mappings and delegations. An org admin
- * reads its own org's bots and a platform admin every org's. The server cuts the mappings,
- * use and delegations to every reader's view, and the roles to an org admin's (a platform
+ * registered with), its flags as the server words them, its use, whether it answered people
+ * it could not match to a Loom account, and in its detail what it acts as, its audience
+ * groups, key, quota, identity mappings and delegations. An org admin reads its own org's
+ * bots and a platform admin every org's. The server cuts the mappings, use, unmapped answers
+ * and delegations to every reader's view, and the roles to an org admin's (a platform
  * admin's list every role the bot is registered with), with no mark of what it leaves out,
  * so the column of use reads "Use within your view" for every reader. Only a platform admin
  * sets a quota or disables a bot.
@@ -21,12 +22,17 @@ import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { TableSkeleton } from "../../components/Skeleton";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { ExternalLink } from "../../components/ui/ExternalLink";
 import { ListState } from "../../components/ui/ListState";
+import { TipTarget } from "../../components/ui/TipTarget";
+import { docsUrl } from "../../lib/docsLinks";
 import { BotDelegations } from "./BotDelegations";
+import { BotGroupConsents } from "./BotGroupConsents";
 import { BotQuotaCell } from "./BotQuota";
 
 const DASH = "–";
 const HEADERS = ["Bot", "Ceiling", "Flags", "Use within your view", "Status"];
+const UNMAPPED_TIP = "Answers people it could not match to a Loom account, under its own access.";
 
 export function Bots() {
   const whoami = useStore((s) => s.whoami);
@@ -188,6 +194,7 @@ function BotRows({
         <td>
           <div className="font-mono text-sm">{bot.name}</div>
           {platform && <div className="text-xs text-text-muted">{bot.org}</div>}
+          {bot.answers_unmapped === true && <AnswersUnmapped />}
         </td>
         <td>
           {bot.namespace_roles.length ? (
@@ -254,6 +261,21 @@ function BotRows({
   );
 }
 
+/** The label of a bot that answered people it could not match to a Loom account, with
+ *  where the docs say how such an answer reads. */
+function AnswersUnmapped() {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+      <TipTarget tip={UNMAPPED_TIP}>
+        <Badge text="Answers unmapped people" state="neutral" size="sm" />
+      </TipTarget>
+      <ExternalLink href={docsUrl("architecture/security.md", "chat-app-identity")} size="sm">
+        How the chat app answers unmapped people
+      </ExternalLink>
+    </div>
+  );
+}
+
 function BotDetail({
   bot,
   page,
@@ -290,6 +312,14 @@ function BotDetail({
       <dd>
         <BotDelegations org={bot.org} bot={bot.name} />
       </dd>
+      {bot.flags?.delegation === "consented" && (
+        <>
+          <dt className="text-text-muted">Group consent</dt>
+          <dd>
+            <BotGroupConsents org={bot.org} bot={bot.name} />
+          </dd>
+        </>
+      )}
     </dl>
   );
 }

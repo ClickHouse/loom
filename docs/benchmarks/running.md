@@ -1867,10 +1867,12 @@ PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py check --plan /tmp/read_su
 `plan` writes the plan and its item ids beside it (`plan.ids`), and prints the plan's
 sha256, each cohort's listing and arm B hashes, the estimate and the budget. Its optional
 flags are `--arms` (`a0,a5,b`; add `aa` for the A/A sample, and `b_rank`, `b_table`,
-`b_evidence`, `b_snippet` or `b_fanout` for an ablation arm), `--strata` (all six),
-`--trials` (3), `--hold-out` (0.3), `--seed` (0), `--judge-j` (the judge's measured J,
-which records the judged-set size) and `--time-sd` (the log-ratio standard deviation of
-time to answer that the baseline decomposition measured). `check` prints
+`b_evidence`, `b_snippet`, `b_fanout` or `b_decision_fields` for an ablation arm),
+`--goal-cohorts` (none; comma-separated cohorts the report gates whatever their spend
+share, such as `decision_questions`), `--strata` (all six), `--trials` (3), `--hold-out`
+(0.3), `--seed` (0), `--judge-j` (the judge's measured J, which records the judged-set
+size) and `--time-sd` (the log-ratio standard deviation of time to answer that the
+baseline decomposition measured). `check` prints
 `plan: ok <sha256>` or every refusal line and exits 2. With `--base-url <server>` it opens
 one MCP session per cohort, mounted as the cohort's client mounts Loom, and compares the
 listing it fetches with the recorded one; the token comes from `LOOM_API_KEY`, or from

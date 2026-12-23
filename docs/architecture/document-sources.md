@@ -413,8 +413,8 @@ pass's time bound is reached. A mirrored source runs none.
   full of young or unselected copies costs one turn 20,000 copies scanned at most. It
   hands the revalidator up to `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` copies (1,000,
   at most 20,000; 0 turns the pass off) that are due and that the revalidator selects.
-- **When a copy is due.** Its last write, when its live version was written, and its last
-  check are both at least `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` (7) old. The pass walks
+- **When a copy is due.** Its last write, when its live version's text was written, and
+  its last check are both at least `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` (7) old. The pass walks
   the source in rotations, each a walk of every address over as many passes as it takes,
   and keeps one mark per pass: the address the pass is done with and the time the pass
   started. The previous rotation re-read an address no later than its first mark at or
@@ -2318,6 +2318,53 @@ mirrors exist makes the mirror legs answer nothing and stops the sync apart from
 cleanup of a stopped source. Auth turned off once mirrors exist does the same, and the
 gate still refuses every mirror name; the cleanup only deletes.
 
+### A private container in listings
+
+A chat source's channel is a container: its id and its name tell of it as its copies do.
+`knowledge.source.list`, `inspect` and the channels and items an `update` answers, whatever
+it changes, its added and removed items included, judge each channel by
+`catalog_card.visible_item`, the catalogue's rule, through `source_items_view`:
+
+| Viewer                                                    | What it sees of a private channel                                                                                                                                            |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A reader one of the channel's copies' access lists admits | The channel and its item in full, with `documents` counted over the copies that admit it                                                                                     |
+| A namespace admin the lists do not admit                  | Its id, name, status, follow state, waiting age (`pending_since`), confirmation and listing state, and the item's type and id; no count, reading position or oldest day seen |
+| A platform admin                                          | Everything, with every copy counted                                                                                                                                          |
+| Anyone else                                               | Nothing: neither the channel nor its id, in `channels` or in `items`                                                                                                         |
+
+Every channel of a mirrored source (`access: "members"`) is private, and so is each
+followed channel whose copies a source of private channels read by the whole namespace
+(`access: "namespace"`) does not keep (`slack_follow.holds_copies`): one it waits to read
+until its members are told, one the follow limit left out before it was read, one an
+older source reads, which may be a channel that source's members alone read, and one
+stopped. Every other channel shows to every reader of the namespace, counted over every
+copy (`catalog_card.private_item`, which the catalogue's item rows take too). A private
+channel with no copies yet admits no member, so only the two kinds of administrator see
+it. The administrator's fields are an allow-list (`listing_visibility.NAME_ONLY_FIELDS`):
+a field added to a channel's entry later reaches that administrator only once the list
+names it, so the read of the channel's members (`acl_state`: `ok`, `unread` or
+`members_over_limit`) reaches only a caller shown the channel in full. The follow item,
+and the follow block's patterns and channel names, of a source of private channels go to
+the two kinds of administrator alone; a member of one of its channels gets the counts.
+
+The counts are the catalogue's count rows: a namespace-wide source's from the namespace, a
+mirrored source's from its mirror, read once per answer after the request's mirror plan is
+prepared, which marks the request, only for a platform admin or a source the plan binds,
+in the private scope, each access list judged by `ReadPlan.admits`; the mirror's rows are
+read as the catalogue reads them (`catalog.read_mirrored`), and the answer's later
+statements keep its op's query tag. A listing past `knowledge_source_acl_stale_seconds`
+binds no source, so its copies admit nobody and the channel's `listing_state` reads
+`stale`. A count that cannot be read, or an access list the plan fails to judge, admits
+nobody and counts nothing (`container_counts_unread`). A mirrored source's state that
+cannot be read fails no answer: its channels show as its items name them, with no
+followed channel (`container_state_unread`). With sign-in off no list admits anyone and
+the grant check passes any role: every caller reads a namespace-read source of private
+channels as its administrator, as the update that confirms a waiting channel and the work
+list that names it do, and no caller is an administrator of a mirrored source (exception
+3), whose private channels are hidden. An agent that calls these ops through `loom_op`
+gets the answer the same caller gets over HTTP: the handlers apply the view, and the
+transport adds and removes nothing.
+
 ### The mirror
 
 A mirrored document is not stored in the source's namespace but in that namespace's
@@ -2523,6 +2570,11 @@ the public fallback. No reranking provider receives the provisional pools.
   Meet exports inside its private scope and files its state under the mirror; its pass
   counts (`turn`, `marker`, `section`, `pending`) and logs carry no mirror's figure, and
   source details and `knowledge.source.inspect` answer no counts for a mirrored source.
+  A search's live permission recheck (`recheck_permissions`) makes no metric call; its
+  `live.leg` audit rows are filed under the copy's mirror, and the gauge behind
+  `LoomPermissionRecheckFailing`, read on the supervisor lease holder, takes from them
+  only the share of failed rechecks by source kind, for a kind with at least 20 rechecks
+  in its 15 minutes, never a volume or an id.
 - **No scope reaches a mirror.** Every statement a request runs that reads a table
   holding mirror rows other than by a namespace the caller names leaves out the
   `acl-[0-9a-f]{24}` form; the workers named here are the exception, since they must
@@ -3946,11 +3998,12 @@ namespace only on a person's statement that its readers are the channels' audien
   followed channel stops after `ABSENT_LIMIT` syncs, its copies retired and read again
   if the app rejoins. Removing a deleted channel from the source retires its copies. A
   private-channel add refuses such a channel as `not_in_channel`.
-- **Who sees a private source's channels.** `knowledge.source.list` and `inspect` give a
-  platform admin each channel and item in full, a namespace admin each channel's
-  name-only fields (`slack_sources.shown_channels`) without a document count, and each
-  channel item's id with the follow item, and anyone else neither, with the follow
-  item's counts but no pattern and no skipped or overlapping channel's name.
+- **Who sees a private source's channels.** `knowledge.source.list`, `inspect` and the
+  channels and items an `update` answers show each channel per viewer
+  ([A private container in listings](#a-private-container-in-listings)): a member its
+  channels counted over the copies that admit it, a platform admin every channel, a
+  namespace admin the others by name and state alone, and anyone else nothing, with the
+  follow item's counts but no pattern and no skipped or overlapping channel's name.
 - **The switch and the restriction.** With `knowledge_slack_private_channels_enabled`
   off, or once the source's namespace is no longer restricted (or its classification
   cannot be read), neither a pass nor a requested turn runs a private source

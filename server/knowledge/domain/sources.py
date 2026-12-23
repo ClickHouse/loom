@@ -39,6 +39,8 @@ from server.tracker.domain.sources import SOURCE_NAME_RE
 # The kinds a source may be. Each has a config parser here and a probe in
 # `server.knowledge.app.source_probes`.
 KINDS = ("gdrive", "github", "linear", "notion", "recording", "slack")
+# The kind whose items are chat channels, each a container of its own copies.
+CHAT_KIND = "slack"
 
 # The shared-folder store's type of a folder: a folder, never a file the sync reads.
 _FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -1945,6 +1947,7 @@ __all__ = [
     "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
     "BUDGET_UNAVAILABLE",
+    "CHAT_KIND",
     "CHECKS_HELD_RECORDED",
     "CHECKS_HELD_SHOWN",
     "CUT_ABSENCE_CHECK",
