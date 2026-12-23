@@ -68,7 +68,7 @@ from server.core.read_envelope import SERVED_STATES, Coverage, continues, curren
 from server.insights.domain.audit_chain import MarkRemoved
 from server.knowledge.app import live_search
 from server.memory.app import read_batch, recall_credit, receipt_commit
-from server.memory.app.served_reads import reader, stack_keys
+from server.memory.app.served_reads import reader, served_hits, stack_keys
 from server.memory.domain.read_receipts import (
     CATALOG_CARD,
     CODE_CATCH_UP,
@@ -1221,9 +1221,9 @@ def _documents_and_copies(hits: Iterable[Any], namespace: str) -> list[Item]:
 
 
 def search_items(input: Any, out: Any) -> list[Item]:
-    """memory.search: the hits the answer returns, its taken-up hits with them, each
-    under the namespace that holds it."""
-    return _hit_items([*out.results, *getattr(out, "taken_up_results", ())], input.namespace)
+    """memory.search: the hits the answer returns, its taken-up hits and the caller's
+    private notes with them, each under the namespace that holds it."""
+    return _hit_items(served_hits(out), input.namespace)
 
 
 def ask_items(input: Any, out: Any) -> list[Item]:
@@ -1243,15 +1243,15 @@ def brief_items(input: Any, out: Any) -> list[Item]:
 
 
 def search_query_items(input: Any, out: Any) -> list[Item]:
-    """search.query: the hits its memory and knowledge sections kept, and the copies the
-    document hits list. The memory hits are the search's models (`_memory_hits`, one per
-    row of the section in its order), not the section's dumped rows, as many as the
-    section holds: a reply cut to its budget holds fewer (`_kept_view`)."""
+    """search.query: the hits its memory and knowledge sections kept, the caller's private
+    notes beside the memory hits, and the copies the document hits list. The memory hits
+    are the search's models (`_memory_hits`, one per row of the section in its order), not
+    the section's dumped rows, as many as the section holds: a reply cut to its budget
+    holds fewer (`_kept_view`)."""
     rows = (out.memory or {}).get("results") or []
     knowledge = [h for h in (out.knowledge or {}).get("results") or [] if isinstance(h, dict)]
-    return _hit_items(out._memory_hits[: len(rows)], input.namespace) + _documents_and_copies(
-        knowledge, input.namespace
-    )
+    hits = [*out._memory_hits[: len(rows)], *out._private_hits]
+    return _hit_items(hits, input.namespace) + _documents_and_copies(knowledge, input.namespace)
 
 
 def pack_items(input: Any, out: Any) -> list[Item]:
@@ -1310,9 +1310,11 @@ def knowledge_list_items(input: Any, out: Any) -> list[Item]:
 
 
 def memory_list_items(input: Any, out: Any) -> list[Item]:
-    """memory.list: each entry listed, at its version. A count or an unchanged poll lists
-    none."""
-    return [Item(LIST_ENTRY, input.namespace, e.memory_key, e.version) for e in out.entries]
+    """memory.list: each entry listed, at its version, a private note under the namespace
+    that holds it. A count or an unchanged poll lists none of the namespace's own."""
+    listed = [(input.namespace, e) for e in out.entries]
+    listed += [(out.private_namespace, e) for e in out.private_entries]
+    return [Item(LIST_ENTRY, ns, e.memory_key, e.version) for ns, e in listed]
 
 
 def memory_rows(keys_of: Callable[[Any, Any], Iterable[tuple[str, str]]]) -> ItemsOf:

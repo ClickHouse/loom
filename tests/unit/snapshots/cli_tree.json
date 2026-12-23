@@ -78235,7 +78235,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Emit a `{command, query, namespace, results, taken_up_results}` JSON envelope on stdout for agent pipelines (Aider, Continue, OpenCode, etc.); it also carries `namespaces_skipped`, `abstain`, `degraded` and `ignored_args` when the answer has them.",
+       "help": "Emit a `{command, query, namespace, results, taken_up_results}` JSON envelope on stdout for agent pipelines (Aider, Continue, OpenCode, etc.); it also carries `private_results`, `namespaces_skipped`, `abstain`, `degraded` and `ignored_args` when the answer has them.",
        "metavar": null
       }
      ]

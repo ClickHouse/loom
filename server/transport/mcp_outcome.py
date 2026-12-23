@@ -127,10 +127,10 @@ def found_nothing_usable(answer: Any) -> bool:
     result shows the request id of the call: a report with no target names that id
     (`knowledge.reports.submit`, `search`), and an MCP client reads no response header.
 
-    Neither the memory section (no hit, or it abstains) nor the knowledge section holds a
-    usable hit; or the memory section's retrieval risk is high; or the answer is
-    degraded. An answer whose shape is not the search's is false: a result with usable
-    hits pays no token for it."""
+    Neither the memory section (no hit, or it abstains, and no private note) nor the
+    knowledge section holds a usable hit; or the memory section's retrieval risk is high;
+    or the answer is degraded. An answer whose shape is not the search's is false: a result
+    with usable hits pays no token for it."""
     if not isinstance(answer, dict):
         return False
     memory = answer.get("memory")
@@ -140,7 +140,8 @@ def found_nothing_usable(answer: Any) -> bool:
     degraded = answer.get("degraded")
     if memory.get("retrieval_risk") == "high" or (isinstance(degraded, list) and degraded):
         return True
-    return (not memory_hits or memory.get("abstain") is True) and not knowledge_hits
+    used = memory_hits and memory.get("abstain") is not True
+    return not (used or memory.get("private_results") or knowledge_hits)
 
 
 # The code a search answers a page handle with that is unknown, expired, of a version

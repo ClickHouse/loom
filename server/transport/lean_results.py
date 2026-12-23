@@ -843,7 +843,8 @@ def lean_search_result(
         return out
     past = isinstance(coverage, dict) and coverage.get("clock") is not None
     full_hits = (payload.get("memory") or {}).get("results") or [] if past else []
-    for i, h in enumerate(mem.get("results") or []):
+    # A private note is trimmed as a memory hit is. An answer for another time has none.
+    for i, h in enumerate([*(mem.get("results") or []), *(mem.get("private_results") or [])]):
         if not isinstance(h, dict):
             continue
         for k in SEARCH_HIT_DROP:

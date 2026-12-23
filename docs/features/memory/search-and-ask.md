@@ -277,6 +277,25 @@ says what taking a namespace up is).
 `memory.ask`, `memory.search_trace`, `search.query` and the other operations with a
 `namespace_scope` answer 422 to it.
 
+`private_results` holds up to three of the caller's own
+[private notes](../../architecture/security.md#private-notes) about the addressed namespace,
+whatever the `namespace_scope`. Each carries `private: true`, `private_to`, the caller's own
+`namespace` and its `author`.
+
+- **Only their owner is answered them.** Anybody else's answer is the one it would be with
+  no note written, and has no such field. Neither has the answer to a caller who has none,
+  to a later `page`, or to a search at another time.
+- **The namespace's results do not move.** `results`, their counts, their verdict and
+  `coverage` are those of the same search without the notes. A note that `all_mine` found
+  is in `results` with the same two fields and is not listed twice.
+- **Its bounds.** The notes are read as a taken-up namespace is: beside the search, by
+  similarity alone, over the threshold of the caller's own namespace, adding at most 300 ms.
+  A read that fails or is slow answers none, and `degraded` says
+  `memory.search: private_notes_unread`. The filters of the request hold but `agent`: a note
+  is the person's, whichever agent saved it.
+- **Where it is recorded.** The served counters and the read receipts of a note are those of
+  the caller's own namespace.
+
 #### Reviewed rows only
 
 `reviewed_only: true` keeps a memory row only when a person other than its writer
@@ -660,7 +679,8 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 The SDK returns a `MemorySearchResult`: a list of `MemorySearchHit` with the envelope
 (`abstain`, `abstain_code`, `retrieval_risk`, `pending_extraction`, `degraded`, `next`)
 as attributes. Under `namespace_scope="taken_up"` the hits of the taken-up namespaces are
-in its `taken_up_results`, apart from the list. Over HTTP it is `POST /v1/memory.search`;
+in its `taken_up_results`, apart from the list, and the caller's private notes in its
+`private_results`. Over HTTP it is `POST /v1/memory.search`;
 from a terminal, `loom memory-search --namespace support --query "deploy window"`.
 
 ## `memory.search_trace`

@@ -1324,7 +1324,7 @@ def _emit_event(
         memory_key=memory_key,
         impersonated_by=acting_party(_current_auth()),
         raw_args=filed,
-        result=result,
+        result=private_notes.team_part(result),
         error=error,
         keep_error_message=ledger_keeps_error_message(op.name),
         keep_result_names=ledger_keeps_result_names(op.name),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -42,7 +43,7 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
-from server.memory.app import scope_ended, serve_line
+from server.memory.app import private_notes, scope_ended, serve_line
 from server.memory.app.code_state import read_states, set_states, wants_states
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
@@ -235,13 +236,15 @@ class MemoryIdFilter(TypedDict):
     states an `instruction_state` matches (None = no such filter), the id prefix a
     `marker` names ('' = none), the scope `applies` asks for ('' = any) and, for
     `applies="ended"`, the session lineages that ended and the merged branches as (repo
-    tag, branch tag, merged at)."""
+    tag, branch tag, merged at); and the tag of the private notes listed (None = every
+    row)."""
 
     ref_states: list[str] | None
     id_prefix: str
     applies: str
     ended_lineages: list[str]
     merged: list[tuple[str, str, datetime]]
+    private_tag: str | None
 
 
 # The ref states each `instruction_state` lists: a line a reviewer kept is still in the file.
@@ -282,6 +285,7 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
         "applies": input.applies,
         "ended_lineages": ended_lineages,
         "merged": merged,
+        "private_tag": private_notes.tag(input.private_to) if input.private_to else None,
     }
 
 
@@ -517,8 +521,50 @@ async def _handle_memory_list(
     return _project_entries(out, keep)
 
 
+# The private notes the first page of a team's list carries; `private_to` reads the rest.
+PRIVATE_ENTRIES = 50  # not a setting: an answer's bound, as the output model states it
+
+
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
-    """The memory.list op: `handle_memory_list`, with the code state of today's entries
+    """The memory.list op: `_listed`, and on the first page of today's list the caller's own
+    private notes about the namespace, listed beside it from their own under the same
+    filters. The team's part is the one every other caller gets, `unchanged` included."""
+    today = input.as_of is None and input.known_as_of is None and input.cursor is None
+    if input.offset or input.private_to or not today:
+        return await _listed(input)
+    unread = "", MemoryListOutput(entries=[], truncated=False)
+    reading = asyncio.create_task(
+        private_notes.beside("memory.list", _own_notes(input), unread), name="memory.list.private"
+    )
+    try:
+        out = await _listed(input)
+        notes = await reading
+    finally:
+        reading.cancel()
+    if notes is None:
+        return out
+    note_budget_shape("private")
+    home, page = notes
+    if page.total:
+        out._team_part = out.model_copy()
+        out.private_entries, out.private_total = page.entries, page.total
+        out.private_namespace = home if page.entries else ""
+    return out
+
+
+async def _own_notes(input: MemoryListInput) -> tuple[str, MemoryListOutput] | None:
+    """The caller's own namespace and its list of their private notes about
+    `input.namespace`; None for a caller who has none."""
+    to = await private_notes.held(input.org, input.namespace)
+    if to is None:
+        return None
+    # A note is the person's own, whichever of their agents saved it.
+    asked = {"namespace": to.home, "private_to": to.team, "agent": "*", "known_version": None}
+    return to.home, await _listed(input.model_copy(update={**asked, "limit": PRIVATE_ENTRIES}))
+
+
+async def _listed(input: MemoryListInput) -> MemoryListOutput:
+    """`handle_memory_list`, with the code state of today's entries
     (unless only their count is asked), and its session and branch entries off the
     request's line marked as ended when they are (`scope_ended.mark_ended`). Under
     `applies="ended"` every entry is: the filter listed only those. Only the op does both:
@@ -574,6 +620,7 @@ async def _list_counts(
         tuple(sorted(_served.items())),
         ids["id_prefix"],
         ids["applies"],
+        ids["private_tag"],
     )
     count_key = (
         input.org,

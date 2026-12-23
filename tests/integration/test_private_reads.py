@@ -1,0 +1,272 @@
+"""A person's private notes beside a team's own memories: `memory.search`, `memory.get`,
+`memory.list`, `memory.for_file` and `loom_search` addressed to the team show the caller's
+notes about it apart from its rows, and everybody else reads what they would without them,
+the team's call ledger included.
+
+The real operations, gates and handlers, served in this process (`_in_process.served`). Runs
+under both authorities (the `integration-postgres` job names the file). Skips without
+LOOM_CH_HOST."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from server.auth.jwt import mint_token
+from server.core import instances
+from server.core.ch import get_client
+from server.memory.app import read_batch
+from server.observability.events import get_emitter
+from server.transport.mcp_tools import PRIVATE_NOTES
+from tests.integration import _in_process
+from tests.integration.test_private_notes import ANN, HOME, TEAM, _Team
+from tests.integration.test_private_notes import team as team  # the fixture
+
+FILE = "src/pay/retry.py"
+RULE = "The payment retry limit is five attempts"
+NOTE = "The payment retry limit is five attempts because my old service melted at six"
+KEY = "note/retry-limit"
+READ_OF_THE_KEY = 2  # the place of the get in READS
+# The reads of a team, by name: the op and what it is asked.
+READS: dict[str, tuple[str, dict[str, Any]]] = {
+    "search": ("memory.search", {"query": RULE}),
+    "loom_search": ("search.query", {"query": RULE, "namespace_scope": "this"}),
+    "get": ("memory.get", {"agent": "helper", "memory_key": KEY}),
+    "list": ("memory.list", {"agent": "*"}),
+    "count": ("memory.list", {"agent": "*", "count_only": True}),
+    "for_file": ("memory.for_file", {"path": FILE}),
+}
+
+
+async def _rule(team: _Team) -> None:
+    await team.ok(
+        "bob",
+        "memory.set",
+        agent="helper",
+        memory_key="retry-limit",
+        value=RULE,
+        memory_type="semantic",
+        files=[FILE],
+    )
+
+
+async def _noted(team: _Team, **more: Any) -> dict[str, Any]:
+    out = await team.note(**{"memory_key": KEY, "value": NOTE, "files": [FILE], **more})
+    await _in_process.drain()
+    return out
+
+
+def _untimed(answer: Any) -> Any:
+    """`answer` without its durations, which differ between any two calls."""
+    if isinstance(answer, dict):
+        return {k: _untimed(v) for k, v in answer.items() if k.split("_")[-1] != "ms"}
+    return [_untimed(v) for v in answer] if isinstance(answer, list) else answer
+
+
+async def _reads(team: _Team, who: str) -> dict[str, str]:
+    """The text of each read's answer."""
+    return {
+        name: json.dumps(_untimed(await team.ok(who, op, **asked)), indent=1)
+        for name, (op, asked) in READS.items()
+    }
+
+
+async def _events(team: _Team, namespace: str) -> tuple[list[dict[str, Any]], list[int]]:
+    """What the call ledger holds of a namespace's reads, less what each cost: who asked
+    what and what the answer held (`out_*`); and the tokens of each answer."""
+    await get_emitter().flush_now()
+    await get_client().execute("SYSTEM FLUSH ASYNC INSERT QUEUE")
+    rows = await get_client().query_all(
+        "SELECT operation, memory_key, response_tokens, subject, success, args "
+        "FROM loom.agent_events WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND operation IN {ops:Array(String)} ORDER BY ts, operation",
+        params={"org": team.org, "ns": namespace, "ops": sorted({op for op, _ in READS.values()})},
+    )
+    for r in rows:
+        cost = ("out_ch_", "out_pg_", "out_stage_", "out_loop_")
+        r["args"] = {k: v for k, v in dict(r["args"]).items() if not k.startswith(cost)}
+    sizes = [int(r.pop("response_tokens")) for r in rows]
+    return [dict(r) for r in rows], sizes
+
+
+async def _same_as_before(team: _Team, who: str) -> None:
+    """Every read of `who` answers the same before and after Ann saves a note."""
+    await _rule(team)
+    before = await _reads(team, who)
+    await _noted(team)
+    shown = await _reads(team, "ann")
+    assert all(HOME in shown[name] for name in ("search", "loom_search", "get", "list", "for_file"))
+    after = await _reads(team, who)
+    for name, answer in before.items():
+        assert after[name] == answer, name
+
+
+async def test_a_teammate_gets_the_same_bytes_as_without_notes(
+    team: _Team, mint_test_token: Callable[..., str]
+) -> None:
+    team.tokens["cyd"] = mint_test_token(
+        org=team.org, subject="cyd@loom.test", roles=["viewer"], is_service_account=False
+    )
+    await _same_as_before(team, "cyd")
+
+
+async def test_a_namespace_admin_gets_nothing(team: _Team) -> None:
+    await _same_as_before(team, "bob")
+
+
+@pytest.mark.parametrize("token", ["her_bot", "tool"])
+async def test_a_bot_reading_for_the_owner_gets_nothing(team: _Team, token: str) -> None:
+    """The service account Ann created, and her token that does not reach her namespace."""
+    await team.ok("bob", "grants.create", subject=ANN, role="writer")
+    team.tokens["her_bot"] = mint_token(
+        "svc:helper", team.org, ["*"], ["writer"], creator=ANN, ttl_seconds=600
+    )
+    await _same_as_before(team, token)
+
+
+async def test_the_owner_gets_them_labelled(
+    team: _Team, mint_test_token: Callable[..., str]
+) -> None:
+    await _rule(team)
+    alone = {name: json.loads(answer) for name, answer in (await _reads(team, "ann")).items()}
+    await _noted(team)
+    seen = {name: json.loads(answer) for name, answer in (await _reads(team, "ann")).items()}
+    labelled = {"memory_key": KEY, "private": True, "private_to": TEAM}
+
+    memory = seen["loom_search"]["memory"]
+    for notes in (seen["search"].pop("private_results"), memory.pop("private_results")):
+        (note,) = notes
+        assert labelled.items() <= note.items()
+        assert (note["namespace"], note["fact_scope_label"]) == (HOME, "(private)")
+        assert note["author"] == f"human:{ANN}"
+    assert seen["search"] == alone["search"]
+    assert seen["loom_search"] == alone["loom_search"]
+
+    assert alone["get"]["found"] is False
+    assert {"found": True, "namespace": HOME, "private": True, "private_to": TEAM}.items() <= (
+        seen["get"].items()
+    )
+
+    (entry,) = seen["list"].pop("private_entries")
+    assert labelled.items() <= entry.items()
+    counted = {"private_total": 1}
+    assert seen["list"] == alone["list"] | counted | {"private_namespace": HOME}
+    assert seen["count"] == alone["count"] | counted
+
+    *rules, note = seen["for_file"]["hits"]
+    assert rules == alone["for_file"]["hits"]
+    assert labelled.items() <= note.items() and note["namespace"] == HOME
+    printed = seen["for_file"]["printed"][-1]
+    assert (printed["memory_key"], printed["binding"]) == (KEY, False)
+    assert printed["line"].startswith(f'- Your note (namespace "{HOME}", by ann')
+    assert "(private)" in printed["line"] and printed["line"] in seen["for_file"]["rendered"]
+
+    # The same label on a read of the home itself, and in the text an agent reads.
+    at_home = await team.ok("ann", "memory.get", namespace=HOME, agent="helper", memory_key=KEY)
+    assert (at_home["private"], at_home["private_to"]) == (True, TEAM)
+    listed = await team.ok("ann", "memory.list", namespace=HOME, agent="*", private_to=TEAM)
+    assert [e["memory_key"] for e in listed["entries"]] == [KEY]
+    # Over MCP a token's first namespace is the one its search is addressed to.
+    at_team = mint_test_token(
+        org=team.org, subject=ANN, namespaces=[TEAM, HOME], is_service_account=False
+    )
+    r = await team.http.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "loom_search", "arguments": READS["loom_search"][1]},
+        },
+        headers={
+            "Authorization": f"Bearer {at_team}",
+            "Accept": "application/json, text/event-stream",
+        },
+    )
+    result = r.json()["result"]
+    said = result["content"][0]["text"].split(PRIVATE_NOTES)[1]
+    assert said.startswith(f"\n  - [{KEY}] (ns={HOME}) (private) ") and NOTE in said
+    (note,) = result["structuredContent"]["memory"]["private_results"]
+    assert labelled.items() <= note.items() and "similarity" not in note
+
+
+async def test_another_teams_note_is_labelled_and_never_beside_this_team(team: _Team) -> None:
+    await _rule(team)
+    await _noted(team, namespace="payroll")
+    assert not any("private" in answer for answer in (await _reads(team, "ann")).values())
+    wide = await team.ok("ann", "memory.search", query=RULE, namespace_scope="all_mine")
+    note = next(h for h in wide["results"] if h["memory_key"] == KEY)
+    assert (note["private"], note["private_to"]) == (True, "payroll")
+    assert note["fact_scope_label"] == "(private)" and "private_results" not in wide
+
+
+async def test_the_teams_paging_and_totals_do_not_move(team: _Team) -> None:
+    for i in range(3):
+        await team.ok(
+            "bob",
+            "memory.set",
+            agent="helper",
+            memory_key=f"rule/{i}",
+            value=f"Rule number {i} of the payment service",
+            memory_type="semantic",
+        )
+    ask = {"agent": "*", "limit": 2}
+    before = await team.ok("ann", "memory.list", **ask)
+    await _noted(team)
+    first = await team.ok("ann", "memory.list", **ask)
+    notes = {k: first.pop(k) for k in ("private_entries", "private_total", "private_namespace")}
+    assert first == before and notes["private_total"] == 1
+    # A later page and a read of another time have no word of them.
+    later = await team.ok("ann", "memory.list", **ask, offset=2)
+    assert len(later["entries"]) == 1 and "private" not in json.dumps(later)
+    for op, asked in (
+        ("memory.list", ask),
+        ("memory.search", {"query": RULE}),
+        ("memory.get", {"agent": "helper", "memory_key": KEY}),
+    ):
+        then = await team.ok("ann", op, **asked, known_as_of=datetime.now(UTC).isoformat())
+        assert "private" not in json.dumps(then), op
+    # An unchanged poll of the team still carries them.
+    known = {"known_version": before["namespace_version"]}
+    polled = await team.ok("ann", "memory.list", **ask, **known)
+    assert polled["unchanged"] is True and polled["private_total"] == 1
+    # A note the team was given is no deleted note.
+    await team.ok("ann", "memory.move_to_team", memory_key=KEY)
+    await _in_process.drain()
+    gone = await team.ok("ann", "memory.list", agent="*", include_tombstoned=True)
+    assert KEY in [e["memory_key"] for e in gone["entries"]] and "private_total" not in gone
+
+
+async def test_receipts_are_filed_in_the_home(team: _Team, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
+    await _rule(team)
+    await _noted(team)
+    await _reads(team, "ann")
+    await _in_process.drain()
+    await read_batch._send_queued()
+    rows = await get_client().query_all(
+        "SELECT operation, groupUniqArray(namespace) AS filed FROM loom.read_receipts "
+        "WHERE org = {org:String} AND item_key = {key:String} GROUP BY operation",
+        params={"org": team.org, "key": KEY},
+    )
+    assert {r["operation"]: r["filed"] for r in rows} == {op: [HOME] for op, _ in READS.values()}
+
+
+async def test_the_teams_ledger_shows_no_difference(team: _Team) -> None:
+    await _rule(team)
+    await _reads(team, "ann")
+    await _noted(team)
+    before, sizes = await _events(team, TEAM)
+    await _reads(team, "ann")
+    after, sizes_after = await _events(team, TEAM)
+    # The note that answered a get is a read of the home.
+    assert after[len(before) :] == [r for r in before if r["operation"] != "memory.get"]
+    at_home, _ = await _events(team, HOME)
+    assert [r["operation"] for r in at_home] == ["memory.get"]
+    # A search's answer holds its durations, a few tokens more or less.
+    del sizes[READ_OF_THE_KEY]
+    assert sizes_after[len(before) :] == pytest.approx(sizes, abs=20)

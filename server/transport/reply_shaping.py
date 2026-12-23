@@ -37,7 +37,8 @@ from server.transport.reply_budget import Measure, without
 # holds it, its ref and the read that opens it, each where the hit has it; its
 # `source_class`, by which the prompt fence tells the text of a hit copied from outside
 # Loom or read live (`prompt_fence.fence_untrusted`); and a knowledge hit's linked items
-# and their cut, which only `expand` adds, as `knowledge.get` keeps its `graph`.
+# and their cut, which only `expand` adds, as `knowledge.get` keeps its `graph`. A memory
+# hit that is a person's private note says so.
 PROJECTION_ALWAYS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {
         "knowledge": frozenset(
@@ -46,7 +47,9 @@ PROJECTION_ALWAYS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
         "catalog": frozenset(
             {"source_uri", "namespace", "ref", "next", "type", "name", "source_class"}
         ),
-        "memory": frozenset({"memory_key", "namespace", "next", "source_class"}),
+        "memory": frozenset(
+            {"memory_key", "namespace", "next", "source_class", "private", "private_to"}
+        ),
         "conversations": frozenset({"ref", "namespace", "next", "source_class"}),
         # A tracker record: its kind and number in its tracker namespace, and its link.
         "tracker": frozenset({"namespace", "kind", "number", "url", "source_class"}),

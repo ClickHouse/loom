@@ -33,6 +33,7 @@ from server.memory.app.loom_search.fanout import (
     SERVED_LIVE_LEGS,
     SERVED_MEMORY_HITS,
     SERVED_PAST,
+    SERVED_PRIVATE_HITS,
     clears_floor,
     memory_section,
     search_sections,
@@ -125,6 +126,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     with private_work() if mirror_marked() else nullcontext():
         _record_gap_miss(plan, payload, cov)
         memory_hits = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
+        private_hits = payload.pop(SERVED_PRIVATE_HITS, [])
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         pasts = payload.pop(SERVED_PAST, [])
         # Last of all, so no linked item moves, adds or drops a hit.
@@ -156,6 +158,10 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         out._repo_namespace = plan.repo_namespace
         out._named = plan.named
         out._recent = recent
+        if private_hits:
+            out._private_hits = private_hits
+            memory = {k: v for k, v in out.memory.items() if k != "private_results"}
+            out._team_part = out.model_copy(update={"memory": memory})
         return out
 
 

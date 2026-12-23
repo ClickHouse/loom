@@ -109,6 +109,8 @@ _DERIVED = frozenset(
         "fact_branch",
         "fact_scope_label",
         "fact_scope_ended",
+        "private",
+        "private_to",
     }
 )
 
@@ -119,7 +121,8 @@ def parked_row(hit: Any) -> dict[str, Any]:
     kind, and under the Postgres authority what its check reads (`row_chunk`,
     `row_version`, `chunk_typed`). `code_state` holds a link state or none: a build that
     serves the page may not know another value. What a later page derives again (the use
-    guidance, `said_by`, `stage` and the scope) is not stored."""
+    guidance, `said_by`, `stage`, the scope and whether it is a private note) is not
+    stored."""
     if not hasattr(hit, "model_dump"):
         return {key: value for key, value in dict(hit).items() if key not in _DERIVED}
     out: dict[str, Any] = hit.model_dump(exclude=set(_DERIVED))

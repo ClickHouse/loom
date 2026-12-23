@@ -9,6 +9,7 @@ import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
+from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.errors import ValidationError
 from server.embedding import get_embedder
@@ -16,7 +17,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.app.search import date_window, pg_validation, taken_up, term_leg
+from server.memory.app.search import date_window, pg_validation, private, taken_up, term_leg
 from server.memory.app.search.context import SearchContext, entities_for
 from server.memory.app.search.evidence import _decorate_hits
 from server.memory.app.search.guidance import attach_search_guidance, hit_in_read_scope
@@ -745,6 +746,12 @@ def render_reader_block_again(out: MemorySearchOutput) -> None:
         out.reader_block, _ = _reader_block(out._reader_rows, out._settled_input)
 
 
+async def finish_beside(ctx: SearchContext, output: MemorySearchOutput) -> None:
+    """Join the reads of other namespaces the pass made beside its own, whose hits `output`
+    answers apart from its results: the taken-up ones and the caller's private notes."""
+    await gather_or_cancel(taken_up.finish(ctx, output), private.finish(ctx, output))
+
+
 async def _finish_search_output(
     ctx: SearchContext, _output: MemorySearchOutput, final_hits: list[_MemorySearchHit]
 ) -> None:
@@ -810,7 +817,7 @@ async def _finish_search_output(
     )
     _record_gap_miss(input, _output)
     _disclose_and_expose(ctx, _output)
-    await taken_up.finish(ctx, _output)
+    await finish_beside(ctx, _output)
     if _output.results:
         from server.memory.api.models_common import run_next_hint
 

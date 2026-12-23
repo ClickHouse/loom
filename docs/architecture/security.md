@@ -1914,6 +1914,25 @@ and the organisation's admins. The team's namespace never holds it
   `restricted`. A move that lands leaves one audit row in the team, which names the team's
   memory. A conversation the team's namespace records still holds what the person typed,
   which the answer says (`recorded_conversation_note`).
+- **What the reads show.** A read of the team by the note's owner carries their notes about
+  it apart from the team's rows: up to three in `memory.search` and `loom_search`
+  (`private_results`), up to 50 on the first page of `memory.list` (`private_entries`,
+  `private_total`), up to two after the rows of `memory.for_file`, and in `memory.get` one
+  under a key the team holds no row of. `private_notes.reach` decides who the owner is and
+  answers nobody for a service account, a token bounded to one user or session, one that
+  does not reach the person's own namespace, and a reply narrowed to an audience. For
+  everybody else the answer is, byte for byte, the one without notes. A note about another
+  team is not beside this one's rows: it is labelled where a read of the person's own
+  namespace meets it, and left out of the reads of taken-up namespaces.
+- **What such a read records.** Receipts and served counters go to the person's own
+  namespace. The team's ledger row counts the team's part of the answer
+  (`private_notes.team_part`): its keys, tokens and hits are those of a read without notes. A
+  `memory.get` that a note answered is filed in the person's own namespace. The row's latency,
+  statement counts and latency budget are those of the whole call.
+- **A slow or failed read.** The notes are read beside the team's rows and cut (300 ms, 500 ms
+  for `memory.for_file`): the answer is the team's and `degraded` says
+  `private_notes_unread`. That a person has no note about a team is kept for 30 s in each
+  server process, so a first note saved through another process can take that long to show.
 - **The move.** `memory.move_to_team` needs the writer role in both namespaces. The team's
   row, with the note's author, dates and expiry, and the note's tombstone go in one insert
   over the rows they were built from, so a failure leaves both namespaces as they were. The

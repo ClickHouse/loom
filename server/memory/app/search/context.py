@@ -128,6 +128,9 @@ class SearchContext:
     # The read of the caller's taken-up namespaces (`taken_up.launch`), None when the
     # request gets none; `taken_up.finish` joins it.
     taken_up: Any = None
+    # The read of the caller's own private notes (`private.launch`), None when the request
+    # gets none; `private.finish` joins it.
+    private: Any = None
     # The read of the namespaces the request's audience cut (`audience_count.launch`), None
     # when the search counts none; `audience_count.count` joins it.
     audience_count: Any = None

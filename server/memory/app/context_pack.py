@@ -1096,9 +1096,10 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
     """The guide and the newest pinned rows of `namespace`, listed as the home namespace's
     startup recall lists its own (`_startup_listing`): no high-sensitivity row, no
     transcript, no duplicate, superseded, proposed, lapsed, undecided, refuted or set-aside
-    row, none of another repository, inside the request's read scope. The limit therefore
-    counts `active` and `conflicted` rows only. A pin the request's repository already
-    carries in an instruction file is left out after the limit (`drop_stated`)."""
+    row, none of another repository, no private note, inside the request's read scope. The
+    limit therefore counts `active` and `conflicted` rows only. A pin the request's
+    repository already carries in an instruction file is left out after the limit
+    (`drop_stated`)."""
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
@@ -1110,6 +1111,7 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
         ident,
         pinned_only=True,
         limit=_OTHER_NAMESPACE_PINS,
+        private_tag="",
         **shape,
     )
     listed = [SimpleNamespace(row=pin, memory_key=pin.memory_key) for pin in pins]

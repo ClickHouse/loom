@@ -16378,6 +16378,8 @@ export interface MemoryAskInput {
 }
 
 export interface MemorySearchHit {
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -16709,6 +16711,8 @@ export interface MemoryBulkGetInput {
 
 export interface MemoryGetOutput {
   audience?: string | null;
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -16730,6 +16734,7 @@ export interface MemoryGetOutput {
   withheld?: "refused" | null;
   found: boolean;
   next?: string;
+  namespace?: string;
   coverage?: Coverage | null;
   unchanged?: boolean;
   memory_id?: string;
@@ -18009,6 +18014,8 @@ export interface MemoryForFileInput {
 }
 
 export interface MemoryForFileHit {
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -18947,6 +18954,7 @@ export interface MemoryListInput {
   cursor?: string | null;
   tags?: string[];
   tags_every?: boolean;
+  private_to?: string;
   contains?: string | null;
   marker?: string;
   instruction_state?: "" | "present" | "declined";
@@ -18960,6 +18968,8 @@ export interface MemoryListInput {
 }
 
 export interface MemoryListEntry {
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -19032,6 +19042,9 @@ export interface MemoryListOutput {
   coverage?: Coverage | null;
   next_cursor?: string | null;
   degraded?: string[];
+  private_entries?: MemoryListEntry[];
+  private_total?: number;
+  private_namespace?: string;
 }
 
 export interface MemoryLockInput {
@@ -19980,6 +19993,7 @@ export interface MemorySearchOutput {
   audience?: string | null;
   results: MemorySearchHit[];
   taken_up_results?: MemorySearchHit[];
+  private_results?: MemorySearchHit[];
   coverage?: Coverage | null;
   code_note?: string;
   reader_block?: string;

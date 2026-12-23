@@ -635,6 +635,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
+    asked._private_notes = True
     asked._parked = plan.parked
     return asked
 
@@ -776,9 +777,10 @@ class _MemorySection:
             found = await memory_with_repo_decisions(
                 _memory_input(plan), repo_namespace="" if page else plan.repo_namespace
             )
-        await drop_off_line_search_hits(
-            plan.org, memory_home(plan), found.results, plan.input.include_scoped
-        )
+        for hits in (found.results, found.private_results):
+            await drop_off_line_search_hits(
+                plan.org, memory_home(plan), hits, plan.input.include_scoped
+            )
         fanned = list(plan.namespaces_skipped)
         unread = list(dict.fromkeys([*fanned, *found.namespaces_skipped]))
         result = _searched(self.name, found, unread, "fanout_limit" if fanned else "scope_ceiling")
@@ -1303,6 +1305,8 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
                 # Said of the block as rendered here: the rows trimmed may hold every copy.
                 memory["reader_instructions"] = reader_instructions(fenced=fenced)
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
+        if payload["memory"].get("private_results"):
+            payload[SERVED_PRIVATE_HITS] = results["memory"].value.private_results
         payload[SERVED_APPLIED] = [
             a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
         ]
@@ -1490,6 +1494,8 @@ def _first_matched_by(section: Any) -> Sequence[str]:
 # models on the output (`SearchOutput._memory_hits`). The models ride in the payload, not
 # beside it, so a function that stands in for the fan-out returns sections alone.
 SERVED_MEMORY_HITS = "_memory_hits"
+# The same for the caller's private notes beside them (`SearchOutput._private_hits`).
+SERVED_PRIVATE_HITS = "_private_hits"
 # The same for the live legs the live section served (`SearchOutput._live_legs`).
 SERVED_LIVE_LEGS = "_live_legs"
 # The payload key of the request options the served sections served otherwise than sent,

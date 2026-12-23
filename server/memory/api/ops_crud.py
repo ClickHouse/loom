@@ -60,8 +60,8 @@ from server.memory.app.handlers import (
     handle_memory_clear,
     handle_memory_delete,
     handle_memory_delete_version,
-    handle_memory_get,
     handle_memory_get_by_id_op,
+    handle_memory_get_op,
     handle_memory_pin,
     handle_memory_touch,
     handle_memory_unpin,
@@ -81,6 +81,7 @@ from server.memory.app.update import handle_memory_update, handle_memory_update_
 from server.memory.app.verify import handle_memory_verify, verify_audit_subject
 from server.memory.app.write import handle_memory_set
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
+from server.operations.reply_shape import OFFSET, ReplyShape
 
 # ============================================================
 # Operation declarations
@@ -90,7 +91,7 @@ memory_get = Operation(
     name="memory.get",
     input_model=MemoryGetInput,
     output_model=MemoryGetOutput,
-    handler=records_receipts()(handle_memory_get),
+    handler=records_receipts()(handle_memory_get_op),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -180,6 +181,8 @@ memory_list = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # A cut takes the caller's private notes first, so the team's page keeps its room.
+    reply_shape=ReplyShape(kind="items", paths=("entries", "private_entries"), resume=OFFSET),
 )
 
 memory_keys = Operation(

@@ -23,6 +23,7 @@ from server.memory.app.search import (
     overlay,
     past_time,
     pg_validation,
+    private,
     review_filter,
     taken_up,
     term_leg,
@@ -55,6 +56,7 @@ from server.memory.app.search.output import (
     _select_served_hits,
     _serve_parked_page,
     _shape_final_hits,
+    finish_beside,
     render_reader_block_again,
 )
 from server.memory.app.search.plan import (
@@ -93,6 +95,7 @@ from server.memory.app.search.telemetry import (
 )
 from server.memory.app.search.vector_legs import _run_vector_legs
 from server.memory.app.search.verdict import _calibrate_final_hits, _verdict_after_guidance
+from server.memory.app.served_reads import served_hits
 from server.memory.domain.search_sql import reads_whole_namespace
 from server.observability import degradations, metrics
 
@@ -205,20 +208,25 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     bounded; the ops that search inside call `handle_memory_search`. A parked page serves
     kept hits and reads no vectors. The filters are judged as the read settles them: a
     `-` or empty user or session names none. A session or branch hit off the request's
-    line is labelled ended when it has (`scope_ended.mark_ended`), in `reader_block` too."""
+    line is labelled ended when it has (`scope_ended.mark_ended`), in `reader_block` too.
+    The caller's own private notes about the namespace come beside its hits (`private`)."""
     if not input.page:
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
             scan_ceiling.refuse_search(input.org, input.namespace)
+    input = input.model_copy()
+    input._private_notes = True
     # The memories the search withheld for the audience (`audience_count`).
     with coverage_tally.collect() as tally:
         out = await handle_memory_search(input)
-    hits = [*out.results, *(out.taken_up_results or [])]
+    hits = served_hits(out)
     if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
         render_reader_block_again(out)
     if out.coverage is None:  # an answer for another time carries its own
         out.coverage = _coverage(input, out, tally)
         metrics.record_coverage("memory.search", out.coverage)
+    if out.private_results:
+        out._team_part = out.model_copy(update={"private_results": []})
     return out
 
 
@@ -404,11 +412,11 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         #     stated_value_update. A resolved exact answer → tier-0 pinned.
         _summary_task = _launch_summary_leg(ctx)
         run.side_tasks = [_entity_boost_task, _summary_task]
-        # The taken-up namespaces, and those the audience cut, which are counted and never
-        # served, are read beside the home legs; `taken_up.finish` and `audience_count.count`
-        # join them.
+        # Other namespaces are read beside the home legs: `finish_beside` joins the served
+        # ones, `audience_count.count` those the audience cut, counted and never served.
         run.side_tasks += [
             taken_up.launch(ctx, run.taken_up_namespaces_task),
+            private.launch(ctx, run.private_reach_task),
             audience_count.launch(ctx, run.namespaces, run.audience_cut),
         ]
         _entity_summary_task = await _launch_entity_summary_leg(ctx)
@@ -440,8 +448,8 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         reread_result = await _consistency_reread(ctx, final_hits)
         if reread_result is not None:
             reread_result.top_k_ceiling = _top_k_ceiling
-            # The re-read pass credited what it serves; the taken-up read is this pass's.
-            await taken_up.finish(ctx, reread_result)
+            # The re-read pass credited what it serves; the reads beside it are this pass's.
+            await finish_beside(ctx, reread_result)
             return reread_result
 
         # Auto-touch: recall-usage events, if this reader is credited — for the pass that is
