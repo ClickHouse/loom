@@ -7,8 +7,8 @@ The receipt recorder lives with the memory plane's (`server.memory.app.read_rece
 which an op declaration of this plane may not import, so the handlers are wrapped here
 and the ops are declared with these. A unit's receipt (`code_unit`) names its id and the
 hash of its body the answer carries; a lesson's (`memory`) names the row at the revision
-the lesson read noted (`path_lessons`, `code_plane_reads.lessons_for_symbol`). A handler
-another op calls directly records nothing of its own.
+the lesson read noted (`path_lessons`, `code_plane_reads.lessons_for_symbol`), and at
+version 0 where none did. A handler another op calls directly records nothing of its own.
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ from server.code.app.why import handle_code_why
 from server.memory.app.read_receipts import keyed_items, records_receipts, run_decision_items
 from server.memory.domain.read_receipts import (
     CODE_UNIT,
-    MEMORY,
     RECEIPT_COVERAGE_MIGRATION,
     Item,
 )
@@ -46,12 +45,12 @@ def _unit_item(unit: Any, namespace: str) -> Item | None:
 
 
 def _lesson_items(lessons: Iterable[Mapping[str, Any]]) -> list[Item]:
-    """The memory rows `lessons` print, by key: each takes the revision its read noted."""
-    return [
-        Item(MEMORY, str(lesson["namespace"]), str(lesson["memory_key"]))
+    """The memory rows `lessons` print, by key: each at the revision its read noted, and
+    not recorded where none did (`keyed_items`)."""
+    return keyed_items(
+        (str(lesson.get("namespace") or ""), str(lesson.get("memory_key") or ""))
         for lesson in lessons
-        if lesson.get("namespace") and lesson.get("memory_key")
-    ]
+    )
 
 
 def unit_items(input: Any, out: Any) -> list[Item]:
@@ -69,9 +68,10 @@ def unit_items(input: Any, out: Any) -> list[Item]:
 
 def cited_items(input: Any, out: Any) -> list[Item]:
     """code.ask: each unit its answer cites, or was shown when it cites none
-    (`citations`), by id, in the index the answer was made on: a cached copy of another
-    namespace's answer (`_cited_namespace`, a release branch's of its trunk's) cites that
-    namespace's units. A citation carries no body hash."""
+    (`citations`), by id, in the namespace the handler names (`_cited_namespace`): the
+    trunk a release branch's cached copy was synthesized on, whose units it cites, when
+    the caller reads that trunk, else the namespace read. A citation carries no body
+    hash."""
     namespace = str(getattr(out, "_cited_namespace", "") or input.namespace)
     return [
         Item(CODE_UNIT, namespace, str(cited["unit_id"]), 0)
@@ -128,5 +128,10 @@ receipted_code_edit_context = _receipted(unit_items)(handle_code_edit_context)
 receipted_code_trace = _receipted(unit_items)(handle_code_trace)
 receipted_code_ask = _receipted(cited_items)(handle_code_ask)
 receipted_code_why = _receipted(why_items)(handle_code_why)
-receipted_code_catch_up = _receipted(catch_up_items)(handle_code_catch_up)
+# A call with `remember` moves the caller's position before its answer's receipts are
+# built, so it queues them as a write does: a refusal would leave the position moved and
+# the list unserved, and a retry from it would skip the pull requests.
+receipted_code_catch_up = _receipted(catch_up_items, writes=lambda input: input.remember)(
+    handle_code_catch_up
+)
 receipted_code_review_brief = _receipted(brief_items)(handle_code_review_brief)

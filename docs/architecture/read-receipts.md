@@ -77,7 +77,7 @@ Two things meet when a receipted op returns (`records_receipts` in
 | `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages` | the close rows the conflict check served as `peers`, a dry run's included                               | none: the check reads no version                                                                |
 
 An answer that names a stored row by key alone (a decision, an event, a related row, a
-write's close row) gives it the revision a read of the request noted, and where none did,
+code read's lesson, a write's close row) gives it the revision a read of the request noted, and where none did,
 a receipt at version 0 with no hash: the row was served, at a revision not recorded
 (`keyed_items`). A decision a brief stored, or a decision record read for a block, holds
 no version of its row. A write's receipts name what its conflict check showed the caller,
@@ -167,20 +167,21 @@ An answer that served from live legs names them, as served, off the wire (`_live
 on its model): `search.query` with `live` and `knowledge.search` with `live_sources`
 name the legs of their live section after the hit budget and the publication check, and
 `live.query` names the leg of each call it ran but one the reply budget refused
-(`reply_budget_too_small`). A `live.query` call whose rows the reply budget cut keeps the
-rest for its `next`, and its leg names only the rows its reply carries inline
-(`_first_rows`), as a cut of `search.query`'s live list does; a reduction's groups stand
-for every row its leg read. A page read of a stored result (`handle`) runs no leg and
-writes none. Each leg that
+(`reply_budget_too_small`). A `live.query` call whose rows the reply budget cut stores
+the rest in a handle for its `next`, and its leg names every row it read: the handle
+holds them for this caller alone, so a page read or a reduction of it (`handle`) runs no
+leg and writes none. A cut whose rest could not be stored names only the rows its reply
+carries inline (`_first_rows`), as a cut of `search.query`'s live list does; a
+reduction's groups stand for every row its leg read. Each leg that
 answered (`searched` or `partial`) leaves a `live_op` row and one
 `live_item` row for each hit it served. Each row names the leg's source (`source_id`,
 the registration), `leg` `live`, the credential mode, and the digest of the call
 (`op_digest`: of the operation and its parameters, or of an ad hoc statement's text);
 the `live_op` row also holds the number of hits the leg served and their bytes. A leg
 that was refused, skipped, cut off or unavailable read nothing and leaves none. A hit a
-reply budget's cut left out has no `live_item` row, and its leg keeps its `live_op` row,
-counting the hits the reply served and their bytes: the legs' hits, in order, are the
-answer's live list, so they are cut with it. Two calls of one operation with different
+reply budget's cut of a search's live list left out has no `live_item` row, and its leg
+keeps its `live_op` row, counting the hits the reply served and their bytes: the legs'
+hits, in order, are the answer's live list, so they are cut with it. Two calls of one operation with different
 parameters are two rows; one call made twice is one. A locator past 1,024 characters is
 stored as `sha256:` and its digest.
 
@@ -421,7 +422,8 @@ namespaces ([the op that lists receipts](#the-op-that-lists-receipts)).
   inspection commands' (`loom-cli-inspect`). A look at a skill is not a use of it
   ([skill packages](skills.md#reading-team-skills)).
 - **An item a reply budget's cut left out**, and every item of a reply the budget
-  refused (`reply_budget_too_small`).
+  refused (`reply_budget_too_small`). Rows of a `live.query` call that the cut stored in
+  a handle are not left out: the call's leg names them ([live legs](#live-legs)).
 - **A check of a quote** (`knowledge.citations.check`). It compares the quote with the
   cited document's text and answers a verdict: the answer carries no part of the
   document.
@@ -477,14 +479,14 @@ other receipt, the identity the transport recorded for its request included: pri
 work keeps what a read held out of logs, spans and metrics, and its receipt goes to
 [the private store](#the-private-store).
 
-Nineteen ops have no user or session field in their input: `knowledge.search`,
-`knowledge.get`, `knowledge.list`, `knowledge.grep`, `search.query`, `memory.get_by_id`,
+Nineteen ops have no session field in their input: `knowledge.search`, `knowledge.get`,
+`knowledge.list`, `knowledge.grep`, `search.query`, `memory.get_by_id`,
 `memory.for_file`, `skill.get`, `live.query`, `decision.pr_block`, `memory.inspect`, and
 the code reads `code.search`, `code.symbol`, `code.edit_context`, `code.trace`,
-`code.ask`, `code.why`, `code.catch_up` and `code.review_brief`, which have a user field
-and an agent field and no session field. The eleven others have no user field, and all
-but `search.query` have no agent field. A read through one of them is filed under the agent, user and session
-the request names: in its body over HTTP, and in the op's arguments over MCP (under
+`code.ask`, `code.why`, `code.catch_up` and `code.review_brief`. The eight code reads
+have a user field and an agent field; the eleven others have no user field, and all but
+`search.query` have no agent field. A read through one of them is filed under the agent,
+user and session the request names: in its body over HTTP, and in the op's arguments over MCP (under
 `loom_op`, the inner `arguments`; `_span_identity` in `server/transport/mcp_outcome.py`).
 An MCP request to one of the ten with no agent field that names no agent is filed under
 the agent of its connection, the one its op ledger row carries
@@ -1688,16 +1690,18 @@ at most once a minute for each table (`read receipts not committed to <table>`).
 Not every receipted op is covered alike. `memory.history`, `knowledge.grep`,
 `live.query`, the code reads, `decision.pr_block`, `memory.timeline`, `memory.related` and
 `memory.inspect` are receipted from `RECEIPT_COVERAGE_MIGRATION`
-(`364_receipt_coverage_gate.sql`) on, and an older release serves them with no receipt.
+(`366_receipt_coverage_gate.sql`) on, and an older release serves them with no receipt.
 While a live process is known to run one, a covered read of those ops queues its
 receipts as at `off`; once every live process runs this release it commits them, and
 with no recent read of the replica list it commits or is refused as any covered read is
 (`required_from` on `records_receipts`, `_commits_first`). A write that runs the conflict
-check (`memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages`) queues
-the receipts of its `peers` whatever the setting: the write has landed when they are
-built, and a refusal would not undo it. Its dry run
-(`dry_run` on `memory.set` and `memory.pin`) writes nothing, and commits them as a
-covered read does.
+check (`memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages`), and a
+`code.catch_up` that moves its caller's position (`remember`), never commits its
+receipts first: it queues them as an uncovered read does, and writes none while
+`read_receipts_enabled` is off. The write, or the position, has landed when they are
+built, and a refusal would not undo it; a refused catch-up would leave the position
+past pull requests it never served. A write's dry run (`dry_run` on `memory.set` and
+`memory.pin`) writes nothing, and commits them as a covered read does.
 
 A value other than `off` is refused at save with 409 `PRECONDITION_FAILED`, reason
 `fleet_not_ready`, until every live process runs the release that commits receipts

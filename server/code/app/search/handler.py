@@ -78,7 +78,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     org, ns = resolve_code_identity(input.org, input.namespace)
     out = await _single_search(input, org, ns, started)
     # The namespace the answer was read from, which the caller's input does not name for a
-    # repository group left with one member: its lessons and read receipts are that one's.
+    # repository group left with one member: its read receipts are that one's.
     out._served_namespace = ns
     return out
 

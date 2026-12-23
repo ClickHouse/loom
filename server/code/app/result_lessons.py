@@ -123,18 +123,16 @@ async def lessons_for(
     query: str = "",
     matched_symbols: dict[str, set[str]] | None = None,
     source: path_lessons.SourceSpans | None = None,
-    namespace: str = "",
 ) -> path_lessons.Lessons:
     """The completed lessons for the answer's top `paths`; none when off, narrowed,
     past the call's deadline, or unable to read the scope. `started` is the call's
-    monotonic start; `namespace` the code namespace the answer was read from, when the
-    input does not name it (`searched_namespace`)."""
+    monotonic start."""
     offered_paths = _result_paths(paths)
     if not (offered_paths and lessons_read(input)):
         return path_lessons.Lessons([])
 
     async def scope() -> tuple[str, list[str], str, bool]:
-        org, ns = common.resolve_code_identity(input.org, namespace or searched_namespace(input))
+        org, ns = common.resolve_code_identity(input.org, searched_namespace(input))
         trunk = memory_links.trunk_namespace(org, ns) or ns
         nss = await code_plane_reads.lesson_namespaces(org, ns, input.lesson_namespaces)
         # another repository's code namespace would bring its links to a same-named file
@@ -220,7 +218,6 @@ class WithLessons:
             query=query,
             matched_symbols=symbols,
             source=source,
-            namespace=searched_namespace(input, out),
         )
         out.lessons, out.lessons_left_out = code_lessons.validate_python(found.rows), found.left_out
         return out

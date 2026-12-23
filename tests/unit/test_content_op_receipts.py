@@ -14,7 +14,6 @@ import pytest
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import read_receipts as code_receipts
-from server.code.app import result_lessons
 from server.knowledge.app import grep
 from server.knowledge.store.document_grep import GrepKey, GrepRow
 from server.live.api.models import LiveCallResult, LiveHandleRef
@@ -77,7 +76,7 @@ def test_a_search_of_a_group_with_one_member_is_filed_under_that_member(
 ) -> None:
     """A repository group left with one indexed member is searched as that member: the
     answer names it (`_served_namespace`), which the input does not, and its units'
-    receipts, and the lessons read for its files, are filed there."""
+    receipts are filed there."""
     from server.code.app.search import handler
 
     group = CodeSearchInput(org="o", namespace="n", repo_group="g", query="q")
@@ -100,7 +99,6 @@ def test_a_search_of_a_group_with_one_member_is_filed_under_that_member(
     assert code_receipts.unit_items(group, out) == [
         Item(CODE_UNIT, "member", "u1", 0, sha256=OTHER_SHA)
     ]
-    assert result_lessons.searched_namespace(group, out) == "member"
 
 
 def test_a_cached_copy_of_the_trunks_answer_cites_the_trunks_units() -> None:
@@ -118,11 +116,18 @@ def test_a_cached_copy_of_the_trunks_answer_cites_the_trunks_units() -> None:
     assert code_receipts.cited_items(ask, own) == [Item(CODE_UNIT, "release", "u1", 0)]
 
 
-def test_code_ask_files_a_cached_copys_citations_under_the_namespace_they_are_in(
-    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+@pytest.mark.parametrize(("reads_trunk", "filed"), [(True, "trunk"), (False, "release")])
+def test_code_ask_files_a_cached_copys_citations_in_the_trunk_its_caller_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[list[dict[str, Any]]],
+    reads_trunk: bool,
+    filed: str,
 ) -> None:
     """Through the registered op: a hit on a release branch's copy of its trunk's answer
-    hands on the trunk the copy names, and the citations' receipts are filed there."""
+    files the citations' receipts in the trunk the copy names, whose units they are, when
+    the caller reads that trunk. The hit checked the branch alone, and a grant on a branch
+    need not reach its trunk, so a caller who cannot read it files them in the branch."""
+    from server.auth import authz
     from server.code.api.models_search import CodeAskInput
     from server.code.app import answers
     from server.code.app import ask as handler
@@ -155,22 +160,33 @@ def test_code_ask_files_a_cached_copys_citations_under_the_namespace_they_are_in
     monkeypatch.setattr(handler, "record_code_ask_cache", lambda **_kw: None)
     monkeypatch.setattr(handler, "schedule_code_trace", lambda **_kw: None)
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: None)
+    checked: list[str] = []
+
+    async def row_in_scope(_org: str, namespace: str, *_a: Any, **_kw: Any) -> bool:
+        checked.append(namespace)
+        return reads_trunk
+
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     question = CodeAskInput(org="o", namespace="release", question="q")
     out = _run(OPERATIONS_BY_NAME["code.ask"].handler, question)
-    assert (out.cache, out._cited_namespace) == ("hit", "trunk")
-    assert _receipts(written) == [_receipt(CODE_UNIT, "trunk", "u1", 0)]
+    assert (out.cache, out._cited_namespace, checked) == ("hit", filed, ["trunk"])
+    assert _receipts(written) == [_receipt(CODE_UNIT, filed, "u1", 0)]
 
 
-def test_a_lesson_its_read_did_not_note_has_no_receipt() -> None:
-    """A lesson names its row by key: it takes the revision the lesson read noted, and
-    with no note it is not recorded."""
+def test_a_lesson_takes_the_revision_its_read_noted_and_version_0_without_one() -> None:
+    """A lesson names its row by key, as every keyed item does (`keyed_items`): it takes
+    the revision the lesson read noted, and with no note it has a receipt at version 0,
+    not recorded."""
     out = CodeSearchOutput(results=[_code_unit(lessons=[])], route="hybrid")
     out.lessons = [{"memory_key": "k", "namespace": "n", "excerpt": "e", "path": "a.py"}]
     items = code_receipts.unit_items(CodeSearchInput(org="o", namespace="n", query="q"), out)
-    assert items[1] == Item(MEMORY, "n", "k")
-    assert receipts(items, {}) == [(items[0], Noted(0, OTHER_SHA))]
+    assert items[1:] == [Item(MEMORY, "n", "k"), Item(MEMORY, "n", "k", 0)]
+    assert receipts(items, {}) == [
+        (items[0], Noted(0, OTHER_SHA)),
+        (Item(MEMORY, "n", "k", 0), Noted(0)),
+    ]
     noted = _notes((MEMORY, "n", "k", Noted(7, SHA)))
-    assert receipts(items, noted)[1] == (Item(MEMORY, "n", "k"), Noted(7, SHA))
+    assert receipts(items, noted)[1:] == [(Item(MEMORY, "n", "k"), Noted(7, SHA))]
 
 
 def test_the_grep_scan_notes_each_text_it_read_at_its_rows_revision(
@@ -291,11 +307,14 @@ def test_live_query_hands_on_the_legs_of_the_calls_its_reply_answers() -> None:
     assert query._served_legs(legs, done) == (served, reduced)
 
 
-def test_a_live_call_cut_into_a_handle_receipts_the_rows_its_reply_carries() -> None:
-    """A call whose reply holds its first rows, the rest stored for its `next`, served
-    those alone: its leg counts them, their bytes and their hits."""
+def test_a_cut_live_call_receipts_the_rows_its_reply_or_its_handle_holds() -> None:
+    """A call whose reply holds its first rows, the rest stored in a handle for its
+    `next`, served every row its leg read to this caller; one whose rest could not be
+    stored served its first rows alone: its leg counts them, their bytes and their hits."""
     table = jsonrows.table_of([("region", "String")], [("eu",), ("us",), ("ap",)], exact=True)
     leg = _live_leg(table=table, rows=3, bytes=sum(table.sizes), locators=("a", "b", "c"))
+    handle = LiveHandleRef(id="h", expires_at=_NOW, bytes=9)
+    assert query._served_legs([leg], [_filled("c0", table, 0, handle=handle)]) == (leg,)
     (cut,) = query._served_legs([leg], [_filled("c0", table, 1)])
     assert (cut.rows, cut.bytes, cut.locators) == (1, table.sizes[0], ("a",))
     assert live_receipt_items([cut])[0].rows == 1

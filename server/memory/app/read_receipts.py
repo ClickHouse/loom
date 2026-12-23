@@ -479,7 +479,10 @@ class _KeepsSignature(Protocol):
 
 
 def records_receipts(
-    items_of: ItemsOf | None = None, *, required_from: int | None = None, writes: bool = False
+    items_of: ItemsOf | None = None,
+    *,
+    required_from: int | None = None,
+    writes: bool | Callable[[Any], bool] = False,
 ) -> _KeepsSignature:
     """Wrap an op's handler so each item of its answer (`items_of`) gets a receipt, and so
     does each live leg it served from. With no `items_of`, or one that answers None, the
@@ -489,10 +492,11 @@ def records_receipts(
     `required_from` is the gate migration of the first release that receipts the op:
     `audit_reads_required` waits on its receipts only once every live process is at it,
     since an older one serves the op with none (None: every release that honours the
-    setting receipts it). An op that `writes` receipts the rows its check compared the
-    write with, which queue after the answer whatever `audit_reads_required` says, since
-    refusing the reply would not undo the write; a dry run (`dry_run`) writes nothing and
-    is a read like any other (`_commits_first`)."""
+    setting receipts it). A call that `writes` (True, or a test of its input for an op
+    whose call changes state only when asked) queues its receipts after the answer
+    whatever `audit_reads_required` says, since refusing the reply would not undo the
+    change; a dry run (`dry_run`) writes nothing and is a read like any other
+    (`_commits_first`)."""
 
     def wrap[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitable[O]]:
         @functools.wraps(handler)
@@ -536,7 +540,9 @@ def records_receipts(
     return wrap
 
 
-def _commits_first(input: Any, required_from: int | None, *, writes: bool) -> bool:
+def _commits_first(
+    input: Any, required_from: int | None, *, writes: bool | Callable[[Any], bool]
+) -> bool:
     """Whether a call commits its receipts before its reply (`receipt_commit`): its caller
     is one `audit_reads_required` covers, the call reads (a write's answer queues its
     receipts, a dry run's commits them), and no live process is known to run a release
@@ -545,7 +551,8 @@ def _commits_first(input: Any, required_from: int | None, *, writes: bool) -> bo
     any covered read then."""
     if not receipt_commit.receipt_required(auth_context.current_auth()):
         return False
-    if writes and not getattr(input, "dry_run", False):
+    writing = writes(input) if callable(writes) else writes
+    if writing and not getattr(input, "dry_run", False):
         return False
     if required_from is None or not (live := instances.live_rows()):
         return True

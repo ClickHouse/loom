@@ -106,6 +106,7 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
 
     abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
     from server.code.app.answers import ask
+    from server.code.app.answers_cache import cited_namespace
 
     across, as_of, head = await _head_before(repo, org, ns)
     res = await ask(
@@ -220,6 +221,6 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         ),
         trace_run_id=trace_run_id,
     )
-    # The namespace whose units a cached copy's citations name, for their read receipts.
-    out._cited_namespace = res.reused_from
+    # The namespace the citations' read receipts are filed in.
+    out._cited_namespace = await cited_namespace(org, ns, res.reused_from)
     return out

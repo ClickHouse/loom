@@ -260,6 +260,25 @@ async def reuse_allowed(org: str, branch: str, trunk: str) -> bool:
         return False
 
 
+async def cited_namespace(org: str, ns: str, reused_from: str) -> str:
+    """The namespace whose units a served answer's citations name, for their read
+    receipts: the trunk a cached copy was synthesized on (`reused_from`) when the caller
+    reads it, else `ns`, the namespace it read. A later hit on a branch's copy checks the
+    branch alone, and a grant on a branch need not reach its trunk, so a receipt is filed
+    in the trunk only after its own check."""
+    if not reused_from or reused_from == ns:
+        return ns
+    try:
+        from server.auth.authz import row_in_scope
+        from server.operations.base import Role
+
+        reads = await row_in_scope(org, reused_from, Role.VIEWER, hides_answer=False)
+    except Exception as e:  # noqa: BLE001 — a receipt's namespace never fails the answer
+        logger.debug("code.ask trunk reach unread: %s", e)
+        reads = False
+    return reused_from if reads else ns
+
+
 async def _reuse_from_trunk(ctx: _AskCtx) -> _Lookup | None:
     """A release-branch namespace that misses reads its `embed_reuse_from` trunk's
     cache; the entry is served only when every cited and shown file hashes the same in

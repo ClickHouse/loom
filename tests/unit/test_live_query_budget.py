@@ -245,6 +245,29 @@ async def test_an_unstored_handle_leaves_the_cut_without_next(
     assert any("live_handle_unstored" in n for n in degradations.current())
 
 
+async def test_a_cut_stored_for_its_next_names_every_row_its_leg_read_for_receipts(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """An answer's read receipts are written from the legs it names (`_live_legs`). A cut
+    whose rest is stored in a handle names every row its leg read: the handle holds them
+    for this caller alone, and a page read of it runs no leg and names none. A cut whose
+    rest could not be stored names only the rows its reply carries."""
+    _serve(monkeypatch, engine, large=_rows(1000, 200))
+    out = await _ask(_call("large"))
+    [c] = out.calls
+    _previewed(c, held)
+    assert c.handle is not None and [leg.rows for leg in out._live_legs] == [1000]
+    page = LiveQueryInput(org="acme", handle=c.handle.id, offset=c.row_count)
+    with read_envelope.bind_budget(ReplyBudget(chars=40_000, bound_by="call")):
+        paged = await query.handle_live_query(page)
+    assert paged.calls[0].status == "ok" and paged.calls[0].row_count > 0
+    assert paged._live_legs == ()
+    held.fail = RuntimeError("insert refused")
+    out = await _ask(_call("large"))
+    [c] = out.calls
+    assert c.handle is None and [leg.rows for leg in out._live_legs] == [c.row_count]
+
+
 @pytest.mark.parametrize(("fleet", "bound"), [(False, 1 << 30), (True, 1024 * 1024)])
 async def test_no_handle_is_stored_behind_the_fleet_or_past_the_org_bound(
     monkeypatch: pytest.MonkeyPatch,

@@ -16272,9 +16272,10 @@ in ClickHouse as before.
      and listed row of `memory.timeline`, `memory.related` and `memory.inspect`, each
      decision `decision.pr_block`, `code.why`, `code.catch_up` and `code.review_brief`
      print, and each close row the conflict check of `memory.set`, `memory.pin`,
-     `memory.bulk_set` and `memory.set_from_messages` serves as `peers`; a `document` receipt for each document a `knowledge.grep` line was served
-     from; `live_op` and `live_item` receipts for the legs `live.query` served; and a
-     `code_unit` receipt for each unit of code `code.search`, `code.symbol`,
+     `memory.bulk_set` and `memory.set_from_messages` serves as `peers`; a `document`
+     receipt for each document a `knowledge.grep` line was served from; `live_op` and
+     `live_item` receipts for the legs `live.query` served, counting every row of a call
+     whose rest a cut stored in a handle; and a `code_unit` receipt for each unit of code `code.search`, `code.symbol`,
      `code.edit_context`, `code.trace` and `code.ask` serve or cite
      ([read receipts](read-receipts.md#kinds)). N-1 writes none of those rows. Over MCP
      both builds label `memory.history`, `memory.timeline`, `memory.related` and
@@ -16291,9 +16292,10 @@ in ClickHouse as before.
      committed, so N commits their receipts before the reply, and answers 503
      `read_receipts_unavailable` when it cannot, only once no live process is known to
      run below migration 366 (`RECEIPT_COVERAGE_MIGRATION`, `required_from` on
-     `records_receipts`); until then N queues them, as N-1 serves none. N's write queues
-     the receipts of its `peers` and is never refused for them, and its dry run commits
-     them as a covered read does. No gate holds the rollout, and a rollback
+     `records_receipts`); until then N queues them, as N-1 serves none. N's write, and a
+     `code.catch_up` with `remember`, queues its receipts while `read_receipts_enabled`
+     is on and is never refused for them, and a write's dry run commits them as a
+     covered read does. No gate holds the rollout, and a rollback
      has nothing to undo. `tests/unit/test_read_receipts.py`,
      `tests/unit/test_read_receipts_required.py`, `tests/unit/test_content_op_receipts.py`
      and `tests/unit/test_mcp_session_runs.py` check N's side; the mixed-version gate does

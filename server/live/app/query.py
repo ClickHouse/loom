@@ -871,17 +871,21 @@ def _served_legs(legs: Sequence[LegResult], done: Sequence[_Done]) -> tuple[LegR
     reply budget refused (`reply_budget_too_small`). A call that answers none of its rows
     drops its leg: a reduction whose rows could not be stored (`unavailable: budget`),
     whose handle was gone (`not_found: handle_not_found`) or whose statement stopped. A
-    call whose reply carries its first `inline` rows, the rest stored for its `next`,
-    keeps those alone (`_first_rows`), as a reply cut of `search.query`'s live list does;
-    a reduction's groups stand for every row its leg read. A leg that answered nothing
-    writes no receipt either (`live_receipt_items`)."""
+    call whose reply carries its first `inline` rows, the rest stored in a handle for its
+    `next`, keeps every row its leg read: the handle holds them for this caller alone, and
+    a page read or a reduction of it runs no leg and writes no receipt. A cut whose rows
+    could not be stored keeps its first `inline` rows alone (`_first_rows`), as a reply
+    cut of `search.query`'s live list does; a reduction's groups stand for every row its
+    leg read. A leg that answered nothing writes no receipt either
+    (`live_receipt_items`)."""
     filled = {d.base.id: d for d in done if d.refusal is None}
     served: list[LegResult] = []
     for leg in legs:
         d = filled.get(leg.id)
         if d is None:
             continue
-        served.append(leg if d.reduced is not None else _first_rows(leg, d.table, d.inline))
+        whole = d.reduced is not None or d.handle is not None
+        served.append(leg if whole else _first_rows(leg, d.table, d.inline))
     return tuple(served)
 
 

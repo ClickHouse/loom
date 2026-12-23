@@ -202,6 +202,30 @@ def test_a_write_queues_the_receipts_of_its_check_and_a_dry_run_commits_them(
     assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
 
 
+def test_a_catch_up_that_moves_the_position_queues_its_receipts(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bot's code.catch_up with `remember` waits on its receipts: its handler
+    has moved the caller's position by then, so a refusal would leave the list unserved
+    and a retry from the position would skip it. The same call without `remember` reads
+    and commits them first."""
+    from server.code.api.models_history import CodeCatchUpInput, CodeCatchUpOutput
+
+    ref = {"memory_key": "k", "namespace": "n"}
+    answer = CodeCatchUpOutput(
+        groups=[{"module": "m", "prs": [{"pr_number": 1, "decisions": [ref]}]}]
+    )
+    op = _registered(monkeypatch, "code.catch_up", answer)
+    catch_up = CodeCatchUpInput(org="o", namespace="n", remember=True)
+    bot = auth_shapes("b1")["own"]
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION)
+    assert _read(bot, op, catch_up) is answer
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
+    _read(bot, op, catch_up.model_copy(update={"remember": False}))
+    assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
+
+
 @pytest.mark.parametrize("table", [store.TABLE, store.PRIVATE_TABLE])
 def test_the_commit_is_a_waited_async_insert_under_a_majority_quorum(
     monkeypatch: pytest.MonkeyPatch, table: str
