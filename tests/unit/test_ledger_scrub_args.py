@@ -1,7 +1,7 @@
 """What a user erasure writes over the `args` map of a request ledger row: `<erased>` over
 every entry that names or digests what the call addressed, on the request side and the
-result side, and nothing over an entry under the name of a count, a flag, a mode or
-`source_id`."""
+result side, and nothing over an entry under the name of a count, a flag or a mode that no
+op fills with a text, a key or names, or under `source_id`."""
 
 from __future__ import annotations
 
@@ -9,9 +9,10 @@ import hashlib
 import json
 from collections.abc import Iterable
 from typing import Any, Literal
+from uuid import UUID
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from server.core.errors import ValidationError
 from server.core.request_work import RequestWork
@@ -30,7 +31,8 @@ from server.observability.event_args import (
     request_work_columns,
 )
 from server.observability.ledger import _error_args
-from server.operations.content import _scan, _Shape
+from server.operations import content
+from server.operations.content import EXTRA, _fields, _scan, _Shape
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -51,6 +53,7 @@ _DECIDED, _KIND, _ROLE, _MEMBER = (
 )
 _COMMIT = "0123456789abcdef0123456789abcdef01234567"
 _SOURCE = "made-up-source"
+_SCOPE, _CAUSE = "agent:u1", "made-up command"
 # What the calls send and are answered, the tags as one entry of a row holds them.
 _SENT = (
     _KEY,
@@ -65,6 +68,8 @@ _SENT = (
     _ROLE,
     _MEMBER,
     _COMMIT,
+    _SCOPE,
+    _CAUSE,
 )
 
 _CALLS: dict[str, dict[str, Any]] = {
@@ -81,6 +86,11 @@ _CALLS: dict[str, dict[str, Any]] = {
     "memory.ask": {"question": _QUERY},
     "live.source.set_spec": {"name": _MEMBER, "spec": {}},
     "memory.bulk_set": {"items": [{"memory_key": _KEY, "value": _VALUE}]},
+    "knowledge.vector_search_set": {
+        "vector_class": "conversations",
+        "scope": _SCOPE,
+        "method": "exact",
+    },
     # A call refused with a message that prints an address unquoted.
     "knowledge.bulk_add": {"entries": [{"source_uri": _ADDRESS, "content": _VALUE}] * 2},
 }
@@ -99,8 +109,12 @@ _ANSWERS: dict[str, Any] = {
     "memory.bulk_set": {"proposed": [_KEY]},
 }
 _REFUSED = "knowledge.bulk_add"
+_REFUSAL = ValidationError(f"entries name a source_uri more than once: {_ADDRESS}")
 # The row that sits in the private stream.
 _PRIVATE = "knowledge.get"
+# The row of a recall: the ledger adds what started it, a fixed word, and the cause its
+# client declared.
+_RECALL = "memory.search"
 
 
 def _args(op: str, user_id: str) -> dict[str, str]:
@@ -114,8 +128,9 @@ def _args(op: str, user_id: str) -> dict[str, str]:
         work = RequestWork(ch_statements=4, marked_sections=[f"team|{_ADDRESS}#intro"])
         args |= request_work_columns(work)
     if op == _REFUSED:
-        refusal = ValidationError(f"entries name a source_uri more than once: {_ADDRESS}")
-        args |= _error_args(refusal, keep_error_message=True)
+        args |= _error_args(_REFUSAL, keep_error_message=True)
+    if op == _RECALL:
+        args |= {"recall_trigger": "error", "recall_cause": _CAUSE}
     return args
 
 
@@ -129,6 +144,7 @@ def _row(op: str, *, org: str = "org-a", user_id: str = "u1") -> dict[str, Any]:
         request_id=f"{org}/{user_id}/{op}",
         memory_key=_CALLS[op].get("memory_key", ""),
         success=op != _REFUSED,
+        error_code=_REFUSAL.code if op == _REFUSED else "",
         args=_args(op, user_id),
     )
 
@@ -146,9 +162,10 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a row a user erasure selects keeps, in any column, a key, a prefix, an
-    address, a tag, an id, a decided outcome, a chosen kind or role, a member name or a
-    commit its call sent or was answered, or a SHA-256 of one; when the message of its
-    failed call stays; when a count, a flag, a status, an error class or the entry under
+    address, a tag, an id, a decided outcome, a chosen kind or role, a member name, a
+    commit, the agent of a scope or the cause of a recall its call sent or was answered,
+    or a SHA-256 of one; when the message of its failed call stays; when a count, a flag,
+    a status, an error class, an error code, what started a recall or the entry under
     `source_id` of that row is rewritten or an empty entry is filled; or when a row of
     another user or another org changes."""
     rows = [_row(op) for op in _CALLS]
@@ -168,6 +185,7 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
     assert before["org-a/u1/decision.record"]["args"]["outcome"] == _DECIDED
     assert before["org-a/u1/memory.ask"]["args"]["out_premise_conflict"] == _KEY
     assert _ADDRESS in before[f"org-a/u1/{_REFUSED}"]["args"]["error"]
+    assert before[f"org-a/u1/{_REFUSED}"]["error_code"] == _REFUSAL.code != ""
 
     async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
         return 0
@@ -195,7 +213,14 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
             "out_version": ERASED,
         },
         "memory.get": {"_sha256": ERASED, "memory_key": ERASED},
-        "memory.search": {"_sha256": ERASED, "query": ERASED, "top_k": "5"},
+        # What started the recall stays beside its rewritten cause.
+        "memory.search": {
+            "_sha256": ERASED,
+            "query": ERASED,
+            "top_k": "5",
+            "recall_trigger": "error",
+            "recall_cause": ERASED,
+        },
         "memory.list": {"_sha256": ERASED, "prefix": ERASED},
         # The entry under `source_id` and the counts of the request's work stay as written
         # beside the rewritten addresses.
@@ -216,6 +241,7 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
         "memory.ask": {"_sha256": ERASED, "question": ERASED, "out_premise_conflict": ERASED},
         "live.source.set_spec": {"_sha256": ERASED, "name": ERASED, "out_removed": ERASED},
         "memory.bulk_set": {"_sha256": ERASED, "items": "1", "out_proposed": ERASED},
+        "knowledge.vector_search_set": {"_sha256": ERASED, "scope": ERASED},
         _REFUSED: {"_sha256": ERASED, "error_class": "ValidationError", "error": ERASED},
     }
     assert erased.keys() == _CALLS.keys()
@@ -236,6 +262,8 @@ async def test_a_user_erasure_rewrites_what_each_row_addressed(
             digest = hashlib.sha256(value.encode()).hexdigest()
             for found in (value, digest, digest[:16]):
                 assert found not in stored, (op, found)
+    # The column that holds a failed call's code is none the step names.
+    assert after[f"org-a/u1/{_REFUSED}"]["error_code"] == _REFUSAL.code
     for request_id in ("org-a/u2/memory.set", "org-b/u1/memory.set"):
         assert after[request_id] == before[request_id], request_id
 
@@ -270,14 +298,15 @@ def test_the_scrub_list_follows_the_classification() -> None:
         "out_removed",
         "out_proposed",
         "as_of",
+        "scope",
     ):
         assert name in listed, name
     for name in (
         "source_id",
         "out_source_id",
         "top_k",
-        "scope",
         "error_class",
+        "recall_trigger",
         "out_status",
         "out_noop",
         "out_ch_statements",
@@ -299,92 +328,138 @@ _WORD = "a word of Loom's code, a stored state or the echo of the request's mode
 _MAP = "a map: a row holds one as numbers under names of Loom's code, or not at all"
 _LABEL = "a mode or a label of the client or the deployment by intent, as the call sent it"
 _AS_WRITTEN = "stays as written: the cost reports and a source's spend group by it"
-# The entries under a kept name that an op declares with a type that can hold text and
-# that the scrub leaves as written, each with what it holds.
-_REVIEWED: dict[str, str] = {
-    **dict.fromkeys(
-        (
-            "build",
-            "consumer",
-            "format",
-            "mid_model",
-            "mid_routes",
-            "rerank",
-            "route",
-            "scope",
-            "traffic_class",
-        ),
+# The entries under a kept name that the scrub leaves as written: what each holds, and the
+# ops whose field of that name, of a type that can hold text, was read to say so.
+_REVIEWED: dict[str, tuple[str, str]] = {
+    "build": (_LABEL, "ui.vitals"),
+    "consumer": (
         _LABEL,
+        "cost.record_turns cost.agent_summary ops.capabilities run.begin code.search code.ask "
+        "code.symbol code.edit_context code.callers code.callees code.impact code.test_gate "
+        "code.test_home code.bisect_candidates code.backport_gap code.backport_gaps "
+        "code.blame_range code.why code.catch_up code.branch.diff code.setting_facts "
+        "code.conventions code.symbol_history code.first_build code.coverage_claim "
+        "code.review_brief code.grep code.read code.tests_for code.files code.enclosing "
+        "code.outline code.verify code.verify_citations code.path_guards code.trace "
+        "code.context_pack code.examples code.history code.pr_check code.map code.outcome "
+        "code.index_status code.changed_paths code.repos code.index_errors code.recent_commits "
+        "code.coverage code.context_packs code.refresh code.scip_ingest code.scip_status "
+        "code.paths_ingest code.paths_status code.reindex code.calibrate code.coverage.watch "
+        "code.coverage.unwatch code.diagram code.hook_events code.rename_plan",
     ),
-    **dict.fromkeys(
-        (
-            "out_abstain_code",
-            "out_action",
-            "out_attribution_note",
-            "out_conflict_verdict",
-            "out_decision",
-            "out_deep_reason",
-            "out_format",
-            "out_grounding",
-            "out_mode",
-            "out_observation_date_source",
-            "out_on_expire",
-            "out_premise_verdict",
-            "out_reinforcement",
-            "out_route",
-            "out_route_reason",
-            "out_scope",
-            "out_segmenter",
-            "out_skipped_reason",
-            "out_status",
-        ),
+    "format": (_LABEL, "profile.render"),
+    "mid_model": (_LABEL, "memory.ask"),
+    "mid_routes": (_LABEL, "memory.ask"),
+    "out_abstain_code": (_WORD, "knowledge.search search.query"),
+    "out_action": (_WORD, "memory.apply"),
+    "out_attribution_note": (_WORD, "memory.ask"),
+    "out_conflict_verdict": (
         _WORD,
+        "memory.get memory.set memory.pin memory.update memory.update_by_id "
+        "memory.apply_everywhere",
     ),
-    **dict.fromkeys(
-        (
-            "out_coverage",
-            "out_prompt_blocks",
-            "out_reason_counts",
-            "out_rerank",
-            "out_sections",
-            "out_verdict_counts",
-        ),
-        _MAP,
+    "out_coverage": (_MAP, "knowledge.get knowledge.ingest_status"),
+    "out_decision": (_WORD, "memory.dedup_resolve knowledge.dedup_resolve"),
+    "out_deep_reason": (_WORD, "memory.ask"),
+    "out_format": (_WORD, "knowledge.get knowledge.ingest_status"),
+    "out_grounding": (_WORD, "memory.brief"),
+    "out_mode": (_WORD, "context.pack policy.list policy.check curator.status"),
+    "out_observation_date_source": (_WORD, "memory.set_from_messages"),
+    "out_on_expire": (_WORD, "memory.get memory.get_by_id"),
+    "out_premise_verdict": (_WORD, "memory.ask"),
+    "out_prompt_blocks": (_MAP, "memory.ask"),
+    "out_reason_counts": (_MAP, "knowledge.citations.check"),
+    "out_reinforcement": (_WORD, "memory.search"),
+    "out_rerank": (_MAP, "tracker.duplicate_check"),
+    "out_route": (_WORD, "code.search ui.vitals"),
+    "out_route_reason": (_WORD, "memory.ask"),
+    "out_sections": (_MAP, "context.pack code.review_brief tracker.answer"),
+    "out_segmenter": (_WORD, "memory.set_from_messages"),
+    "out_skipped_reason": (_WORD, "observe.record"),
+    "out_source_id": (
+        _AS_WRITTEN,
+        "knowledge.source.worker.commit knowledge.source.worker.renew "
+        "knowledge.source.worker_assign knowledge.source.worker_assign_preview "
+        "knowledge.source.worker_register knowledge.query_history.add live.source.add "
+        "live.source.rotate live.source.check live.source.approve",
     ),
-    "source_id": _AS_WRITTEN,
-    "out_source_id": _AS_WRITTEN,
+    "out_status": (
+        _WORD,
+        "memory.get memory.set memory.pin memory.get_by_id memory_schema.register "
+        "memory_schema.propose memory_schema.approve knowledge.source.worker.claim "
+        "knowledge.source.worker.commit knowledge.source.worker.put "
+        "knowledge.source.push_configure knowledge.source.push_status "
+        "knowledge.source.push_confirm decision.review namespace.join namespace.register_ontology "
+        "code.scip_status code.paths_status memory.user_corrections.accept",
+    ),
+    "out_verdict_counts": (_MAP, "knowledge.citations.check"),
+    "rerank": (
+        _LABEL,
+        "memory.search memory.search_trace knowledge.search search.query code.search code.ask",
+    ),
+    "route": (_LABEL, "ui.vitals"),
+    "source_id": (_AS_WRITTEN, "audit.reads"),
+    "traffic_class": (_LABEL, "cost.summary"),
 }
+
+# The leaves the content walk takes as holding no text, without the id type: a row holds
+# an id as the text the call sent.
+_NO_TEXT = tuple(leaf for leaf in content._NO_TEXT if leaf is not UUID)
 
 
 def _holds_text(annotation: Any) -> bool:
-    """Whether a field of this type can hold text, by the walk that classifies the content
-    of every op's answer: a number, a flag, a time, an enum, a `Literal`, a model, and an
-    optional or a list of those hold none; an alias is read as the type it names."""
+    """Whether a row can hold text of a field of this type, by the walk that classifies the
+    content of every op's answer, read more widely in two places: an id is text, and so is
+    a nested model a row holds as text, a `RootModel` or one that allows undeclared keys.
+    A number, a flag, a time, an enum, a `Literal`, any other model, and an optional or a
+    list of those hold none; an alias is read as the type it names."""
     shape = _Shape()
-    _scan(annotation, "", shape)
-    return shape.text
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(content, "_NO_TEXT", _NO_TEXT)
+        _scan(annotation, "", shape)
+    return shape.text or any(
+        issubclass(model, RootModel) or any(name == EXTRA for name, _, _ in _fields(model))
+        for model, _ in shape.models
+    )
 
 
-def _text_under_a_kept_name(models: Iterable[tuple[str, type[BaseModel]]]) -> set[str]:
-    """The row entries of the top-level fields of `models`, each (the prefix of its side,
-    model), that stand under a name the scrub keeps by classification and whose type can
-    hold text."""
+def _text_under_a_kept_name(
+    models: Iterable[tuple[str, str, type[BaseModel]]],
+) -> dict[str, set[str]]:
+    """The row entries of the top-level fields of `models`, each (op, the prefix of its
+    side, model), that stand under a name the scrub keeps by classification and whose type
+    can hold text, each with the ops that declare it."""
     kept = UNPLACED_ROW_KEYS | {"source_id"}
-    return {
-        prefix + name
-        for prefix, model in models
-        for name, field in model.model_fields.items()
-        if name in kept and _holds_text(field.annotation)
-    }
+    found: dict[str, set[str]] = {}
+    for op, prefix, model in models:
+        for name, field in model.model_fields.items():
+            if name in kept and _holds_text(field.annotation):
+                found.setdefault(prefix + name, set()).add(op)
+    return found
+
+
+def _unread(declared: dict[str, set[str]]) -> list[str]:
+    """Each field of `declared` whose entry the scrub leaves as written and that
+    `_REVIEWED` does not hold for its op."""
+    listed = set(memory_steps.ARGS_SCRUB_KEYS)
+    return sorted(
+        f"{entry} of {op}"
+        for entry, ops in declared.items()
+        if entry not in listed
+        for op in ops - set(_REVIEWED.get(entry, ("", ""))[1].split())
+    )
 
 
 def test_every_kept_name_an_op_declares_as_text_is_rewritten_or_reviewed() -> None:
     """Fails when the input or the output model of an op declares, under the name of a
     count, a flag or a mode or under `source_id`, a top-level field whose type can hold
-    text, unless the scrub rewrites its entry or `_REVIEWED` says what the entry holds; or
-    when `_REVIEWED` holds an entry the scrub rewrites or no op declares so. Whoever adds
-    such a field gives it a closed type, adds its name to `steps_memory._ARGS_NAMED`, or
-    reviews it here."""
+    text, unless the scrub rewrites its entry or `_REVIEWED` says what the entry holds and
+    names the op; or when `_REVIEWED` holds an entry the scrub rewrites or an op that
+    declares no such field. Whoever adds such a field gives it a closed type, adds its name
+    to `steps_memory._ARGS_NAMED`, or reads what the op puts in it and names the op here."""
+
+    class Word(RootModel[str]):
+        pass
 
     class MadeUp(BaseModel):
         top_k: str
@@ -392,15 +467,29 @@ def test_every_kept_name_an_op_declares_as_text_is_rewritten_or_reviewed() -> No
         limit: int | None = None
         mode: Literal["a", "b"] = "a"
         memory_key: str = ""
+        # An id and a model a row holds as text, under kept names.
+        offset: UUID | None = None
+        order: Word | None = None
+        # A name `_REVIEWED` holds for other ops on each side, and one the scrub rewrites.
+        format: str = ""
+        scope: str = ""
 
-    sides = [("", MadeUp), (RESULT_PREFIX, MadeUp)]
-    assert _text_under_a_kept_name(sides) == {"top_k", "out_top_k", "depth", "out_depth"}
+    made_up = _text_under_a_kept_name([("made.up", "", MadeUp), ("made.up", RESULT_PREFIX, MadeUp)])
+    kept = ("top_k", "depth", "offset", "order", "format")
+    assert made_up.keys() == {p + n for n in (*kept, "scope") for p in ("", RESULT_PREFIX)}
+    assert _unread(made_up) == sorted(
+        f"{p}{n} of made.up" for n in kept for p in ("", RESULT_PREFIX)
+    )
     declared = _text_under_a_kept_name(
-        (prefix, model)
+        (op.name, prefix, model)
         for op in ALL_OPERATIONS
         for prefix, model in (("", op.input_model), (RESULT_PREFIX, op.output_model))
     )
-    listed = set(memory_steps.ARGS_SCRUB_KEYS)
-    assert sorted(declared - listed - _REVIEWED.keys()) == []
-    assert sorted(_REVIEWED.keys() & listed) == []
-    assert sorted(_REVIEWED.keys() - declared) == []
+    assert _unread(declared) == []
+    assert sorted(_REVIEWED.keys() & set(memory_steps.ARGS_SCRUB_KEYS)) == []
+    assert [
+        f"{entry} of {op}"
+        for entry, (_, ops) in _REVIEWED.items()
+        for op in ops.split()
+        if op not in declared.get(entry, set())
+    ] == []
