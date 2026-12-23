@@ -334,9 +334,8 @@ def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
 
 _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
 # The offline provider counts the bytes it was sent, stage timings included, so two orgs'
-# asks differ by a byte or two: the slack stays below the probe's 14-byte word.
+# asks differ by a few bytes; a gap of the probe's word or more is the word sent.
 _MODEL_INPUT = ".completion.usage.input"
-_MODEL_INPUT_SLACK = 8
 
 
 def _unsent(answer: httpx.Response, sent: Iterable[Any]) -> str:
@@ -364,7 +363,7 @@ def assert_invisible(
     """Fails when a read of any of `principals` names the probe's word, title, either of
     its addresses or the mark only a mirror copy's address ends with (`#<source id>`) in
     any value but an echo of one the call sent, or answers or counts other than the same
-    read of the control org (the model input within `_MODEL_INPUT_SLACK` bytes). The
+    read of the control org (the model input within fewer bytes than the word). The
     source id alone is no leak: the source list shows every reader its address prefix.
     Without `by_address` the reads of the copy's own address are left out: a copy shared
     org-wide or by link is served there to every reader its list admits, and hidden only
@@ -388,7 +387,7 @@ def assert_invisible(
             model_input = ours.pop(_MODEL_INPUT, 0), theirs.pop(_MODEL_INPUT, 0)
             assert ours == theirs, (principal.name, op, _differ(ours, theirs))
             gap = abs(model_input[0] - model_input[1])
-            assert gap <= _MODEL_INPUT_SLACK, (principal.name, op, model_input)
+            assert gap < len(probe.word), (principal.name, op, model_input)
 
 
 def assert_unnamed(probe: Probe, principals: Iterable[Principal]) -> None:
