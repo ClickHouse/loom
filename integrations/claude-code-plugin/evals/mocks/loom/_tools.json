@@ -247,6 +247,24 @@
             },
             "type": "array"
           },
+          "stage": {
+            "description": "`undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided.",
+            "enum": [
+              "",
+              "decided",
+              "undecided"
+            ],
+            "type": "string"
+          },
+          "only_for": {
+            "description": "Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without.",
+            "enum": [
+              "",
+              "session",
+              "branch"
+            ],
+            "type": "string"
+          },
           "entities": {
             "items": {
               "type": "string"

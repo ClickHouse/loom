@@ -350,7 +350,7 @@ async def test_a_clickhouse_restore_gets_the_journals_window_back_in_one_copy_an
     from server.core import pg
     from server.memory.store import pg_memory, restore_backlog
 
-    monkeypatch.setattr(cli_restore, "margin", lambda: timedelta(0))
+    monkeypatch.setattr(pg, "write_margin", lambda: timedelta(0))
     monkeypatch.setattr(pg_memory, "LATE_DELIVERY_S", 0)
     o = _Org(control_plane_url, mint_test_token)
     await o.set("u1", "kept", "the restored copy holds this one")
@@ -518,7 +518,7 @@ async def test_a_point_the_journal_does_not_cover_republishes_every_head(
     async def lacking(after: datetime) -> bool:
         return False
 
-    monkeypatch.setattr(cli_restore, "margin", lambda: timedelta(0))
+    monkeypatch.setattr(pg, "write_margin", lambda: timedelta(0))
     monkeypatch.setattr(pg_memory, "LATE_DELIVERY_S", 0)
     monkeypatch.setattr(restore_reconcile, "covers", lacking)
     o = _Org(control_plane_url, mint_test_token)
@@ -597,7 +597,7 @@ async def test_every_head_copies_the_document_of_its_content_and_leaves_a_parked
     async def lacking(after: datetime) -> bool:
         return False
 
-    monkeypatch.setattr(cli_restore, "margin", lambda: timedelta(0))
+    monkeypatch.setattr(pg, "write_margin", lambda: timedelta(0))
     monkeypatch.setattr(pg_memory, "LATE_DELIVERY_S", 0)
     monkeypatch.setattr(restore_reconcile, "covers", lacking)
     o = _Org(control_plane_url, mint_test_token)

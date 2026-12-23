@@ -18930,3 +18930,140 @@ async def test_expanded_links_show_nothing_of_a_copy_or_shadow_the_reader_cannot
         control = _linked_items.post(control_plane_url, owner, op, body)
         seen = _linked_items.linked_to(_linked_items.hit_of(hits(control), p))
         assert q in seen and copy.public_uri in seen and held not in seen, (op, seen)
+
+
+# ---- a memory's code state, from a repository not everyone who reads the memory reads ----
+
+
+def test_a_code_state_from_an_unreadable_repository_is_silent(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Two people read a memory whose code changed in a restricted repository, and one of
+    them reads the repository. Every read by key, by id and by list tells that one, and
+    answers the other as for the memory beside it that has no link: no code state, no
+    commit, no repository and no note of something left out."""
+    from server.code.app.index import repo_registry
+    from server.code.domain.index.remote import repo_tag
+    from server.core.ch import get_client
+    from server.memory.app.code_link_reads import memory_inputs
+    from server.memory.store import code_links
+
+    tag = uuid.uuid4().hex[:8]
+    org, ns, code_ns = unique_org("leak-code-state"), f"agent-{tag}", f"code-secret-{tag}"
+    name, commit = f"acme/secret-{tag}", uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+
+    async def register() -> None:
+        restricted = {"classification": "restricted", "join_policy": "closed"}
+        await repo_registry.insert_entry(
+            org=org,
+            namespace=code_ns,
+            repo=name,
+            branch="main",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="leakage-suite",
+            **restricted,
+        )
+        namespace = {
+            "org": org,
+            "namespace": code_ns,
+            "owner_email": "leakage-suite",
+            "description": "",
+            "active": True,
+            "kind": "code",
+            "visibility": "private",
+            "created_at": now,
+            "updated_at": now,
+            **restricted,
+        }
+        await register_rows(get_client(), [namespace])
+        grant = {
+            "org": org,
+            "namespace": code_ns,
+            "subject": "both@example.com",
+            "role": "viewer",
+            "granted_at": now,
+            "granted_by": "leakage-suite",
+            "revoked_at": None,
+            "version": 1,
+            "status": "active",
+        }
+        await grant_rows(get_client(), [grant])
+
+    _in_process.run(register)
+    registry_change_adopted(time.monotonic())
+
+    def person(subject: str, namespaces: list[str]) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=["writer"],
+            subject=subject,
+            is_service_account=False,
+        )
+
+    both, memory_only = person("both@example.com", [ns, code_ns]), person("one@example.com", [ns])
+    who = {"org": org, "namespace": ns, "agent": "a"}
+    ids: dict[str, str] = {}
+    for key in ("linked", "beside"):
+        body = {**who, "memory_key": key, "value": "`rotate` takes one key"}
+        body["tags"] = [repo_tag(repo_registry.remote_for(name))]
+        wrote = _post(control_plane_url, memory_only, "memory.set", body)
+        assert wrote.status_code == 200, wrote.text[:300]
+        ids[key] = wrote.json()["memory_id"]
+
+    async def link() -> None:
+        (head,) = await code_links.memory_heads(org, [ids["linked"]])
+        made_from = {c: head[c] for c in ("org", "namespace", "agent", "user_id", "memory_key")}
+        await code_links.insert(
+            [
+                code_links.link_row(
+                    **made_from,
+                    memory_id=ids["linked"],
+                    code_namespace=code_ns,
+                    path="src/vault.py",
+                    qualified_name="vault::rotate",
+                    state="changed",
+                    changed_since=commit,
+                    inputs_hash=memory_inputs(head, code_ns),
+                )
+            ]
+        )
+
+    _in_process.run(link)
+
+    def answers(token: str) -> tuple[str, dict[str, dict[str, Any]]]:
+        """What each read says of the two memories' code, by read and key, and the texts."""
+        texts: list[str] = []
+
+        def read(op: str, body: dict[str, Any]) -> dict[str, Any]:
+            r = past_rate_limit_sync(lambda: _post(control_plane_url, token, op, body))
+            assert r.status_code == 200, (op, r.text[:300])
+            texts.append(r.text)
+            assert "degraded" not in r.json(), (op, r.text[:300])
+            return r.json()
+
+        rows: dict[str, dict[str, Any]] = {}
+        for order in ("recency", "score"):
+            listed = read("memory.list", {**who, "sort_by": order})["entries"]
+            rows[order] = {e["memory_key"]: e for e in listed}
+        rows["bulk"] = read("memory.bulk_get", {**who, "memory_keys": list(ids)})["results"]
+        rows["get"] = {k: read("memory.get", {**who, "memory_key": k}) for k in ids}
+        rows["by_id"] = {
+            k: read("memory.get_by_id", {"org": org, "memory_id": i}) for k, i in ids.items()
+        }
+        code = ("code_state", "changed_since", "code")
+        return "\n".join(texts), {
+            name: {k: {f: row[f] for f in code if row.get(f)} for k, row in found.items()}
+            for name, found in rows.items()
+        }
+
+    _, told = answers(both)
+    for name, found in told.items():
+        assert found["linked"]["code_state"] == "changed", name
+        assert found["linked"]["changed_since"] == commit and found["beside"] == {}, name
+    text, silent = answers(memory_only)
+    assert silent == {name: {"linked": {}, "beside": {}} for name in told}
+    assert code_ns not in text and commit not in text and "vault" not in text

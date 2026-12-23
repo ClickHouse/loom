@@ -1950,6 +1950,7 @@ jobs:
           tests/integration/test_memory_by_id.py
           tests/integration/test_label_lapse_reads.py::test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads
           tests/integration/test_memory_bulk.py
+          tests/integration/test_memory_set_scope.py
           tests/integration/test_memory_pin.py
           tests/integration/test_memory_lock.py
           tests/integration/test_memory_precondition.py
@@ -2023,6 +2024,7 @@ jobs:
           tests/integration/test_pg_head_readers.py
           tests/integration/test_pg_key_rows_left.py
           tests/integration/test_memory_code_links_pg.py
+          tests/integration/test_list_code_state.py
           tests/integration/test_memory_code_link_cursors_pg.py
           tests/integration/test_code_link_view_drop_pg.py
           tests/integration/test_pg_content_keys.py

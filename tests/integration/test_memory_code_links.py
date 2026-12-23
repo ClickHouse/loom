@@ -238,11 +238,15 @@ async def _search(namespace: str, query: str, **kw: Any) -> dict[str, str]:
 
 
 async def _links(memory_id: str) -> list[dict[str, str]]:
-    from server.memory.app.code_link_reads import links_of
+    """The links a read serves for `memory_id` from its head, a deleted one's too."""
+    from server.memory.app.code_link_reads import served_link
+    from server.memory.app.code_state import page_states
     from server.memory.store.code_links import memory_heads
 
     heads = await memory_heads(ORG, [memory_id])
-    return [link.model_dump() for link in await links_of(ORG, heads[0])] if heads else []
+    rows = [h | {"memory_id": h["mid"], "content_sha256": h["sha"]} for h in heads[:1]]
+    states = await page_states(ORG, rows, within_s=None)
+    return [served_link(a).model_dump() for s in states.values() for a in s.links]
 
 
 async def _row(memory_id: str) -> Any:

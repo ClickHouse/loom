@@ -268,8 +268,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         + "\n\n**Other writes:** memory.lock guards a fact from change or deletion; "
         "memory.apply changes many.\n\n"
         "**Auto-tag** scope words: billing → tags=['billing']. " + REPOSITORY_MEMORY_TAGS + "\n\n"
-        "Do NOT save questions, code help, world knowledge, acknowledgements, "
-        "hypotheticals or your own echoes.\n\n"
+        "Do NOT save questions, code help, world knowledge, acknowledgements "
+        "or your own echoes.\n\n"
         "Writes land in ONE namespace (your home); pass "
         "`namespace=<name>` only to write elsewhere. Don't override "
         "`memory_type` (defaults `semantic`); use "
@@ -281,7 +281,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "deadline, a temporary state ('on call this week'), a rotating value: "
         "pass `ttl_seconds` AND `on_expire` (tombstone | demote | anonymize) "
         "in the SAME call — the expiry sweep applies it. Without "
-        "`on_expire` the row stops being current. " + REVIEW_RULE_WRITES
+        "`on_expire` the row stops being current. A one-off takes `only_for`, "
+        "an open idea `stage`. " + REVIEW_RULE_WRITES
     ),
     "memory.aggregate": (
         "Run a SQL aggregation over typed memory records (count, sum, "
@@ -859,8 +860,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.pin": (
         "WHAT: Save a standing fact and protect it. A pinned memory is never "
-        "evicted by a later conflicting write: the newer fact is stored beside "
-        "it and answers 409 PINNED_CONFLICT, and pinned rows rank ahead of "
+        "evicted by a later conflicting write: that write, whatever agent sends "
+        "it, answers 409 PINNED_CONFLICT, and pinned rows rank ahead of "
         "unpinned ones in file context. Same arguments as memory.set; pinned "
         "is forced on.\n"
         "WHEN: The user marks a fact as permanent or asks for it to be kept "
