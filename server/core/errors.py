@@ -236,9 +236,17 @@ class ValidationError(LoomServerError):
     read: the same answer whether the source does not exist or sits where the caller
     cannot read. `search.query` answers it with `reason` `sources_without_section` and
     `field` for `sources` or `kinds` sent with `sections` that hold no section they
-    filter (`knowledge`, `catalog`, or the live sources). A read that takes `fields`
-    answers it with `reason` `unknown_field`, `field` (the first unknown name sent),
-    `unknown_fields` and `known_fields` for a name the op does not serve, before any read.
+    filter (`knowledge`, `catalog`, or the live sources). With a link filter both answer
+    it with `reason` `relation_unknown` and `field` `linked_to.relations` or
+    `not_linked.relations` for a relation the addressed namespace does not register,
+    `link_filter_address` and `field` `linked_to.address` for an address no link can
+    name, `limit_exceeded`, `field`, `setting` `knowledge_links_traverse_max_nodes` and
+    `limit` for an item with more links, or more candidate documents holding a link,
+    than that setting, and `link_filter_candidates` and `field` `not_linked` for a search
+    with more candidate documents than one `not_linked` reads; the message names the
+    narrowing to send, and nothing was searched. A read that takes `fields` answers it with
+    `reason` `unknown_field`, `field` (the first unknown name sent), `unknown_fields` and
+    `known_fields` for a name the op does not serve, before any read.
     `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
     more document sets than `insights_doc_sets_max`, and with a search's refusals of a
     set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`

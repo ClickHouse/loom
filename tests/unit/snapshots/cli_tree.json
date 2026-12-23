@@ -57657,7 +57657,7 @@
            "choices_help": [
             {
              "dest": "status",
-             "help": "Print the namespace's method, the state of its index, the measured trade between the two methods and each vector class's default method (knowledge.vector_search_status).",
+             "help": "Print the namespace's method, the state of its index, the back-fill of its coded copy, the measured trade between the two methods and each vector class's default method (knowledge.vector_search_status).",
              "metavar": "status"
             },
             {

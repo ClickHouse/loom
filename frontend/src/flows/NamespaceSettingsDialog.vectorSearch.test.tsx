@@ -5,7 +5,8 @@
  *  the server's sentence under the control, and the state of an index is said in words.
  *  Under the state of a ready index, one line says what it is built of, when it was built
  *  and last verified, its parts and its dead rows, each from a field the status answers.
- *  A namespace whose method row says `ivf` shows its clusters in place of the state. */
+ *  A namespace whose method row says `ivf` shows its clusters in place of the state, and
+ *  one line says how far the namespace's coded copy has filled. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, within } from "../test/rtl";
@@ -184,6 +185,7 @@ const block = () => screen.getByRole("group", { name: "Document vector search" }
 const state = () => within(block()).getByRole("status");
 const button = (name: string) => within(block()).queryByRole("button", { name });
 const index = () => within(block()).queryByTestId("vector-search-index");
+const copyLine = () => within(block()).queryByTestId("vector-search-copy");
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -427,6 +429,27 @@ describe("NamespaceSettingsDialog document vector search", () => {
       expect(screen.getByLabelText(CONTROL)).toHaveTextContent(HNSW);
       expect(index()).toBeNull();
     }
+  });
+
+  // Fails when the copy line computes a figure of its own instead of printing the
+  // status's, when a copy that fills is read once and never again, or when a server that
+  // reports no copy gets a line.
+  it("a filling copy shows the status's progress figure and is read again until ready", async () => {
+    vi.useFakeTimers();
+    await open({
+      ...OFF,
+      vector_copy: { state: "backfilling", copied: 1_234_567, total: 2_939_445, progress: 41, started_at: ago(5) },
+    });
+    expect(copyLine()).toHaveTextContent("Vector copy: backfilling 41% (1,234,567 of 2,939,445 rows) since");
+    status = { ...OFF, vector_copy: { state: "ready", copied: 2_939_445, total: 2_939_445, progress: 100 } };
+    await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
+    expect(sent("knowledge.vector_search_status")).toHaveLength(2);
+    expect(copyLine()?.textContent).toBe("Vector copy: ready");
+    await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+    expect(sent("knowledge.vector_search_status")).toHaveLength(2);
+    cleanup();
+    await open(OFF);
+    expect(copyLine()).toBeNull();
   });
 
   // Fails when a ready index no search reads loses the line that explains the sentence

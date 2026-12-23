@@ -1098,6 +1098,20 @@ def _register_vector_budget_gauges(meter: Any) -> None:
         unit="{build}",
     )
 
+    def _copy_cb(_options: Any) -> Any:
+        from server.core.vectors.index.budget import copy_counts
+
+        return [Observation(n, attributes={"state": k}) for k, n in copy_counts().items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector_index.copy_namespaces",
+        callbacks=[_copy_cb],
+        description="Document namespaces by the state of their coded copy's back-fill after "
+        "the last pass: waiting for the upgrade gate, queued for a build slot, backfilling, "
+        "or ready, when searches rescore from the copy",
+        unit="{namespace}",
+    )
+
 
 def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
     """Invariants of the stored data, from the state probe."""

@@ -12518,6 +12518,8 @@ type KnowledgeSearchInput struct {
 	Date               Optional[string]        `json:"date,omitempty"`
 	Sources            *[]string               `json:"sources,omitempty"`
 	Kinds              *[]string               `json:"kinds,omitempty"`
+	LinkedTo           Optional[LinkedTo]      `json:"linked_to,omitempty"`
+	NotLinked          Optional[NotLinked]     `json:"not_linked,omitempty"`
 	TopK               *int64                  `json:"top_k,omitempty"`
 	NamespaceScope     *string                 `json:"namespace_scope,omitempty"`
 	Namespaces         *[]string               `json:"namespaces,omitempty"`
@@ -14639,6 +14641,15 @@ type LinkedRun struct {
 	Requirements Optional[[]LinkedRequirement] `json:"requirements,omitempty"`
 	Checks       Optional[[]CheckSummaryView]  `json:"checks,omitempty"`
 	Decisions    Optional[[]DecisionRow]       `json:"decisions,omitempty"`
+}
+
+// LinkedTo is a model used by Loom operations.
+type LinkedTo struct {
+	Address   string             `json:"address"`
+	Namespace Optional[string]   `json:"namespace,omitempty"`
+	Relations Optional[[]string] `json:"relations,omitempty"`
+	Direction *string            `json:"direction,omitempty"`
+	Authority *string            `json:"authority,omitempty"`
 }
 
 // LinksRequest is a model used by Loom operations.
@@ -20682,6 +20693,13 @@ type NodeCut struct {
 	Next      NextCall        `json:"next"`
 }
 
+// NotLinked is a model used by Loom operations.
+type NotLinked struct {
+	Relations []string `json:"relations"`
+	Direction string   `json:"direction"`
+	Authority *string  `json:"authority,omitempty"`
+}
+
 // NotLive is a model used by Loom operations.
 type NotLive struct {
 	Key          string           `json:"key"`
@@ -24793,6 +24811,8 @@ type SearchInput struct {
 	Date               Optional[string]        `json:"date,omitempty"`
 	Sources            *[]string               `json:"sources,omitempty"`
 	Kinds              *[]string               `json:"kinds,omitempty"`
+	LinkedTo           Optional[LinkedTo]      `json:"linked_to,omitempty"`
+	NotLinked          Optional[NotLinked]     `json:"not_linked,omitempty"`
 	Order              Optional[string]        `json:"order,omitempty"`
 	Recipe             *string                 `json:"recipe,omitempty"`
 	Bodies             Optional[string]        `json:"bodies,omitempty"`
@@ -28279,6 +28299,17 @@ type VectorClassDefault struct {
 	ExactTables *[]string `json:"exact_tables,omitempty"`
 }
 
+// VectorCopyStatus is a model used by Loom operations.
+type VectorCopyStatus struct {
+	State     string           `json:"state"`
+	Copied    *int64           `json:"copied,omitempty"`
+	Total     *int64           `json:"total,omitempty"`
+	Progress  *int64           `json:"progress,omitempty"`
+	StartedAt Optional[string] `json:"started_at,omitempty"`
+	ReadyAt   Optional[string] `json:"ready_at,omitempty"`
+	Reason    *string          `json:"reason,omitempty"`
+}
+
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip struct {
 	Namespace string `json:"namespace"`
@@ -28361,6 +28392,7 @@ type VectorSearchSetOutput struct {
 	Refusal         *string                         `json:"refusal,omitempty"`
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 	Ivf             Optional[VectorIvfStatus]       `json:"ivf,omitempty"`
+	VectorCopy      Optional[VectorCopyStatus]      `json:"vector_copy,omitempty"`
 	Changed         *bool                           `json:"changed,omitempty"`
 }
 
@@ -28404,6 +28436,7 @@ type VectorSearchStatusOutput struct {
 	Refusal         *string                         `json:"refusal,omitempty"`
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 	Ivf             Optional[VectorIvfStatus]       `json:"ivf,omitempty"`
+	VectorCopy      Optional[VectorCopyStatus]      `json:"vector_copy,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.

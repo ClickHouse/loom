@@ -23,7 +23,10 @@ checkout, `loom` first loads the `.env` in the working directory (or the file
 matters for provider keys: an embedding command run from a checkout without the
 key its embedder needs stops with an error that names the key, and writes nothing.
 A file it cannot read or decode, or with a value the environment refuses (a NUL
-byte), stops the command with exit code 2 and `✗ cannot load <file>: <error>`.
+byte), stops the command with exit code 2 and `✗ cannot load <file>: <error>`. `loom lite`
+and the Python SDK's commands skip that load: an SDK command reads its session, and Lite
+reads `loom.env` in its data directory (or the file `LOOM_ENV_FILE` names), which stops
+it the same way when it cannot be read or decoded.
 
 Commands fall into three kinds:
 
@@ -986,7 +989,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source live` | Read one selected resource of a worker source now, through your linked account; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--resource`, `--json` |
 | `loom knowledge source search` | Search up to three connected sources now, beside the namespace's documents, and print each source's hits and what happened to it; nothing is stored (knowledge.search). | `<query>`, `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--source`, `--top-k`, `--json` |
 | `loom knowledge vector-search` | A namespace's document vector search method, over a running server. |  |
-| `loom knowledge vector-search status` | Print the namespace's method, the state of its index, the measured trade between the two methods and each vector class's default method (knowledge.vector_search_status). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
+| `loom knowledge vector-search status` | Print the namespace's method, the state of its index, the back-fill of its coded copy, the measured trade between the two methods and each vector class's default method… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
 | `loom knowledge vector-search set` | Set the namespace's method. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<method>`, `--apply`, `--json` |
 | `loom knowledge schema-checks` | A namespace's schema checks, over a running server. |  |
 | `loom knowledge schema-checks list` | Print every schema check attached in the namespace with its state, then the count of each state (knowledge.schema_checks.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--state` |

@@ -8663,7 +8663,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
+        "linked_to": "",
         "machine_authored": "",
+        "not_linked": "",
         "page": "",
         "recheck_permissions": "",
         "reply_chars": "",
@@ -8748,9 +8750,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
+        "linked_to": "",
         "live_deadline_ms": "",
         "match": "",
         "namespaces": "",
+        "not_linked": "",
         "order": "",
         "recheck_permissions": "",
         "reply_chars": "",
@@ -25793,6 +25797,8 @@ class KnowledgeSearchInput(TypedDict, total=False):
     date: NotRequired[Optional[Literal["modified", "created"]]]
     sources: NotRequired[list[str]]
     kinds: NotRequired[list[str]]
+    linked_to: NotRequired[Optional["LinkedTo"]]
+    not_linked: NotRequired[Optional["NotLinked"]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     namespaces: NotRequired[list[str]]
@@ -25836,6 +25842,24 @@ class KnowledgeSearchInput(TypedDict, total=False):
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
+class LinkedTo(TypedDict, total=False):
+    "Keep only documents with a link to the item at `address`."
+
+    address: Required[str]
+    namespace: NotRequired[Optional[str]]
+    relations: NotRequired[Optional[list[str]]]
+    direction: NotRequired[Literal["out", "in", "both"]]
+    authority: NotRequired[Literal["strong", "all"]]
+
+
+class NotLinked(TypedDict, total=False):
+    "Keep only documents with no link of these relations."
+
+    relations: Required[list[str]]
+    direction: Required[Literal["out", "in", "both"]]
+    authority: NotRequired[Literal["strong", "all"]]
+
+
 class LiveSourceRef(TypedDict, total=False):
     "One connected source, by the namespace that holds it and its name."
 
@@ -25872,6 +25896,8 @@ class KnowledgeSearchBody(TypedDict, total=False):
     date: NotRequired[Optional[Literal["modified", "created"]]]
     sources: NotRequired[list[str]]
     kinds: NotRequired[list[str]]
+    linked_to: NotRequired[Optional["LinkedTo"]]
+    not_linked: NotRequired[Optional["NotLinked"]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     namespaces: NotRequired[list[str]]
@@ -29411,6 +29437,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
     ivf: NotRequired[Optional["VectorIvfStatus"]]
+    vector_copy: NotRequired[Optional["VectorCopyStatus"]]
     changed: NotRequired[bool]
 
 
@@ -29456,6 +29483,18 @@ class VectorIvfStatus(TypedDict, total=False):
     checked_recall_strict: NotRequired[Optional[float]]
     phase: NotRequired[str]
     detail: NotRequired[str]
+
+
+class VectorCopyStatus(TypedDict, total=False):
+    "The namespace's coded copy of its vectors, which searches rescore from once ready."
+
+    state: Required[Literal["waiting", "queued", "backfilling", "ready"]]
+    copied: NotRequired[int]
+    total: NotRequired[int]
+    progress: NotRequired[int]
+    started_at: NotRequired[Optional[str]]
+    ready_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
@@ -29520,6 +29559,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
     ivf: NotRequired[Optional["VectorIvfStatus"]]
+    vector_copy: NotRequired[Optional["VectorCopyStatus"]]
 
 
 class LearningsListInput(TypedDict, total=False):
@@ -42440,6 +42480,8 @@ class SearchQueryInput(TypedDict, total=False):
     date: NotRequired[Optional[Literal["modified", "created"]]]
     sources: NotRequired[list[str]]
     kinds: NotRequired[list[str]]
+    linked_to: NotRequired[Optional["LinkedTo"]]
+    not_linked: NotRequired[Optional["NotLinked"]]
     order: NotRequired[Optional[Literal["relevance", "recent"]]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
@@ -42512,6 +42554,8 @@ class SearchQueryBody(TypedDict, total=False):
     date: NotRequired[Optional[Literal["modified", "created"]]]
     sources: NotRequired[list[str]]
     kinds: NotRequired[list[str]]
+    linked_to: NotRequired[Optional["LinkedTo"]]
+    not_linked: NotRequired[Optional["NotLinked"]]
     order: NotRequired[Optional[Literal["relevance", "recent"]]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]

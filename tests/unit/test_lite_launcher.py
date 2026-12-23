@@ -1031,6 +1031,51 @@ def test_lite_reads_its_data_directorys_settings_not_the_start_directorys(
     assert lite._settings(args).assistant_model == "qwen3:8b"  # Lite's own default
 
 
+@pytest.mark.parametrize(
+    "content", [b"LOOM_ASSISTANT_MODEL=\xff\xfe\n", None], ids=["undecodable", "unreadable"]
+)
+def test_a_settings_file_lite_cannot_read_stops_it_naming_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    content: bytes | None,
+) -> None:
+    """An undecodable or unreadable `loom.env` refuses the start with a line naming the
+    file, as a settings value Lite refuses does: fails when the load's error ends Lite in
+    a traceback."""
+    monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    target = tmp_path / lite.SETTINGS_FILE
+    target.write_bytes(content or b"LOOM_ASSISTANT_MODEL=qwen3:4b\n")
+    if content is None:
+        if os.name == "nt" or os.geteuid() == 0:
+            pytest.skip("a mode bit stops no read here")
+        target.chmod(0)
+    assert lite._settings(argparse.Namespace(path=str(tmp_path))) is None
+    assert capsys.readouterr().err.startswith(f"✗ cannot load {target}: ")
+
+
+@pytest.mark.parametrize("encoded", [True, False], ids=["undecodable", "missing"])
+def test_a_settings_file_loom_env_names_stops_lite_with_its_own_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    encoded: bool,
+) -> None:
+    """A YAML file `loom.env` names in LOOM_SETTINGS_FILE that the load cannot use refuses
+    the start with the line that names that file: fails when Lite blames `loom.env`, which
+    decodes, or ends in a traceback."""
+    monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    monkeypatch.delenv("LOOM_SETTINGS_FILE", raising=False)
+    yaml_file = tmp_path / "settings.yaml"
+    if encoded:
+        yaml_file.write_bytes("version: 1\nsettings: {}\n".encode("utf-16"))
+    (tmp_path / lite.SETTINGS_FILE).write_text(f"LOOM_SETTINGS_FILE={yaml_file}\n")
+    assert lite._settings(argparse.Namespace(path=str(tmp_path))) is None
+    err = capsys.readouterr().err
+    assert err.startswith("✗ ") and str(yaml_file) in err
+    assert str(tmp_path / lite.SETTINGS_FILE) not in err
+
+
 def test_the_lite_command_puts_no_start_directory_env_file_in_its_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

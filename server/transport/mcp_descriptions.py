@@ -183,6 +183,14 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Also search the asker's connected sources, storing only hits a cut drops, briefly, "
         "for cut.next_live; default false."
     ),
+    ("loom_search", "linked_to"): (
+        "Only documents linked to an item: address, namespace, relations (a list), direction "
+        "(read from the address)."
+    ),
+    ("loom_search", "not_linked"): (
+        "Only documents with no link of relations (a list) in direction (read from the "
+        "document), both required."
+    ),
     (
         "loom_fetch",
         "source_uri",

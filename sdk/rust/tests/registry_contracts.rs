@@ -23641,6 +23641,11 @@ fn knowledge_vector_search_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_status:ivf"
     );
+    assert_eq!(
+        encoded["vector_copy"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_status:vector_copy"
+    );
 }
 #[test]
 fn knowledge_vector_search_set() {
@@ -23732,6 +23737,11 @@ fn knowledge_vector_search_set() {
         encoded["ivf"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_set:ivf"
+    );
+    assert_eq!(
+        encoded["vector_copy"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_set:vector_copy"
     );
     assert_eq!(
         encoded["changed"],
