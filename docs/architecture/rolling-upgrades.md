@@ -16010,14 +16010,19 @@ in ClickHouse as before.
 
 699. **The gate admits a person by a grant under their verified alias** (no migration; no
      wire change). N's grant map holds the verified aliases that tie a person
-     (`grant_cache.GrantMap`), so a grant stored under such an address admits the person
-     on N, while N-1 admits by none of them, which is narrower: while both serve, a
-     request N-1 answers refuses what N admits. N moves the org's grants watermark with
-     every alias write, and N-1 does not, so a removal or a proof N-1 writes reaches N's
-     cached grant maps within `grant_cache_ttl_seconds` (10 s), the bound of a change whose
-     watermark row was never written, not within `acl_watermark_poll_seconds`. Nothing is
-     stored, so a rollback needs no step. `tests/unit/test_gate_alias_grants.py` checks
-     N's side; the mixed-version gate does not check this rule.
+     (`grant_cache.GrantMap`) and folds the rows stored under them into its ranks, and
+     N-1 reads none of those rows, so while both serve the builds differ both ways. A
+     live grant under such an address admits the person on N and not on N-1: a request
+     N-1 answers refuses what N admits. Any row under the address caps a token's claim
+     on its namespace on N at the row's live rank, 0 for a revoked or pending row
+     (`authz.claim_cap` reads `GrantMap.rank`), while N-1 lets the claim stand as minted
+     where the person holds no other row there: a request N-1 answers admits what N
+     refuses. N moves the org's grants watermark with every alias write, and N-1 does
+     not, so a removal or a proof N-1 writes reaches N's cached grant maps within
+     `grant_cache_ttl_seconds` (10 s), the bound of a change whose watermark row was
+     never written, not within `acl_watermark_poll_seconds`. Nothing is stored, so a
+     rollback needs no step. `tests/unit/test_gate_alias_grants.py` checks N's side; the
+     mixed-version gate does not check this rule.
 
 700. **A decision purge prunes the names only its rows held** (no migration, no stored
      form): N's decision purge, which a speaker erasure, a document's removal for privacy
@@ -16238,7 +16243,109 @@ in ClickHouse as before.
      `tests/integration/test_session_run_ledger_live_ch.py` check N's side; the
      mixed-version gate does not check this rule.
 
-708. **An erasure rewrites the `args` entries of a ledger row by the list of the build
+708. **A native source's pause** (`365_source_pause_gate.sql`, no statement;
+     `sources.SOURCE_PAUSE_MIGRATION`). N's `knowledge.source.update` takes `paused` for
+     a native source from a namespace admin and keeps it as `paused: true` in the row's
+     `options_json`, beside the crawl selectors for a crawl source. While it holds, N
+     starts no sync turn, probe, store check or turn backfill of the source, renews none
+     of its change-notification channels, answers a live search or fresh read of it
+     `unavailable`, and leaves a sync request or a delivery in its sync state with no
+     request marker. N-1 reads the key as nothing: it syncs the source and calls its
+     upstream as before, reads a crawl source's options as no selectors (its crawl
+     authority refuses it, so it is not synced), and its rewrite of a native row's
+     options drops the key, which resumes the source. So N stores a pause only once
+     `machines.fleet_at` says every live replica runs the migration: until then a call
+     that sends `paused: true` for a native source answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`) and writes nothing, while a resume writes no new shape and
+     waits for nothing. No N-1 process runs once a pause can be written, so no replica
+     syncs a paused source and no rewrite drops a pause. N-1 answers `paused` on a native
+     source with 422 `BAD_CONFIG` and stores nothing, as it did before. Rolled back to
+     N-1 with pauses stored: every paused source that is not a crawl syncs again at N-1's
+     next pass, from the cursor its last turn stored, with the requests that waited, and
+     reads its stored copies as before; a paused crawl source stays unsynced until an
+     update of its crawl options on N-1 rewrites them. An operator who needs a source held
+     across a rollback removes it or revokes its credential first. The governance journal
+     records a pause and a resume as the field `sync_paused` from migration 364; N-1
+     knows no such field, so its rewrite that drops a pause after a rollback writes no
+     record of the resume. `tests/unit/test_source_pause.py` checks the gate; the
+     mixed-version gate does not check this rule.
+
+709. **The local embedders `local:arctic-m-v2` and `local:qwen3-0.6b`, and stored
+     vectors embedded as documents** (no migration): N lists two local aliases N-1 does
+     not. A model configuration saved with either one (Settings › Models & keys,
+     `POST /v1/admin/models`) is one N-1's `EmbeddingSetup` rejects, so N-1 behaves as
+     under rule 177: a process refuses to start, one already running logs a refresh
+     failure and keeps its earlier model settings, and an N-1 coordinator that takes
+     `configuration_lock` while the rebuild to that model is pending marks the switch
+     failed with `rebuild_target_failed`. Set with `LOOM_EMBEDDING_MODEL` instead, N-1
+     starts, but its width probe fails and every embed refuses the unknown alias. N also
+     embeds three stored vectors as documents that N-1 embeds as queries: a code
+     summary's card, a code description and a namespace category. N sends their raw text
+     (`embed_many`; a card and a description cut as ingest cuts code, a category on the
+     memory path) where N-1 sends it whitespace-normalised through `embed`, cut as a
+     query, so the two builds give one row slightly different vectors in the same space.
+     A card or a description longer than ingest's 20,000-character cap differs more: N
+     embeds its head and N-1 the whole text up to the model's input limit, so under a
+     model whose limit holds more than that head the two vectors are of different texts.
+     Under Bedrock, the rows N-1 embedded through `embed` (the summary worker,
+     `loom code describe`, category registration), before the upgrade or while both serve,
+     are also Cohere's `search_query` vectors where N asks for `search_document`: beside
+     the text above, the request differs only in that input type, to the same model at the
+     same width, so both kinds stay in the model's one space. Such a row keeps N-1's
+     vector until it is written again (a rebuild to another embedder, its summary
+     regenerated, its category registered again), and search still compares it, at a
+     similarity that differs as its vector does. A rebuild re-embeds such a row as a
+     document: a save of the same model under another ID that names it at the same width
+     (with or without the `bedrock:` routing prefix, or its inference profile) queues one,
+     as the saved model is the embedding's identity. A save of the same settings queues
+     none, and `loom reembed` rewrites only rows of another model. While both builds take
+     turns on the steps of one rebuild to a hosted model, each page is embedded as the
+     build that takes it embeds: N stages `code_answers` and `query_nodes` as query
+     vectors and cuts a stored text past the target's limit, and N-1 stages them as
+     documents and fails the job with `rebuild_rebuild_failed` on such a text. A job that
+     fails so needs the administrator's retry once every replica runs N, and the pages N-1
+     staged keep document vectors in those two tables until a later rebuild. A rebuild to
+     `local`, `local:bge-small`, `local:bge-base` or `local:minilm` that both builds take
+     steps of differs the other way: N-1 embeds every page through the query path
+     (`embed`: cut as a query and whitespace-normalised), and N embeds a page of any table
+     but `code_answers` and `query_nodes` as raw document text (`embed_many`, cut as its
+     write path cuts it), so the target table holds slightly different vectors in the same
+     space until a row is embedded again, as a card does above. No code gate holds the new
+     aliases: step 8 of the
+     [upgrade procedure](../operations/upgrades.md#upgrade-procedure) chooses one only
+     once every replica runs N, and the [rollback](../operations/upgrades.md#rollback)
+     returns to an alias N-1 lists first. `tests/unit/test_local_models.py`,
+     `tests/unit/test_local_embedder.py` and `tests/unit/test_embed_purpose_census.py`
+     check N's side, and the mixed-version gate does not check this rule.
+
+710. **A tracker source's changes take turns** (no migration; no stored form; wire
+     change: two refusals on `tracker.source.add`, `tracker.source.set_mapping`,
+     `tracker.source.set_audience`, `tracker.source.rotate` and `tracker.source.remove`).
+     N writes a row of `loom.qa_sources` under a claim on the source
+     (`grant_claims.source_change`), after the call's checks: it reads the row again
+     under the claim and writes that row with the call's one change, so a change another
+     call made during the checks is kept, one add of a name finds it free, and a call
+     whose source was removed meanwhile answers `NOT_A_SOURCE`. N answers 503
+     `GRANT_BUSY` and writes nothing when another change held the claim past its 10 s
+     wait, when a change finds the name registered again since the call read the source
+     (the row holds another `created_at`, a time in whole seconds), when a mapping change
+     or a rotation finds the source's endpoint, credential or mapping replaced since its
+     probe, or when one of those two or a removal finds the source's namespaces are not
+     the ones its caller was checked for; the same call sent again checks the row as it
+     is. N answers 503 `BACKEND_UNAVAILABLE` with `reason: "sources_registry_unread"` and
+     `retryable: true`, and writes nothing, when the registry could not be read under the
+     claim. N-1 answers none of these and takes no claim on the source: it writes the
+     row it read before its checks, or for `tracker.source.set_audience` the row it read
+     again after its check, and holds nothing from that read to its write, so two
+     changes of one source made at once through different builds, or both through N-1,
+     can write one over the other until every replica is N. N writes each row at a
+     version past the newest stored for the name, on ClickHouse's clock
+     (`next_version`); N-1 writes its host's clock in the same unit, and each build
+     reads a row either wrote. Rollback: nothing stored; the claim's key expires by its
+     TTL. `tests/unit/test_tracker_source_add.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
+711. **An erasure rewrites the `args` entries of a ledger row by the list of the build
      that runs its step** (no migration; the stored form is the `args` map of a
      `loom.agent_events` or `loom.agent_events_private` row a user erasure or a person
      erasure rewrote): N writes `<erased>` over every entry that is not empty and whose
