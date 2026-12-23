@@ -3075,16 +3075,18 @@ grant such an address again once the alias is verified.
   operator's account) ends the alias's admission.
 - `person.alias_remove` marks the alias `removed`, whatever the state of the person's
   account, so the address of a person who left can go to someone else. An access list
-  that names the address stops admitting the person from the next read: no server caches
-  an alias for an access-list read. A grant stored under the address stops admitting them
-  as a revoked grant does: at once on the server that removed the alias, and within
-  `LOOM_ACL_WATERMARK_POLL_SECONDS` (1 s) on every other, as when the person's account is
-  deactivated or another account comes to hold the address. A namespace that a first
-  write registers with the address as its owner, or that `loom namespaces-adopt` adopts
-  for it, ends the alias's admission at the gate within `LOOM_GRANT_CACHE_TTL_SECONDS`
-  (10 s) instead, as that registration moves no grants watermark. A grant made to the
-  address while the alias was verified was written under the person's login name, as one
-  made to their verified email is, and stays theirs.
+  that names the address stops admitting the person from their next read, which resolves
+  their aliases uncached. A bot's mapping that names the address, which admits nothing
+  while the address is a person's, follows the change at once on the server that made it
+  and within `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) on every other. A grant stored under
+  the address stops admitting them as a revoked grant does: at once on the server that
+  removed the alias, and within `LOOM_ACL_WATERMARK_POLL_SECONDS` (1 s) on every other, as
+  when the person's account is deactivated or another account comes to hold the address.
+  A namespace that a first write registers with the address as its owner, or that
+  `loom namespaces-adopt` adopts for it, ends the alias's admission at the gate within
+  `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead, as that registration moves no grants
+  watermark. A grant made to the address while the alias was verified was written under
+  the person's login name, as one made to their verified email is, and stays theirs.
 - Aliases are entered, removed and proved only once every server of the deployment runs
   a build that reads them (503 `rollout_incomplete` until then). The changes of one
   org's aliases run one at a time: a change that waits past a few seconds is refused with
